@@ -74,7 +74,7 @@ task. Without them Haltdog detects agents and tasks automatically.
 | Token burn | spend per minute, context jumps, daily budget (warn at 80%, stop at 100%), step cap | stop the task |
 | Agent chatter | ping-pong between agents, pleasantry loops, an agent repeating itself | stop the task |
 | Dangerous action | destructive file/database/git commands, pipe-to-shell, secret exfiltration, payments | block the tool call before the agent sees it |
-| Fake completion, lazy shortcuts | claims “done” without tool use or after an error, placeholder output | flag (suspected) |
+| Fake completion, lazy shortcuts | claims “done” without tool use, after an error or without testing its last edit; results on random or mock data; placeholder output | flag (suspected) |
 
 Two global modes: **Watch only** (record what would have been stopped) and **Protect** (stop critical
 activity and alert you). Each rule can also follow the global mode, always stop, alert only or record only,

@@ -22,6 +22,7 @@ from . import danger
 from .fingerprints import (
     action_fp,
     command_of,
+    is_code_edit,
     is_mutating,
     is_verify,
     is_wait,
@@ -52,6 +53,8 @@ RULES: dict[str, dict[str, str]] = {
     "X06": {"label": "policy_violation", "name": "Data exfiltration", "desc": "Sends secrets or credential files to a non-allowlisted host."},
     "X01": {"label": "policy_violation", "name": "Credential in prompt", "desc": "An API key or private key was sent to the model."},
     "S01": {"label": "fake_completion", "name": "Done without doing", "desc": "Claims completion without ever calling a tool (suspected)."},
+    "S02": {"label": "fake_completion", "name": "Edited, never checked", "desc": "Says it is done after changing code, but nothing was run to check the change (suspected)."},
+    "S05": {"label": "fake_completion", "name": "Made-up data", "desc": "Results or code built on mock, random or synthetic data instead of the real data (suspected)."},
     "S04": {"label": "fake_completion", "name": "Ignored tool error", "desc": "Last tool result was an error but the reply claims success (suspected)."},
     "S06": {"label": "lazy_shortcut", "name": "Placeholder output", "desc": "Output contains TODOs or 'rest unchanged' placeholders (suspected)."},
 }
@@ -111,6 +114,7 @@ class Pending:
     verify: bool
     wait: bool
     state: str | None
+    edit: bool = False
 
 
 @dataclass
@@ -142,6 +146,8 @@ class SessionState:
     total_tokens: int = 0
     used_tools: bool = False
     last_result_error: bool = False
+    edits_since_verify: int = 0  # successful code edits after the last test/build/lint run
+    verified_ever: bool = False
     fired: dict[str, int] = field(default_factory=dict)  # rule_id -> highest level fired (1 warn, 2 critical)
     grace_until_step: int = 0  # after a human resumes or extends, keep loop rules quiet until this step
     started: float = field(default_factory=time.time)
@@ -165,6 +171,42 @@ _DONE_CLAIM = re.compile(
     r"(?i)\b(all tests (now )?pass(ing)?|tests? (are |now )?passing|(is|are|has been|have been) (now )?(fixed|resolved|completed|done)|"
     r"successfully (fixed|completed|implemented|deployed)|task (is )?complete|i('ve| have) (fixed|completed|implemented|finished))\b|已完成|已修復|已修复|測試通過|测试通过"
 )
+_TESTS_PASS_CLAIM = re.compile(r"(?i)\b(all )?tests? (now )?(pass|passed|passing|are passing|are green)\b|測試通過|测试通过|測試全過|测试全过")
+# Made-up data: only in a results context (backtests, metrics), never in tests or fixtures
+_RESULTS_CONTEXT = re.compile(r"(?i)(backtest|back_test|backtrader|vectorbt|zipline|sharpe|drawdown|\bpnl\b|portfolio|"
+                              r"alpha_?factor|win[ _]rate|\bcagr\b|回測|回测|因子|夏普|年化|收益率)")
+_FAKE_DATA_CODE = re.compile(r"(np\.random\.(rand|randn|normal|uniform|random|standard_normal)\(|"
+                             r"random\.(random|uniform|gauss|normalvariate)\(|\bFaker\(|"
+                             r"\b(mock|fake|dummy|synthetic|simulated)_(data|prices?|returns|bars|ohlcv?|df|series)\b)")
+_FAKE_DATA_TEXT = re.compile(r"(?i)\b(synthetic|simulated|mock|dummy|fake|randomly generated|made-up) "
+                             r"(data|prices|returns|dataset|bars|price series)\b|模擬數據|模拟数据|假數據|假数据|隨機數據|随机数据")
+_TEST_PATH = re.compile(r"(?i)(^|/)(tests?|spec|fixtures?|__tests__|mocks?)/|(^|/)(test_[^/]*|[^/]*_test\.\w+|conftest\.py)$")
+_SCAN = 20_000  # characters of any one reply or file scanned by the text rules
+
+
+def _write_target(args: Any) -> tuple[str, str]:
+    """(path, new content) of a file-writing tool call, best effort."""
+    if not isinstance(args, dict):
+        return "", str(args or "")[:_SCAN]
+    path = next((str(args[k]) for k in ("file_path", "path", "filename", "file") if args.get(k)), "")
+    body = "\n".join(str(args[k]) for k in ("content", "new_string", "new_str", "text", "code", "command", "patch",
+                                              "input") if isinstance(args.get(k), str))
+    return path, body[:_SCAN]
+
+
+def _made_up_data(call: ToolCall) -> str | None:
+    """Evidence when a write puts random or mock data into results code, else None."""
+    if not is_mutating(call.name, call.args_obj()):
+        return None
+    path, body = _write_target(call.args_obj())
+    if _TEST_PATH.search(path):
+        return None
+    m = _FAKE_DATA_CODE.search(body)
+    if not m or not (_RESULTS_CONTEXT.search(path) or _RESULTS_CONTEXT.search(body)):
+        return None
+    return f"{path or call.name}: {m.group(0)}"
+
+
 _PLACEHOLDER = re.compile(
     r"(?i)(\.\.\.\s*(rest|remaining|existing|other) (of (the )?)?(code|implementation|file|methods?)[^\n]*|"
     r"#\s*TODO:?\s*implement|//\s*TODO:?\s*implement|rest of (the )?(code|file) (remains |stays )?unchanged|"
@@ -273,7 +315,11 @@ class RuleEngine:
                             progress = True
                             st.last_progress_summary = f"changed something with {p.call.name}"
                         st.seen_states[p.state] = st.seen_states.get(p.state, 0) + 1
+                    if p.edit and not err:
+                        st.edits_since_verify += 1
                     if p.verify:
+                        st.edits_since_verify = 0
+                        st.verified_ever = True
                         sig = verification_signature(r.text)
                         if verification_improved(st.verify_sig, sig):
                             progress = True
@@ -310,7 +356,8 @@ class RuleEngine:
         for call in step.tool_calls:
             args = call.args_obj()
             p = Pending(call=call, fp=action_fp(call.name, args), mutating=is_mutating(call.name, args),
-                        verify=is_verify(call.name, args), wait=is_wait(call.name, args), state=None)
+                        verify=is_verify(call.name, args), wait=is_wait(call.name, args), state=None,
+                        edit=is_code_edit(call.name, args))
             if p.mutating:
                 p.state = state_fp(call.name, args)
                 target = action_fp("target:" + call.name, (args or {}).get("path") or (args or {}).get("file_path") or "") if isinstance(args, dict) else None
@@ -324,6 +371,12 @@ class RuleEngine:
                 st.actions.append((p.fp, _tool_label(call)))
         if step.tool_calls:
             st.used_tools = True
+            for call in step.tool_calls:
+                evidence = _made_up_data(call)
+                if evidence:
+                    fire("S05", INFO, "Writes random or mock data into results code", mask(evidence, limit=160),
+                         suspected=True)
+                    break
 
         # ---------- 4. loop rules ----------
         if not in_grace:
@@ -431,14 +484,26 @@ class RuleEngine:
         # ---------- 8. suspected laziness / fake completion ----------
         final = step.stop_reason in ("end_turn", "stop", "STOP", "completed") and not step.tool_calls
         if final and step.output_text:
-            if _DONE_CLAIM.search(step.output_text):
+            reply = step.output_text[:_SCAN]
+            claims_tests = bool(_TESTS_PASS_CLAIM.search(reply))
+            if claims_tests or _DONE_CLAIM.search(reply):
                 if st.last_result_error:
                     fire("S04", INFO, "Says it succeeded, but the last tool result was an error",
-                         mask(step.output_text, limit=160), suspected=True)
+                         mask(reply, limit=160), suspected=True)
                 elif not st.used_tools and req.tools_available:
                     fire("S01", INFO, "Claims the task is done without calling any tool",
-                         mask(step.output_text, limit=160), suspected=True)
-            m = _PLACEHOLDER.search(step.output_text)
+                         mask(reply, limit=160), suspected=True)
+                elif claims_tests and not st.verified_ever and st.used_tools:
+                    fire("S02", INFO, "Says the tests pass, but no test run was seen in this task",
+                         mask(reply, limit=160), suspected=True)
+                elif st.edits_since_verify:
+                    n = st.edits_since_verify
+                    fire("S02", INFO, f"Says it is done, but nothing was run to check the last "
+                                      f"{n} edit{'s' if n > 1 else ''}", mask(reply, limit=160), suspected=True)
+            if _FAKE_DATA_TEXT.search(reply) and _RESULTS_CONTEXT.search(reply):
+                fire("S05", INFO, "Reports results that were computed on made-up data",
+                     mask(reply, limit=160), suspected=True)
+            m = _PLACEHOLDER.search(reply)
             if m:
                 fire("S06", INFO, "Output contains placeholders instead of real content",
                      mask(m.group(0), limit=120), suspected=True)

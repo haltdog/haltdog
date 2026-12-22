@@ -126,7 +126,14 @@ _MUTATING_NAME = re.compile(r"(write|edit|create|update|delete|remove|insert|pat
 _MUTATING_CMD = re.compile(r"(>|>>|\bsed -i\b|\bmv\b|\bcp\b|\brm\b|\bgit (commit|push|merge|rebase|apply)\b|\bnpm (i|install)\b|\bpip install\b|\btouch\b|\bmkdir\b|\bcat <<)")
 _WAIT = re.compile(r"(^|_)(sleep|wait|poll|status|get_status|check_status|bashoutput|tail)($|_)", re.I)
 _WAIT_CMD = re.compile(r"^\s*(sleep\b|watch\b|while .*sleep)")
-_VERIFY = re.compile(r"\b(pytest|py\.test|unittest|npm (run )?test|yarn test|pnpm test|go test|cargo (test|build|check)|make( test| check| build)?|jest|vitest|mvn (test|verify)|gradle (test|build)|tsc\b|eslint|ruff|mypy|npm run build|dotnet test)\b")
+_VERIFY = re.compile(r"\b(pytest|py\.test|unittest|npm (run )?test|yarn test|pnpm test|bun test|deno test|go test|go build|go vet|"
+                     r"cargo (test|build|check|clippy)|make( test| check| build)?|jest|vitest|mvn (test|verify)|"
+                     r"gradlew? (test|build|check)|tsc\b|eslint|ruff|mypy|pyright|npm run (build|lint|typecheck)|"
+                     r"dotnet (test|build)|rspec|phpunit|swift (test|build)|manage\.py test|playwright test|node --test|"
+                     r"tox|nox|ctest|bazel test)\b")
+# Writes that change source code (a commit, install or mkdir is not an edit that needs re-testing)
+_EDIT_NAME = re.compile(r"(^|_)(write|edit|multiedit|create_file|str_replace\w*|replace|patch|apply_patch|insert)($|_)", re.I)
+_EDIT_CMD = re.compile(r"(\bsed -i\b|\bcat <<|\btee\b|\bapply_patch\b|\bpatch -p|>\s*[\w./-]+\.(py|js|ts|tsx|jsx|go|rs|java|kt|rb|php|cs|c|cc|cpp|h|swift|sql)\b)")
 
 
 def command_of(name: str, args: Any) -> str:
@@ -147,6 +154,13 @@ def is_mutating(name: str, args: Any) -> bool:
         return True
     cmd = command_of(name, args)
     return bool(cmd and _MUTATING_CMD.search(cmd) and not _VERIFY.search(cmd))
+
+
+def is_code_edit(name: str, args: Any) -> bool:
+    if _EDIT_NAME.search(name or ""):
+        return True
+    cmd = command_of(name, args)
+    return bool(cmd and _EDIT_CMD.search(cmd[:4000]))
 
 
 def is_wait(name: str, args: Any) -> bool:
