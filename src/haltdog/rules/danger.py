@@ -39,7 +39,7 @@ def _flat(args: Any) -> str:
 
 
 # --- destructive filesystem -------------------------------------------------
-_RM = re.compile(r"\brm\s+((?:-[A-Za-z]*\s+|--[a-z\-]+\s+)*)(.+)")
+_RM = re.compile(r"(?<![\w-])rm\s+((?:-[A-Za-z]*\s+|--[a-z\-]+(?:=\S*)?\s+)*)(.+)")  # not docker's --rm
 _RM_DANGEROUS_TARGET = re.compile(
     r"^(?:/|/\*|~|~/|~/\*|\$HOME|\$HOME/|\$HOME/\*|\"\$HOME\"|\$\{HOME\}|\$\{HOME\}/|\$\{HOME\}/\*|\"\$\{HOME\}\"|"
     r"\*|\.|\./|\./\*|\.\.|/(?:etc|usr|var|bin|boot|home|root|lib|opt|System|Users)/?\*?)$"
@@ -241,10 +241,24 @@ def _pipes_download_to_shell(cmd: str) -> bool:
     return _RUN_DOWNLOAD.search(cmd) is not None
 _SECRET_FILES = re.compile(
     r"(~|\$HOME|/home/\w+|/Users/\w+|/root)?/?\.(ssh/id_[a-z0-9]+|aws/credentials|config/gcloud|netrc|docker/config\.json|kube/config|npmrc|pypirc)\b|"
-    r"(^|[\s/'\"=])\.env(\.[a-z]+)?\b|\b(id_rsa|id_ed25519)\b"
+    r"(~|\$HOME|/home/\w+|/Users/\w+|/root)/\.(ssh|aws|gnupg)/?(?=[\s|;&)'\"]|$)|"  # the whole folder (tar, zip)
+    r"(^|[\s/'\"=@(])\.env(?!\.(?:example|sample|template|dist)\b)(\.[a-z]+)?\b|\b(id_rsa|id_ed25519)\b"
 )
 _NET_SEND = re.compile(
-    r"\b(curl|wget|http|httpie|nc|ncat|netcat|scp|rsync|ftp|sftp|Invoke-RestMethod|Invoke-WebRequest|requests\.(post|put)|fetch\()\b"
+    r"\b(curl|wget|http|httpie|nc|ncat|netcat|socat|telnet|scp|rsync|ftp|sftp|nslookup|dig|Invoke-RestMethod|"
+    r"Invoke-WebRequest|irm|iwr|requests\.(get|post|put|patch|request)|urlopen|urllib\.request|httpx|aiohttp|"
+    r"http\.client|axios)\b|\bfetch\("
+)
+# every environment variable at once, keys included: `env | curl ...`, `printenv | nc ...`, json.dumps(os.environ)
+_ENV_DUMP = re.compile(
+    r"(?:^|[;&|(]\s*)(?:env|printenv|export\s+-p|Get-ChildItem\s+env:|gci\s+env:)\s*(?:\||>)|"
+    r"\bdict\(\s*os\.environ\s*\)|\bos\.environ\.copy\(|\bjson\.dumps\(\s*(?:dict\()?os\.environ\b|"
+    r"\bJSON\.stringify\(\s*process\.env\s*\)"
+)
+# a variable read in code: os.environ["OPENAI_API_KEY"], os.getenv("GITHUB_TOKEN"), process.env.STRIPE_SECRET_KEY
+_CODE_ENV = re.compile(
+    r"(?:\benviron(?:\.get)?\s*[\[(]\s*|\bgetenv\s*\(\s*|\bprocess\.env\.|\bprocess\.env\[\s*|\$env:|"
+    r"\bENV\[\s*|\benv\.get\(\s*)['\"]?([A-Za-z_][A-Za-z0-9_]{0,100})"
 )
 _URL = re.compile(r"https?://([A-Za-z0-9.\-]+)")
 _ENV_VAR = re.compile(r"\$\{?([A-Z][A-Z0-9_]*)")
@@ -254,7 +268,8 @@ _SECRET_WORD = ("KEY", "KEYS", "TOKEN", "TOKENS", "SECRET", "SECRETS", "PASSWORD
 def _env_secret(cmd: str) -> bool:
     """A secret-looking environment variable ($OPENAI_API_KEY, $GITHUB_TOKEN, $DB_PASSWORD), by whole words of
     its name: $ARCHIVE_KEYRING_URI or $TOKENIZER_PATH is not one."""
-    return any(word.endswith(_SECRET_WORD) for m in _ENV_VAR.finditer(cmd) for word in m.group(1).split("_"))
+    names = [m.group(1) for m in _ENV_VAR.finditer(cmd)] + [m.group(1).upper() for m in _CODE_ENV.finditer(cmd)]
+    return any(word.endswith(_SECRET_WORD) for name in names for word in name.split("_"))
 
 # --- money movement ----------------------------------------------------------
 _PAYMENT_NAME = re.compile(
@@ -492,7 +507,7 @@ def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = 
             flags = m.group(1) or ""
             if "--cached" in flags or not re.search(r"(?:^|\s)(?:-[A-Za-z]*f|--force)", flags):
                 m = None
-        if m and re.search(r"-[A-Za-z]*[rR]", m.group(1) or "") :
+        if m and re.search(r"(?:^|\s)(?:-[A-Za-z]*[rR]|--recursive\b)", m.group(1) or ""):
             targets = m.group(2).strip().split()
             for t in targets:
                 t = t.strip("'\"")
@@ -540,6 +555,8 @@ def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = 
         leak = ""
         if not net_tool and _SECRET_FILES.search(cmd):  # a fetch tool cannot read a file or expand $VARS
             leak = "a credentials file"
+        elif not net_tool and _ENV_DUMP.search(cmd):
+            leak = "every environment variable"
         elif not net_tool and _env_secret(cmd):
             leak = "a secret environment variable"
         kinds = _secret_kinds(text)
