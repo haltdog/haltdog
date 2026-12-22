@@ -141,7 +141,8 @@ COMMAND_WORDS = ["git push ", "git push -d ", "git push -f ", "git clean -", "-f
                  "vssadmin delete ", "bcdedit /delete ",
                  "ssh ", "-i ", "-i a ", "IdentityFile=", "gh auth token ", "printenv A", "npm config get ",
                  "aws s3 cp ", "mail ", "; mail ", "op read ", "cat .env | ssh ",
-                 "find ", "find / ", "find ~ -delete ", "-exec rm ", "find -L ", "-name "]
+                 "find ", "find / ", "find ~ -delete ", "-exec rm ", "find -L ", "-name ",
+                 "scp a@b: ", "ssh -p ", "ssh a ", "rsync a:b ", "source .env ", "--env-file ", "$STRIPE_KEY "]
 
 
 @pytest.mark.parametrize("word", COMMAND_WORDS)

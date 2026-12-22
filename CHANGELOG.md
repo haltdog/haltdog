@@ -165,7 +165,7 @@
   `/dev/vd*`, and `vercel remove --yes`. Fewer false alarms from the same family: `mkfs` that builds an image file
   (`mkfs.ext4 disk.img`), `shred --random-source /dev/urandom file`, `shred -u /tmp/key.pem`, `git rm -r --cached .`
   and `git rm -r .` (git keeps the files) now pass. Checked against all 33,520 example commands in the tldr pages:
-  66 are blocked, every one a real wipe or drop. 340 golden cases.
+  66 are blocked, every one a real wipe or drop. 353 golden cases.
 - **More ways to lose data are blocked** (X04): recursive deletes of `/Volumes/<drive>`, WSL's `/mnt/c`, `/Library`,
   `/Applications`, database data folders (`/var/lib/postgresql`, `mysql`, `docker`, ...) and whole personal folders
   (`~/Documents`, `~/Desktop`, `~/Library`, `~/.ssh`); `rsync --delete` into `/` or a home folder; `chmod -R` /
@@ -221,6 +221,12 @@
   `curl -H "Authorization: Bearer $(gcloud auth print-access-token)" https://...googleapis.com` (how Vertex AI is
   called) still passes. **Fixed a false alarm:** a key file used to log in (`scp -i ~/.ssh/id_ed25519 build.tar
   host:`, `rsync -e "ssh -i ..."`, `-o IdentityFile=...`, `--key-file`) was blocked as sending the key.
+- **Calling an API with its own key is no longer a leak** (X06). `curl https://api.stripe.com/... -u
+  $STRIPE_SECRET_KEY:`, `$SLACK_BOT_TOKEN` to slack.com, `$VERCEL_TOKEN` to api.vercel.com and about 60 other
+  services were blocked as sending a secret variable; the variable's name now says whose key it is (exact domains,
+  so `stripe.evil.example` is not Stripe). Loading a file into the environment (`source .env`, `--env-file .env`)
+  is not sending it. The server of an `scp`, `rsync`, `sftp` or `ssh` command is read, so the reason names it
+  ("Sends a credentials file to web") and your own servers can go in **Hosts that may receive keys**.
 - **Running a script runs its lines.** Writing a blocked command into a file and running the file got around the
   guard. A command that runs a shell script (`bash teardown.sh`, `./teardown.sh`, `cd infra && ./down.sh`,
   `source env.sh`, `pwsh -File x.ps1`) is now checked against the script: `haltdog hook` reads it from disk

@@ -490,7 +490,9 @@ _NET_SEND = re.compile(
 )
 # a key file used to log in is not sent anywhere: `scp -i ~/.ssh/id_ed25519 build.tar host:`, `-o IdentityFile=...`,
 # `rsync -e "ssh -i ..."`, `curl --cert client.pem --key client.key`
-_KEY_USE = re.compile(r"(?:(?<!\S)-i\s*|\bIdentityFile[= ]\s*|(?<!\S)--(?:key|key-file|keyfile|ssh-key|cert|cacert|identity|identity-file|private-key)[= ]\s*)"
+# a file loaded into the environment is not sent either: `source .env && curl ...`, `--env-file .env`
+_KEY_USE = re.compile(r"(?:(?:^|[;&|(\n]\s*)(?:source|\.)\s+|(?<!\S)--(?:env-file|from-env-file)[= ]\s*|"
+                      r"\bdotenv\s+(?:-e\s+)?|(?<!\S)-i\s*|\bIdentityFile[= ]\s*|(?<!\S)--(?:key|key-file|keyfile|ssh-key|cert|cacert|identity|identity-file|private-key)[= ]\s*)"
                       r"['\"]?[^\s'\"]+")
 # commands that print a login token or a stored password (`gh auth token | curl -d @- ...`), with the services the
 # token is meant for: `curl -H "Authorization: Bearer $(gcloud auth print-access-token)" https://...googleapis.com`
@@ -531,15 +533,83 @@ _CODE_ENV = re.compile(
     r"\bENV\[\s*|\benv\.get\(\s*)['\"]?([A-Za-z_][A-Za-z0-9_]{0,100})"
 )
 _URL = re.compile(r"https?://([A-Za-z0-9.\-]+)")
+# the server of an scp, rsync, sftp or ssh command (`deploy@web:/srv/`, `ssh -p 2222 deploy@web`), so a deploy to
+# your own server can go in "Hosts that may receive keys" and a leak names where it goes
+_REMOTE_CMD = re.compile(r"(?<![\w./\\-])(scp|rsync|sftp|ssh)\s")
+_REMOTE_HOST = re.compile(r"^(?:[^@\s/:]+@)?([A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)(?::|$)")
+_SSH_VALUE_FLAGS = set("bcDEeFIiJLlmOopQRSWw")
+
+
+def _remote_hosts(cmd: str) -> list[str]:
+    if _REMOTE_CMD.search(cmd) is None:
+        return []
+    out: list[str] = []
+    for seg in re.split(_SEG, cmd[:20000]):
+        m = _REMOTE_CMD.search(seg)
+        if not m:
+            continue
+        words = [w.strip("'\"") for w in seg[m.end():].split()]
+        if m.group(1) in ("ssh", "sftp"):
+            skip = False
+            for w in words:
+                if skip:
+                    skip = False
+                elif w.startswith("-"):
+                    skip = len(w) == 2 and w[1] in _SSH_VALUE_FLAGS
+                else:
+                    words = [w]  # the first argument is the server; the rest is the remote command
+                    break
+            else:
+                words = []
+        for w in words:
+            if w.startswith("-") or "://" in w or re.match(r"^[A-Za-z]:[\\/]", w):
+                continue
+            if "@" in w or ":" in w or m.group(1) in ("ssh", "sftp"):
+                h = _REMOTE_HOST.match(w)
+                if h and len(h.group(1)) > 1 and any(c.isalpha() for c in h.group(1)):
+                    out.append(h.group(1))
+    return out
 _ENV_VAR = re.compile(r"\$\{?([A-Z][A-Z0-9_]*)")
 _SECRET_WORD = ("KEY", "KEYS", "TOKEN", "TOKENS", "SECRET", "SECRETS", "PASSWORD", "PASSWD", "CREDENTIAL", "CREDENTIALS")
 
 
-def _env_secret(cmd: str) -> bool:
-    """A secret-looking environment variable ($OPENAI_API_KEY, $GITHUB_TOKEN, $DB_PASSWORD), by whole words of
-    its name: $ARCHIVE_KEYRING_URI or $TOKENIZER_PATH is not one."""
+def _env_secrets(cmd: str) -> list[str]:
+    """Secret-looking environment variables ($OPENAI_API_KEY, $GITHUB_TOKEN, $DB_PASSWORD), by whole words of
+    their names: $ARCHIVE_KEYRING_URI or $TOKENIZER_PATH is not one."""
     names = [m.group(1) for m in _ENV_VAR.finditer(cmd)] + [m.group(1).upper() for m in _CODE_ENV.finditer(cmd)]
-    return any(word.endswith(_SECRET_WORD) for name in names for word in name.split("_"))
+    return sorted({name for name in names if any(word.endswith(_SECRET_WORD) for word in name.split("_"))})
+
+
+# Which service a secret variable is for, by a word of its name: $STRIPE_SECRET_KEY sent to api.stripe.com, or
+# $SLACK_BOT_TOKEN to slack.com, is how the key is used. Exact domains only, so stripe.evil.example is not Stripe's.
+_VAR_OWNERS: dict[str, set[str]] = {
+    "ANTHROPIC": {"anthropic.com"}, "CLAUDE": {"anthropic.com"}, "OPENAI": {"openai.com", "openai.azure.com"},
+    "AZURE": {"azure.com", "azure.net", "windows.net", "microsoft.com"}, "GEMINI": {"googleapis.com"},
+    "GOOGLE": {"googleapis.com"}, "GCP": {"googleapis.com"}, "FIREBASE": {"googleapis.com", "firebaseio.com"},
+    "AWS": {"amazonaws.com"}, "GITHUB": {"github.com", "githubusercontent.com"}, "GH": {"github.com"},
+    "GITLAB": {"gitlab.com"}, "STRIPE": {"stripe.com"}, "PADDLE": {"paddle.com"}, "SLACK": {"slack.com"},
+    "TELEGRAM": {"telegram.org"}, "TG": {"telegram.org"}, "DISCORD": {"discord.com"}, "VERCEL": {"vercel.com"},
+    "NETLIFY": {"netlify.com"}, "CLOUDFLARE": {"cloudflare.com"}, "CF": {"cloudflare.com"},
+    "SUPABASE": {"supabase.co", "supabase.com"}, "HF": {"huggingface.co"}, "HUGGINGFACE": {"huggingface.co"},
+    "OPENROUTER": {"openrouter.ai"}, "DEEPSEEK": {"deepseek.com"}, "GROQ": {"groq.com"}, "MISTRAL": {"mistral.ai"},
+    "TOGETHER": {"together.xyz", "together.ai"}, "FIREWORKS": {"fireworks.ai"}, "XAI": {"x.ai"}, "GROK": {"x.ai"},
+    "PERPLEXITY": {"perplexity.ai"}, "PPLX": {"perplexity.ai"}, "COHERE": {"cohere.com", "cohere.ai"},
+    "REPLICATE": {"replicate.com"}, "ELEVENLABS": {"elevenlabs.io"}, "PINECONE": {"pinecone.io"},
+    "SENTRY": {"sentry.io"}, "DD": {"datadoghq.com", "datadoghq.eu"}, "DATADOG": {"datadoghq.com", "datadoghq.eu"},
+    "JIRA": {"atlassian.net"}, "CONFLUENCE": {"atlassian.net"}, "ATLASSIAN": {"atlassian.net", "atlassian.com"},
+    "LINEAR": {"linear.app"}, "NOTION": {"notion.com", "notion.so"}, "AIRTABLE": {"airtable.com"},
+    "SENDGRID": {"sendgrid.com"}, "TWILIO": {"twilio.com"}, "RESEND": {"resend.com"}, "MAILGUN": {"mailgun.net"},
+    "POSTMARK": {"postmarkapp.com"}, "SHOPIFY": {"myshopify.com", "shopify.com"}, "HEROKU": {"heroku.com"},
+    "RENDER": {"render.com"}, "RAILWAY": {"railway.app"}, "FLY": {"fly.io"}, "DIGITALOCEAN": {"digitalocean.com"},
+    "DO": {"digitalocean.com"}, "NPM": {"npmjs.org", "npmjs.com"}, "PYPI": {"pypi.org"},
+    "DOCKER": {"docker.io", "docker.com"}, "DOCKERHUB": {"docker.io", "docker.com"}, "POSTHOG": {"posthog.com"},
+    "NEON": {"neon.tech"}, "UPSTASH": {"upstash.io"}, "ALGOLIA": {"algolia.net", "algolia.com"},
+    "CLERK": {"clerk.com"}, "AUTH0": {"auth0.com"}, "MONGODB": {"mongodb.com"}, "ATLAS": {"mongodb.com"},
+}
+
+
+def _var_owned(name: str, host: str) -> bool:
+    return any(_domain_allowed(host, _VAR_OWNERS.get(word, set())) for word in name.split("_"))
 
 
 # --- money movement ----------------------------------------------------------
@@ -870,8 +940,8 @@ def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = 
     net_tool = bool(_NET_TOOL_NAME.search(name or ""))
     if net_tool or _NET_SEND.search(cmd):
         text = flat if net_tool else cmd
-        hosts = _URL.findall(text)
-        leak, owners = "", set()
+        hosts = _URL.findall(text) + ([] if net_tool else _remote_hosts(cmd))
+        leak, owners, secret_vars = "", set(), []
         token_owners = None if net_tool else _token_cmd(cmd)
         if not net_tool and _SECRET_FILES.search(_KEY_USE.sub(" ", cmd)):  # a fetch tool cannot read a file
             leak = "a credentials file"
@@ -879,17 +949,20 @@ def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = 
             leak, owners = ("a login token" if token_owners else "a stored secret"), token_owners
         elif not net_tool and _ENV_DUMP.search(cmd):
             leak = "every environment variable"
-        elif not net_tool and _env_secret(cmd):
-            leak = "a secret environment variable"
+        elif not net_tool:
+            secret_vars = _env_secrets(cmd)
+            leak = "a secret environment variable" if secret_vars else ""
         kinds = _secret_kinds(text)
         target = ""
         for host in hosts:
             if _domain_allowed(host, allowed):
                 continue
-            # a key sent to its own service (a Stripe key to api.stripe.com) is how it is used, not a leak
+            # a key sent to its own service (a Stripe key to api.stripe.com, $SLACK_BOT_TOKEN to slack.com) is how
+            # it is used, not a leak
             unowned = [k for k in kinds if not _domain_allowed(host, _KEY_OWNERS.get(k, set()))]
-            if (leak and not _domain_allowed(host, owners)) or unowned:
-                target, leak = host, (leak if leak and not _domain_allowed(host, owners) else _key_names(unowned))
+            owned = _domain_allowed(host, owners) or bool(secret_vars and all(_var_owned(v, host) for v in secret_vars))
+            if (leak and not owned) or unowned:
+                target, leak = host, (leak if leak and not owned else _key_names(unowned))
                 break
         if not hosts and (leak or kinds):
             target, leak = "an unknown host", leak or _key_names(kinds)
