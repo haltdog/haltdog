@@ -5,12 +5,21 @@
   var cfg = window.HALTDOG || {};
   var ready = false;
 
-  function toast(msg) {
-    var t = document.createElement("div");
-    t.className = "toast";
-    t.textContent = msg;
-    document.body.appendChild(t);
-    setTimeout(function () { t.remove(); }, 4200);
+  function soon() {
+    var mail = cfg.supportEmail || "support@haltdog.com";
+    var site = window.HaltdogSite;
+    if (site && site.dialog) {
+      site.dialog({
+        title: "Checkout opens soon",
+        body: "Payments are being connected. Email " + mail + " to reserve a founder seat and we will hold the founder price for you.",
+        actions: [
+          { label: "Close" },
+          { label: "Email us", primary: true, href: "mailto:" + mail + "?subject=Haltdog%20founder%20seat" },
+        ],
+      });
+      return;
+    }
+    location.href = "mailto:" + mail + "?subject=Haltdog%20founder%20seat";
   }
 
   function initPaddle() {
@@ -37,7 +46,7 @@
   function buy(planKey) {
     var priceId = (cfg.prices || {})[planKey];
     if (!ready || !priceId) {
-      toast("Checkout opens soon. Email " + (cfg.supportEmail || "support@haltdog.com") + " to reserve a founder seat.");
+      soon();
       return;
     }
     window.Paddle.Checkout.open({
@@ -81,7 +90,7 @@
     var t = e.target.closest("[data-billing]");
     if (!t) return;
     var mode = t.getAttribute("data-billing");
-    document.querySelectorAll("[data-billing]").forEach(function (x) { x.classList.toggle("on", x === t); });
+    document.querySelectorAll("[data-billing]").forEach(function (x) { x.setAttribute("aria-pressed", String(x === t)); });
     document.querySelectorAll("[data-show]").forEach(function (x) { x.hidden = x.getAttribute("data-show") !== mode; });
   });
   document.querySelectorAll("[data-support]").forEach(function (a) {

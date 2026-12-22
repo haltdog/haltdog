@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -7,64 +7,74 @@
 <meta name="description" content="How LEAF GLOW PTY LTD handles personal information for Haltdog.">
 <link rel="canonical" href="https://haltdog.com/privacy">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0C111A" media="(prefers-color-scheme: dark)">
 <link rel="stylesheet" href="/assets/site.css">
+<script src="/assets/theme.js"></script>
 </head>
 <body>
-<header class="nav"><div class="wrap">
-  <a class="brand" href="/"><span class="logo"><i></i><i></i></span>Haltdog</a>
-  <nav>
-    <a href="/#pricing">Pricing</a>
-    <a href="/terms">Terms</a>
-    <a href="/privacy">Privacy</a>
-    <a href="/refund">Refunds</a>
-    <a class="btn sm primary" href="/#pricing">Get Haltdog</a>
-  </nav>
-</div></header>
-<main class="legal">
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true"><defs><symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.5 14.2A8.5 8.5 0 1 1 9.8 3.5a7 7 0 0 0 10.7 10.7z"/></symbol><symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6 6 6M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4 6 18M18 6l1.4-1.4"/></symbol><symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol><symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol><symbol id="i-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol><symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6.5 9 17.5l-5-5"/></symbol></defs></svg>
+<a class="sr" href="#main">Skip to content</a>
+<header class="site-head"><div class="wrap">
+  <a class="brand" href="/"><span class="logo" aria-hidden="true"><i></i><i></i></span>Haltdog</a>
+  <nav class="site-nav" aria-label="Main"><a href="/#pricing">Pricing</a><a href="/terms">Terms</a><a href="/privacy" aria-current="page">Privacy</a><a href="/refund">Refunds</a><a class="btn primary" href="/#pricing">Get Haltdog</a></nav>
+  <div class="tools">
+    <button class="icon-btn" type="button" data-theme-toggle aria-label="Use dark appearance"><svg class="ic t-moon" aria-hidden="true"><use href="#i-moon"/></svg><svg class="ic t-sun" aria-hidden="true"><use href="#i-sun"/></svg></button>
+    <button class="icon-btn menu-btn" type="button" data-menu aria-controls="mobile-menu" aria-expanded="false" aria-label="Open menu"><svg class="ic" aria-hidden="true"><use href="#i-menu"/></svg></button>
+  </div>
+</div>
+<nav id="mobile-menu" class="mobile-menu" aria-label="Menu" hidden><a href="/#pricing">Pricing</a><a href="/terms">Terms</a><a href="/privacy" aria-current="page">Privacy</a><a href="/refund">Refunds</a><a class="btn primary block" href="/#pricing">Get Haltdog</a></nav>
+</header>
+
+<main id="main" class="legal-wrap">
+<nav class="toc" aria-label="On this page"><b>On this page</b><ol><li><a href="#who-we-are">1. Who we are</a></li><li><a href="#the-haltdog-software">2. The Haltdog software</a></li><li><a href="#information-we-collect">3. Information we collect</a></li><li><a href="#how-we-use-it">4. How we use it</a></li><li><a href="#who-we-share-it-with">5. Who we share it with</a></li><li><a href="#storage-and-security">6. Storage and security</a></li><li><a href="#your-choices-and-rights">7. Your choices and rights</a></li><li><a href="#complaints">8. Complaints</a></li><li><a href="#changes">9. Changes</a></li></ol></nav>
+<article class="legal">
 <h1>Privacy Policy</h1>
 <p class="meta">Last updated: 22 December 2026</p>
 <div class="box"><b>Short version.</b> The Haltdog software runs on your own machine and sends nothing to us: no account, no telemetry, no prompts, no code. We only receive personal information when you visit our website, buy a plan through Paddle or contact us.</div>
 
-<h2>1. Who we are</h2>
+<h2 id="who-we-are">1. Who we are</h2>
 <p>This policy is issued by LEAF GLOW PTY LTD (ABN 97 704 908 878, ACN 704 908 878), 13 Epping Road, Double Bay NSW 2028, Australia (“we”). We handle personal information in line with the Australian Privacy Principles in the Privacy Act 1988 (Cth). Contact: <a data-support href="mailto:support@haltdog.com">support@haltdog.com</a>.</p>
 
-<h2>2. The Haltdog software</h2>
+<h2 id="the-haltdog-software">2. The Haltdog software</h2>
 <p>Haltdog runs on computers you control. The data it records (request counts, token counts, costs, rule signals and, if you enable them, masked text snippets) is stored only in the database on your machine. Your AI provider keys are forwarded to your provider and are never stored. If you configure Telegram or webhook alerts, alerts go directly from your machine to the destination you set; they contain the agent name, the rule that fired, cost figures and a short summary, and never prompts or code. We do not receive any of this data.</p>
 
-<h2>3. Information we collect</h2>
+<h2 id="information-we-collect">3. Information we collect</h2>
 <ul>
 <li><b>Purchases.</b> When you buy a plan, Paddle.com collects your name, email address, billing address and payment details as Merchant of Record. We receive your name, email, country, the plan you bought and transaction status. We never receive your full card details.</li>
 <li><b>Support.</b> If you email us, we receive your email address and whatever you choose to include.</li>
 <li><b>Website.</b> Our website is hosted on Cloudflare. Cloudflare processes technical data such as IP address and browser type to deliver and protect the site. We do not use advertising or analytics cookies or third-party trackers.</li>
 </ul>
 
-<h2>4. How we use it</h2>
+<h2 id="how-we-use-it">4. How we use it</h2>
 <p>We use personal information to provide and support your plan, send receipts and important service notices (for example, price changes), manage the founder program, prevent fraud, and meet legal and tax obligations. We do not sell personal information and do not use it for third-party advertising. We send marketing email only if you ask for it, and every message has an unsubscribe link.</p>
 
-<h2>5. Who we share it with</h2>
+<h2 id="who-we-share-it-with">5. Who we share it with</h2>
 <p>We share personal information only with service providers that help us run Haltdog: Paddle (payments, tax and invoicing; see <a href="https://www.paddle.com/legal/privacy" rel="noopener">Paddle's privacy policy</a>), Cloudflare (website hosting and email forwarding) and our email provider. Some of these providers store data outside Australia, including in the United States, the United Kingdom and the European Union. We may also disclose information where the law requires it.</p>
 
-<h2>6. Storage and security</h2>
+<h2 id="storage-and-security">6. Storage and security</h2>
 <p>We keep personal information only as long as we need it for the purposes above and for legal record-keeping (generally 7 years for tax records), then delete or de-identify it. We protect it with access controls and encrypted connections.</p>
 
-<h2>7. Your choices and rights</h2>
+<h2 id="your-choices-and-rights">7. Your choices and rights</h2>
 <p>You can ask to access or correct the personal information we hold about you, or ask us to delete it where we are not required to keep it, by writing to <a data-support href="mailto:support@haltdog.com">support@haltdog.com</a>. We will respond within 30 days. If you are in the European Economic Area or the United Kingdom, you also have rights under the GDPR, including objection and data portability.</p>
 
-<h2>8. Complaints</h2>
+<h2 id="complaints">8. Complaints</h2>
 <p>If you have a privacy concern, contact us first at <a data-support href="mailto:support@haltdog.com">support@haltdog.com</a>. If you are not satisfied with our response, you can contact the Office of the Australian Information Commissioner at <a href="https://www.oaic.gov.au" rel="noopener">oaic.gov.au</a>.</p>
 
-<h2>9. Changes</h2>
+<h2 id="changes">9. Changes</h2>
 <p>We will post any update to this policy on this page with a new date, and email customers about significant changes.</p>
+</article>
 </main>
-<footer><div class="wrap cols">
-  <div class="company">
-    <a class="brand" href="/" style="margin-bottom:10px"><span class="logo"><i></i><i></i></span>Haltdog</a>
-    <div>© 2026 LEAF GLOW PTY LTD (ABN 97 704 908 878, ACN 704 908 878)<br>13 Epping Road, Double Bay NSW 2028, Australia<br>Support: <a data-support href="mailto:support@haltdog.com">support@haltdog.com</a></div>
-    <div style="margin-top:10px">Payments are processed by Paddle.com, our Merchant of Record.</div>
+<footer class="site-foot"><div class="wrap">
+  <div>
+    <a class="brand" href="/"><span class="logo" aria-hidden="true"><i></i><i></i></span>Haltdog</a>
+    <div>© 2026 LEAF GLOW PTY LTD (ABN 97 704 908 878, ACN 704 908 878)<br>13 Epping Road, Double Bay NSW 2028, Australia<br>Support: <a data-support href="mailto:support@haltdog.com">support@haltdog.com</a><br>Payments are processed by Paddle.com, our Merchant of Record.</div>
   </div>
-  <div><a href="/#pricing">Pricing</a><a href="/terms">Terms of Service</a><a href="/privacy">Privacy Policy</a><a href="/refund">Refund Policy</a></div>
+  <nav class="foot-links" aria-label="Footer"><a href="/#pricing">Pricing</a><a href="/terms">Terms of Service</a><a href="/privacy">Privacy Policy</a><a href="/refund">Refund Policy</a></nav>
 </div></footer>
 <script src="/assets/config.js"></script>
 <script src="/assets/checkout.js"></script>
+<script src="/assets/site.js"></script>
 </body>
 </html>

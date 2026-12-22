@@ -500,6 +500,7 @@ dialog.sheet .foot { display: flex; justify-content: flex-end; gap: 10px; margin
   .content { padding: 20px 16px 40px; }
   .page-head { flex-direction: column; gap: 14px; margin-bottom: 22px; }
   .content .seg { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+  .content .seg:not(.fill) button { flex: none; }
   .table-wrap table { min-width: 820px; }
   .page-head h1 { font-size: 28px; }
   .g2, .g3, .g4, .kpis, .agents, .plans, .vs, .result { grid-template-columns: minmax(0, 1fr); }

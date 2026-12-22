@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -7,33 +7,43 @@
 <meta name="description" content="This page does not exist.">
 <link rel="canonical" href="https://haltdog.com/">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0C111A" media="(prefers-color-scheme: dark)">
+<meta name="robots" content="noindex">
 <link rel="stylesheet" href="/assets/site.css">
+<script src="/assets/theme.js"></script>
 </head>
 <body>
-<header class="nav"><div class="wrap">
-  <a class="brand" href="/"><span class="logo"><i></i><i></i></span>Haltdog</a>
-  <nav>
-    <a href="/#pricing">Pricing</a>
-    <a href="/terms">Terms</a>
-    <a href="/privacy">Privacy</a>
-    <a href="/refund">Refunds</a>
-    <a class="btn sm primary" href="/#pricing">Get Haltdog</a>
-  </nav>
-</div></header>
-<main class="legal">
-<h1>Page not found</h1>
-<p>Haltdog stopped this request: the page doesn't exist.</p>
-<p><a class="btn primary" href="/">Go to the home page</a></p>
-</main>
-<footer><div class="wrap cols">
-  <div class="company">
-    <a class="brand" href="/" style="margin-bottom:10px"><span class="logo"><i></i><i></i></span>Haltdog</a>
-    <div>© 2026 LEAF GLOW PTY LTD (ABN 97 704 908 878, ACN 704 908 878)<br>13 Epping Road, Double Bay NSW 2028, Australia<br>Support: <a data-support href="mailto:support@haltdog.com">support@haltdog.com</a></div>
-    <div style="margin-top:10px">Payments are processed by Paddle.com, our Merchant of Record.</div>
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true"><defs><symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.5 14.2A8.5 8.5 0 1 1 9.8 3.5a7 7 0 0 0 10.7 10.7z"/></symbol><symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6 6 6M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4 6 18M18 6l1.4-1.4"/></symbol><symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol><symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol><symbol id="i-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol><symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6.5 9 17.5l-5-5"/></symbol></defs></svg>
+<a class="sr" href="#main">Skip to content</a>
+<header class="site-head"><div class="wrap">
+  <a class="brand" href="/"><span class="logo" aria-hidden="true"><i></i><i></i></span>Haltdog</a>
+  <nav class="site-nav" aria-label="Main"><a href="/#pricing">Pricing</a><a href="/terms">Terms</a><a href="/privacy">Privacy</a><a href="/refund">Refunds</a><a class="btn primary" href="/#pricing">Get Haltdog</a></nav>
+  <div class="tools">
+    <button class="icon-btn" type="button" data-theme-toggle aria-label="Use dark appearance"><svg class="ic t-moon" aria-hidden="true"><use href="#i-moon"/></svg><svg class="ic t-sun" aria-hidden="true"><use href="#i-sun"/></svg></button>
+    <button class="icon-btn menu-btn" type="button" data-menu aria-controls="mobile-menu" aria-expanded="false" aria-label="Open menu"><svg class="ic" aria-hidden="true"><use href="#i-menu"/></svg></button>
   </div>
-  <div><a href="/#pricing">Pricing</a><a href="/terms">Terms of Service</a><a href="/privacy">Privacy Policy</a><a href="/refund">Refund Policy</a></div>
+</div>
+<nav id="mobile-menu" class="mobile-menu" aria-label="Menu" hidden><a href="/#pricing">Pricing</a><a href="/terms">Terms</a><a href="/privacy">Privacy</a><a href="/refund">Refunds</a><a class="btn primary block" href="/#pricing">Get Haltdog</a></nav>
+</header>
+
+<main id="main" class="lost">
+  <div class="card">
+    <h1>Page not found</h1>
+    <p>That link doesn't lead anywhere. Let's get you home.</p>
+    <a class="btn primary" href="/">Back to home</a>
+  </div>
+</main>
+<footer class="site-foot"><div class="wrap">
+  <div>
+    <a class="brand" href="/"><span class="logo" aria-hidden="true"><i></i><i></i></span>Haltdog</a>
+    <div>© 2026 LEAF GLOW PTY LTD (ABN 97 704 908 878, ACN 704 908 878)<br>13 Epping Road, Double Bay NSW 2028, Australia<br>Support: <a data-support href="mailto:support@haltdog.com">support@haltdog.com</a><br>Payments are processed by Paddle.com, our Merchant of Record.</div>
+  </div>
+  <nav class="foot-links" aria-label="Footer"><a href="/#pricing">Pricing</a><a href="/terms">Terms of Service</a><a href="/privacy">Privacy Policy</a><a href="/refund">Refund Policy</a></nav>
 </div></footer>
 <script src="/assets/config.js"></script>
 <script src="/assets/checkout.js"></script>
+<script src="/assets/site.js"></script>
 </body>
 </html>

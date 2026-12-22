@@ -24,6 +24,6 @@ window.HALTDOG = {
   founderSeatsTaken: 0,
 
   supportEmail: "support@haltdog.com",
-  githubUrl: "",          // e.g. "https://github.com/haltdog/haltdog" once the repository is public
+  githubUrl: "https://github.com/haltdog/haltdog",
   successUrl: "/success", // where Paddle sends buyers after payment
 };

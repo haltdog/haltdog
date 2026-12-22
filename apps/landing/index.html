@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -7,6 +7,9 @@
 <meta name="description" content="Haltdog stops runaway AI agents in milliseconds: infinite loops, token burns, agents chatting forever and dangerous commands like rm -rf. Self-hosted, private, one line to install.">
 <link rel="canonical" href="https://haltdog.com/">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0C111A" media="(prefers-color-scheme: dark)">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Haltdog · Sleep-safe kill switch for AI agents">
 <meta property="og:description" content="Stop infinite loops and token burns in 50 ms. Phone alert, one-tap resume. Your prompts never leave your machine.">
@@ -14,89 +17,103 @@
 <meta property="og:image" content="https://haltdog.com/assets/og.png">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="stylesheet" href="/assets/site.css">
+<script src="/assets/theme.js"></script>
 </head>
 <body>
-<header class="nav"><div class="wrap">
-  <a class="brand" href="/"><span class="logo"><i></i><i></i></span>Haltdog</a>
-  <nav>
-    <a href="#how">How it works</a>
-    <a href="#features">Features</a>
-    <a href="#pricing">Pricing</a>
-    <a href="#faq">FAQ</a>
-    <a href="/terms">Terms</a>
-    <a class="btn sm primary" href="#pricing">Get Haltdog</a>
-  </nav>
-</div></header>
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true"><defs><symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.5 14.2A8.5 8.5 0 1 1 9.8 3.5a7 7 0 0 0 10.7 10.7z"/></symbol><symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6 6 6M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4 6 18M18 6l1.4-1.4"/></symbol><symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol><symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol><symbol id="i-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol><symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6.5 9 17.5l-5-5"/></symbol><symbol id="i-grid" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.6"/></symbol><symbol id="i-tasks" viewBox="0 0 24 24"><path d="m3 6 1.5 1.5L7 5M3 12l1.5 1.5L7 11M3 18l1.5 1.5L7 17M11 6h10M11 12h10M11 18h10"/></symbol><symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20v-.5A5.5 5.5 0 0 1 8 14h2a5.5 5.5 0 0 1 5.5 5.5v.5"/><path d="M15.5 4.6a3.5 3.5 0 0 1 0 6.8M18 14.2a5.5 5.5 0 0 1 3.5 5.1v.7"/></symbol><symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 21.5s7.5-3.6 7.5-9.5V5.6L12 2.8 4.5 5.6V12c0 5.9 7.5 9.5 7.5 9.5z"/><path d="m8.8 12 2.2 2.2 4.2-4.4"/></symbol><symbol id="i-activity" viewBox="0 0 24 24"><path d="M2.5 12h3.5l2.5-6 4 13 3-9 1.5 2h4.5"/></symbol><symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 9a6 6 0 0 1 12 0c0 6.5 2.5 8 2.5 8h-17S6 15.5 6 9"/><path d="M10.2 20.5a2 2 0 0 0 3.6 0"/></symbol><symbol id="i-chart" viewBox="0 0 24 24"><path d="M3.5 3.5v17h17"/><path d="M8 16.5v-5M12 16.5V7.5M16 16.5v-3M20 16.5V10"/></symbol><symbol id="i-play" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M10 8.6v6.8l5.4-3.4z"/></symbol><symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 2.5v5M15 2.5v5"/><path d="M6.5 7.5h11v3.5a5.5 5.5 0 0 1-11 0z"/><path d="M12 16.5v2.5a2.5 2.5 0 0 1-2.5 2.5H7"/></symbol><symbol id="i-card" viewBox="0 0 24 24"><rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M2.5 10h19M6.5 15h4"/></symbol><symbol id="i-sliders" viewBox="0 0 24 24"><path d="M3 6h10M17 6h4M3 12h4M11 12h10M3 18h12M19 18h2"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></symbol><symbol id="i-sidebar" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16"/></symbol><symbol id="i-repeat" viewBox="0 0 24 24"><path d="m17 2.5 3.5 3.5L17 9.5"/><path d="M3.5 11.5V10a4 4 0 0 1 4-4h13"/><path d="M7 21.5 3.5 18 7 14.5"/><path d="M20.5 12.5V14a4 4 0 0 1-4 4h-13"/></symbol><symbol id="i-zap" viewBox="0 0 24 24"><path d="M13 2.5 4 13.5h8l-1 8 9-11h-8z"/></symbol><symbol id="i-chat" viewBox="0 0 24 24"><path d="M20.5 15a2 2 0 0 1-2 2H8l-4.5 4V5a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2z"/><path d="M8 8.5h8M8 12.5h5"/></symbol><symbol id="i-check-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8.5 12 2.5 2.5 4.5-5"/></symbol></defs></svg>
+<a class="sr" href="#main">Skip to content</a>
+<header class="site-head"><div class="wrap">
+  <a class="brand" href="/"><span class="logo" aria-hidden="true"><i></i><i></i></span>Haltdog</a>
+  <nav class="site-nav" aria-label="Main"><a href="#how">How it works</a><a href="#features">Features</a><a href="#pricing">Pricing</a><a href="#faq">FAQ</a><a href="/terms">Terms</a><a class="btn primary" href="#pricing">Get Haltdog</a></nav>
+  <div class="tools">
+    <button class="icon-btn" type="button" data-theme-toggle aria-label="Use dark appearance"><svg class="ic t-moon" aria-hidden="true"><use href="#i-moon"/></svg><svg class="ic t-sun" aria-hidden="true"><use href="#i-sun"/></svg></button>
+    <button class="icon-btn menu-btn" type="button" data-menu aria-controls="mobile-menu" aria-expanded="false" aria-label="Open menu"><svg class="ic" aria-hidden="true"><use href="#i-menu"/></svg></button>
+  </div>
+</div>
+<nav id="mobile-menu" class="mobile-menu" aria-label="Menu" hidden><a href="#how">How it works</a><a href="#features">Features</a><a href="#pricing">Pricing</a><a href="#faq">FAQ</a><a href="/terms">Terms</a><a class="btn primary block" href="#pricing">Get Haltdog</a></nav>
+</header>
 
-<main>
-<section class="hero"><div class="wrap">
-  <span class="eyebrow">For anyone running AI agents overnight</span>
-  <h1>The sleep-safe <span>kill switch</span><br>for AI agents.</h1>
-  <p class="lead">Haltdog sits between your agents and the model API. When an agent gets stuck in a loop, burns tokens, chats with another agent forever or reaches for <code>rm -rf</code>, Haltdog stops it in milliseconds and pings your phone.</p>
-  <div class="ctas">
-    <a class="btn primary" href="#pricing">Become a founding member · US$19/mo</a>
-    <a class="btn" href="#install">Start free, self-hosted</a>
+<main id="main">
+<section class="hero" aria-labelledby="hero-title">
+  <div class="wrap">
+    <h1 id="hero-title">Sleep-safe kill switch<br>for AI agents.</h1>
+    <p class="lede">Haltdog stops runaway tasks on your machine and alerts your phone.</p>
+    <a class="btn primary lg" href="#install">Start free</a>
   </div>
-  <div class="proof">
-    <div><b>&lt; 1 ms</b>median decision in our test suite</div>
-    <div><b>1 line</b>change your base URL</div>
-    <div><b>0 prompts</b>leave your machine</div>
-    <div><b>5 providers</b>Claude · OpenAI · Gemini · DeepSeek · Ollama</div>
-  </div>
-  <div class="shot"><img src="/assets/demo.png" width="1440" height="900" alt="Split screen: on the left a runaway agent burns $24.98 re-running the same failing test; on the right Haltdog stops it after $0.90 and sends a phone alert"></div>
-  <p class="caption">The same stuck agent, side by side. Left: nobody watching. Right: Haltdog stops it at the third identical retry and sends a Telegram alert with Resume and +10 steps buttons.</p>
-</div></section>
-
-<section id="problem"><div class="wrap">
-  <div class="center" style="max-width:760px;margin:0 auto 36px">
-    <span class="eyebrow">The 3 a.m. problem</span>
-    <h2>Agents don't get tired. Your credit card does.</h2>
-    <p class="muted">Autonomous coding and research agents fail in boring, expensive ways. Nobody is awake to notice.</p>
-  </div>
-  <div class="grid g4">
-    <div class="card pain"><h3>🔁 Stuck loops</h3><p>The same failing test, run again and again, each turn re-sending a 100k-token context.</p></div>
-    <div class="card pain"><h3>🔥 Token burns</h3><p>A whole log file pulled into every turn. Spend per minute climbs while the task goes nowhere.</p></div>
-    <div class="card pain"><h3>💬 Agent chatter</h3><p>Two agents thanking each other politely, forever, at frontier-model prices.</p></div>
-    <div class="card pain"><h3>💣 Dangerous actions</h3><p><code>rm -rf ~/</code>, <code>DROP TABLE</code>, force-push to main, secrets sent to a random host.</p></div>
-  </div>
-</div></section>
-
-<section id="how" style="background:var(--bg2)"><div class="wrap">
-  <div class="center" style="margin-bottom:36px"><span class="eyebrow">How it works</span><h2>Three minutes to set up. Then sleep.</h2></div>
-  <div class="grid g3 steps">
-    <div class="card"><span class="n">1</span><h3>Change one line</h3><p>Point your agent's base URL at Haltdog. Your API key still goes straight to the provider; Haltdog never stores it.</p><pre class="code">export ANTHROPIC_BASE_URL=\
-  http://127.0.0.1:8787/anthropic</pre></div>
-    <div class="card"><span class="n">2</span><h3>Haltdog watches every call</h3><p>Rules run locally on fingerprints of each step: repeated tool calls with the same result, spend per minute, context jumps, agent ping-pong and risky commands.</p></div>
-    <div class="card"><span class="n">3</span><h3>Stop, alert, resume</h3><p>A runaway task gets a clean, non-retryable stop. Your phone gets the reason, the cost and buttons to resume or grant 10 more steps.</p></div>
-  </div>
-</div></section>
-
-<section id="features"><div class="wrap">
-  <div class="center" style="margin-bottom:36px"><span class="eyebrow">Features</span><h2>Everything you need to leave agents running</h2></div>
-  <div class="grid g3">
-    <div class="card"><div class="ic">🛑</div><h3>Kill switch, not a dashboard</h3><p>Loops, burns and chatter are stopped automatically, with a typical decision time under a millisecond. One “Stop all agents” panic button.</p></div>
-    <div class="card"><div class="ic">💰</div><h3>Budgets that actually hold</h3><p>Daily budget per agent, spend-per-minute cap, “stop after wasting $X” and a hard step cap per task.</p></div>
-    <div class="card"><div class="ic">⛔</div><h3>Dangerous action blocking</h3><p>Destructive file, database and git commands and data exfiltration are blocked before the tool call reaches your agent.</p></div>
-    <div class="card"><div class="ic">👀</div><h3>Shadow mode first</h3><p>Run a week in watch-only mode to see what would have been stopped, then switch on the kill switch with one click.</p></div>
-    <div class="card"><div class="ic">📱</div><h3>Phone alerts with buttons</h3><p>Telegram alerts with Resume, +10 steps, Right call and False alarm. Signed webhooks for Slack, n8n or your own systems.</p></div>
-    <div class="card"><div class="ic">🔒</div><h3>Private by design</h3><p>Runs on your machine. No account, no telemetry. Rules use hashes, not text; alerts never include prompts or code.</p></div>
-    <div class="card"><div class="ic">🔌</div><h3>Works with your stack</h3><p>Claude Code, Anthropic, OpenAI (Chat and Responses), Gemini, DeepSeek and Ollama, streaming included. LangGraph, CrewAI and AutoGen via their SDKs.</p></div>
-    <div class="card"><div class="ic">🟢</div><h3>Fails open, never fails you</h3><p>If Haltdog itself has a problem, traffic passes through untouched, byte for byte. Your agents never break because of the watchdog.</p></div>
-    <div class="card"><div class="ic">🃏</div><h3>Report cards</h3><p>De-identified “caught in the act” cards and weekly summaries showing what was stopped and the estimated money saved.</p></div>
-  </div>
-  <div class="shot"><img src="/assets/dashboard.png" width="1440" height="900" loading="lazy" alt="Haltdog command center: red, yellow and green task lights, money saved today, runaway tasks stopped and a feed of incidents with Resume buttons"></div>
-  <p class="caption">The command center: which agents need you right now, what they cost today and what Haltdog stopped.</p>
-</div></section>
-
-<section id="install" style="background:var(--bg2)"><div class="wrap">
-  <div class="grid g2" style="align-items:center">
-    <div>
-      <span class="eyebrow">Free and self-hosted</span>
-      <h2>Run it on your own machine</h2>
-      <p>The core of Haltdog is free and open source under the Apache 2.0 license: the kill switch, every rule, alerts, the dashboard and the demo. Nothing safety-related is behind a paywall.</p>
-      <p class="muted">Public packages are rolling out now. Founding members get every build first. <a data-github href="#">Source code on GitHub</a></p>
+  <div class="preview-band"><div class="wrap">
+    <div class="pv" id="preview" role="region" aria-label="Interactive preview of the Haltdog command center, with sample data">
+      <aside class="pv-side"><span class="brand"><span class="logo" aria-hidden="true"><i></i><i></i></span>Haltdog</span><a href="#preview" class="on" aria-current="page"><svg class="ic" aria-hidden="true"><use href="#i-grid"/></svg>Command center<em>1</em></a><a href="#preview" class=""><svg class="ic" aria-hidden="true"><use href="#i-tasks"/></svg>Tasks</a><a href="#preview" class=""><svg class="ic" aria-hidden="true"><use href="#i-users"/></svg>Agents</a><a href="#preview" class=""><svg class="ic" aria-hidden="true"><use href="#i-shield"/></svg>Rules &amp; modes</a><a href="#preview" class=""><svg class="ic" aria-hidden="true"><use href="#i-activity"/></svg>Provider health</a><div class="sep"></div><a href="#preview" class=""><svg class="ic" aria-hidden="true"><use href="#i-bell"/></svg>Alerts</a><a href="#preview" class=""><svg class="ic" aria-hidden="true"><use href="#i-chart"/></svg>Report cards</a><a href="#preview" class=""><svg class="ic" aria-hidden="true"><use href="#i-play"/></svg>Live demo</a><a href="#preview" class=""><svg class="ic" aria-hidden="true"><use href="#i-plug"/></svg>Connect an agent</a><div class="sep"></div><a href="#preview" class=""><svg class="ic" aria-hidden="true"><use href="#i-card"/></svg>Plan</a><a href="#preview" class=""><svg class="ic" aria-hidden="true"><use href="#i-sliders"/></svg>Settings</a></aside>
+      <div class="pv-main">
+        <div class="pv-top"><svg class="ic" aria-hidden="true"><use href="#i-sidebar"/></svg><span class="t">Command center</span>
+          <div class="pv-seg" role="group" aria-label="Mode"><button type="button" data-mode="shadow" aria-pressed="false">Watch only</button><button type="button" data-mode="enforce" aria-pressed="true">Protect</button></div>
+          <button class="pv-icon" type="button" data-pv="theme" aria-label="Switch appearance"><svg class="ic t-moon" aria-hidden="true"><use href="#i-moon"/></svg><svg class="ic t-sun" aria-hidden="true"><use href="#i-sun"/></svg></button>
+          <button class="pv-panic" type="button">Panic</button>
+        </div>
+        <div class="pv-body">
+          <div class="pv-hero" aria-live="polite"><span class="s st-green">Protection on</span><b>1 task needs you.</b><p>5 running. Demo Coder is paused for review.</p></div>
+          <div class="pv-card pv-stats">
+            <div class="pv-stat"><div><small>Saved today</small><b class="g">$49.10</b><small>Estimated · 30 min</small></div><svg viewBox="0 0 58 26" aria-hidden="true"><path d="M2 22 L12 20 L20 21 L28 16 L36 17 L44 10 L50 11 L56 4" stroke="var(--green)"/></svg></div>
+            <div class="pv-stat"><div><small>AI spend today</small><b>$6.55</b><small>36 calls · 850k tokens</small></div><svg viewBox="0 0 58 26" aria-hidden="true"><path d="M2 22 L10 20 L18 18 L26 17 L34 13 L42 12 L50 8 L56 5" stroke="var(--blue)"/></svg></div>
+            <div class="pv-stat"><div><small>Stopped</small><b>1</b><small>2 requests refused</small></div><svg viewBox="0 0 58 26" aria-hidden="true"><path d="M2 21 L30 21 L34 6 L56 6" stroke="var(--text)"/></svg></div>
+          </div>
+          <div class="pv-h"><span>Needs you</span><a href="#preview">All tasks</a></div>
+          <div class="pv-needs"></div>
+        </div>
+      </div>
     </div>
-    <pre class="code"># Python 3.11+
+    <p class="caption">Command center · Interactive preview with sample data</p>
+  </div></div>
+</section>
+
+<section id="problem" class="center" aria-labelledby="p-title"><div class="wrap">
+  <h2 class="h-sec" id="p-title">What happens at 3&nbsp;a.m.?</h2>
+  <div class="pains"><div><svg class="ic" aria-hidden="true"><use href="#i-repeat"/></svg><h3>Stuck loops</h3><p>The same failing test, run again and again, each turn re-sending a 100k-token context.</p></div><div><svg class="ic" aria-hidden="true"><use href="#i-zap"/></svg><h3>Token burns</h3><p>A whole log file pulled into every turn. Spend per minute climbs while the task goes nowhere.</p></div><div><svg class="ic" aria-hidden="true"><use href="#i-chat"/></svg><h3>Agent chatter</h3><p>Two agents thanking each other politely, forever, at frontier‑model prices.</p></div><div><svg class="ic" aria-hidden="true"><use href="#i-shield"/></svg><h3>Dangerous actions</h3><p>rm -rf ~/, DROP TABLE, force‑push to main, secrets sent to a random host.</p></div></div>
+  <div class="vs" aria-live="polite">
+    <div class="card"><div class="lbl"><svg class="ic" aria-hidden="true"><use href="#i-activity"/></svg>Without Haltdog</div><div class="big" id="wo-cost">$27.00</div><div class="state" id="wo-state">Running</div><div class="meter"><i class="brown" id="wo-bar" style="width:96%"></i></div><div class="facts" id="wo-facts">90 calls · 1.35M tokens · 30 sim min</div></div>
+    <div class="card with"><div class="lbl"><svg class="ic" aria-hidden="true"><use href="#i-shield"/></svg>With Haltdog</div><div class="big" id="wi-cost">$0.90</div><div class="state" id="wi-state">Stopped in 0.4 ms</div><div class="meter"><i class="green" id="wi-bar" style="width:10%"></i></div><div class="facts" id="wi-facts">3 calls · 45k tokens · 3 sim min</div></div>
+  </div>
+  <button class="btn" type="button" data-demo style="margin-top:22px">Try the 30-second demo</button>
+</div></section>
+
+<section id="how" class="band" aria-labelledby="how-title"><div class="wrap">
+  <h2 class="h-sec center" id="how-title">One line to get started.</h2>
+  <div class="steps3">
+    <div><div class="n">1</div><h3>Change one line</h3><p>Point your agent's base URL at Haltdog. Your API key still goes straight to the provider; Haltdog never stores it.</p></div>
+    <div><div class="n">2</div><h3>Haltdog watches every call</h3><p>Rules run locally on fingerprints of each step: repeated tool calls with the same result, spend per minute, context jumps, agent ping-pong and risky commands.</p></div>
+    <div><div class="n">3</div><h3>Stop, alert, resume</h3><p>A runaway task gets a clean, non-retryable stop. Your phone gets the reason, the cost and buttons to resume or grant 10 more steps.</p></div>
+  </div>
+</div></section>
+
+<section id="features" aria-labelledby="f-title"><div class="wrap">
+  <div class="code" id="connect"><div class="code-head"><span>Claude Code</span><button class="copy" type="button" data-copy="code-cc">Copy</button></div><pre id="code-cc">export ANTHROPIC_BASE_URL=http://127.0.0.1:8787/anthropic</pre></div>
+  <div class="split" style="margin-top:72px">
+    <div>
+      <h2 id="f-title">Protection stays local.</h2>
+      <p class="lede">0 prompts sent to us. Five supported providers. A median decision under 1 ms in our tests.</p>
+      <a class="btn" href="#preview" style="margin-top:36px">Open command center</a>
+    </div>
+    <div class="acc">
+    <details><summary><span>Kill switch, not a dashboard</span><svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg></summary><p>Loops, burns and chatter are stopped automatically, with a typical decision time under a millisecond. One “Stop all agents” panic button.</p></details>
+    <details><summary><span>Budgets that actually hold</span><svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg></summary><p>Daily budget per agent, spend-per-minute cap, “stop after wasting $X” and a hard step cap per task.</p></details>
+    <details><summary><span>Dangerous action blocking</span><svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg></summary><p>Destructive file, database and git commands and data exfiltration are blocked before the tool call reaches your agent.</p></details>
+    <details><summary><span>Shadow mode first</span><svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg></summary><p>Run a week in watch-only mode to see what would have been stopped, then switch on the kill switch with one click.</p></details>
+    <details><summary><span>Phone alerts with buttons</span><svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg></summary><p>Telegram alerts with Resume, +10 steps, Right call and False alarm. Signed webhooks for Slack, n8n or your own systems.</p></details>
+    <details><summary><span>Private by design</span><svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg></summary><p>Runs on your machine. No account, no telemetry. Rules use hashes, not text; alerts never include prompts or code.</p></details>
+    <details><summary><span>Works with your stack</span><svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg></summary><p>Claude Code, Anthropic, OpenAI (Chat and Responses), Gemini, DeepSeek and Ollama, streaming included. LangGraph, CrewAI and AutoGen via their SDKs.</p></details>
+    <details><summary><span>Fails open, never fails you</span><svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg></summary><p>If Haltdog itself has a problem, traffic passes through untouched, byte for byte. Your agents never break because of the watchdog.</p></details>
+    <details><summary><span>Report cards</span><svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg></summary><p>De-identified “caught in the act” cards and weekly summaries showing what was stopped and the estimated money saved.</p></details>
+    </div>
+  </div>
+</div></section>
+
+<section id="install" class="band" aria-labelledby="i-title"><div class="wrap install">
+  <div>
+    <h2 id="i-title">Run it on your machine.</h2>
+    <p>Free and open source under Apache 2.0. The kill switch, all rules, alerts, dashboard and demo are included.</p>
+    <p>Public packages are rolling out now. Founding members get every build first.</p>
+    <div class="row"><a class="btn primary" href="#connect">Connect an agent</a><a class="btn" data-github href="https://github.com/haltdog/haltdog">Source code on GitHub</a></div>
+  </div>
+  <div class="code"><div class="code-head"><span>Python 3.11+ or Docker</span><button class="copy" type="button" data-copy="code-install">Copy</button></div><pre id="code-install"># Python 3.11+
 pipx install haltdog
 haltdog run          # dashboard: http://127.0.0.1:8787
 
@@ -106,69 +123,68 @@ docker run -d --name haltdog \
   ghcr.io/haltdog/haltdog:latest
 
 # watch the 30-second demo, no API key needed
-haltdog demo loop</pre>
-  </div>
+haltdog demo loop</pre></div>
 </div></section>
 
-<section id="pricing"><div class="wrap">
-  <div class="center" style="margin-bottom:28px"><span class="eyebrow">Pricing</span><h2>Simple pricing in US dollars</h2>
-    <p class="muted">The software is free. Paid plans add priority support, the founder channel and Haltdog Cloud as it ships.</p></div>
-  <div class="founder-bar"><b>Founding members:</b> the first 50 customers lock in Pro at US$19/month for as long as they stay subscribed. <span><span class="seats"><i data-seats-bar></i></span> <b data-seats-left>50</b> of 50 seats left</span></div>
+<section id="pricing" aria-labelledby="pr-title"><div class="wrap">
+  <h2 class="h-sec center" id="pr-title">Local features are free forever.</h2>
+  <div class="plans-head">
+    <div><h3>Choose a plan</h3><p>US dollars · The first 50 customers qualify for founder pricing.</p></div>
+    <div class="seg" role="group" aria-label="Billing"><button type="button" data-billing="monthly" aria-pressed="true">Monthly</button><button type="button" data-billing="year" aria-pressed="false">12 months</button></div>
+  </div>
   <div class="plans">
     <div class="plan">
-      <h3>Free</h3>
-      <div class="price">$0</div><div class="note">Self-hosted, forever</div>
-      <ul><li>Kill switch and every rule</li><li>Telegram and webhook alerts</li><li>Dashboard, demo and report cards</li><li>Unlimited local traffic</li><li>Community support on GitHub</li></ul>
+      <div class="kicker">Self-hosted</div><h3>Free</h3>
+      <div class="price">$0</div><div class="per">Forever</div>
       <a class="btn block" href="#install">Install free</a>
+      <ul><li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>Kill switch and every rule</span></li><li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>Telegram and webhook alerts</span></li><li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>Dashboard, demo and report cards</span></li><li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>Unlimited local traffic</span></li><li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>Community support on GitHub</span></li></ul>
     </div>
-    <div class="plan hot">
-      <span class="tag">FOUNDING MEMBER · 50 SEATS</span>
-      <h3>Pro · Founder</h3>
-      <div class="toggle" role="tablist" aria-label="Billing"><button class="on" data-billing="monthly" type="button">Monthly</button><button data-billing="year" type="button">12 months</button></div>
-      <div data-show="monthly"><div class="price">$19<small>/month</small></div><div class="note">Founder price locked while you stay subscribed. Standard Pro price after the founder seats: US$39/month.</div></div>
-      <div data-show="year" hidden><div class="price">$49<small> for 12 months</small></div><div class="note">One payment, no automatic renewal. Before it ends you can continue at the founder price of US$19/month.</div></div>
-      <ul><li>Everything in Free</li><li>Priority email support, reply within 1 business day</li><li>Private founder channel with the team</li><li>Early access to every release</li><li>Haltdog Cloud (multi-machine dashboard and team alerts) included when it launches</li></ul>
-      <button class="btn primary block" data-show="monthly" data-buy="founderMonthly" type="button">Become a founder · $19/mo</button>
-      <button class="btn primary block" data-show="year" data-buy="founderFirstYear" type="button" hidden>Become a founder · $49 for 12 months</button>
+    <div class="plan rec">
+      <div class="kicker">Recommended</div><h3>Pro · Founder</h3>
+      <div class="price" data-show="monthly">$19</div><div class="per" data-show="monthly">Per month</div><div class="price" data-show="year" hidden>$49</div><div class="per" data-show="year" hidden>Once for 12 months · no auto-renewal</div>
+      <button class="btn primary block" type="button" data-show="monthly" data-buy="founderMonthly">Become a founder</button><button class="btn primary block" type="button" data-show="year" data-buy="founderFirstYear" hidden>Become a founder</button>
+      <ul><li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>Everything in Free</span></li><li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>Priority email support, reply within 1 business day</span></li><li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>Private founder channel with the team</span></li><li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>Early access to every release</span></li><li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>Haltdog Cloud (multi-machine dashboard and team alerts) included when it launches</span></li></ul>
     </div>
     <div class="plan">
-      <h3>Team</h3>
-      <div class="price">$59<small>/month</small></div><div class="note">2 to 15 people, flat price, not per seat</div>
-      <ul><li>Everything in Pro</li><li>Up to 15 machines</li><li>Roles: admin, member, read-only</li><li>Shared budgets across projects</li><li>Two-person approval for resumes</li></ul>
+      <div class="kicker">2 to 15 people</div><h3>Team</h3>
+      <div class="price">$59</div><div class="per">Per month · flat price</div>
       <a class="btn block" href="mailto:support@haltdog.com?subject=Haltdog%20Team%20waitlist">Join the waitlist</a>
+      <ul><li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>Everything in Pro</span></li><li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>Up to 15 machines</span></li><li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>Roles: admin, member, read-only</span></li><li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>Shared budgets across projects</span></li><li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>Two-person approval for resumes</span></li></ul>
     </div>
     <div class="plan">
-      <h3>Enterprise</h3>
-      <div class="price">Custom</div><div class="note">Annual agreement</div>
-      <ul><li>Private deployment</li><li>Single sign-on</li><li>Compliance report packs</li><li>Dedicated support and onboarding</li></ul>
+      <div class="kicker">Annual agreement</div><h3>Enterprise</h3>
+      <div class="price">Custom</div><div class="per">Private deployment</div>
       <a class="btn block" href="mailto:support@haltdog.com?subject=Haltdog%20Enterprise">Talk to us</a>
+      <ul><li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>Private deployment</span></li><li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>Single sign-on</span></li><li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>Compliance report packs</span></li><li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>Dedicated support and onboarding</span></li></ul>
     </div>
   </div>
-  <p class="fineprint">Prices in US dollars. Sales tax, VAT or GST is calculated at checkout. 14-day money-back guarantee, see the <a href="/refund">refund policy</a>. Our order process is conducted by our online reseller Paddle.com. Paddle.com is the Merchant of Record for all our orders.</p>
+  <p class="founder-note"><b>Pro · Founder</b>&nbsp;&nbsp; US$19/month for as long as you stay subscribed, or US$49 once for 12 months. Standard Pro is US$39/month after the founder seats.</p>
+  <p class="fine">Prices in US dollars. Sales tax, VAT or GST is calculated at checkout. 14-day money-back guarantee, see the <a href="/refund">refund policy</a>. Our order process is conducted by our online reseller Paddle.com. Paddle.com is the Merchant of Record for all our orders.</p>
 </div></section>
 
-<section id="faq" style="background:var(--bg2)"><div class="wrap" style="max-width:840px">
-  <div class="center" style="margin-bottom:28px"><span class="eyebrow">FAQ</span><h2>Questions</h2></div>
-  <details><summary>Does Haltdog see my prompts or code?</summary><p>Haltdog runs on your own computer or server. Requests pass through it to your provider, and the rules work on fingerprints (hashes) of each step. By default it stores numbers and short masked snippets only, and you can turn snippets off completely. Nothing is sent to us: there is no account and no telemetry.</p></details>
-  <details><summary>Will it slow my agents down?</summary><p>The check before each request takes well under a millisecond in our tests. Streaming responses are passed through as they arrive; only a tool call is held until the end of its block so a dangerous command can be blocked before your agent runs it.</p></details>
-  <details><summary>What happens when Haltdog stops an agent?</summary><p>The next model call from that task gets a clear, non-retryable error that tells the agent it was paused, so it does not hammer the API. You get an alert with the reason, the spend and buttons to resume or grant 10 more steps.</p></details>
-  <details><summary>What if Haltdog itself breaks?</summary><p>It fails open: if Haltdog has an internal error, traffic goes straight through unchanged. Your agents never stop because of a bug in the watchdog.</p></details>
-  <details><summary>Does it work with a Claude Pro or Max subscription in Claude Code?</summary><p>Yes. Set <code>ANTHROPIC_BASE_URL</code> and use Claude Code as usual. Headers and credentials are forwarded untouched. Spend is shown as the equivalent API cost.</p></details>
-  <details><summary>How is “money saved” calculated?</summary><p>It is an estimate: the agent's spend per minute at the moment it was stopped, multiplied by 30 minutes, capped by the budget it had left. We label it as an estimate everywhere.</p></details>
-  <details><summary>Can I get a refund?</summary><p>Yes. If Haltdog Pro isn't right for you, ask within 14 days of your first payment for a full refund. See the <a href="/refund">refund policy</a>.</p></details>
-  <details><summary>Who makes Haltdog?</summary><p>Haltdog is made by LEAF GLOW PTY LTD, a company registered in New South Wales, Australia. Write to <a data-support href="mailto:support@haltdog.com">support@haltdog.com</a>.</p></details>
+<section id="faq" aria-labelledby="faq-title"><div class="wrap">
+  <h2 class="h-sec center" id="faq-title">Questions, answered.</h2>
+  <div class="acc faq">
+    <details open><summary><span>Does Haltdog see my prompts or code?</span><svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg></summary><p>Haltdog runs on your own computer or server. Requests pass through it to your provider, and the rules work on fingerprints (hashes) of each step. By default it stores numbers and short masked snippets only, and you can turn snippets off completely. Nothing is sent to us: there is no account and no telemetry.</p></details>
+    <details><summary><span>Will it slow my agents down?</span><svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg></summary><p>The check before each request takes well under a millisecond in our tests. Streaming responses are passed through as they arrive; only a tool call is held until the end of its block so a dangerous command can be blocked before your agent runs it.</p></details>
+    <details><summary><span>What happens when Haltdog stops an agent?</span><svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg></summary><p>The next model call from that task gets a clear, non-retryable error that tells the agent it was paused, so it does not hammer the API. You get an alert with the reason, the spend and buttons to resume or grant 10 more steps.</p></details>
+    <details><summary><span>What if Haltdog itself breaks?</span><svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg></summary><p>It fails open: if Haltdog has an internal error, traffic goes straight through unchanged. Your agents never stop because of a bug in the watchdog.</p></details>
+    <details><summary><span>Does it work with a Claude Pro or Max subscription in Claude Code?</span><svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg></summary><p>Yes. Set <code>ANTHROPIC_BASE_URL</code> and use Claude Code as usual. Headers and credentials are forwarded untouched. Spend is shown as the equivalent API cost.</p></details>
+    <details><summary><span>How is “money saved” calculated?</span><svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg></summary><p>It is an estimate: the agent's spend per minute at the moment it was stopped, multiplied by 30 minutes, capped by the budget it had left. We label it as an estimate everywhere.</p></details>
+    <details><summary><span>Can I get a refund?</span><svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg></summary><p>Yes. If Haltdog Pro isn't right for you, ask within 14 days of your first payment for a full refund. See the <a href="/refund">refund policy</a>.</p></details>
+    <details><summary><span>Who makes Haltdog?</span><svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg></summary><p>Haltdog is made by LEAF GLOW PTY LTD, a company registered in New South Wales, Australia. Write to <a data-support href="mailto:support@haltdog.com">support@haltdog.com</a>.</p></details>
+  </div>
 </div></section>
 </main>
-
-<footer><div class="wrap cols">
-  <div class="company">
-    <a class="brand" href="/" style="margin-bottom:10px"><span class="logo"><i></i><i></i></span>Haltdog</a>
-    <div>© 2026 LEAF GLOW PTY LTD (ABN 97 704 908 878, ACN 704 908 878)<br>13 Epping Road, Double Bay NSW 2028, Australia<br>Support: <a data-support href="mailto:support@haltdog.com">support@haltdog.com</a></div>
-    <div style="margin-top:10px">Payments are processed by Paddle.com, our Merchant of Record.</div>
+<footer class="site-foot"><div class="wrap">
+  <div>
+    <a class="brand" href="/"><span class="logo" aria-hidden="true"><i></i><i></i></span>Haltdog</a>
+    <div>© 2026 LEAF GLOW PTY LTD (ABN 97 704 908 878, ACN 704 908 878)<br>13 Epping Road, Double Bay NSW 2028, Australia<br>Support: <a data-support href="mailto:support@haltdog.com">support@haltdog.com</a><br>Payments are processed by Paddle.com, our Merchant of Record.</div>
   </div>
-  <div><a href="#pricing">Pricing</a><a href="/terms">Terms of Service</a><a href="/privacy">Privacy Policy</a><a href="/refund">Refund Policy</a></div>
+  <nav class="foot-links" aria-label="Footer"><a href="#pricing">Pricing</a><a href="/terms">Terms of Service</a><a href="/privacy">Privacy Policy</a><a href="/refund">Refund Policy</a></nav>
 </div></footer>
 <script src="/assets/config.js"></script>
 <script src="/assets/checkout.js"></script>
+<script src="/assets/site.js"></script>
 </body>
 </html>
