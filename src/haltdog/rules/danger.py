@@ -726,8 +726,12 @@ def _domain_allowed(host: str, allowed: set[str]) -> bool:
 # stopped coding agents for nothing. Running the file later goes through the shell tool and is checked there.
 _FILE_EDIT_NAME = re.compile(
     r"(?i)^(write|edit|multiedit|notebookedit|create_file|write_file|edit_file|append_file|apply_patch|"
-    r"str_replace_editor|str_replace_based_edit_tool|text_editor)$|"
-    r"(^|__|[_\-.])(write_file|edit_file|create_file|append_file|apply_patch)$"
+    r"str_replace_editor|str_replace_based_edit_tool|text_editor|replace)$|"
+    # Cline and Roo (write_to_file, replace_in_file, apply_diff), Windsurf (replace_file_content), Continue
+    # (builtin_create_new_file), Copilot (replace_string_in_file), Amazon Q (fs_write), Goose (developer__text_editor)
+    r"(^|__|[_\-.])(write_file|edit_file|create_file|append_file|apply_patch|write_to_file|replace_in_file|apply_diff|"
+    r"insert_content|search_and_replace|create_new_file|edit_existing_file|replace_file_content|"
+    r"replace_string_in_file|insert_edit_into_file|edit_notebook_file|fs_write|text_editor)$"
 )
 
 
