@@ -165,7 +165,7 @@
   `/dev/vd*`, and `vercel remove --yes`. Fewer false alarms from the same family: `mkfs` that builds an image file
   (`mkfs.ext4 disk.img`), `shred --random-source /dev/urandom file`, `shred -u /tmp/key.pem`, `git rm -r --cached .`
   and `git rm -r .` (git keeps the files) now pass. Checked against all 33,520 example commands in the tldr pages:
-  69 are blocked, every one a real wipe or drop. 392 golden cases.
+  69 are blocked, every one a real wipe or drop. 395 golden cases.
 - **More ways to lose data are blocked** (X04): recursive deletes of `/Volumes/<drive>`, WSL's `/mnt/c`, `/Library`,
   `/Applications`, database data folders (`/var/lib/postgresql`, `mysql`, `docker`, ...) and whole personal folders
   (`~/Documents`, `~/Desktop`, `~/Library`, `~/.ssh`), a whole home (`/home/dev`, `/Users/dev`, `~dev`), every dotfile
@@ -241,8 +241,9 @@
 - **Downloads are not uploads** (X06). Only the sources of a copy leave the machine, and only to a remote
   destination: `aws s3 cp s3://cfg/prod/.env .env`, `scp web:/srv/app/.env .` and `rsync --exclude .env ./ web:/srv/`
   were blocked as sending a credentials file, and so was `ssh web 'cat /srv/app/.env'`, which reads the server's own
-  file. What the local shell feeds into ssh (`< ~/.ssh/id_rsa`) and a command run by `-e` or `ProxyCommand` still
-  count. An upload names its bucket ("Sends a credentials file to s3://acme-config"), and your own bucket can go in
+  file. What the local shell feeds in (`ssh host 'cat > k' < ~/.ssh/id_rsa`, `aws s3 cp - s3://b/k < .env`) and a
+  command run by `-e` or `ProxyCommand` still count, and only a real copy command is read this way (`nc host 1 ssh
+  < .env` is nc). An upload names its bucket ("Sends a credentials file to s3://acme-config"), and your own bucket can go in
   **Hosts that may receive keys** by its exact name.
 - A very long command (over 20,000 characters) was only partly read by some checks, so padding could push a
   Windows wipe (`robocopy /MIR`), a script run or a credentials upload out of sight. All of it is read now.

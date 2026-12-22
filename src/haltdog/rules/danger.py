@@ -566,22 +566,33 @@ _COPY_PATTERN_FLAGS = {
 
 
 def _copy_start(words: list[str]) -> tuple[str, int] | None:
-    """(tool, index of its first argument) of the copy or ssh command in one segment."""
-    for i, w in enumerate(words):
-        base = w.strip("'\"").rsplit("/", 1)[-1]
-        nxt = words[i + 1:i + 3]
-        if base in ("scp", "rsync", "ssh"):
-            return base, i + 1
-        if (base == "aws" and nxt[:1] == ["s3"] or base == "gcloud" and nxt[:1] == ["storage"]) and len(nxt) == 2 \
-                and nxt[1] in ("cp", "mv", "sync", "rsync"):
-            return base, i + 3
-        if base == "gsutil":
-            j = i + 1
-            while j < len(words) and words[j].startswith("-") and words[j] != "-o":
-                j += 1
-            if j < len(words) and words[j] in ("cp", "mv", "rsync"):
-                return base, j + 1
-            return None
+    """(tool, index of its first argument) when the segment runs a copy or ssh command (after sudo, env,
+    VAR=value...); `nc host 1 ssh < .env` is nc, whatever its arguments say."""
+    i, prefix = 0, False
+    while i < len(words):
+        w = words[i]
+        if w in _RUN_PREFIXES or _ASSIGN.match(w):
+            prefix = True
+        elif prefix and w.startswith("-"):
+            i += w in ("-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U")  # `sudo -u deploy scp ...`
+        else:
+            break
+        i += 1
+    if i >= len(words):
+        return None
+    base = words[i].rsplit("/", 1)[-1]
+    nxt = words[i + 1:i + 3]
+    if base in ("scp", "rsync", "ssh"):
+        return base, i + 1
+    if (base == "aws" and nxt[:1] == ["s3"] or base == "gcloud" and nxt[:1] == ["storage"]) and len(nxt) == 2 \
+            and nxt[1] in ("cp", "mv", "sync", "rsync"):
+        return base, i + 3
+    if base == "gsutil":
+        j = i + 1
+        while j < len(words) and words[j].startswith("-") and words[j] != "-o":
+            j += 1
+        if j < len(words) and words[j] in ("cp", "mv", "rsync"):
+            return base, j + 1
     return None
 
 
@@ -601,30 +612,25 @@ def _sent_segment(seg: str) -> str:
     if found is None:
         return seg
     tool, start = found
+    # what the local shell feeds in (`ssh host 'cat > k' < ~/.ssh/id_rsa`, `aws s3 cp - s3://b/k < .env`) is sent
+    fed = [w.lstrip("<") or (words[j + 1] if j + 1 < len(words) else "")
+           for j, w in enumerate(words) if w.startswith("<")]
+    kept = words[:start]
     if tool == "ssh":
-        kept = words[:start]
-        k, skip, host = start, False, False
-        while k < len(words):
-            w = words[k]
-            k += 1
+        skip = host = False
+        for w in words[start:]:
             if skip:
                 skip = False
             elif w.startswith("-") and len(w) > 1:  # ssh reads options before and right after the host
                 skip = len(w) == 2 and w[1] in _SSH_VALUE_FLAGS
-            elif not host:
+            elif not host and not w.startswith(("<", ">")):
                 host = True
             else:
-                k -= 1
-                break
+                break  # the rest runs on the server
             kept.append(w)
-        # the rest runs on the server; only what the local shell feeds in (`< ~/.ssh/id_rsa`) leaves this machine
-        rest = words[k:]
-        for j, w in enumerate(rest):
-            if w.startswith("<"):
-                kept.append(w.lstrip("<") or (rest[j + 1] if j + 1 < len(rest) else ""))
-        return " ".join(kept)
+        return " ".join(kept + fed)
     patterns, runs = _COPY_PATTERN_FLAGS[tool], _COPY_RUN_FLAGS[tool]
-    kept, args = words[:start], []
+    args: list[str] = []
     k = start
     while k < len(words):
         w = words[k]
@@ -641,7 +647,7 @@ def _sent_segment(seg: str) -> str:
         else:
             args.append(w)
     remote = [j for j, w in enumerate(args) if _REMOTE_ARG.match(w)]
-    return " ".join(kept + (args[:remote[-1]] if remote else []))
+    return " ".join(kept + (args[:remote[-1]] if remote else []) + fed)
 
 
 def _sent_part(cmd: str) -> str:
