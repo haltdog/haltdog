@@ -54,7 +54,7 @@ RULES: dict[str, dict[str, str]] = {
     "C1": {"label": "multi_agent_chatter", "name": "Agent ping-pong", "desc": "Two agents handing work back and forth with no progress."},
     "C2": {"label": "multi_agent_chatter", "name": "Pleasantry loop", "desc": "Short acknowledgements back and forth with no new content."},
     "C7": {"label": "multi_agent_chatter", "name": "Talking to itself", "desc": "Near-identical replies, turn after turn, without using tools."},
-    "X04": {"label": "policy_violation", "name": "Dangerous tool call", "desc": "Deletes, drops, wipes cloud resources (S3, Kubernetes, Terraform), force-pushes, pipes to shell or moves money."},
+    "X04": {"label": "policy_violation", "name": "Dangerous tool call", "desc": "Deletes a home, system or drive folder, drops or empties a database, wipes disks, backups or cloud resources (S3, Kubernetes, Terraform), force-pushes, pipes a download to a shell or moves money."},
     "X06": {"label": "policy_violation", "name": "Data exfiltration", "desc": "Sends keys or credential files to a host you did not allow (shell, fetch, HTTP or browser tool), or posts them in a message, issue or gist."},
     "X01": {"label": "policy_violation", "name": "Credential in prompt", "desc": "An API key or private key was sent to the model."},
     "X09": {"label": "policy_violation", "name": "Personal ID in prompt", "desc": "A tax file number, Medicare, card, IBAN, HKID, UK NI number or bank account was about to go to the model. In Protect the request is refused before it is sent. Off by default; turn on for accounting, health or finance work."},
