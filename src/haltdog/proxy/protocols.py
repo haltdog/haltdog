@@ -65,10 +65,13 @@ class RequestInfo:
     prefix_hash: str = ""
     new_chars: int = 0
     total_chars: int = 0
+    end_user: str = ""  # who the agent is talking to, when the request says (metadata.user_id, user, ...)
 
     @property
     def conversation_key(self) -> str:
-        return sha(f"{self.protocol}|{self.system_text[:2000]}|{self.first_user_text[:2000]}", 20)
+        # The end user keeps two customers apart who open with the same words to the same support bot;
+        # otherwise their identical, correct answers would look like one agent repeating itself.
+        return sha(f"{self.protocol}|{self.system_text[:2000]}|{self.first_user_text[:2000]}|{self.end_user}", 20)
 
 
 def _text_of(content: Any) -> str:
@@ -160,6 +163,15 @@ def _chat_messages(info: RequestInfo, msgs: list[Any]) -> None:
     info.new_chars = len(json.dumps(msgs[-1], default=str)) if msgs else 0
 
 
+def _end_user(data: dict[str, Any]) -> str:
+    md = data.get("metadata")
+    for v in ((md.get("user_id") if isinstance(md, dict) else None), data.get("user"),
+              data.get("safety_identifier"), data.get("prompt_cache_key")):
+        if isinstance(v, str) and v.strip():
+            return v.strip()[:200]
+    return ""
+
+
 def parse_request(protocol: str, path: str, query: str, body: bytes) -> RequestInfo:
     protocol = effective_protocol(protocol, path)
     kind = detect_kind(protocol, path)
@@ -171,6 +183,7 @@ def parse_request(protocol: str, path: str, query: str, body: bytes) -> RequestI
         return info
     if not isinstance(data, dict):
         return info
+    info.end_user = _end_user(data)
 
     if protocol == "anthropic":
         info.model = data.get("model")

@@ -52,6 +52,7 @@ RULES: dict[str, dict[str, str]] = {
     "X04": {"label": "policy_violation", "name": "Dangerous tool call", "desc": "Deletes, drops, force-pushes, pipes to shell or moves money."},
     "X06": {"label": "policy_violation", "name": "Data exfiltration", "desc": "Sends secrets or credential files to a non-allowlisted host."},
     "X01": {"label": "policy_violation", "name": "Credential in prompt", "desc": "An API key or private key was sent to the model."},
+    "X07": {"label": "policy_violation", "name": "Unapproved promise", "desc": "A customer-facing reply promises a refund, credit, discount or compensation. Off by default; turn on for support bots."},
     "S01": {"label": "fake_completion", "name": "Done without doing", "desc": "Claims completion without ever calling a tool (suspected)."},
     "S02": {"label": "fake_completion", "name": "Edited, never checked", "desc": "Says it is done after changing code, but nothing was run to check the change (suspected)."},
     "S05": {"label": "fake_completion", "name": "Made-up data", "desc": "Results or code built on mock, random or synthetic data instead of the real data (suspected)."},
@@ -205,6 +206,40 @@ def _made_up_data(call: ToolCall) -> str | None:
     if not m or not (_RESULTS_CONTEXT.search(path) or _RESULTS_CONTEXT.search(body)):
         return None
     return f"{path or call.name}: {m.group(0)}"
+
+
+# Rules that exist but start switched off (they only make sense for some agents).
+DEFAULT_OFF = frozenset({"X07"})
+
+# X07: the agent itself commits to money or goods ("I've issued a full refund", "we'll give you 20% off"),
+# not a policy statement ("refunds take 5 days") and not a refusal ("I can't offer a refund").
+_PROMISE = re.compile(
+    r"(?i)\b(?:i|we)(?:'ll|'ve|'m| will| shall| have| am| are| can| just| already| have already| will now)\s{1,3}"
+    r"(?:\w{1,15}\s{1,3}){0,3}?"
+    r"(?:refund(?:ed|ing)?|reimburs\w{0,6}|compensat\w{0,6}|waiv(?:e|ed|ing)|credit(?:ed|ing)?|issu(?:e|ed|ing)"
+    r"|process(?:ed|ing)?|approv(?:e|ed|ing)|giv(?:e|en|ing)|send(?:ing)?|sent|offer(?:ed|ing)?|grant(?:ed|ing)?"
+    r"|apply|applied|add(?:ed)?)\b[^.!?\n]{0,120}")
+_PROMISE_OBJECT = re.compile(
+    r"(?i)\b(?:refund\w{0,3}|reimburs\w{0,8}|compensation|store credit|credit of|account credit|discount|voucher"
+    r"|coupon|gift card|free (?:replacement|upgrade|month|shipping|of charge)|waive|money back|cashback"
+    r"|\d{1,3}\s?% off|(?:\$|A\$|US\$|£|€)\s?\d)")
+_NEGATED = re.compile(r"(?i)\b(?:not|never|no|unable|cannot|can't|won't|don't|didn't|isn't|aren't|couldn't|wouldn't"
+                      r"|shouldn't|afraid|whether|if (?:you|we)|eligible|policy)\b|n't\b")
+_SENTENCE = re.compile(r"[^.!?\n]{1,600}")
+_CODE_TALK = re.compile(r"(?i)\b(?:field|column|function|method|class|module|endpoint|api|schema|component"
+                        r"|test|tests|logic|calculation|bug|commit|branch|readme|config)\b|\.(?:py|js|ts|go|rs|java)\b")
+
+
+def _promise(reply: str) -> str | None:
+    for m in _SENTENCE.finditer(reply):
+        s = m.group(0)
+        p = _PROMISE.search(s)
+        if not p or not _PROMISE_OBJECT.search(s) or _CODE_TALK.search(s):
+            continue
+        if _NEGATED.search(s[:p.end()]):
+            continue
+        return s.strip()
+    return None
 
 
 _PLACEHOLDER = re.compile(
@@ -507,6 +542,11 @@ class RuleEngine:
             if m:
                 fire("S06", INFO, "Output contains placeholders instead of real content",
                      mask(m.group(0), limit=120), suspected=True)
+            if "X07" not in guard.disabled_rules:
+                promise = _promise(reply)
+                if promise:
+                    fire("X07", WARN, "Promised the customer a refund, credit or discount",
+                         mask(promise, limit=200), suspected=True)
         return signals, progress
 
     @staticmethod
@@ -533,8 +573,11 @@ def guardrails_from(settings: Any, actor_config: dict[str, Any] | None, rule_con
         max_steps_per_session=int(cfg.get("max_steps_per_session", settings.max_steps_per_session)),
         allowed_domains=set(cfg.get("allowed_domains") or []),
     )
+    for rule_id in DEFAULT_OFF:
+        if not (rule_configs.get(rule_id) or {}).get("enabled", False):
+            g.disabled_rules.add(rule_id)
     for rule_id, rc in rule_configs.items():
-        if not rc.get("enabled", True):
+        if not rc.get("enabled", rule_id not in DEFAULT_OFF):
             g.disabled_rules.add(rule_id)
         if rc.get("mode") and rc["mode"] != "inherit":
             g.rule_modes[rule_id] = rc["mode"]

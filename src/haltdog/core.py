@@ -225,7 +225,7 @@ class Watchdog:
         name = (agent or default).strip()[:100]
         actor_id = slug(name)
         sid = (headers.get(f"{brand.HEADER_PREFIX}session") or headers.get("x-claude-code-session-id")
-               or headers.get("x-session-id"))
+               or headers.get("x-session-id") or headers.get("x-conversation-id"))
         if sid:
             sid = _SAFE_ID.sub("_", sid)[:80]
         else:

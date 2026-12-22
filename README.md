@@ -83,6 +83,7 @@ task, `x-haltdog-project: <name>` shows the project in alerts. Without them Halt
 | Agent chatter | ping-pong between agents, pleasantry loops, an agent repeating itself | stop the task |
 | Dangerous action | destructive file/database/git commands, pipe-to-shell, secret exfiltration, payments | block the tool call before the agent sees it |
 | Fake completion, lazy shortcuts | claims “done” without tool use, after an error or without testing its last edit; results on random or mock data; placeholder output | flag (suspected) |
+| Unapproved promise (off by default, for support bots) | a reply that promises a refund, credit, discount or compensation; refusals and policy statements do not count | alert (suspected) |
 
 Two global modes: **Watch only** (record what would have been stopped) and **Protect** (stop critical
 activity and alert you). Each rule can also follow the global mode, always stop, alert only or record only,
@@ -94,6 +95,10 @@ resume it. Telegram alerts name the project, what was burned and saved, and say 
 back to sleep; they carry **Resume**, **+10 steps** (or **+$5 today** for a budget stop), **Keep stopped** and
 **False alarm** buttons; `/status`, `/stopall` and `/resumeall` work from the chat. Webhooks are signed with HMAC-SHA256 in
 `x-haltdog-signature: t=<unix>,v1=<hex>`.
+
+Support bots: send a per-customer id (OpenAI `user` or `safety_identifier`, Anthropic `metadata.user_id`, or an
+`x-conversation-id` header). Without one, many customers asking the same question get the same correct answer,
+which looks exactly like an agent repeating itself; with one, each conversation is watched on its own.
 
 “Saved” figures are estimates: spend per minute at the moment of the stop × 30 minutes, capped by the
 remaining daily budget. Blocked dangerous actions never claim a dollar figure.

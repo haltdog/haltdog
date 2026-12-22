@@ -17,7 +17,7 @@ from . import __version__, brand, entitlements, pricing
 from .alerts.channels import Alert, TelegramChannel
 from .core import SETTING_KEYS, Watchdog
 from .report.card import incident_card_svg, summary_card_svg
-from .rules.engine import RULES
+from .rules.engine import DEFAULT_OFF, RULES
 from .store import day_of, now_ms
 
 router = APIRouter(prefix="/api/v1")
@@ -246,7 +246,7 @@ async def rules(request: Request) -> list[dict[str, Any]]:
     for rid, meta in RULES.items():
         c = cfgs.get(rid, {})
         fired = [s for s in sigs if s["rule_id"] == rid]
-        out.append({"rule_id": rid, **meta, "enabled": c.get("enabled", True), "mode": c.get("mode", "inherit"),
+        out.append({"rule_id": rid, **meta, "enabled": c.get("enabled", rid not in DEFAULT_OFF), "mode": c.get("mode", "inherit"),
                     "fired_7d": len(fired),
                     "false_alarms": sum(1 for s in fired if s.get("feedback") == "incorrect"),
                     "confirmed": sum(1 for s in fired if s.get("feedback") == "correct")})

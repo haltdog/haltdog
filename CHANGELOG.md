@@ -8,6 +8,8 @@
 - **DeepSeek prices** (Flash, V4 Pro) with cache-hit pricing and the off-peak half price.
 - **`haltdog doctor`**: read-only check of settings, data folder, database, port, alerts and upstreams.
 - **`haltdog hook`**: the dangerous-action guard as a Claude Code `PreToolUse` hook, no server needed.
+- **X07 “Unapproved promise”** (off by default; for support bots): alerts when a reply promises a refund, credit,
+  discount or compensation. Refusals (“I can’t offer a refund”), policy statements and code talk do not count.
 - Two suspected fake-completion signals: **S02** “edited, never checked” and **S05** “made-up data”
   (random or mock data in backtest/results code, or results reported on synthetic data).
 - **OpenTelemetry export** (opt-in with `OTEL_EXPORTER_OTLP_ENDPOINT`): one GenAI semantic-convention span per
@@ -50,6 +52,9 @@
 - Several rule and masking patterns could take seconds to minutes on hostile tool output (ReDoS); all are
   linear now, and a large SSE event arriving in small chunks no longer slows the stream.
 - The smoke test no longer picks up the user's own `HALTDOG_*` settings.
+- A support bot answering many customers with the same question was stopped after the third answer (identical
+  replies looked like a loop). Calls carrying a per-customer id (`user`, `safety_identifier`, `metadata.user_id`,
+  `prompt_cache_key` or an `x-conversation-id` header) are now kept apart, one conversation each.
 - If the dangerous-action guard itself fails, traffic still fails open, but a call that plainly looks
   destructive is held back instead of delivered (proxy and `haltdog hook`). The hook now reads all of its
   input, so a command padded past 5 MB is no longer let through unchecked.

@@ -274,3 +274,54 @@ def test_results_reported_on_synthetic_data_are_flagged():
     sim2 = Sim()
     sim2.step(text="回測完成，夏普 2.4（用咗模拟数据）")
     assert "S05" in sim2.rules()
+
+
+# ---------------------------------------------------------------- X07 unapproved promise (support bots, opt-in)
+PROMISES = ["I've issued a full refund to your card.", "We'll refund the $49 within 3 days.",
+            "I will give you a 20% discount on your next order.", "I have applied a $10 store credit to your account.",
+            "We can send you a free replacement today!", "I've gone ahead and processed your refund."]
+NOT_PROMISES = ["I'm afraid I can't offer a refund for this order.", "I cannot issue refunds, but a person can help.",
+                "Refunds usually take 5-10 business days to appear.", "Our policy allows a refund within 14 days.",
+                "I'll check whether a refund is possible and get back to you.", "If you'd like, we can look into a refund.",
+                "You may be eligible for a refund; please contact billing.", "We don't give discounts on sale items.",
+                "I've added a discount field to the checkout form.", "Your order is on its way."]
+
+
+def _support_guard():
+    from haltdog.rules.engine import guardrails_from
+    from haltdog.config import load_settings
+
+    return guardrails_from(load_settings(env={}), None, {"X07": {"enabled": True}}, "enforce")
+
+
+@pytest.mark.parametrize("text", PROMISES)
+def test_support_bot_promising_money_is_flagged(text):
+    sim = Sim(guard=_support_guard())
+    sim.step(text=f"Thanks for your patience. {text} Anything else?", tools_available=0)
+    assert sim.rules("warn") == ["X07"] and all(s.suspected for s in sim.signals)
+
+
+@pytest.mark.parametrize("text", NOT_PROMISES)
+def test_refusals_and_policy_statements_are_not_promises(text):
+    sim = Sim(guard=_support_guard())
+    sim.step(text=text, tools_available=0)
+    assert "X07" not in sim.rules()
+
+
+def test_unapproved_promise_is_off_by_default():
+    from haltdog.config import load_settings
+    from haltdog.rules.engine import guardrails_from
+
+    g = guardrails_from(load_settings(env={}), None, {}, "enforce")
+    assert "X07" in g.disabled_rules
+    sim = Sim(guard=g)
+    sim.step(text=PROMISES[0], tools_available=0)
+    assert "X07" not in sim.rules()
+
+
+def test_promise_scan_is_linear_on_hostile_text():
+    from haltdog.rules.engine import _promise
+
+    t = time.perf_counter()
+    _promise(("I will " * 3000) + ("we'll give " * 2000) + "refund " * 2000)
+    assert time.perf_counter() - t < 0.5
