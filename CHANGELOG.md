@@ -43,6 +43,9 @@
 - Several rule and masking patterns could take seconds to minutes on hostile tool output (ReDoS); all are
   linear now, and a large SSE event arriving in small chunks no longer slows the stream.
 - The smoke test no longer picks up the user's own `HALTDOG_*` settings.
+- If the dangerous-action guard itself fails, traffic still fails open, but a call that plainly looks
+  destructive is held back instead of delivered (proxy and `haltdog hook`). The hook now reads all of its
+  input, so a command padded past 5 MB is no longer let through unchecked.
 - Parallel calls in one session (for example Claude Code sub-agents) could overwrite each other's step,
   token and cost totals. Totals are now added inside the database, in one transaction with the step and the
   daily meter; this also cuts the writes per call from five to two (about 28% more calls per second).

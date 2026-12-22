@@ -12,7 +12,9 @@ Register it in ``~/.claude/settings.json`` (or a project's ``.claude/settings.js
         {"type": "command", "command": "haltdog hook", "timeout": 10}]}]}}
 
 Fail-open: on any internal error it prints nothing and exits 0, so Claude Code carries on with
-its normal permission checks. It never sends anything anywhere.
+its normal permission checks; the one exception is a call that still looks destructive to a crude
+fallback scan, which is denied. It reads all of stdin, so padding a command cannot push it past
+the check. It never sends anything anywhere.
 """
 
 from __future__ import annotations
@@ -23,9 +25,6 @@ from typing import Any, TextIO
 
 from . import brand
 from .rules import danger
-
-MAX_INPUT = 5_000_000  # bytes of hook JSON read from stdin
-
 
 def decide(event: dict[str, Any]) -> dict[str, Any] | None:
     """The hook's JSON answer for one event, or None to stay out of the way."""
@@ -38,8 +37,11 @@ def decide(event: dict[str, Any]) -> dict[str, Any] | None:
     findings = danger.check_tool_call(name, args)
     if not findings:
         return None
-    f = findings[0]
-    reason = (f"{brand.NAME} blocked this before it ran: {f.summary}. Nothing was run. "
+    return _deny(findings[0].summary)
+
+
+def _deny(summary: str) -> dict[str, Any]:
+    reason = (f"{brand.NAME} blocked this before it ran: {summary}. Nothing was run. "
               f"Do not retry it or try another way to do the same thing; tell the user what you wanted to do "
               f"and let them run it themselves if it is really intended.")
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
@@ -49,11 +51,14 @@ def decide(event: dict[str, Any]) -> dict[str, Any] | None:
 def main(stdin: TextIO | None = None, stdout: TextIO | None = None) -> int:
     stdin = stdin or sys.stdin
     stdout = stdout or sys.stdout
+    raw = ""
     try:
-        event = json.loads(stdin.read(MAX_INPUT) or "{}")
+        raw = stdin.read()
+        event = json.loads(raw or "{}")
         answer = decide(event) if isinstance(event, dict) else None
-    except Exception:  # fail open: never break the agent because of the guard
-        return 0
+    except Exception:  # fail open, unless the raw call plainly looks destructive
+        answer = _deny("it could not be fully checked and looks destructive") \
+            if raw and danger.looks_destructive(raw) else None
     if answer:
         stdout.write(json.dumps(answer))
         stdout.flush()

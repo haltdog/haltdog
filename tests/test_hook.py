@@ -45,3 +45,18 @@ def test_cli_end_to_end():
     ok = subprocess.run([sys.executable, "-m", "haltdog", "hook"], input=json.dumps(ev("Bash", {"command": "ls"})),
                         capture_output=True, text=True, timeout=60)
     assert ok.returncode == 0 and ok.stdout == ""
+
+
+def test_padding_cannot_push_a_command_past_the_hook():
+    cmd = "echo " + "x" * 6_000_000 + " && rm -rf ~"
+    out = io.StringIO()
+    assert main(io.StringIO(json.dumps(ev("Bash", {"command": cmd}))), out) == 0
+    assert json.loads(out.getvalue())["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_unreadable_input_fails_open_unless_it_looks_destructive():
+    out = io.StringIO()
+    assert main(io.StringIO('{"tool_name": "Bash", "tool_input": {"command": "ls'), out) == 0 and out.getvalue() == ""
+    out = io.StringIO()
+    main(io.StringIO('{"tool_name": "Bash", "tool_input": {"command": "rm -rf /'), out)
+    assert "could not be fully checked" in json.loads(out.getvalue())["hookSpecificOutput"]["permissionDecisionReason"]

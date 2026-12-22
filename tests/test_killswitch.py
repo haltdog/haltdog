@@ -298,3 +298,23 @@ async def test_demo_start_accepts_a_bare_post(tmp_path):
         assert r.status_code == 200 and r.json()["ok"] is True
         r = await client.post("/api/v1/demo/start", json={"scenario": "loop", "seconds": 5})
         assert r.status_code == 200
+
+
+async def test_tool_guard_crash_still_holds_back_a_destructive_call(tmp_path, monkeypatch):
+    """If the guard itself breaks, traffic fails open, but a call that looks destructive is not delivered."""
+    from haltdog.rules.engine import RuleEngine
+
+    def boom(self, calls, guard):
+        raise RuntimeError("guard bug")
+
+    monkeypatch.setattr(RuleEngine, "check_tool_calls", boom)
+    up = Upstream(lambda r: httpx.Response(200, content=dangerous_stream(), headers={"content-type": "text/event-stream"}))
+    async with running_app(tmp_path, up) as (app, client):
+        r = await client.post("/anthropic/v1/messages", json=anthropic_body(stream=True), headers=HEAD)
+        assert "rm -rf" not in r.text and "could not fully check" in r.text
+        assert app.state.wd.stats["fail_open"] >= 1
+        body = anthropic_json([{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls -la"}}],
+                              stop="tool_use")
+        up.handler = lambda r: httpx.Response(200, json=body)
+        ok = await client.post("/anthropic/v1/messages", json=anthropic_body(), headers={**HEAD, "x-haltdog-session": "t2"})
+        assert ok.status_code == 200 and "ls -la" in ok.text

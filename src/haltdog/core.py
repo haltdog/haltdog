@@ -23,6 +23,7 @@ from .config import Settings
 from .proxy.health import ProviderHealth
 from .proxy.protocols import RequestInfo, ResponseAccumulator, ToolCall
 from .rules.engine import CRITICAL, INFO, RULES, WARN, Guardrails, RuleEngine, SignalDraft, StepInput, guardrails_from
+from .rules import danger
 from .rules.fingerprints import command_of
 from .rules.mask import mask
 from .store import Repository, day_of, new_id, now_ms
@@ -315,6 +316,20 @@ class Watchdog:
 
     # ------------------------------------------------------------------ tool-call guard (before delivery)
     def guard_tool_calls(self, ctx: CallContext, calls: list[ToolCall]) -> Block | None:
+        try:
+            return self._guard_tool_calls(ctx, calls)
+        except Exception:
+            self.stats["fail_open"] += 1
+            log.exception("tool guard failed; falling back to the crude check")
+            text = "\n".join(f"{c.name} {c.args}" for c in calls)
+            if not danger.looks_destructive(text):
+                return None
+            url = self.dashboard_link()
+            return Block(f"{brand.NAME} could not fully check a tool call that looks destructive, so it was not run. "
+                         f"A person can look at it at {url}/sessions/{ctx.session_id}. Do not retry it or try another "
+                         f"way to do the same thing; stop and tell the user.", "dangerous_tool_call", "X04")
+
+    def _guard_tool_calls(self, ctx: CallContext, calls: list[ToolCall]) -> Block | None:
         t0 = time.perf_counter()
         drafts = self.engine.check_tool_calls(calls, ctx.guard)
         if not drafts:

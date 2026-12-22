@@ -173,3 +173,17 @@ def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = 
             seen.add(f.category)
             unique.append(f)
     return unique
+
+
+# Last line of defence, used only if the tool guard itself crashes: a crude, linear scan of the raw call.
+# Traffic still fails open, but a call that merely looks destructive is held back rather than let through.
+_CRUDE_DANGER = re.compile(
+    r"\brm\s{1,10}-[a-z]{0,8}[rf]|\b(?:drop|truncate)\s{1,10}(?:table|database|schema)\b|--force\b|\bmkfs\b"
+    r"|\bdd\s{1,10}if=|\bterraform\s{1,10}destroy\b|\bkubectl\s{1,10}delete\b|\|\s{0,10}(?:ba|z)?sh\b"
+    r"|\bformat\s{1,10}[a-z]:|\bdel\s{1,10}/[sq]\b|\bRemove-Item\b[^\n]{0,200}-Recurse",
+    re.I)
+
+
+def looks_destructive(text: str) -> bool:
+    """Crude fallback for when the real check could not run: does this raw text look destructive at all?"""
+    return bool(_CRUDE_DANGER.search(text))
