@@ -27,6 +27,9 @@ class ProviderConfig(BaseModel):
     base_url: str
     protocol: Literal["anthropic", "openai", "gemini"]
     label: str = ""
+    # A model on your own hardware (Ollama, vLLM, LM Studio ...): no per-token bill, so costs are $0 and
+    # only the loop, token and danger rules apply. Spend rules cannot fire on made-up prices.
+    local: bool = False
 
 
 DEFAULT_PROVIDERS: dict[str, ProviderConfig] = {
@@ -36,7 +39,7 @@ DEFAULT_PROVIDERS: dict[str, ProviderConfig] = {
         base_url="https://generativelanguage.googleapis.com", protocol="gemini", label="Google Gemini"
     ),
     "deepseek": ProviderConfig(base_url="https://api.deepseek.com", protocol="openai", label="DeepSeek"),
-    "ollama": ProviderConfig(base_url="http://127.0.0.1:11434", protocol="openai", label="Ollama (local)"),
+    "ollama": ProviderConfig(base_url="http://127.0.0.1:11434", protocol="openai", label="Ollama (local)", local=True),
 }
 
 

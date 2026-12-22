@@ -244,3 +244,32 @@ async def test_overhead_header_reports_haltdog_time(tmp_path):
         assert r.content == body
         ms = float(r.headers["x-haltdog-overhead-ms"])
         assert 0 <= ms < 1000
+
+
+async def test_local_models_cost_nothing(tmp_path):
+    body = {"id": "x", "object": "chat.completion", "model": "qwen2.5:3b",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 900_000, "completion_tokens": 400_000}}
+    up = Upstream(lambda r: httpx.Response(200, json=body))
+    async with running_app(tmp_path, up) as (app, client):
+        r = await client.post("/ollama/v1/chat/completions", json={"model": "qwen2.5:3b",
+                                                                   "messages": [{"role": "user", "content": "hi"}]})
+        assert r.status_code == 200
+        await app.state.wd.drain()
+        s = (await app.state.wd.repo.list_sessions())[0]
+        st = (await app.state.wd.repo.list_steps(s["id"]))[0]
+        assert st["cost_usd"] == 0 and st["estimated"] is False
+        assert st["input_tokens"] == 900_000  # tokens are still counted
+
+
+async def test_custom_local_provider(tmp_path):
+    from haltdog.config import ProviderConfig
+    body = {"choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+            "model": "llama-4", "usage": {"prompt_tokens": 50_000, "completion_tokens": 50_000}}
+    up = Upstream(lambda r: httpx.Response(200, json=body))
+    providers = {"vllm": ProviderConfig(base_url="http://127.0.0.1:8000", protocol="openai", local=True)}
+    async with running_app(tmp_path, up, providers=providers) as (app, client):
+        await client.post("/vllm/v1/chat/completions", json={"model": "llama-4", "messages": [{"role": "user", "content": "hi"}]})
+        await app.state.wd.drain()
+        s = (await app.state.wd.repo.list_sessions())[0]
+        assert (await app.state.wd.repo.list_steps(s["id"]))[0]["cost_usd"] == 0

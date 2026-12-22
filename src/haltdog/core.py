@@ -226,7 +226,9 @@ class Watchdog:
         else:
             sid = f"auto-{actor_id[:20]}-{info.conversation_key[:12]}"
         auth = headers.get("authorization", "")
-        billing = "subscription" if "sk-ant-oat" in auth else ("local" if provider == "ollama" else "metered")
+        cfg = self.settings.providers.get(provider)
+        is_local = bool(cfg and cfg.local) or provider == "ollama"
+        billing = "subscription" if "sk-ant-oat" in auth else ("local" if is_local else "metered")
         return actor_id, name, sid, tool, billing
 
     def guardrails_for(self, actor_id: str) -> Guardrails:
@@ -326,6 +328,8 @@ class Watchdog:
         estimated = estimated or not u.reported
         if status >= 400 and not u.reported:
             cost = 0.0
+        if ctx.billing == "local":  # your own hardware: tokens are counted, dollars are not invented
+            cost, estimated = 0.0, False
         tps = None
         if stream and ttft_ms is not None and u.output_tokens and latency_ms > ttft_ms:
             tps = round(u.output_tokens / ((latency_ms - ttft_ms) / 1000), 1)

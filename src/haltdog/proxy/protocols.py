@@ -6,6 +6,11 @@ Supported:
   OpenRouter, Gemini's OpenAI-compatible endpoint and anything else that speaks it
 - OpenAI Responses API (``/v1/responses``), JSON and SSE (usage + function calls)
 - Gemini native (``:generateContent`` and ``:streamGenerateContent?alt=sse``)
+- Ollama native (``/api/chat`` and ``/api/generate``), JSON and NDJSON streams
+
+Reasoning text (DeepSeek ``reasoning_content``, Ollama ``thinking``, ``<think>`` blocks) counts as
+the model being alive, but never as its answer: a model that thinks the same thoughts twice is not
+looping, so it must not feed the repeat detectors.
 
 Nothing here changes a byte of what is forwarded.
 """
@@ -87,8 +92,22 @@ def _text_of(content: Any) -> str:
     return str(content)
 
 
+_OLLAMA_NATIVE = ("api/chat", "api/generate")
+_THINK_RE = re.compile(r"<think>.*?(?:</think>|\Z)", re.S)
+
+
+def _ollama_native(path: str) -> str | None:
+    p = path.lower().lstrip("/").rstrip("/")
+    for name in _OLLAMA_NATIVE:
+        if p == name:
+            return name.split("/")[1]
+    return None
+
+
 def detect_kind(protocol: str, path: str) -> str:
     p = path.lower()
+    if protocol == "ollama":
+        return "generate" if _ollama_native(path) == "generate" else "chat"
     if protocol == "gemini" and "/openai/" not in p:
         return "gemini" if (":generatecontent" in p or ":streamgeneratecontent" in p) else "other"
     if p.rstrip("/").endswith("/responses") or p.rstrip("/") == "responses":
@@ -102,7 +121,43 @@ def effective_protocol(protocol: str, path: str) -> str:
     """Gemini's OpenAI-compatible endpoint speaks the OpenAI protocol."""
     if protocol == "gemini" and "/openai/" in path.lower():
         return "openai"
+    if protocol == "openai" and _ollama_native(path):
+        return "ollama"  # Ollama's own API, not its OpenAI-compatible /v1
     return protocol
+
+
+def _chat_messages(info: RequestInfo, msgs: list[Any]) -> None:
+    """OpenAI-style ``messages`` (also Ollama's /api/chat, whose tool results carry ``tool_name``)."""
+    msgs = [m for m in msgs if isinstance(m, dict)]
+    info.n_messages = len(msgs)
+    names = {}
+    for m in msgs:
+        if m.get("role") in ("system", "developer"):
+            info.system_text += _text_of(m.get("content"))
+        if m.get("role") == "assistant":
+            for tc in m.get("tool_calls") or []:
+                names[tc.get("id")] = (tc.get("function") or {}).get("name")
+    for m in msgs:
+        if m.get("role") == "user":
+            info.first_user_text = _text_of(m.get("content"))
+            break
+    for m in reversed(msgs):
+        role = m.get("role")
+        if role == "tool":
+            text = _text_of(m.get("content"))
+            info.tool_results.insert(0, ToolResult(text=text, tool_use_id=m.get("tool_call_id"),
+                                                   name=(m.get("tool_name") or m.get("name")
+                                                         or names.get(m.get("tool_call_id"))),
+                                                   is_error=looks_like_error(text)))
+        elif role == "user":
+            if not info.tool_results:
+                info.new_user_text = _text_of(m.get("content"))
+            break
+        else:
+            break
+    prefix = json.dumps(msgs[:-1], sort_keys=True, default=str) if msgs else ""
+    info.prefix_hash = sha(prefix)
+    info.new_chars = len(json.dumps(msgs[-1], default=str)) if msgs else 0
 
 
 def parse_request(protocol: str, path: str, query: str, body: bytes) -> RequestInfo:
@@ -190,35 +245,20 @@ def parse_request(protocol: str, path: str, query: str, body: bytes) -> RequestI
         info.model = data.get("model")
         info.stream = bool(data.get("stream"))
         info.tools_available = len(data.get("tools") or data.get("functions") or [])
-        msgs = data.get("messages") or []
-        info.n_messages = len(msgs)
-        names = {}
-        for m in msgs:
-            if m.get("role") in ("system", "developer"):
-                info.system_text += _text_of(m.get("content"))
-            if m.get("role") == "assistant":
-                for tc in m.get("tool_calls") or []:
-                    names[tc.get("id")] = (tc.get("function") or {}).get("name")
-        for m in msgs:
-            if m.get("role") == "user":
-                info.first_user_text = _text_of(m.get("content"))
-                break
-        for m in reversed(msgs):
-            role = m.get("role")
-            if role == "tool":
-                text = _text_of(m.get("content"))
-                info.tool_results.insert(0, ToolResult(text=text, tool_use_id=m.get("tool_call_id"),
-                                                       name=names.get(m.get("tool_call_id")),
-                                                       is_error=looks_like_error(text)))
-            elif role == "user":
-                if not info.tool_results:
-                    info.new_user_text = _text_of(m.get("content"))
-                break
-            else:
-                break
-        prefix = json.dumps(msgs[:-1], sort_keys=True, default=str) if msgs else ""
-        info.prefix_hash = sha(prefix)
-        info.new_chars = len(json.dumps(msgs[-1], default=str)) if msgs else 0
+        _chat_messages(info, data.get("messages") or [])
+
+    elif protocol == "ollama":
+        info.model = data.get("model")
+        info.stream = data.get("stream", True) is not False  # Ollama streams unless told not to
+        info.tools_available = len(data.get("tools") or [])
+        if kind == "generate":
+            info.system_text = _text_of(data.get("system"))
+            info.first_user_text = info.new_user_text = _text_of(data.get("prompt"))
+            info.n_messages = 1
+            info.prefix_hash = sha(info.system_text)
+            info.new_chars = len(info.new_user_text)
+        else:
+            _chat_messages(info, data.get("messages") or [])
 
     elif protocol == "gemini":
         m = re.search(r"models/([^:/]+)", path)
@@ -287,7 +327,9 @@ class ResponseAccumulator:
     # ---------- output ----------
     @property
     def text(self) -> str:
-        return "".join(self.text_parts)
+        """The model's answer, without any ``<think>`` reasoning (DeepSeek R1, Qwen and others via Ollama)."""
+        out = "".join(self.text_parts)
+        return _THINK_RE.sub("", out) if "<think>" in out else out
 
     def finish(self, request: RequestInfo | None = None) -> None:
         for idx in sorted(self._oa_calls):
@@ -333,6 +375,8 @@ class ResponseAccumulator:
             self._openai_usage(data.get("usage"))
         elif self.protocol == "gemini":
             self._gemini_chunk(data)
+        elif self.protocol == "ollama":
+            self._ollama_chunk(data)
 
     # ---------- SSE events ----------
     def on_event(self, event: str | None, data: Any) -> None:
@@ -388,6 +432,8 @@ class ResponseAccumulator:
             self.model = data.get("model") or self.model
             for ch in data.get("choices") or []:
                 d = ch.get("delta") or {}
+                if d.get("reasoning_content") or d.get("reasoning"):
+                    self.content_started = True  # alive and thinking; not part of the answer
                 if d.get("content"):
                     self.content_started = True
                     self.text_parts.append(d["content"])
@@ -407,6 +453,8 @@ class ResponseAccumulator:
                 self._openai_usage(data["usage"])
         elif self.protocol == "gemini":
             self._gemini_chunk(data)
+        elif self.protocol == "ollama":
+            self._ollama_chunk(data)
 
     # ---------- per protocol helpers ----------
     def _anthropic_usage(self, u: dict[str, Any], delta: bool = False) -> None:
@@ -472,12 +520,40 @@ class ResponseAccumulator:
             self.usage.output_tokens = int(um.get("candidatesTokenCount") or 0) + int(um.get("thoughtsTokenCount") or 0)
 
 
+    def _ollama_chunk(self, data: dict[str, Any]) -> None:
+        """One Ollama /api/chat or /api/generate object (a whole JSON body or one NDJSON line)."""
+        if data.get("error"):
+            self.error = str(data["error"])[:200]
+        self.model = data.get("model") or self.model
+        msg = data.get("message") if isinstance(data.get("message"), dict) else {}
+        text = msg.get("content") if self.kind == "chat" else data.get("response")
+        if msg.get("thinking") or data.get("thinking"):
+            self.content_started = True
+        if isinstance(text, str) and text:
+            self.content_started = True
+            self.text_parts.append(text)
+        for tc in msg.get("tool_calls") or []:
+            fn = tc.get("function") or {}
+            args = fn.get("arguments")
+            args_text = args if isinstance(args, str) else json.dumps(args if args is not None else {}, sort_keys=True)
+            self.content_started = True
+            self.tool_calls.append(ToolCall(name=fn.get("name", ""), args=args_text, id=tc.get("id")))
+        if data.get("done"):
+            self.stop_reason = data.get("done_reason") or "stop"
+            if "prompt_eval_count" in data or "eval_count" in data:
+                self.usage.reported = True
+                self.usage.input_tokens = int(data.get("prompt_eval_count") or 0)
+                self.usage.output_tokens = int(data.get("eval_count") or 0)
+
+
 def block_payload(protocol: str, kind: str, message: str, code: str) -> dict[str, Any]:
     """Error body in the client's own format, so every SDK surfaces it as a normal API error."""
     if protocol == "anthropic":
         return {"type": "error", "error": {"type": "permission_error", "message": message}}
     if protocol == "gemini":
         return {"error": {"code": 403, "message": message, "status": "PERMISSION_DENIED"}}
+    if protocol == "ollama":
+        return {"error": message}  # Ollama clients raise ResponseError(error)
     return {"error": {"message": message, "type": "haltdog_blocked", "param": None, "code": code}}
 
 

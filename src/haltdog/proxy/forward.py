@@ -5,7 +5,8 @@
   exception: OpenAI-style streams for providers in ``stream_usage_providers`` get
   ``stream_options.include_usage`` so token counts are exact; the extra usage chunk is then
   hidden from a client that did not ask for it.
-* Response bytes come back unchanged and unbuffered. SSE is passed through event by event;
+* Response bytes come back unchanged and unbuffered. SSE is passed through event by event
+  (Ollama's NDJSON line by line);
   the only thing ever held back is a tool-call block, for the few milliseconds it takes to
   check it is not dangerous.
 * Fail-open: if anything inside the watchdog breaks, the request is forwarded anyway.
@@ -200,6 +201,10 @@ class Forwarder:
         encoding = resp.headers.get("content-encoding", "identity").lower()
         if ctx is None:
             return StreamingResponse(self._raw(resp), status_code=resp.status_code, headers=_response_headers(resp))
+        if ctx.protocol == "ollama" and "ndjson" in ctype and encoding in ("identity", ""):
+            headers = _response_headers(resp)
+            headers[OVERHEAD_HEADER] = f"{ctx.gate_ms:.2f}"
+            return StreamingResponse(self._ndjson(ctx, resp, t_start), status_code=resp.status_code, headers=headers)
         if "text/event-stream" in ctype and encoding in ("identity", ""):
             headers = _response_headers(resp)
             headers[OVERHEAD_HEADER] = f"{ctx.gate_ms:.2f}"  # checks before the stream; per-event work is not counted
@@ -321,6 +326,68 @@ class Forwarder:
                 yield held
             if rest:
                 yield rest
+        finally:
+            latency = (time.perf_counter() - t_start) * 1000
+            self.wd.mark_evaluating(ctx.session_id)
+            await resp.aclose()
+            self.wd.evaluate(ctx, acc, status=status, latency_ms=latency, ttft_ms=ttft, stream=True,
+                             blocked_stream=blocked)
+
+    async def _ndjson(self, ctx: CallContext, resp: httpx.Response, t_start: float) -> AsyncIterator[bytes]:
+        """Ollama native streams: one JSON object per line. A tool call arrives whole in one line."""
+        acc = ResponseAccumulator(ctx.protocol, ctx.request.kind)
+        buf = b""
+        ttft: float | None = None
+        blocked = False
+        guard_on = True
+        status = resp.status_code
+
+        def split(chunk: bytes, final: bool = False) -> list[bytes]:
+            nonlocal buf
+            buf += chunk
+            if final:
+                rest, buf = buf, b""
+                return [rest] if rest else []
+            *complete, buf = buf.split(b"\n")
+            return [c + b"\n" for c in complete]
+
+        def check(line: bytes) -> bytes | None:
+            """Meter one line; return an error line to send instead if it holds a blocked tool call."""
+            nonlocal ttft, blocked, guard_on
+            try:
+                data = json.loads(line)
+            except ValueError:
+                return None  # blank or not JSON: pass it through untouched
+            try:
+                before = len(acc.tool_calls)
+                acc.on_event(None, data)
+                if ttft is None and acc.content_started:
+                    ttft = (time.perf_counter() - t_start) * 1000
+                if isinstance(data, dict) and data.get("done"):
+                    self.wd.mark_evaluating(ctx.session_id)
+                calls = acc.tool_calls[before:]
+                if guard_on and status < 400 and calls:
+                    block = self.wd.guard_tool_calls(ctx, calls)
+                    if block is not None:
+                        blocked = True
+                        payload = block_payload(ctx.protocol, ctx.request.kind, block.message, block.code)
+                        return (json.dumps(payload) + "\n").encode()
+            except Exception:
+                guard_on = False  # fail open for the rest of this stream
+                self.wd.stats["fail_open"] += 1
+                log.exception("stream guard failed; passing the rest through")
+            return None
+
+        try:
+            async for chunk in _iter_raw(resp):
+                for line in split(chunk):
+                    stop = check(line)
+                    yield stop or line
+                    if stop:
+                        return
+            for line in split(b"", final=True):
+                stop = check(line)
+                yield stop or line
         finally:
             latency = (time.perf_counter() - t_start) * 1000
             self.wd.mark_evaluating(ctx.session_id)

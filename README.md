@@ -52,12 +52,16 @@ kill switch, side by side.
 | OpenAI SDK, LangGraph, CrewAI, AutoGen | `OpenAI(base_url="http://127.0.0.1:8787/openai/v1")` |
 | Gemini | `genai.Client(http_options=HttpOptions(base_url="http://127.0.0.1:8787/gemini"))` |
 | DeepSeek | `OpenAI(base_url="http://127.0.0.1:8787/deepseek")` |
-| Ollama | `OpenAI(base_url="http://127.0.0.1:8787/ollama/v1", api_key="ollama")` |
+| Ollama | `OpenAI(base_url="http://127.0.0.1:8787/ollama/v1", api_key="ollama")`, or its own API: `ollama.Client(host="http://127.0.0.1:8787/ollama")` |
 | OpenAI Codex CLI | in `~/.codex/config.toml`: `openai_base_url = "http://127.0.0.1:8787/openai/v1"` |
 | Aider | `export OPENAI_API_BASE=http://127.0.0.1:8787/openai/v1`, then `aider --model openai/<model>` |
 | OpenHands | `LLM_BASE_URL=http://<haltdog-host>:8787/openai/v1` (the address its container can reach) |
 | OpenClaw | a `models.providers` entry with `baseUrl: "http://127.0.0.1:8787/anthropic"`, `api: "anthropic-messages"` |
 | Anything else | set the tool's base URL for its provider to the matching Haltdog path above |
+
+Local models (Ollama, or any provider you mark `local: true`) cost $0 in the dashboard: tokens are
+counted and the loop, token and danger rules still apply. Reasoning text (DeepSeek `reasoning_content`,
+`<think>` blocks) never counts as a repeated answer.
 
 Optional headers: `x-haltdog-agent: <name>` names the agent, `x-haltdog-session: <id>` groups calls into one
 task. Without them Haltdog detects agents and tasks automatically.
