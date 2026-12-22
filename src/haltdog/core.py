@@ -566,7 +566,7 @@ class Watchdog:
                 a.future.set_result(decision)
             await self.repo.audit(a.decided_by or "timer", f"approval_{decision}",
                                   {"session": ctx.session_id, "agent": ctx.actor_name, "tool": a.tool,
-                                   "call_hash": a.call_hash, "rule": block.rule_id})
+                                   "call_hash": a.call_hash, "rule": block.rule_id, "policy": ctx.guard.version()})
             self.publish({"type": "approval_done", "session_id": ctx.session_id, "id": a.id, "decision": decision})
         if decision == "allow":
             p = self.paused_sessions.get(ctx.session_id)
@@ -872,7 +872,8 @@ class Watchdog:
                 if d.scope == "actor":
                     await self.repo.update_actor(ctx.actor_id, paused=True, pause_reason=d.summary)
                 await self.repo.audit("rule", "paused" if disposition == "paused" else "blocked",
-                                      {"session": ctx.session_id, "rule": d.rule_id, "saved_usd": saved})
+                                      {"session": ctx.session_id, "rule": d.rule_id, "saved_usd": saved,
+                                       "reason": d.summary[:300], "policy": ctx.guard.version()})
                 self.paused_sessions.get(ctx.session_id) and setattr(self.paused_sessions[ctx.session_id], "signal_id", sig_id)
             elif disposition == "shadow":
                 await self.repo.add_action({"session_id": ctx.session_id, "actor_id": ctx.actor_id,

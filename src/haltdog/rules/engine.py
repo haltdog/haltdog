@@ -11,12 +11,15 @@ Signal labels (shown on the dashboard):
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 import time
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from .. import __version__
 from ..proxy.protocols import RequestInfo, ToolCall, looks_like_error
 from . import danger
 from .fingerprints import (
@@ -76,6 +79,13 @@ class Guardrails:
     allowed_domains: set[str] = field(default_factory=set)
     disabled_rules: set[str] = field(default_factory=set)
     rule_modes: dict[str, str] = field(default_factory=dict)  # rule_id -> shadow | alert | enforce
+
+    def version(self) -> str:
+        """Short fingerprint of this policy (limits, rule modes and Haltdog's version), written into the audit
+        log with every stop and approval so a later review can tell which policy made the decision."""
+        d = {k: sorted(v) if isinstance(v, set) else v for k, v in asdict(self).items()}
+        raw = json.dumps({"haltdog": __version__, "policy": d}, sort_keys=True, default=str)
+        return hashlib.sha256(raw.encode()).hexdigest()[:12]
 
 
 @dataclass

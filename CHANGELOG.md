@@ -78,6 +78,9 @@
   Checked by starting 0.1.1 on data written by 0.1.0 from PyPI (settings, tasks, stops, audit chain all kept),
   and on PostgreSQL 17.
 
+- Audit log: every stop and every approval records the reason and a 12-character fingerprint of the policy
+  that made the decision (limits, rule modes and Haltdog version), for later review.
+
 ### Security
 - The dashboard and its API refuse requests from other web sites (Origin check on every change) and host names
   that only DNS rebinding would send, so a web page in your browser cannot read tasks, pause agents, change

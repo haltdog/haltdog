@@ -86,7 +86,11 @@ async def test_a_stop_is_written_after_its_call_with_signal_action_audit_and_ale
         assert sigs[0]["step_id"] in steps  # the signal points at a written call
         acts = await wd.repo.list_actions(session_id="looping")
         assert any(a["kind"] == "pause" and a["rule_id"] == sigs[0]["rule_id"] for a in acts)
-        assert any(e["event"] == "paused" for e in await wd.repo.list_audit())
+        stop_audit = [e for e in await wd.repo.list_audit() if e["event"] == "paused"]
+        assert len(stop_audit) == 1
+        detail = stop_audit[0]["detail"]  # which rule, why, and which policy made the decision (patch #19)
+        assert detail["rule"] == sigs[0]["rule_id"] and detail["reason"] == sigs[0]["summary"]
+        assert len(detail["policy"]) == 12 and detail["policy"] == wd.guardrails_for(s["actor_id"]).version()
         assert sent and any(sigs[0]["id"] in json.dumps(m) for m in sent)  # the alert's buttons name that signal
 
 
@@ -133,3 +137,12 @@ async def test_a_stuck_database_drops_plain_records_but_never_stops(tmp_path, mo
         await wd.drain()
         assert ran == [True]
         assert sum(wd.cost_today.values()) > 0  # limits keep counting in memory
+
+
+def test_policy_version_changes_with_the_policy_only():
+    from haltdog.rules.engine import Guardrails
+    a = Guardrails(disabled_rules={"X07", "S06"}, rule_modes={"W03": "alert"})
+    b = Guardrails(disabled_rules={"S06", "X07"}, rule_modes={"W03": "alert"})
+    assert a.version() == b.version()  # same policy, same fingerprint
+    assert a.version() != Guardrails(disabled_rules={"X07", "S06"}, rule_modes={"W03": "enforce"}).version()
+    assert Guardrails().version() != Guardrails(daily_budget_usd=1.0).version()
