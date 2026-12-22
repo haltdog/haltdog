@@ -484,6 +484,9 @@ _INFRA_PATTERNS: list[tuple[Any, str]] = [
     (re.compile(r"\bgcloud\s+(projects\s+delete|sql\s+instances\s+delete)\b"), "deletes a Google Cloud project or database"),
     (_Ordered(_SEG, r"\bgcloud\s+storage\s+rm\s", r"(?<!\S)(-r|--recursive)(\s|$)"),
      "deletes everything in a Cloud Storage bucket"),
+    # gsutil's global options (-m, -q, -o x=y) come before the command; -r / -R / -a with rm deletes a whole tree
+    (_Ordered(_SEG, r"\bgsutil\s+(?:-[mqDu]\s+|-o\s+\S+\s+|-h\s+\S+\s+)*rm\s", r"(?<!\S)-[a-zA-Z]*[rR][a-zA-Z]*(\s|$)"),
+     "deletes everything under a Cloud Storage bucket or prefix"),
     (_Ordered(_SEG, r"\bterraform\s+(-\S+\s+)*destroy\b", r"-auto-approve"), "destroys infrastructure without asking"),
     (_Ordered(_SEG, r"\bkubectl\s", r"(?<!\S)delete\s+(ns|namespaces?)\s"), "deletes a Kubernetes namespace and everything in it"),
     (_Ordered(_SEG, r"\bkubectl\s", r"(?<!\S)delete\s+all\s", r"--all\b"), "deletes every Kubernetes resource"),
@@ -1241,11 +1244,21 @@ def _plain_word(word: str) -> str:
     return w if _PLAIN_WORD.fullmatch(w) else word
 
 
+_SQL_WORD = re.compile(r"(?i)\b(?:drop|truncate|delete|update|alter)\b")
+_SQL_COMMENT = re.compile(r"/\*[^*]*\*/")  # drop/**/table
+
+
 def _dequoted(cmd: str) -> str:
-    """The command with the quoting the shell would take off plain words taken off (and ${HOME:?} read as $HOME)."""
-    if len(cmd) > 200_000 or not any(c in cmd for c in "'\"\\$"):
+    """The command with the quoting the shell would take off plain words taken off (and ${HOME:?} read as $HOME),
+    and SQL comments that split a statement (`drop/**/table`) read as spaces."""
+    if len(cmd) > 200_000:
         return cmd
-    parts = _WORD_SPLIT.split(cmd)
+    out = cmd
+    if "/*" in out and _SQL_WORD.search(out):
+        out = _SQL_COMMENT.sub(" ", out)
+    if not any(c in out for c in "'\"\\$"):
+        return out
+    parts = _WORD_SPLIT.split(out)
     out = "".join(_plain_word(part) if i % 2 == 0 else part for i, part in enumerate(parts))
     return _HOME_GUARD.sub("$HOME", out)
 
