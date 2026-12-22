@@ -22,6 +22,8 @@
 - **OpenTelemetry export** (opt-in with `OTEL_EXPORTER_OTLP_ENDPOINT`): one GenAI semantic-convention span per
   model call over OTLP/HTTP JSON, no extra dependencies, never prompt or reply text.
 - `x-haltdog-project` header; the project shows in alerts and webhooks.
+- `x-haltdog-run` (same as `x-haltdog-session`, for framework run ids such as LangGraph's) and `x-haltdog-user`
+  (keeps each end user's conversation apart; only hashed into the automatic task id, never stored).
 - **`haltdog env`** prints the variables that point agents at Haltdog (sh, PowerShell, cmd). With
   `--fail-open`, or `haltdog.failopen.pick_base_url()` in code, agents go straight to the provider when
   Haltdog is not running (checked in 150 ms), the second fail-open layer. Opt-in: nothing is watched then.

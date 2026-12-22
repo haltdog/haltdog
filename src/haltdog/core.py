@@ -388,8 +388,12 @@ class Watchdog:
             tool, default = "gemini-sdk", "Gemini SDK agent"
         name = (agent or default).strip()[:100]
         actor_id = slug(name)
-        sid = (headers.get(f"{brand.HEADER_PREFIX}session") or headers.get("x-claude-code-session-id")
-               or headers.get("x-session-id") or headers.get("x-conversation-id"))
+        user = (headers.get(f"{brand.HEADER_PREFIX}user") or "").strip()
+        if user and not info.end_user:
+            info.end_user = user[:200]  # only hashed into the automatic task id, never stored
+        sid = (headers.get(f"{brand.HEADER_PREFIX}session") or headers.get(f"{brand.HEADER_PREFIX}run")
+               or headers.get("x-claude-code-session-id") or headers.get("x-session-id")
+               or headers.get("x-conversation-id"))
         if sid:
             sid = _SAFE_ID.sub("_", sid)[:80]
         else:

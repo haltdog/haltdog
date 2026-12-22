@@ -71,8 +71,10 @@ when nothing answers, clears them so the agent talks to the provider directly in
 `haltdog.failopen.pick_base_url(proxy_url, direct_url)` does the same (standard library only). While Haltdog
 is down nothing is watched, which is why this is opt-in.
 
-Optional headers: `x-haltdog-agent: <name>` names the agent, `x-haltdog-session: <id>` groups calls into one
-task, `x-haltdog-project: <name>` shows the project in alerts. Without them Haltdog detects agents and tasks automatically.
+Optional headers: `x-haltdog-agent: <name>` names the agent, `x-haltdog-session: <id>` (or `x-haltdog-run`, for
+example a LangGraph run id) groups calls into one task, `x-haltdog-project: <name>` shows the project in alerts and
+gives it its own budget, and `x-haltdog-user: <id>` keeps each end user's conversation apart for support bots (only
+hashed, never stored). Without them Haltdog detects agents and tasks automatically.
 
 ## What it catches
 
