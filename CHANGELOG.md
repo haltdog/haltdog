@@ -1,0 +1,44 @@
+# Changelog
+
+## 0.1.1 (not released yet)
+
+### Added
+- **Ollama's own API** (`/ollama/api/chat`, `/ollama/api/generate`, JSON and NDJSON streams) is metered and
+  guarded like every other protocol. Local models cost $0 in the dashboard; mark any provider `local: true`.
+- **DeepSeek prices** (Flash, V4 Pro) with cache-hit pricing and the off-peak half price.
+- **`haltdog doctor`**: read-only check of settings, data folder, database, port, alerts and upstreams.
+- **`haltdog hook`**: the dangerous-action guard as a Claude Code `PreToolUse` hook, no server needed.
+- Two suspected fake-completion signals: **S02** “edited, never checked” and **S05** “made-up data”
+  (random or mock data in backtest/results code, or results reported on synthetic data).
+- `x-haltdog-project` header; the project shows in alerts and webhooks.
+- `x-haltdog-overhead-ms` response header: the time Haltdog itself added.
+- Telegram stop alerts: project, what happened, burned and saved, “already stopped, you can go back to
+  sleep”, and **Resume / +10 steps (or +$5 today) / Keep stopped / False alarm** buttons.
+- Settings: daily budget quick picks ($0.50, $1, $5, $20).
+- Linux: tested install matrix in the README, a systemd user unit (`deploy/haltdog.service`), agent setup for
+  Codex CLI, Aider, OpenHands and OpenClaw.
+- Docker: Alpine variant (164 MB vs 271 MB); multi-arch images (amd64, arm64) published to GHCR on release.
+- CI: install-and-smoke-test on Linux, macOS and Windows; Docker image test; CycloneDX SBOM with a licence gate.
+- `scripts/smoke_test.py`: one-file, standard-library smoke test of an installed Haltdog.
+
+### Changed
+- OpenAI and DeepSeek streams ask for usage (`stream_options.include_usage`), so streamed costs are exact
+  instead of estimated; the extra usage chunk is hidden from clients that did not ask for it.
+- Stop messages say what happened, that nothing more is being spent, and where to resume; they tell the
+  agent to stop and tell the user instead of retrying.
+- Reasoning text (DeepSeek `reasoning_content`, Ollama `thinking`, `<think>` blocks) no longer counts as a
+  repeated answer.
+- The data folder is created owner-only (0700).
+
+### Fixed
+- `haltdog demo` crashed on Windows consoles that are not UTF-8 (cp1252).
+- `POST /api/v1/demo/start` with no body returned 422.
+- Several rule and masking patterns could take seconds to minutes on hostile tool output (ReDoS); all are
+  linear now, and a large SSE event arriving in small chunks no longer slows the stream.
+- The smoke test no longer picks up the user's own `HALTDOG_*` settings.
+
+## 0.1.0 (2026-12-22)
+
+First public release: local proxy for Anthropic, OpenAI, Gemini, DeepSeek and Ollama; loop, token-burn,
+chatter, dangerous-action and fake-completion rules; dashboard; Telegram and webhook alerts; SQLite or
+Postgres; Docker image.

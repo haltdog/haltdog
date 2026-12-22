@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "haltdog"
-version = "0.1.0"
+version = "0.1.1"
 description = "Haltdog: the sleep-safe kill switch for AI agents. Local-first watchdog that stops runaway loops and token burns."
 readme = "README.md"
 license = "Apache-2.0"
@@ -43,7 +43,7 @@ dev = ["pytest>=8"]
 packages = ["src/haltdog"]
 
 [tool.hatch.build.targets.sdist]
-include = ["src/haltdog", "tests", "README.md", "LICENSE", "pyproject.toml"]
+include = ["src/haltdog", "tests", "README.md", "CHANGELOG.md", "LICENSE", "pyproject.toml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
