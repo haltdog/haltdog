@@ -38,6 +38,8 @@ class Alert:
     kill_ms: float | None
     dashboard_url: str
     project: str | None = None
+    approval_id: str | None = None  # kind "approval": single-use id for Allow once / Deny
+    expires_s: int | None = None
     currency: str = "USD"  # how the person reads money (display only; webhooks always carry US$)
     aud_per_usd: float = 1.0
 
@@ -59,6 +61,7 @@ class Alert:
             "alerted": "⚠️ Agent needs a look",
             "test": f"✅ {brand.NAME} test alert",
             "resumed": "▶️ Agent resumed",
+            "approval": f"✋ {brand.NAME} needs your OK",
         }.get(self.kind, brand.NAME)
 
     def as_dict(self) -> dict[str, Any]:
@@ -76,6 +79,8 @@ class Alert:
             "kill_ms": self.kill_ms,
             "dashboard_url": self.dashboard_url,
             "project": self.project,
+            "approval_id": self.approval_id,
+            "expires_s": self.expires_s,
             "ts": int(time.time()),
         }
 
@@ -93,6 +98,16 @@ class TelegramChannel:
     @staticmethod
     def render(alert: Alert) -> tuple[str, dict[str, Any] | None]:
         e = html.escape
+        if alert.kind == "approval" and alert.approval_id:
+            lines = [f"<b>{e(alert.title)}</b>", ""]
+            if alert.project:
+                lines.append(f"Project: <b>{e(alert.project)}</b>")
+            lines += [f"Agent: <b>{e(alert.agent)}</b>", f"Wants to run: {e(alert.summary)}", "",
+                      f"It is on hold. If nobody answers within {alert.expires_s or 30} seconds, it is not run."]
+            aid = alert.approval_id
+            return "\n".join(lines), {"inline_keyboard": [[
+                {"text": "✅ Allow once", "callback_data": f"hd:al:{aid}"},
+                {"text": "❌ Deny", "callback_data": f"hd:dn:{aid}"}]]}
         stopped = alert.kind in ("paused", "blocked")
         lines = [f"<b>{e(alert.title)}</b>", ""]
         if alert.project:

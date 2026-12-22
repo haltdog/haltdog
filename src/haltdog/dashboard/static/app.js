@@ -198,6 +198,34 @@
     if (a.dataset.act === "protect") setMode("enforce");
   });
 
+  // ------------------------------------------------------------------ calls on hold for a person (any page)
+  let approvalTimer = null;
+  async function showApprovals() {
+    let data; try { data = await api("/approvals"); } catch (_) { return; }
+    let box = $("#approvals");
+    if (!box) { box = document.createElement("div"); box.id = "approvals"; box.className = "approvals"; box.setAttribute("aria-live", "assertive"); document.body.appendChild(box); }
+    box.innerHTML = data.pending.map((a) => `<div class="approval" role="alertdialog" aria-labelledby="ap-${esc(a.id)}">
+        <div class="row" style="justify-content:space-between;align-items:baseline"><b id="ap-${esc(a.id)}">${esc(a.agent)} wants to run this</b><span class="muted mono" data-exp="${a.expires_ms}"></span></div>
+        <p class="muted" style="margin:6px 0 8px;font-size:14px">${esc(a.summary)}${a.project ? ` · ${esc(a.project)}` : ""}</p>
+        <pre class="approval-call">${esc(a.preview)}</pre>
+        <p class="hint" style="margin:8px 0 12px">It is on hold. If nobody answers in time, it is not run.</p>
+        <div class="row" style="gap:8px;justify-content:flex-end"><button class="btn" data-ap-deny="${esc(a.id)}">Deny</button><button class="btn primary" data-ap-allow="${esc(a.id)}">Allow once</button></div></div>`).join("");
+    const answer = async (id, allow) => {
+      try { await api(`/approvals/${encodeURIComponent(id)}`, { body: { allow } }); toast(allow ? "Allowed once." : "Denied. It was not run."); }
+      catch (e) { toast(e.message); }
+      showApprovals();
+    };
+    $$("[data-ap-allow]", box).forEach((b) => b.onclick = () => answer(b.dataset.apAllow, true));
+    $$("[data-ap-deny]", box).forEach((b) => b.onclick = () => answer(b.dataset.apDeny, false));
+    const tick = () => {
+      let live = 0;
+      $$("[data-exp]", box).forEach((el) => { const s = Math.max(0, Math.ceil((+el.dataset.exp - Date.now()) / 1000)); el.textContent = s + " s left"; if (s > 0) live++; else el.closest(".approval").remove(); });
+      if (!live) { clearInterval(approvalTimer); approvalTimer = null; }
+    };
+    clearInterval(approvalTimer); tick();
+    if ($$("[data-exp]", box).length) approvalTimer = setInterval(tick, 1000);
+  }
+
   // ------------------------------------------------------------------ live events
   let pending = null;
   function connect() {
@@ -208,6 +236,7 @@
     es.onmessage = (m) => {
       let ev; try { ev = JSON.parse(m.data); } catch (_) { return; }
       if (ev.type === "demo") { if (view === "demo") demoEvent(ev); return; }
+      if (ev.type === "approval" || ev.type === "approval_done") { showApprovals(); return; }
       if (ev.type === "signal" && view !== "demo" && (ev.disposition === "paused" || ev.disposition === "blocked")) toast(`${ev.agent || "An agent"} ${ev.disposition === "paused" ? "stopped" : "blocked"}: ${ev.summary || ""}`);
       if (["overview", "sessions", "session", "agents", "providers", "connect"].includes(view)) {
         clearTimeout(pending); pending = setTimeout(() => { state.ov = null; render(true); refreshTop(); }, 500);
@@ -746,7 +775,8 @@
           <div class="field-row"><div class="t"><b>Fail open</b><small>If ${esc(window.HD.brand)} fails, allow traffic to pass through.</small></div><label class="switch"><input type="checkbox" role="switch" name="fail_open" aria-label="Fail open"${s.fail_open ? " checked" : ""}><span class="track"></span></label></div>
           ${fld("daily_budget_usd", "Daily budget per agent (US$)")}
           <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:2px 0 14px"><div class="seg" role="group" aria-label="Budget presets">${[0.5, 1, 5, 20].map((v) => `<button type="button" data-budget="${v}" aria-pressed="${+s.daily_budget_usd === v}">$${v < 1 ? v.toFixed(2) : v}</button>`).join("")}</div><small class="muted">Warns at 80%, stops at 100%.</small></div>
-          ${fld("burst_cost_usd", "Stop after wasting (US$)")}${fld("spend_per_minute_usd", "Max spend per minute (US$)")}${fld("loop_repeat", "Identical calls in a row", "1")}${fld("drift_steps", "Steps without progress", "1")}${fld("max_steps_per_session", "Max model calls per task", "1")}</div>
+          ${fld("burst_cost_usd", "Stop after wasting (US$)")}${fld("spend_per_minute_usd", "Max spend per minute (US$)")}${fld("loop_repeat", "Identical calls in a row", "1")}${fld("drift_steps", "Steps without progress", "1")}${fld("max_steps_per_session", "Max model calls per task", "1")}
+          <div class="field-row"><label class="t" for="s-approval_wait_s"><b>Ask me before dangerous actions</b><small>Seconds to wait for Allow once. 0 blocks at once. No answer = not run.</small></label><input id="s-approval_wait_s" type="number" min="0" max="300" step="1" name="approval_wait_s" value="${esc(s.approval_wait_s)}"></div></div>
         <div class="stack">
           <div class="card"><h2>Privacy</h2><p class="muted" style="font-size:14px;margin:4px 0 8px">Rules use fingerprints of each step.</p>
             ${lvl(0, "Numbers only", "Level 0 · Tokens, cost, fingerprints and signals.")}${lvl(1, "Masked evidence · default", "Level 1 · Short excerpts with sensitive data masked.")}${lvl(2, "Full content", "Level 2 · Longer masked text for debugging.")}
@@ -774,7 +804,7 @@
     $("#set-form").onsubmit = async (e) => {
       e.preventDefault();
       const f = e.target, body = {};
-      ["daily_budget_usd", "burst_cost_usd", "spend_per_minute_usd", "loop_repeat", "drift_steps", "max_steps_per_session"].forEach((k) => body[k] = f[k].value);
+      ["daily_budget_usd", "burst_cost_usd", "spend_per_minute_usd", "loop_repeat", "drift_steps", "max_steps_per_session", "approval_wait_s"].forEach((k) => body[k] = f[k].value);
       body.fail_open = f.fail_open.checked; body.offline = f.offline.checked;
       body.record_level = (f.querySelector("[name=record_level]:checked") || {}).value || 1;
       body.currency = f.currency.value; body.aud_per_usd = f.aud_per_usd.value;
@@ -793,6 +823,7 @@
     catch (e) { if (!quiet) root.innerHTML = `<div class="card"><div class="empty">${icon("info", "ic-big")}<h2>Something went wrong</h2><p>${esc(e.message)}</p></div></div>`; }
   }
   api("/settings").then(setCur, () => {}).finally(() => render().then(refreshTop));
+  showApprovals();
   connect();
   if (view === "demo") api("/demo/last").then((d) => {
     if (d.running) { demoRunning = true; (d.log || []).forEach(demoEvent); const b = $("#demo-run"); if (b) b.disabled = true; }

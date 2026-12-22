@@ -217,6 +217,12 @@ html[data-side="rail"] .side-foot .live { justify-content: center; padding: 8px 
 .toast { pointer-events: auto; background: var(--action); color: var(--on-action); padding: 13px 22px; border-radius: 14px; box-shadow: var(--shadow-2); font-size: 15px; font-weight: 500; max-width: min(560px, 92vw); animation: toast-in .26s ease-out; }
 @keyframes toast-in { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
 
+/* ------------------------------------------------------------ calls on hold for a person */
+.approvals { position: fixed; right: 20px; bottom: 20px; z-index: 70; width: min(440px, calc(100vw - 40px)); display: flex; flex-direction: column; gap: 12px; }
+.approvals:empty { display: none; }
+.approval { background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--orange); border-radius: 14px; box-shadow: var(--shadow-2); padding: 16px 18px; animation: toast-in .26s ease-out; }
+.approval-call { margin: 0; padding: 10px 12px; border-radius: 10px; background: var(--code-bg); color: var(--code-text); font-size: 12.5px; white-space: pre-wrap; word-break: break-word; max-height: 140px; overflow: auto; }
+
 /* ------------------------------------------------------------ hero (command center) */
 .hero {
   position: relative; overflow: hidden; border-radius: 20px; min-height: 150px; padding: 26px 28px;

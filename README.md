@@ -96,6 +96,11 @@ back to sleep; they carry **Resume**, **+10 steps** (or **+$5 today** for a budg
 **False alarm** buttons; `/status`, `/stopall` and `/resumeall` work from the chat. Webhooks are signed with HMAC-SHA256 in
 `x-haltdog-signature: t=<unix>,v1=<hex>`.
 
+**Ask me first** (optional, Settings or `HALTDOG_APPROVAL_WAIT_S=30`): instead of blocking a dangerous tool call
+at once, Haltdog holds it and asks you, in Telegram (**Allow once** / **Deny**), on any dashboard page, or through
+`POST /api/v1/approvals/{id}`. The stream stays open while it waits. Each answer is single-use and tied to that exact
+call; nobody answering in time means it is not run, exactly as before. Off by default.
+
 Support bots: send a per-customer id (OpenAI `user` or `safety_identifier`, Anthropic `metadata.user_id`, or an
 `x-conversation-id` header). Without one, many customers asking the same question get the same correct answer,
 which looks exactly like an agent repeating itself; with one, each conversation is watched on its own.

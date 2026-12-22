@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
@@ -28,6 +29,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from .. import brand
 from ..config import ProviderConfig
 from ..core import Block, CallContext, Watchdog
+from ..rules import danger
 from .protocols import (
     ResponseAccumulator,
     ToolCall,
@@ -46,6 +48,7 @@ HOP_BY_HOP = {
 }
 RESPONSE_DROP = {"connection", "keep-alive", "transfer-encoding", "content-length", "proxy-connection"}
 OVERHEAD_HEADER = brand.HEADER_PREFIX + "overhead-ms"  # time Haltdog itself added to this call
+KEEPALIVE_S = 5.0  # while a held call waits for a person, keep the stream open with a ping this often
 
 
 def _request_headers(request: Request) -> dict[str, str]:
@@ -273,6 +276,8 @@ class Forwarder:
                 block = self.wd.guard_tool_calls(ctx, acc.tool_calls)
             except Exception:
                 log.exception("tool guard failed; failing open")
+            if self._wants_person(block):
+                block = await self._ask_person(ctx, acc.tool_calls, block)
         self.wd.evaluate(ctx, acc, status=resp.status_code, latency_ms=latency, ttft_ms=latency, stream=False,
                          blocked_stream=block is not None)
         if block is not None:
@@ -311,6 +316,11 @@ class Forwarder:
                                 continue
                             calls = self._completed_calls(acc, before, data)
                             block = self.wd.guard_tool_calls(ctx, calls) if calls else None
+                            if self._wants_person(block):
+                                answer: list[Block | None] = []
+                                async for ping in self._hold_for_person(ctx, calls, block, answer):
+                                    yield ping
+                                block = answer[0]
                             if block is not None:
                                 blocked = True
                                 yield sse_error_event(ctx.protocol, ctx.request.kind, block.message, block.code)
@@ -324,6 +334,11 @@ class Forwarder:
                             calls = acc.tool_calls[before:]
                             if calls:
                                 block = self.wd.guard_tool_calls(ctx, calls)
+                                if self._wants_person(block):
+                                    answer = []
+                                    async for ping in self._hold_for_person(ctx, calls, block, answer):
+                                        yield ping
+                                    block = answer[0]
                                 if block is not None:
                                     blocked = True
                                     yield sse_error_event(ctx.protocol, ctx.request.kind, block.message, block.code)
@@ -332,6 +347,13 @@ class Forwarder:
                         guard_on = False  # fail open for the rest of this stream
                         self.wd.stats["fail_open"] += 1
                         log.exception("stream guard failed; passing the rest through")
+                        if hold.held and danger.looks_destructive(b"".join(hold.held).decode("utf-8", "replace")):
+                            blocked = True
+                            yield sse_error_event(ctx.protocol, ctx.request.kind,
+                                                  f"{brand.NAME} could not fully check a tool call that looks "
+                                                  f"destructive, so it was not run. Do not retry it; stop and tell "
+                                                  f"the user.", "dangerous_tool_call")
+                            return
                         if hold.held:
                             for held in hold.held:
                                 yield held
@@ -369,7 +391,7 @@ class Forwarder:
             *complete, buf = buf.split(b"\n")
             return [c + b"\n" for c in complete]
 
-        def check(line: bytes) -> bytes | None:
+        async def check(line: bytes) -> bytes | None:
             """Meter one line; return an error line to send instead if it holds a blocked tool call."""
             nonlocal ttft, blocked, guard_on
             try:
@@ -386,6 +408,8 @@ class Forwarder:
                 calls = acc.tool_calls[before:]
                 if guard_on and status < 400 and calls:
                     block = self.wd.guard_tool_calls(ctx, calls)
+                    if self._wants_person(block):
+                        block = await self._ask_person(ctx, calls, block)  # NDJSON has no keep-alive line
                     if block is not None:
                         blocked = True
                         payload = block_payload(ctx.protocol, ctx.request.kind, block.message, block.code)
@@ -399,12 +423,12 @@ class Forwarder:
         try:
             async for chunk in _iter_raw(resp):
                 for line in split(chunk):
-                    stop = check(line)
+                    stop = await check(line)
                     yield stop or line
                     if stop:
                         return
             for line in split(b"", final=True):
-                stop = check(line)
+                stop = await check(line)
                 yield stop or line
         finally:
             latency = (time.perf_counter() - t_start) * 1000
@@ -412,6 +436,36 @@ class Forwarder:
             await resp.aclose()
             self.wd.evaluate(ctx, acc, status=status, latency_ms=latency, ttft_ms=ttft, stream=True,
                              blocked_stream=blocked)
+
+    # ------------------------------------------------------------------ hold a dangerous call for a person
+    def _wants_person(self, block: Block | None) -> bool:
+        return block is not None and block.code == "dangerous_tool_call" and self.wd.approvals_on()
+
+    async def _ask_person(self, ctx: CallContext, calls: list[ToolCall], block: Block) -> Block | None:
+        try:
+            return await self.wd.wait_for_approval(ctx, calls, block)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # fail closed: no answer means it is not run
+            log.exception("approval failed; the call stays blocked")
+            return block
+
+    async def _hold_for_person(self, ctx: CallContext, calls: list[ToolCall], block: Block,
+                               answer: list[Block | None]) -> AsyncIterator[bytes]:
+        """Wait for Allow once / Deny while keeping the stream alive; puts the outcome in ``answer``."""
+        task = asyncio.ensure_future(self._ask_person(ctx, calls, block))
+        try:
+            while True:
+                done, _ = await asyncio.wait({task}, timeout=KEEPALIVE_S)
+                if done:
+                    break
+                yield b'event: ping\ndata: {"type": "ping"}\n\n' if ctx.protocol == "anthropic" else b": waiting\n\n"
+            answer.append(task.result())
+        finally:
+            if not task.done():
+                task.cancel()
+            if not answer:
+                answer.append(block)
 
     @staticmethod
     def _completed_calls(acc: ResponseAccumulator, before: int, data: Any) -> list[ToolCall]:

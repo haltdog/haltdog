@@ -8,6 +8,9 @@
 - **DeepSeek prices** (Flash, V4 Pro) with cache-hit pricing and the off-peak half price.
 - **`haltdog doctor`**: read-only check of settings, data folder, database, port, alerts and upstreams.
 - **`haltdog hook`**: the dangerous-action guard as a Claude Code `PreToolUse` hook, no server needed.
+- **Ask me first** (opt-in, `approval_wait_s`): a blocked dangerous tool call is held, not dropped, while you
+  answer **Allow once** or **Deny** in Telegram, on any dashboard page or via `/api/v1/approvals`. The stream is
+  kept alive with pings; answers are single-use and bound to a hash of the call; no answer in time = not run.
 - **X07 “Unapproved promise”** (off by default; for support bots): alerts when a reply promises a refund, credit,
   discount or compensation. Refusals (“I can’t offer a refund”), policy statements and code talk do not count.
 - Two suspected fake-completion signals: **S02** “edited, never checked” and **S05** “made-up data”

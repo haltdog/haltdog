@@ -338,8 +338,30 @@ async def put_settings(body: dict[str, Any], request: Request) -> dict[str, Any]
         raise HTTPException(400, "currency must be USD or AUD")
     if "aud_per_usd" in clean and not 0.1 <= clean["aud_per_usd"] <= 10:
         raise HTTPException(400, "aud_per_usd must be between 0.1 and 10")
+    if "approval_wait_s" in clean and not 0 <= clean["approval_wait_s"] <= 300:
+        raise HTTPException(400, "approval_wait_s must be between 0 (off) and 300")
     await wd.update_settings(clean)
     return _settings_view(wd)
+
+
+class ApprovalAnswer(BaseModel):
+    allow: bool
+
+
+@router.get("/approvals")
+async def list_approvals(request: Request) -> dict[str, Any]:
+    """Dangerous tool calls on hold for a person, oldest first."""
+    wd = wd_of(request)
+    items = sorted((a.view() for a in wd.approvals.values()), key=lambda a: a["created_ms"])
+    return {"enabled": wd.approvals_on(), "wait_s": wd.settings.approval_wait_s, "pending": items}
+
+
+@router.post("/approvals/{approval_id}")
+async def answer_approval(approval_id: str, body: ApprovalAnswer, request: Request) -> dict[str, Any]:
+    """Allow a held call once, or deny it. Single use: a second answer, or one after it expired, gets 409."""
+    if wd_of(request).decide_approval(approval_id, body.allow, "dashboard") != "ok":
+        raise HTTPException(409, "This request has expired or was already answered.")
+    return {"ok": True, "allowed": body.allow}
 
 
 @router.post("/alerts/test")

@@ -36,7 +36,7 @@ SETTING_KEYS = {
     "mode", "fail_open", "record_level", "daily_budget_usd", "burst_cost_usd", "burst_tokens", "drift_steps",
     "loop_repeat", "spend_per_minute_usd", "max_steps_per_session", "telegram_bot_token", "telegram_chat_id",
     "webhook_url", "webhook_secret", "public_url", "offline", "retention_days", "global_pause", "currency",
-    "aud_per_usd",
+    "aud_per_usd", "approval_wait_s",
 }
 
 
@@ -60,6 +60,7 @@ class CallContext:
     wall_start: float = field(default_factory=time.time)
     gate_ms: float = 0.0
     blocked_by_guard: list[SignalDraft] = field(default_factory=list)
+    approved: list[SignalDraft] = field(default_factory=list)  # blocked, then allowed once by a person
     hide_usage_chunk: bool = False  # we added include_usage; the client did not ask for the usage chunk
     project: str | None = None  # from the x-haltdog-project header; shown in alerts
 
@@ -69,6 +70,30 @@ class Block:
     message: str
     code: str
     rule_id: str | None = None
+
+
+@dataclass
+class Approval:
+    """A dangerous tool call held for a person. The id is single-use; the hash ties the answer to this exact call."""
+
+    id: str
+    session_id: str
+    agent: str
+    project: str | None
+    rule_id: str | None
+    summary: str
+    tool: str
+    preview: str
+    call_hash: str
+    created_ms: int
+    expires_ms: int
+    future: asyncio.Future
+    decided_by: str | None = None
+
+    def view(self) -> dict[str, Any]:
+        return {"id": self.id, "session_id": self.session_id, "agent": self.agent, "project": self.project,
+                "rule_id": self.rule_id, "summary": self.summary, "tool": self.tool, "preview": self.preview,
+                "call_hash": self.call_hash, "created_ms": self.created_ms, "expires_ms": self.expires_ms}
 
 
 @dataclass
@@ -108,6 +133,7 @@ class Watchdog:
         self._alert_client = alert_client or httpx.AsyncClient()
         self._owns_alert_client = alert_client is None
         self._poller: asyncio.Task | None = None
+        self.approvals: dict[str, Approval] = {}
         self.stats = {"requests": 0, "gate_ms_total": 0.0, "rule_ms_max": 0.0, "fail_open": 0}
         self.otel: Any = None  # OtlpExporter when OTEL_EXPORTER_OTLP_ENDPOINT is set
 
@@ -349,6 +375,70 @@ class Watchdog:
                          f"another way to do the same thing; stop and tell the user.", "dangerous_tool_call", d.rule_id)
         return None
 
+    # ------------------------------------------------------------------ human approval of a held call
+    def approvals_on(self) -> bool:
+        return self.settings.approval_wait_s > 0
+
+    async def wait_for_approval(self, ctx: CallContext, calls: list[ToolCall], block: Block) -> Block | None:
+        """Hold a blocked dangerous call until a person allows it once. None = allowed (deliver the call);
+        otherwise the Block to send. Timeout, denial or any error means it is not run."""
+        import hashlib
+        import secrets
+
+        ttl = max(1, min(int(self.settings.approval_wait_s), 300))
+        call_text = "\n".join(f"{c.name} {c.args}" for c in calls)
+        drafts = [d for d in ctx.blocked_by_guard if d.rule_id == block.rule_id] or ctx.blocked_by_guard[-1:]
+        a = Approval(id=secrets.token_urlsafe(9), session_id=ctx.session_id, agent=ctx.actor_name,
+                     project=ctx.project, rule_id=block.rule_id,
+                     summary=drafts[0].summary if drafts else block.code, tool=calls[0].name if calls else "",
+                     preview=mask(call_text, limit=300), call_hash=hashlib.sha256(call_text.encode()).hexdigest()[:16],
+                     created_ms=now_ms(), expires_ms=now_ms() + ttl * 1000,
+                     future=asyncio.get_running_loop().create_future())
+        self.approvals[a.id] = a
+        decision = "expired"
+        try:
+            self.publish({"type": "approval", "session_id": ctx.session_id, "agent": ctx.actor_name, "id": a.id})
+            self.spawn(self.send_alert(Alert(
+                kind="approval", agent=ctx.actor_name, label="policy_violation", rule_id=block.rule_id or "X04",
+                rule_name=RULES.get(block.rule_id or "X04", {}).get("name", "Dangerous tool call"),
+                summary=f"{a.summary}: {a.preview}", session_id=ctx.session_id, signal_id=None, spent_usd=0.0,
+                saved_usd=0.0, kill_ms=None, dashboard_url=f"{self.dashboard_link()}/approvals",
+                project=ctx.project, approval_id=a.id, expires_s=ttl)))
+            decision = await asyncio.wait_for(asyncio.shield(a.future), timeout=ttl)
+        except asyncio.TimeoutError:
+            decision = "expired"
+        except asyncio.CancelledError:
+            decision = "cancelled"  # the agent hung up while waiting
+            raise
+        finally:
+            self.approvals.pop(a.id, None)
+            if not a.future.done():
+                a.future.set_result(decision)
+            await self.repo.audit(a.decided_by or "timer", f"approval_{decision}",
+                                  {"session": ctx.session_id, "agent": ctx.actor_name, "tool": a.tool,
+                                   "call_hash": a.call_hash, "rule": block.rule_id})
+            self.publish({"type": "approval_done", "session_id": ctx.session_id, "id": a.id, "decision": decision})
+        if decision == "allow":
+            p = self.paused_sessions.get(ctx.session_id)
+            if p and p.rule_id == block.rule_id and p.by == "rule":
+                self.paused_sessions.pop(ctx.session_id, None)
+                self.session_light[ctx.session_id] = "yellow"
+            ctx.approved.extend(drafts)
+            ctx.blocked_by_guard = [d for d in ctx.blocked_by_guard if d not in drafts]
+            return None
+        why = "A person said no" if decision == "deny" else f"Nobody allowed it within {ttl} seconds"
+        return Block(f"{block.message.split('. ')[0]}. {why}, so it was not run. Do not retry it or try another way "
+                     f"to do the same thing; stop and tell the user.", block.code, block.rule_id)
+
+    def decide_approval(self, approval_id: str, allow: bool, by: str) -> str:
+        """First answer wins; ids are single-use. Returns ok | unknown (expired, used or never existed)."""
+        a = self.approvals.get(approval_id)
+        if a is None or a.future.done():
+            return "unknown"
+        a.decided_by = by
+        a.future.set_result("allow" if allow else "deny")
+        return "ok"
+
     # ------------------------------------------------------------------ evaluation (after the response)
     def evaluate(self, ctx: CallContext, acc: ResponseAccumulator, *, status: int, latency_ms: float,
                  ttft_ms: float | None, stream: bool, error_kind: str | None = None,
@@ -389,7 +479,7 @@ class Watchdog:
         self.session_seq[ctx.session_id] = seq
         prior_light = self.session_light.get(ctx.session_id, "green")
 
-        drafts: list[SignalDraft] = list(ctx.blocked_by_guard)
+        drafts: list[SignalDraft] = list(ctx.blocked_by_guard) + list(ctx.approved)
         progress = None
         if status < 400:
             step = StepInput(
@@ -412,6 +502,11 @@ class Watchdog:
         for d in drafts:
             mode = self._mode(ctx.guard, d.rule_id)
             already_blocked = d in ctx.blocked_by_guard
+            if d in ctx.approved:
+                # a person allowed this call once: on the record, no stop, no second alert
+                decisions.append((d, "approved", 0.0))
+                light = "yellow" if light == "green" else light
+                continue
             if d.severity == CRITICAL:
                 if already_blocked:
                     disposition = "blocked" if mode == "enforce" else ("shadow" if mode == "shadow" else "alerted")
@@ -716,7 +811,11 @@ class Watchdog:
             data = cq.get("data", "")
             parts = data.split(":")
             reply = "Unknown action"
-            if len(parts) == 3 and parts[0] == "hd":
+            if len(parts) == 3 and parts[0] == "hd" and parts[1] in ("al", "dn"):
+                res = self.decide_approval(parts[2], parts[1] == "al", "telegram")
+                reply = ("Allowed once." if parts[1] == "al" else "Denied. It was not run.") if res == "ok" \
+                    else "Too late: this request has expired or was already answered."
+            elif len(parts) == 3 and parts[0] == "hd":
                 verb, sig_id = parts[1], parts[2]
                 sig = await self.repo.get_signal(sig_id)
                 if sig:

@@ -52,6 +52,9 @@ class Settings(BaseModel):
     # Kill switch behaviour
     mode: Mode = "enforce"  # "shadow" only records what would have been blocked
     fail_open: bool = True  # internal errors never block traffic
+    # Hold a blocked dangerous tool call this many seconds for a person to allow it once (Telegram, dashboard
+    # or API). 0 = off: block at once. Nobody answering within the time means it is not run (fail-closed).
+    approval_wait_s: int = 0
     currency: Literal["USD", "AUD"] = "USD"  # how the dashboard shows money; limits and prices stay in US$
     aud_per_usd: float = 1.54  # set by the user (no network lookups); 1.54 was the rate on 2026-12-22
     rule_timeout_ms: int = 50  # rule evaluation budget; on timeout we fail open
@@ -110,6 +113,7 @@ _ENV_CASTS: dict[str, Any] = {
     "upstream_timeout_s": float,
     "daily_budget_usd": float,
     "aud_per_usd": float,
+    "approval_wait_s": int,
     "currency": lambda v: "AUD" if v.strip().upper() == "AUD" else "USD",
     "burst_cost_usd": float,
     "burst_tokens": int,
