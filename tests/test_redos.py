@@ -136,7 +136,9 @@ COMMAND_WORDS = ["git push ", "git push -d ", "git push -f ", "git clean -", "-f
                  "iex (irm ", "gci C:\\ | ri ", "pulumi destroy ", "pulumi -s ", "cdk destroy ", "sam delete ",
                  "az group delete ", "firebase firestore:delete ", "doctl databases delete ", "docker volume rm ",
                  "docker volume ls |", "rsync --delete ", "rsync -a ", "chmod -R ", "chown -R x ", "crontab -r",
-                 "-X DELETE ", "-X DELETE /", ".deleteMany({})", "User.destroy_all ", "rm -rf ~/Documents/.. "]
+                 "-X DELETE ", "-X DELETE /", ".deleteMany({})", "User.destroy_all ", "rm -rf ~/Documents/.. ",
+                 "robocopy a ", "robocopy /MIR ", "icacls C:\\ ", "takeown /f ", "reg delete HKLM", "Clear-RecycleBin ",
+                 "vssadmin delete ", "bcdedit /delete "]
 
 
 @pytest.mark.parametrize("word", COMMAND_WORDS)

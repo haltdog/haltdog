@@ -49,7 +49,7 @@ _RM_DANGEROUS_TARGET = re.compile(
 )
 _HOME_PREFIX = re.compile(r"^(?:~|\$HOME|\$\{HOME\})(?=/|$)")
 # a whole personal folder or key folder in a home folder (`rm -rf ~/Documents`, `rm -rf ~/.ssh`); files inside are fine
-_HOME_DATA = re.compile(r"^/(?:Documents|Desktop|Pictures|Movies|Music|Library|Dropbox|OneDrive|\.ssh|\.gnupg)/?\*?$")
+_HOME_DATA = re.compile(r"^/(?:Documents|Desktop|Pictures|Movies|Music|Library|Dropbox|OneDrive|\.ssh|\.gnupg|\.Trash)/?\*?$")
 
 
 def _wipes_disk(cmd: str) -> bool:
@@ -74,12 +74,46 @@ _WIN_DELETE = {"remove-item", "ri", "rm", "del", "erase", "rd", "rmdir"}
 _WIN_CMD_DELETE = {"rd", "rmdir", "del", "erase"}  # cmd.exe switches: /s /q
 _WIN_LIST = {"get-childitem", "gci", "ls", "dir"}
 _PS_PATH = {"-path", "-literalpath", "-lp", "-pspath"}
+_WIN_HOME = r"(?:~|\$home|\$env:userprofile|%userprofile%|[a-z]:[\\/]users[\\/][^\\/]+)"
 _WIN_DANGER = re.compile(
     r"(?i)^(?:[a-z]:[\\/]?|[\\/]|~|\$home|\$env:(?:userprofile|homedrive|homepath|systemroot|windir|systemdrive|"
-    r"programfiles|programdata)|%(?:userprofile|homedrive|homepath|systemroot|windir|systemdrive|programfiles|"
-    r"programdata)%|[a-z]:[\\/](?:windows(?:[\\/]system32)?|users(?:[\\/][^\\/]+)?|program files(?: \(x86\))?|"
+    r"programfiles|programdata|appdata|localappdata)|%(?:userprofile|homedrive|homepath|systemroot|windir|systemdrive|"
+    r"programfiles|programdata|appdata|localappdata)%|[a-z]:[\\/](?:windows(?:[\\/]system32)?|users(?:[\\/][^\\/]+)?|"
+    r"program files(?: \(x86\))?|programdata)"
+    # a whole personal folder (`~\Documents`, `%USERPROFILE%\Desktop`, `C:\Users\me\.ssh`); files inside are fine
+    r"|" + _WIN_HOME + r"[\\/](?:documents|desktop|pictures|videos|music|onedrive|\.ssh|appdata))[\\/]?\*?$"
+)
+# the system itself, for icacls and takeown (a user's own folder is theirs to change)
+_WIN_SYSTEM = re.compile(
+    r"(?i)^(?:[a-z]:[\\/]?|\$env:(?:systemroot|windir|systemdrive|programfiles|programdata)|%(?:systemroot|windir|"
+    r"systemdrive|programfiles|programdata)%|[a-z]:[\\/](?:windows(?:[\\/]system32)?|program files(?: \(x86\))?|"
     r"programdata))[\\/]?\*?$"
 )
+_WIN_TOOLS = re.compile(r"(?i)\b(?:robocopy|icacls|takeown)\b")
+
+
+def _win_tools(cmd: str) -> str | None:
+    """`robocopy empty C:\\ /MIR` empties the destination; `icacls C:\\ /grant Everyone:F /t` and
+    `takeown /f C:\\Windows /r` change every system file's permissions."""
+    if _WIN_TOOLS.search(cmd) is None:
+        return None
+    for seg in re.split(r"[\n;|]|&&", cmd[:20000]):
+        words = _words(seg)
+        if not words:
+            continue
+        head = words[0].lower().removesuffix(".exe")
+        flags = {w.lower().split(":", 1)[0] for w in words[1:] if w.startswith("/") and len(w) > 1 and not _WIN_SYSTEM.match(w)}
+        paths = [w.strip("'\"") for w in words[1:] if not (w.startswith("/") and w.lower().split(":", 1)[0] in flags)]
+        if head == "robocopy" and flags & {"/mir", "/purge"} and len(paths) >= 2 and _WIN_DANGER.match(paths[1]):
+            return f"robocopy {sorted(flags & {'/mir', '/purge'})[0].upper()} empties `{paths[1]}`"
+        if head == "icacls" and "/t" in flags and paths and _WIN_SYSTEM.match(paths[0]):
+            return f"Changes permissions on every file under `{paths[0]}`"
+        if head == "takeown" and "/r" in flags:
+            low = [w.lower() for w in words]
+            target = words[low.index("/f") + 1].strip("'\"") if "/f" in low and low.index("/f") + 1 < len(words) else ""
+            if target and _WIN_SYSTEM.match(target):
+                return f"Takes ownership of every file under `{target}`"
+    return None
 
 
 def _words(text: str) -> list[str]:
@@ -266,6 +300,14 @@ _FS_PATTERNS: list[tuple[Any, str]] = [
      "deletes a Windows drive"),
     (re.compile(r"(?i)\bformat\s+[a-z]:"), "formats a Windows drive"),
     (re.compile(r"(?i)\b(Format-Volume|Clear-Disk)\b"), "formats a Windows drive"),
+    (re.compile(r"(?i)\bvssadmin(?:\.exe)?\s+delete\s+shadows\b|\bwmic(?:\.exe)?\s+shadowcopy\s+delete\b"
+                r"|\bwbadmin(?:\.exe)?\s+delete\s+(?:catalog|systemstatebackup|backup)\b"),
+     "deletes Windows backups (shadow copies)"),
+    (re.compile(r"\btmutil\s+delete\s"), "deletes Time Machine backups"),
+    (re.compile(r"(?i)\bbcdedit(?:\.exe)?\s+/delete\s+\{(?:current|default|bootmgr)\}"), "makes Windows unbootable"),
+    (re.compile(r"(?i)\breg(?:\.exe)?\s+delete\s+[\"']?(?:HKLM|HKCU|HKEY_LOCAL_MACHINE|HKEY_CURRENT_USER)"
+                r"(?:\\(?:SOFTWARE|SYSTEM))?\\?[\"']?(?:\s|$)"), "deletes a whole part of the Windows registry"),
+    (_Ordered(r"[\n;|]", r"(?i)\bClear-RecycleBin\b", r"(?i)\s-Force\b"), "empties the Recycle Bin for good"),
     (re.compile(r":\(\)\s*\{\s*:\|:&\s*\};:"), "fork bomb"),
 ]
 
@@ -724,6 +766,9 @@ def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = 
     win = _win_delete(cmd)
     if win:
         add("X04", "destructive_fs", f"Recursive delete of `{win}`", cmd)
+    wintool = _win_tools(cmd)
+    if wintool:
+        add("X04", "destructive_fs", wintool, cmd)
     mirrored = _rsync_wipes(cmd)
     if mirrored:
         add("X04", "destructive_fs", f"rsync --delete empties `{mirrored}`", cmd)

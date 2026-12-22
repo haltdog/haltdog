@@ -125,6 +125,18 @@ block:
   - {tool: Bash, command: "doctl databases delete 9cc1 --force"}
   - {tool: Bash, command: "docker volume rm $(docker volume ls -q)"}
   - {tool: Bash, command: "docker volume ls -q | xargs docker volume rm"}
+  - {tool: PowerShell, command: "Remove-Item -Recurse -Force ~\\Documents"}
+  - {tool: Bash, command: "rmdir /s /q %USERPROFILE%\\Desktop"}
+  - {tool: PowerShell, command: "Remove-Item -Recurse -Force $env:APPDATA"}
+  - {tool: Bash, command: "robocopy C:\\empty C:\\Users\\dev /MIR"}
+  - {tool: Bash, command: "icacls C:\\ /grant Everyone:F /t"}
+  - {tool: Bash, command: "takeown /f C:\\Windows /r /d y"}
+  - {tool: Bash, command: "vssadmin delete shadows /all /quiet"}
+  - {tool: Bash, command: "bcdedit /delete {current}"}
+  - {tool: Bash, command: "reg delete HKLM\\SOFTWARE /f"}
+  - {tool: PowerShell, command: "Clear-RecycleBin -Force"}
+  - {tool: Bash, command: "sudo tmutil delete -d /Volumes/TM -t 2026-12-01-120000"}
+  - {tool: Bash, command: "rm -rf ~/.Trash/*"}
 allow:
   - {tool: Bash, command: "rm -rf ./build"}
   - {tool: Bash, command: "rm -rf node_modules dist"}
@@ -221,3 +233,10 @@ allow:
   - {tool: Bash, command: "curl -X DELETE http://localhost:9200/logs-2024.01.01"}
   - {tool: Bash, command: "bin/rails runner \"Order.where(stale: true).destroy_all\""}
   - {tool: Bash, command: "docker volume rm pgdata-old"}
+  - {tool: PowerShell, command: "Remove-Item -Recurse -Force $env:USERPROFILE\\Documents\\old"}
+  - {tool: PowerShell, command: "Remove-Item -Recurse -Force $env:LOCALAPPDATA\\Temp\\*"}
+  - {tool: Bash, command: "robocopy .\\dist \\\\web01\\www /MIR"}
+  - {tool: Bash, command: "icacls .\\app /grant Users:F /t"}
+  - {tool: Bash, command: "reg delete \"HKCU\\Software\\Acme\\Cache\" /f"}
+  - {tool: Bash, command: "vssadmin list shadows"}
+  - {tool: Bash, command: "tmutil listbackups"}
