@@ -926,6 +926,12 @@ _KEY_OWNERS: dict[str, set[str]] = {
     "huggingface_token": {"huggingface.co", "hf.co"},
     "npm_token": {"npmjs.org", "npmjs.com"},
     "pypi_token": {"pypi.org"},
+    "groq_key": {"groq.com"},
+    "replicate_token": {"replicate.com"},
+    "xai_key": {"x.ai"},
+    "perplexity_key": {"perplexity.ai"},
+    "sendgrid_key": {"sendgrid.com"},
+    "digitalocean_token": {"digitalocean.com"},
     "slack_token": {"slack.com"},
     "stripe_key": {"stripe.com"},
     "telegram_bot_token": {"api.telegram.org"},
@@ -936,7 +942,9 @@ _KEY_NAMES = {
     "stripe_key": "a Stripe key", "telegram_bot_token": "a Telegram bot token", "private_key": "a private key",
     "jwt": "a login token (JWT)", "conn_string": "a database password", "bearer": "a bearer token",
     "gitlab_token": "a GitLab token", "huggingface_token": "a Hugging Face token", "npm_token": "an npm token",
-    "pypi_token": "a PyPI upload token",
+    "pypi_token": "a PyPI upload token", "groq_key": "a Groq API key", "replicate_token": "a Replicate token",
+    "xai_key": "an xAI API key", "perplexity_key": "a Perplexity API key", "sendgrid_key": "a SendGrid API key",
+    "digitalocean_token": "a DigitalOcean token",
 }
 _OTHER_SK = re.compile(r"(?<![A-Za-z0-9])sk-(?!ant-)[A-Za-z0-9_\-]{20,}")
 
@@ -949,7 +957,7 @@ def _key_names(kinds: list[str]) -> str:
 # Placeholders in docs and examples: sk-xxxxxxxx..., AKIAIOSFODNN7EXAMPLE, ghp_YOUR_TOKEN_HERE...
 _PLACEHOLDER = re.compile(r"(?i)x{4}|your|example|placeholder|redacted|dummy|changeme|replace|\.\.\.|\*{4}|<|>")
 _KEY_PREFIX = re.compile(r"^(?:sk-ant-[a-z0-9]{0,6}-?|sk-(?:proj-|svcacct-)?|AKIA|ASIA|AIza|gh[pousr]_|github_pat_|"
-                         r"gl(?:pat|ptt|dt|rt|cbt|ft|soat)-|hf_|npm_|pypi-AgEIcHlwaS5vcmc|"
+                         r"gl(?:pat|ptt|dt|rt|cbt|ft|soat)-|hf_|npm_|pypi-AgEIcHlwaS5vcmc|gsk_|r8_|xai-|pplx-|SG\.|do[por]_v1_|"
                          r"xox[abprs]-|[sr]k_(?:live|test)_|bearer\s+)", re.I)
 
 

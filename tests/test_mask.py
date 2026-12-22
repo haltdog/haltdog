@@ -13,3 +13,18 @@ def test_gitlab_hugging_face_npm_and_pypi_tokens_are_masked():
         assert mask(text) == f"token=[{name}] done"
         assert find_secrets(text) == [name]
     assert find_secrets("hf_tokenizer npm_config_cache pypi-simple glpat-short") == []
+
+
+GROQ = "gs" + "k_" + "Wq3Rt5Yu7Io9Pa1Sd3Fg5Hj7Kl9Zx1Cv3Bn5Mq7We9Rt1Yu3Io5"
+R8 = "r" + "8_" + "Hb7Nm2Kq9Lw4Xz6Vc1Rt8Yp3Sd5Fg0Jk2Mn4"
+XAI = "xa" + "i-" + "Qw2Er4Ty6Ui8Op0As2Df4Gh6Jk8Lz0Xc2Vb4Nm6Qw8Er0Ty2Ui4Op6As8Df0Gh2Jk4Lz6Xc8Vb0Nm2Qw4Er6"
+PPLX = "pp" + "lx-" + "a1S2d3F4g5H6j7K8l9Z0x1C2v3B4n5M6q7W8e9R0t1Y2u3"
+SENDGRID = "S" + "G." + "Ab3De5Gh7Jk9Mn1Pq3St5V" + "." + "Xy7Za9Bc1Ef3Hi5Kl7No9Qr1Tu3Wx5Za7Cd9Fg1Ij3L"
+DO = "do" + "p_v1_" + "3f9a2c7e1b5d8f0a4c6e2b9d7f1a3c5e8b0d2f4a6c9e1b3d5f7a0c2e4b6d8f1a"
+
+
+def test_ai_and_cloud_provider_keys_are_masked():
+    for name, token in {"groq_key": GROQ, "replicate_token": R8, "xai_key": XAI, "perplexity_key": PPLX,
+                        "sendgrid_key": SENDGRID, "digitalocean_token": DO}.items():
+        assert mask(f"key {token} end") == f"key [{name}] end"
+    assert find_secrets("gsk_short r8_x xai-grok pplx-api SG.x.y dop_v1_x") == []
