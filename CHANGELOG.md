@@ -192,6 +192,7 @@
   Stripe webhook secrets (`whsec_`) and Slack and Discord webhook addresses are treated the same way.
 
 ### Fixed
+- The PyPI page links to the website, source, issues, changelog and security policy (`[project.urls]`).
 - The credential alert (X01) names the key in words ("Sent a GitHub token to the model") instead of an internal
   label ("github_token").
 - Settings and agent limits are checked: a non-number was a 500 error, and a negative, zero or NaN value was

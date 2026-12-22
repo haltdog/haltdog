@@ -30,6 +30,13 @@ dependencies = [
     "jinja2>=3.1,<4",
 ]
 
+[project.urls]
+Homepage = "https://haltdog.com"
+Repository = "https://github.com/haltdog/haltdog"
+Issues = "https://github.com/haltdog/haltdog/issues"
+Changelog = "https://github.com/haltdog/haltdog/blob/main/CHANGELOG.md"
+Security = "https://github.com/haltdog/haltdog/blob/main/SECURITY.md"
+
 [project.optional-dependencies]
 postgres = ["asyncpg>=0.29,<1"]
 
