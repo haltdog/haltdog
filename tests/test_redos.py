@@ -48,6 +48,7 @@ FUNCS = {
     "danger(Write)": lambda t: danger.check_tool_call("Write", {"file_path": "x.py", "content": t}),
     "danger(custom tool)": lambda t: danger.check_tool_call("custom_tool", {"file_path": "x.py", "content": t}),
     "danger(sql)": lambda t: danger.check_tool_call("execute_sql", {"sql": t}),
+    "danger(WebFetch)": lambda t: danger.check_tool_call("WebFetch", {"url": "https://x.example/?q=" + t}),
     "scripts_run": danger.scripts_run,
     "check_script": danger.check_script,
     "script_written": lambda t: danger.script_written("Write", {"file_path": "x.sh", "content": t}),
