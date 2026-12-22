@@ -34,6 +34,10 @@
 - Telegram stop alerts: project, what happened, burned and saved, “already stopped, you can go back to
   sleep”, and **Resume / +10 steps (or +$5 today) / Keep stopped / False alarm** buttons.
 - Settings: daily budget quick picks ($0.50, $1, $5, $20).
+- **Keep task history** (Settings > Data, `HALTDOG_RETENTION_DAYS`): delete finished tasks older than 7, 30, 90 or
+  365 days, at start and every 6 hours. Off by default (keeps everything, as before). Paused tasks, daily totals
+  and the hash-chained audit log are never deleted; each clean-up is written to the audit log. Settings > Data
+  also shows the database size.
 - Task page: **Timeline**, a span waterfall of every call (start, duration, first token, stops in red).
 - Show money in A$: the dashboard and Telegram alerts convert at a rate you set (1.54 by default, no
   online lookups). Limits, prices and webhooks stay in US$. `HALTDOG_CURRENCY=AUD`, `HALTDOG_AUD_PER_USD`.

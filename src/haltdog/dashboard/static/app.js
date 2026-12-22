@@ -90,6 +90,11 @@
     d.showModal();
     const first = $("select, input", d); if (first) first.focus();
   }
+  function fmtBytes(n) {
+    const u = ["bytes", "KB", "MB", "GB", "TB"]; let i = 0; n = +n || 0;
+    while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+    return `${i ? n.toFixed(n < 10 ? 1 : 0) : n} ${u[i]}`;
+  }
   async function copy(text, label = "Copied") {
     try { await navigator.clipboard.writeText(text); return true; } catch (_) {
       const ta = document.createElement("textarea"); ta.value = text; document.body.appendChild(ta); ta.select();
@@ -791,6 +796,7 @@
   PAGES.settings = async () => {
     const [s, audit] = await Promise.all([api("/settings"), api("/audit")]);
     const pref = themePref();
+    const keepDays = +s.retention_days || 0, keep = keepDays ? `keeps ${plural(keepDays, "day")}` : "keeps everything";
     const lvl = (n, t, d) => `<label class="radio-row"><input type="radio" name="record_level" value="${n}"${+s.record_level === n ? " checked" : ""}><span><b>${t}</b><small>${d}</small></span></label>`;
     const fld = (k, label, step = "any") => `<div class="field-row"><label class="t" for="s-${k}"><b>${label}</b></label><input id="s-${k}" type="number" min="0" step="${step}" name="${k}" value="${esc(s[k])}"></div>`;
     root.innerHTML = pageHead("Your data stays on this device.", "Local only. No account, tracking or automatic update checks.") +
@@ -812,7 +818,7 @@
         </div></div>
         <div class="row"><button class="btn primary" type="submit">Save settings</button><span class="hint" style="margin:0 0 0 8px">Changes apply to the next request and appear in the audit log.</span></div></form>
       <div class="acc">
-        ${accItem("data", "Data", `${s.database === "postgres" ? "PostgreSQL" : "SQLite"} · Local database`, `<table class="kv"><tbody><tr><td>Database</td><td class="mono">${s.database === "postgres" ? "PostgreSQL" : "SQLite"}</td></tr><tr><td>Location</td><td class="mono">${esc(s.data_dir)}</td></tr><tr><td>Version</td><td class="mono">${esc(s.version)}</td></tr></tbody></table>
+        ${accItem("data", "Data", `${s.database === "postgres" ? "PostgreSQL" : "SQLite"} · ${s.storage_bytes != null ? fmtBytes(s.storage_bytes) : "Local database"} · ${keep}`, `<table class="kv"><tbody><tr><td>Database</td><td class="mono">${s.database === "postgres" ? "PostgreSQL" : "SQLite"}</td></tr><tr><td>Location</td><td class="mono">${esc(s.data_dir)}</td></tr>${s.storage_bytes != null ? `<tr><td>Size</td><td class="mono">${fmtBytes(s.storage_bytes)}</td></tr>` : ""}<tr><td>Task history</td><td>${cap(keep)} <button class="btn sm" type="button" id="retention-btn" style="margin-left:8px">Change</button></td></tr><tr><td>Version</td><td class="mono">${esc(s.version)}</td></tr></tbody></table>
           <div class="row" style="margin-top:14px"><a class="btn" href="/api/v1/export?days=30" download>Export 30 days</a><a class="btn" href="/api/docs" target="_blank" rel="noopener">API docs</a></div><p class="hint" style="margin-top:12px">Switch to Postgres with <code>HALTDOG_DATABASE_URL=postgresql+asyncpg://…</code></p>`)}
         ${accItem("audit", "Audit log", `${audit.valid ? "Hash chain intact" : "Hash chain broken"} · ${plural(audit.entries.length, "record")}`, audit.entries.length ? `<div class="row" style="justify-content:flex-end;margin-bottom:6px">${audit.valid ? status("green", "Hash chain intact") : status("red", "Hash chain broken")}</div><table><tbody>${audit.entries.slice(0, 15).map((e) => `<tr><td class="mono muted">#${e.seq}</td><td class="mono">${esc(e.event)}</td><td class="muted">${esc(summarizeDetail(e.detail))}</td><td>${esc(e.who === "dashboard" ? "You" : cap(String(e.who || "")))}</td><td class="num muted">${ago(e.ts_ms)}</td></tr>`).join("")}</tbody></table>` : `<p class="muted">No entries yet.</p>`)}
       </div>`;
@@ -824,6 +830,12 @@
     $$("[data-cur]").forEach((b) => b.onclick = () => {
       $("#set-form").currency.value = b.dataset.cur; $("#aud-rate").hidden = b.dataset.cur !== "AUD";
       $$("[data-cur]").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+    });
+    $("#retention-btn").onclick = () => sheet("Keep task history", `<label class="f" for="f-ret">Keep finished tasks for</label><select id="f-ret" name="days">${[[0, "Forever"], [7, "7 days"], [30, "30 days"], [90, "90 days"], [365, "1 year"]].concat([0, 7, 30, 90, 365].includes(keepDays) ? [] : [[keepDays, plural(keepDays, "day")]]).map(([v, t]) => `<option value="${v}"${keepDays === v ? " selected" : ""}>${t}</option>`).join("")}</select>
+      <p class="hint" style="margin-top:12px">Older finished tasks, their steps and alert records are deleted for good, now and every 6 hours. Daily totals, paused tasks and the audit log stay.</p>`, async (f) => {
+      const days = +f.days.value;
+      await api("/settings", { method: "PUT", body: { retention_days: days } });
+      toast(days ? `Keeping ${plural(days, "day")} of history.` : "Keeping all history."); render(true);
     });
     $("#set-form").onsubmit = async (e) => {
       e.preventDefault();

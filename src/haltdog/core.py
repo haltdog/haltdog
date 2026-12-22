@@ -134,6 +134,7 @@ class Watchdog:
         self._alert_client = alert_client or httpx.AsyncClient()
         self._owns_alert_client = alert_client is None
         self._poller: asyncio.Task | None = None
+        self._janitor: asyncio.Task | None = None
         self.approvals: dict[str, Approval] = {}
         self.paused_projects: dict[str, PauseInfo] = {}
         self.cost_today_project: dict[str, float] = {}
@@ -167,10 +168,13 @@ class Watchdog:
                                    tokens_per_s=st.get("tokens_per_s"), error_kind=st.get("error_kind"),
                                    ts=st["created_ms"] / 1000)
         self.restart_poller()
+        self._janitor = asyncio.create_task(self._retention_loop())
 
     async def stop(self) -> None:
         if self._poller:
             self._poller.cancel()
+        if self._janitor:
+            self._janitor.cancel()
         await self.drain()
         if self._owns_alert_client:
             await self._alert_client.aclose()
@@ -233,7 +237,31 @@ class Watchdog:
         await self.repo.audit(who, "settings_changed", redacted)
         if {"telegram_bot_token", "telegram_chat_id"} & clean.keys():
             self.restart_poller()
+        if clean.get("retention_days"):
+            self.spawn(self.purge_history())
         self.publish({"type": "settings"})
+
+    # ------------------------------------------------------------------ retention
+    async def purge_history(self) -> int:
+        """Delete task history older than settings.retention_days (0 = keep everything)."""
+        days = int(self.settings.retention_days or 0)
+        if days <= 0:
+            return 0
+        n = await self.repo.purge_before(now_ms() - days * 86_400_000)
+        if n:
+            await self.repo.audit("system", "history_deleted", {"older_than_days": days, "steps": n})
+            log.info("deleted %d steps older than %d days", n, days)
+        return n
+
+    async def _retention_loop(self) -> None:
+        while True:
+            try:
+                await self.purge_history()
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001 - housekeeping must never stop the proxy
+                log.warning("could not delete old history: %r", e)
+            await asyncio.sleep(6 * 3600)
 
     # ------------------------------------------------------------------ live events
     def subscribe(self) -> asyncio.Queue:

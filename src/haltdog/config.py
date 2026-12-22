@@ -59,6 +59,9 @@ class Settings(BaseModel):
     # stops that project only. 0 = no project budget; project_budgets overrides it per project name.
     project_daily_budget_usd: float = 0.0
     project_budgets: dict[str, float] = Field(default_factory=dict)
+    # Delete finished tasks (their steps, signals and alert records) older than this many days, once at start
+    # and every 6 hours. 0 = keep everything. Paused tasks, daily totals and the audit log are always kept.
+    retention_days: int = 0
     currency: Literal["USD", "AUD"] = "USD"  # how the dashboard shows money; limits and prices stay in US$
     aud_per_usd: float = 1.54  # set by the user (no network lookups); 1.54 was the rate on 2026-12-22
     rule_timeout_ms: int = 50  # rule evaluation budget; on timeout we fail open
@@ -118,6 +121,7 @@ _ENV_CASTS: dict[str, Any] = {
     "daily_budget_usd": float,
     "aud_per_usd": float,
     "approval_wait_s": int,
+    "retention_days": int,
     "project_daily_budget_usd": float,
     "currency": lambda v: "AUD" if v.strip().upper() == "AUD" else "USD",
     "burst_cost_usd": float,

@@ -42,8 +42,6 @@ def _run(args: argparse.Namespace) -> None:
 
 def _demo(args: argparse.Namespace) -> None:
     """Play a scenario in the terminal; no server, no API key, nothing written outside a temp dir."""
-    import httpx
-
     from .app import create_app
     from .config import load_settings
 

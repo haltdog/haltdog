@@ -145,6 +145,8 @@ Storage is SQLite in `~/.haltdog/` by default. For Postgres:
 - Record level 0 stores numbers only; level 1 (default) adds short snippets with keys, card numbers,
   emails and phone numbers masked; level 2 stores longer masked text for debugging.
 - Credentials are forwarded, never written to disk. Alerts never include prompts or code.
+- History is kept until you choose otherwise: Settings > Data > Keep task history (or `HALTDOG_RETENTION_DAYS=30`)
+  deletes older finished tasks. Daily totals and the audit log stay.
 - Report cards are de-identified: no prompts, paths, commands or agent names unless you opt in.
 - The dashboard has no login: it trusts whoever can reach it, so it listens on 127.0.0.1 by default. Web pages
   cannot use it through your browser: requests from other sites and DNS-rebinding host names are refused (set

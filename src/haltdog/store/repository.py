@@ -167,7 +167,13 @@ class Repository(ABC):
     async def steps_since(self, since_ms: int) -> list[dict[str, Any]]: ...
 
     @abstractmethod
-    async def purge_before(self, before_ms: int) -> int: ...
+    async def purge_before(self, before_ms: int) -> int:
+        """Delete tasks last active before before_ms (not paused ones), their steps and signals, and older
+        alert records. Returns the number of steps deleted."""
+
+    @abstractmethod
+    async def storage_bytes(self) -> int | None:
+        """Size of the database on disk, or None when it can't be told (Postgres without rights)."""
 
 
 class SqlRepository(Repository):
@@ -481,8 +487,21 @@ class SqlRepository(Repository):
     async def purge_before(self, before_ms: int) -> int:
         async with self._write_lock:
             async with self.engine.begin() as conn:
-                old = select(sessions.c.id).where(sessions.c.last_ms < before_ms)
+                stale = and_(sessions.c.last_ms < before_ms, sessions.c.status != "paused")
+                old = select(sessions.c.id).where(stale)
                 n = (await conn.execute(steps.delete().where(steps.c.session_id.in_(old)))).rowcount or 0
                 await conn.execute(signals.delete().where(signals.c.session_id.in_(old)))
-                await conn.execute(sessions.delete().where(sessions.c.last_ms < before_ms))
+                await conn.execute(sessions.delete().where(stale))
+                await conn.execute(alerts_log.delete().where(alerts_log.c.created_ms < before_ms))
                 return n
+
+    async def storage_bytes(self) -> int | None:
+        try:
+            async with self.engine.connect() as conn:
+                if self._is_pg:
+                    return int((await conn.exec_driver_sql("SELECT pg_database_size(current_database())")).scalar())
+                pages = (await conn.exec_driver_sql("PRAGMA page_count")).scalar() or 0
+                size = (await conn.exec_driver_sql("PRAGMA page_size")).scalar() or 0
+                return int(pages) * int(size)
+        except Exception:  # noqa: BLE001 - a size readout must never break the settings page
+            return None

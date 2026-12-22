@@ -305,6 +305,7 @@ def _settings_view(wd: Watchdog) -> dict[str, Any]:
     out["webhook_secret"] = "•••" if s.webhook_secret else ""
     out["database"] = "postgres" if s.resolved_database_url.startswith("postgresql") else "sqlite"
     out["data_dir"] = str(s.data_dir)
+    out["storage_bytes"] = None  # filled by get_settings; kept out of PUT replies to stay cheap
     out["version"] = __version__
     out["plan"] = entitlements.current_plan()
     return out
@@ -312,7 +313,10 @@ def _settings_view(wd: Watchdog) -> dict[str, Any]:
 
 @router.get("/settings")
 async def get_settings(request: Request) -> dict[str, Any]:
-    return _settings_view(wd_of(request))
+    wd = wd_of(request)
+    out = _settings_view(wd)
+    out["storage_bytes"] = await wd.repo.storage_bytes()
+    return out
 
 
 @router.put("/settings")
@@ -338,6 +342,8 @@ async def put_settings(body: dict[str, Any], request: Request) -> dict[str, Any]
         raise HTTPException(400, "currency must be USD or AUD")
     if "aud_per_usd" in clean and not 0.1 <= clean["aud_per_usd"] <= 10:
         raise HTTPException(400, "aud_per_usd must be between 0.1 and 10")
+    if "retention_days" in clean and not 0 <= clean["retention_days"] <= 3650:
+        raise HTTPException(400, "retention_days must be between 0 (keep everything) and 3650")
     if "approval_wait_s" in clean and not 0 <= clean["approval_wait_s"] <= 300:
         raise HTTPException(400, "approval_wait_s must be between 0 (off) and 300")
     if "project_budgets" in clean:
