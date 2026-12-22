@@ -333,10 +333,12 @@ def _pipes_download_to_shell(cmd: str) -> bool:
     return _RUN_DOWNLOAD.search(cmd) is not None or _PS_RUN_DOWNLOAD.search(cmd) is not None
 
 
+_HOME_DIR = r"(?:~|\$HOME|/home/\w+|/Users/\w+|/root|\$env:USERPROFILE|%USERPROFILE%|[A-Za-z]:\\Users\\[^\\\s]+)"
 _SECRET_FILES = re.compile(
-    r"(~|\$HOME|/home/\w+|/Users/\w+|/root)?/?\.(ssh/id_[a-z0-9]+|aws/credentials|config/gcloud|netrc|docker/config\.json|kube/config|npmrc|pypirc)\b|"
-    r"(~|\$HOME|/home/\w+|/Users/\w+|/root)/\.(ssh|aws|gnupg)/?(?=[\s|;&)'\"]|$)|"  # the whole folder (tar, zip)
-    r"(^|[\s/'\"=@(])\.env(?!\.(?:example|sample|template|dist)\b)(\.[a-z]+)?\b|\b(id_rsa|id_ed25519)\b"
+    _HOME_DIR + r"?[\\/]?\.(ssh[\\/]id_[a-z0-9]+|aws[\\/]credentials|config[\\/]gcloud|netrc|docker[\\/]config\.json|"
+    r"kube[\\/]config|npmrc|pypirc)(?![\w.-])|"
+    + _HOME_DIR + r"[\\/]\.(ssh|aws|gnupg)[\\/]?(?=[\s|;&)'\"]|$)|"  # the whole folder (tar, zip)
+    r"(^|[\s/'\"=@(])\.env(?!\.(?:example|sample|template|dist)\b)(\.[a-z]+)?\b|\b(id_rsa|id_ed25519|id_ecdsa)(?![\w.-])"
 )
 _NET_SEND = re.compile(
     r"\b(curl|wget|http|httpie|nc|ncat|netcat|socat|telnet|scp|rsync|ftp|sftp|nslookup|dig|Invoke-RestMethod|"

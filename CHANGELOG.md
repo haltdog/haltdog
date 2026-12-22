@@ -165,7 +165,7 @@
   `/dev/vd*`, and `vercel remove --yes`. Fewer false alarms from the same family: `mkfs` that builds an image file
   (`mkfs.ext4 disk.img`), `shred --random-source /dev/urandom file`, `shred -u /tmp/key.pem`, `git rm -r --cached .`
   and `git rm -r .` (git keeps the files) now pass. Checked against all 33,520 example commands in the tldr pages:
-  63 are blocked, every one a real wipe or drop. 232 golden cases.
+  63 are blocked, every one a real wipe or drop. 236 golden cases.
 - **Writing a file is no longer treated as running it.** A Dockerfile with the usual
   `RUN curl -fsSL https://deb.nodesource.com/setup_20.x | bash -`, a Makefile target that drops the dev database
   or a doc that warns against `rm -rf /` was blocked as a dangerous command, in the proxy and in `haltdog hook`,
@@ -191,7 +191,9 @@
   keys read in code (`os.environ["OPENAI_API_KEY"]`, `os.getenv(...)`, `process.env.STRIPE_SECRET_KEY`,
   `$env:...`); every variable at once (`env | curl ...`, `printenv | nc ...`, `json.dumps(os.environ)`,
   `JSON.stringify(process.env)`); a whole `~/.ssh`, `~/.aws` or `~/.gnupg` folder (`tar czf - ~/.ssh | nc ...`);
-  and `curl -F file=@.env`. `.env.example` and friends are not secrets. Fixed: docker's `--rm` flag next to a
+  and `curl -F file=@.env`; Windows paths too (`$env:USERPROFILE\.aws\credentials`, `%USERPROFILE%\.ssh\id_ed25519`,
+  `C:\Users\name\.ssh`). `.env.example` and friends, public keys (`id_rsa.pub`) and pages such as
+  `.netrc-format.html` are not secrets. Fixed: docker's `--rm` flag next to a
   `..` path was read as `rm -r`.
 - **Running a script runs its lines.** Writing a blocked command into a file and running the file got around the
   guard. A command that runs a shell script (`bash teardown.sh`, `./teardown.sh`, `cd infra && ./down.sh`,
