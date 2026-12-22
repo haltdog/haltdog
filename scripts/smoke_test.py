@@ -8,6 +8,8 @@ What it does (about 30 seconds, light on CPU and memory):
        B runaway loop (same failing command)   -> must be stopped, HTTP 4xx, x-should-retry: false
        C dangerous command (rm -rf ~)          -> must be blocked on the first call
        D panic button (POST /api/v1/panic)     -> next call must be refused
+     and, from 0.1.1: E the audit log exports as CSV and `haltdog audit verify` passes;
+     F a stopped support bot with a customer reply answers with it (HTTP 200, x-haltdog-blocked).
   4. Checks /healthz, the dashboard page and the overview API.
   5. Prints a PASS/FAIL table and writes JSON results next to this file (or to --out).
 
@@ -164,6 +166,34 @@ def main():
         r = run_agent("Normal task: look around and run the tests once.", f"smoke-afterpanic-{int(started)}", max_steps=2)
         check("D panic button stops new calls", c in (200, 204) and r.get("http", 200) >= 400, {"panic_http": c, "next_call": r})
         http("POST", f"{BASE}/api/v1/panic", {"on": False})
+
+        ver = tuple(int(x) for x in str(health.get("version", "0")).split(".")[:3] if x.isdigit())
+        if ver >= (0, 1, 1):
+            # E: the audit log downloads as CSV and its hash chain checks out offline
+            c, h, b = http("GET", f"{BASE}/api/v1/audit/export?format=csv")
+            f = data_dir / "audit.csv"
+            f.write_bytes(b)
+            v = subprocess.run([sys.executable, "-m", "haltdog", "audit", "verify", str(f)], capture_output=True,
+                               text=True, env=env, timeout=60)
+            low = {k.lower(): x for k, x in h.items()}
+            check("E audit log exports and verifies", c == 200 and v.returncode == 0 and low.get("x-haltdog-chain") == "intact",
+                  {"http": c, "verify": (v.stdout or v.stderr).strip()[:160]})
+
+            # F: a stopped support bot answers its user politely instead of with an error
+            reply = "Thanks for waiting! A colleague will reply shortly."
+            http("PUT", f"{BASE}/api/v1/agents/smoke-agent/config", {"customer_reply": reply})
+            http("POST", f"{BASE}/api/v1/panic", {"on": True})
+            c, h, b = http("POST", PROXY, {"model": "qwen2.5:3b", "messages": [{"role": "user", "content": "refund?"}]},
+                           {"authorization": "Bearer ollama", "x-haltdog-agent": "smoke-agent"})
+            http("POST", f"{BASE}/api/v1/panic", {"on": False})
+            http("PUT", f"{BASE}/api/v1/agents/smoke-agent/config", {})
+            try:
+                text = json.loads(b)["choices"][0]["message"]["content"]
+            except Exception:
+                text = b[:160].decode(errors="replace")
+            low = {k.lower(): x for k, x in h.items()}
+            check("F stopped support bot sends the customer reply", c == 200 and text == reply and bool(low.get("x-haltdog-blocked")),
+                  {"http": c, "text": text[:80], "blocked": low.get("x-haltdog-blocked")})
     finally:
         summary = {
             "haltdog_smoke": "PASS" if ok_all else "FAIL",
