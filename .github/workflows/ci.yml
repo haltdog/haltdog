@@ -24,6 +24,25 @@ jobs:
       - name: Runtime licences are permissive
         run: uv run python scripts/check_licenses.py
 
+  sbom:
+    # Software bill of materials (CycloneDX 1.6) of what `pip install haltdog` brings in, plus the
+    # licence gate run against it: no GPL, LGPL, AGPL, SSPL, BUSL, Elastic or Llama-licence code.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --frozen --no-dev
+      - name: CycloneDX SBOM
+        run: uvx --from cyclonedx-bom==9.0.2 cyclonedx-py environment --pyproject pyproject.toml --of JSON -o sbom.cdx.json .venv
+      - name: Licence gate on the SBOM
+        run: uv run --no-dev --with packaging python scripts/check_licenses.py --sbom sbom.cdx.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sbom
+          path: sbom.cdx.json
+
   smoke:
     # Install the package the way users do and run scripts/smoke_test.py on each desktop OS.
     name: smoke (${{ matrix.os }})
