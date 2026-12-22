@@ -130,9 +130,13 @@ def stopped_response(ctx: CallContext, block: Block, body: bytes = b"", query: s
     text = ctx.guard.customer_reply
     if text:
         info = ctx.request
-        usage_chunk = info.stream and not ctx.hide_usage_chunk and _client_wants_usage(body)
-        built = customer_reply(ctx.protocol, info.kind, info.model, text, stream=info.stream,
-                               gemini_sse="alt=sse" in query.lower(), usage_chunk=usage_chunk)
+        try:
+            usage_chunk = info.stream and not ctx.hide_usage_chunk and _client_wants_usage(body)
+            built = customer_reply(ctx.protocol, info.kind, info.model, text, stream=info.stream,
+                                   gemini_sse="alt=sse" in query.lower(), usage_chunk=usage_chunk)
+        except Exception:  # noqa: BLE001 - the stop must hold: a broken reply falls back to the error
+            log.exception("customer reply failed; sending the stop as an error")
+            built = None
         if built is not None:
             content, media = built
             return Response(content, status_code=200, media_type=media,

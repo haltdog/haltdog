@@ -130,3 +130,21 @@ async def test_customer_reply_validation(tmp_path):
         assert r.status_code == 400
         r = await client.put("/api/v1/agents/a1/config", json={"customer_reply": "   "})
         assert r.status_code == 200 and "customer_reply" not in r.json()["config"]
+
+
+async def test_a_broken_reply_never_lets_the_call_through(tmp_path, monkeypatch):
+    import haltdog.proxy.forward as fw
+
+    def boom(*a, **k):
+        raise RuntimeError("bug in a reply builder")
+    monkeypatch.setattr(fw, "customer_reply", boom)
+    up = Upstream(lambda r: httpx.Response(200, json=anthropic_json([{"type": "text", "text": "hello"}])))
+    hdr = {"x-api-key": "k", "x-haltdog-agent": "support-bot", "x-haltdog-session": "chat-9"}
+    async with running_app(tmp_path, up) as (app, client):
+        await client.post("/anthropic/v1/messages", headers=hdr, json=anthropic_body())
+        aid = await _agent_id(app, client)
+        await client.put(f"/api/v1/agents/{aid}/config", json={"customer_reply": SORRY})
+        await app.state.wd.pause_session("chat-9", "dashboard")
+        calls = len(up.requests)
+        r = await client.post("/anthropic/v1/messages", headers=hdr, json=anthropic_body())
+        assert r.status_code == 403 and len(up.requests) == calls
