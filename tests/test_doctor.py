@@ -160,3 +160,24 @@ def test_database_without_settings_table_is_fine(tmp_path):
     con.close()
     c = _by_name(run_checks({"HALTDOG_DATA_DIR": str(tmp_path), "HALTDOG_PORT": str(_free_port())}, online=False))
     assert c["Alerts"].status == WARN and "Pause" not in c
+
+
+def test_claude_code_hook_is_reported(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    monkeypatch.chdir(tmp_path)
+    env = {"HALTDOG_DATA_DIR": str(tmp_path / "d"), "HALTDOG_PORT": str(_free_port()), "HOME": str(home)}
+    assert "Claude Code hook" not in _by_name(run_checks(env, online=False))  # no Claude Code here
+    (home / ".claude").mkdir(parents=True)
+    assert _by_name(run_checks(env, online=False))["Claude Code hook"].status == "info"
+    exe = tmp_path / "bin" / "haltdog"
+    exe.parent.mkdir()
+    exe.write_text("#!/bin/sh\n")
+    hook = {"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": f"{exe} hook"}]}]}}
+    (home / ".claude" / "settings.json").write_text(json.dumps(hook))
+    assert _by_name(run_checks(env, online=False))["Claude Code hook"].status == OK
+    hook["hooks"]["PreToolUse"][0]["hooks"][0]["command"] = f"{tmp_path}/gone/haltdog hook"
+    (home / ".claude" / "settings.json").write_text(json.dumps(hook))
+    c = _by_name(run_checks(env, online=False))["Claude Code hook"]
+    assert c.status == WARN and "not found" in c.detail
+    (home / ".claude" / "settings.json").write_text("{not json")
+    assert _by_name(run_checks(env, online=False))["Claude Code hook"].status == WARN

@@ -11,7 +11,8 @@
   and Gemini 3.8 Flash's new prices from 2027-01-01. These calls are no longer marked estimated. Provider health
   shows where each model's price comes from (built-in, yours, estimated or local $0).
 - **SECURITY.md**: how to report a vulnerability, what the guard catches and what it does not, how it fails.
-- **`haltdog doctor`**: read-only check of settings, data folder, database, port, alerts and upstreams.
+- **`haltdog doctor`**: read-only check of settings, data folder, database, port, alerts, upstreams and whether
+  Claude Code runs `haltdog hook` (and can find it).
 - **`haltdog hook`**: the dangerous-action guard as a Claude Code `PreToolUse` hook, no server needed.
 - **Projects, blast radius** (patch #20): spend is counted per `x-haltdog-project`; projects can have a daily budget
   (default or per project, rule **B05**) and can be paused and resumed on their own. Three stops within an hour now

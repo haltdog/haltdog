@@ -250,6 +250,38 @@ def _agent_env(settings, env: dict[str, str]) -> list[Check]:
     return out
 
 
+def _claude_hook(env: dict[str, str]) -> Check | None:
+    """Whether Claude Code runs `haltdog hook` (optional: it also checks tool calls that never pass the proxy)."""
+    home = env.get("HOME") or env.get("USERPROFILE")
+    if not home or not (Path(home) / ".claude").is_dir():
+        return None
+    found: tuple[Path, str] | None = None
+    for f in (Path(home) / ".claude" / "settings.json", Path.cwd() / ".claude" / "settings.json",
+              Path.cwd() / ".claude" / "settings.local.json"):
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            return Check("Claude Code hook", WARN, f"cannot read {f}", "Check that it is valid JSON.")
+        hooks = data.get("hooks") if isinstance(data, dict) else None
+        entries = hooks.get("PreToolUse") if isinstance(hooks, dict) else None
+        for entry in entries if isinstance(entries, list) else []:
+            inner = entry.get("hooks") if isinstance(entry, dict) else None
+            for h in inner if isinstance(inner, list) else []:
+                cmd = str(h.get("command") or "") if isinstance(h, dict) else ""
+                if "haltdog" in cmd and " hook" in cmd:
+                    found = (f, cmd.strip())
+    if found is None:
+        return Check("Claude Code hook", INFO, "not set up (optional: it also checks tool calls that skip the proxy, "
+                                               "see the README)")
+    exe = os.path.expandvars(os.path.expanduser(found[1].split()[0].strip("'\"")))
+    if shutil.which(exe, path=env.get("PATH")) is None and not Path(exe).is_file():
+        return Check("Claude Code hook", WARN, f"{found[0]} runs `{found[1]}`, but `{exe}` is not found",
+                     "Use the full path that `which haltdog` prints in the hook command.")
+    return Check("Claude Code hook", OK, f"set up in {found[0]}")
+
+
 def run_checks(env: dict[str, str] | None = None, *, online: bool = True) -> list[Check]:
     env = dict(os.environ if env is None else env)
     checks = [Check(brand.NAME, INFO, __version__), _python()]
@@ -281,6 +313,9 @@ def run_checks(env: dict[str, str] | None = None, *, online: bool = True) -> lis
         for name, p in settings.providers.items():
             checks.append(_reach(name, p.base_url, env))
     checks += _agent_env(settings, env)
+    hook = _claude_hook(env)
+    if hook:
+        checks.append(hook)
     return checks
 
 
