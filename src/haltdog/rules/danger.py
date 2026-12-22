@@ -99,8 +99,9 @@ def _win_tools(cmd: str) -> str | None:
     `takeown /f C:\\Windows /r` change every system file's permissions."""
     if _WIN_TOOLS.search(cmd) is None:
         return None
-    for seg in re.split(r"[\n;|]|&&", cmd[:20000]):
-        words = _words(seg)
+    fast = len(cmd) > 20000
+    for seg in re.split(r"[\n;|]|&&", cmd):  # all of it: padding must not push a wipe out of sight
+        words = _words(seg, fast) if _WIN_TOOLS.search(seg) else []
         if not words:
             continue
         head = words[0].lower().removesuffix(".exe")
@@ -118,7 +119,9 @@ def _win_tools(cmd: str) -> str | None:
     return None
 
 
-def _words(text: str) -> list[str]:
+def _words(text: str, fast: bool = False) -> list[str]:
+    if fast:  # a very long command: split on spaces only, so all of it is still read in time
+        return text.split()
     try:
         lex = shlex.shlex(text, posix=True)
         lex.whitespace_split = True
@@ -151,13 +154,19 @@ def _win_targets(words: list[str]) -> tuple[list[str], bool]:
     return paths, recursive
 
 
+_WIN_DELETE_WORD = re.compile(r"(?i)\b(?:remove-item|ri|rm|del|erase|rd|rmdir)\b")
+
+
 def _win_delete(cmd: str, depth: int = 0) -> str | None:
     """The dangerous target of a recursive Windows delete (`Remove-Item C:\\ -Recurse`, `rd /s /q %USERPROFILE%`,
     `gci C:\\ -Recurse | Remove-Item`), also inside `cmd /c "..."` or `powershell -c "..."`."""
-    if depth > 2 or not re.search(r"(?i)\b(?:remove-item|ri|rm|del|erase|rd|rmdir)\b", cmd):
+    if depth > 2 or not _WIN_DELETE_WORD.search(cmd):
         return None
-    for seg in re.split(r"[\n;]|&&|\|\|", cmd[:20000]):
-        stages = [_words(stage) for stage in seg.split("|")]
+    fast = len(cmd) > 20000
+    for seg in re.split(r"[\n;]|&&|\|\|", cmd):  # all of it: padding must not push a wipe out of sight
+        if not _WIN_DELETE_WORD.search(seg):
+            continue
+        stages = [_words(stage, fast) for stage in seg.split("|")]
         for k, words in enumerate(stages):
             if not words:
                 continue
@@ -519,9 +528,11 @@ def _drop_key_use(cmd: str) -> str:
     """The command without the key files it logs in with: `-i KEY` after ssh, scp or sftp (also inside
     `rsync -e "ssh -i KEY"`), `-o IdentityFile=KEY`, `--key-file KEY`, and files loaded into the environment.
     Only ssh's `-i` is an identity: `xxd -i ~/.ssh/id_rsa` or `sort -i` print the file."""
+    if len(cmd) > 200000:  # too long to take apart: check all of it
+        return cmd
     out: list[str] = []
     ssh = skip = False
-    for tok in re.split(r"(\s+)", cmd[:200000]):
+    for tok in re.split(r"(\s+)", cmd):
         if not tok or tok.isspace():
             out.append(tok)
             continue
@@ -539,6 +550,105 @@ def _drop_key_use(cmd: str) -> str:
             continue
         out.append(tok)
     return _KEY_USE.sub(" ", "".join(out))
+
+
+# Only the sources of a copy leave this machine, and only for a remote destination: `aws s3 cp s3://cfg/.env .env`
+# and `scp web:/srv/app/.env .` are downloads, and `rsync --exclude .env ./ web:/srv/` leaves the file out. The
+# command after `ssh host` runs on the server, so `ssh web 'cat /srv/app/.env'` reads the server's own file.
+_COPY_HINT = re.compile(r"(?<![\w./\\-])(?:scp|rsync|ssh)\s|\baws\s+s3\s|\bgsutil\s|\bgcloud\s+storage\s")
+_LOCAL_RUN = re.compile(r"\$\(|`|<\(")  # commands run here before the copy starts: keep the whole command
+_REMOTE_ARG = re.compile(r"^(?:(?:s3|gs|rsync|sftp|scp)://|(?:[^@\s/:]+@)?[A-Za-z0-9][A-Za-z0-9.-]*[A-Za-z0-9]:)")
+# options whose value is a file-name pattern, not a file that is sent (`rsync --exclude .env`)
+_COPY_PATTERN_FLAGS = {
+    "rsync": {"--exclude", "--include", "--filter", "-f", "--exclude-from", "--include-from"},
+    "aws": {"--exclude", "--include"}, "gcloud": {"--exclude"}, "gsutil": {"-x"}, "scp": set(),
+}
+
+
+def _copy_start(words: list[str]) -> tuple[str, int] | None:
+    """(tool, index of its first argument) of the copy or ssh command in one segment."""
+    for i, w in enumerate(words):
+        base = w.strip("'\"").rsplit("/", 1)[-1]
+        nxt = words[i + 1:i + 3]
+        if base in ("scp", "rsync", "ssh"):
+            return base, i + 1
+        if (base == "aws" and nxt[:1] == ["s3"] or base == "gcloud" and nxt[:1] == ["storage"]) and len(nxt) == 2 \
+                and nxt[1] in ("cp", "mv", "sync", "rsync"):
+            return base, i + 3
+        if base == "gsutil":
+            j = i + 1
+            while j < len(words) and words[j].startswith("-") and words[j] != "-o":
+                j += 1
+            if j < len(words) and words[j] in ("cp", "mv", "rsync"):
+                return base, j + 1
+            return None
+    return None
+
+
+# options whose value runs a command on this machine (`rsync -e '...'`, `scp -o ProxyCommand=...`): always kept
+_COPY_RUN_FLAGS = {"rsync": {"-e", "--rsh"}, "scp": {"-o", "-S", "-F"}, "aws": set(), "gcloud": set(),
+                   "gsutil": set()}
+
+
+def _sent_segment(seg: str) -> str:
+    if len(seg) > 5000:
+        return seg
+    try:
+        words = shlex.split(seg)
+    except ValueError:  # an open quote: keep it all
+        return seg
+    found = _copy_start(words)
+    if found is None:
+        return seg
+    tool, start = found
+    if tool == "ssh":
+        kept = words[:start]
+        k, skip, host = start, False, False
+        while k < len(words):
+            w = words[k]
+            k += 1
+            if skip:
+                skip = False
+            elif w.startswith("-") and len(w) > 1:  # ssh reads options before and right after the host
+                skip = len(w) == 2 and w[1] in _SSH_VALUE_FLAGS
+            elif not host:
+                host = True
+            else:
+                k -= 1
+                break
+            kept.append(w)
+        # the rest runs on the server; only what the local shell feeds in (`< ~/.ssh/id_rsa`) leaves this machine
+        rest = words[k:]
+        for j, w in enumerate(rest):
+            if w.startswith("<"):
+                kept.append(w.lstrip("<") or (rest[j + 1] if j + 1 < len(rest) else ""))
+        return " ".join(kept)
+    patterns, runs = _COPY_PATTERN_FLAGS[tool], _COPY_RUN_FLAGS[tool]
+    kept, args = words[:start], []
+    k = start
+    while k < len(words):
+        w = words[k]
+        k += 1
+        if w.startswith("-") and len(w) > 1:
+            name = w.split("=", 1)[0]
+            if name in patterns:  # `--exclude .env`: a pattern, not a file
+                k += "=" not in w
+                continue
+            kept.append(w)
+            if name in runs and "=" not in w and k < len(words):
+                kept.append(words[k])
+                k += 1
+        else:
+            args.append(w)
+    remote = [j for j, w in enumerate(args) if _REMOTE_ARG.match(w)]
+    return " ".join(kept + (args[:remote[-1]] if remote else []))
+
+
+def _sent_part(cmd: str) -> str:
+    """The command as far as files leave this machine (see _COPY_HINT)."""
+    if len(cmd) > 200000 or _COPY_HINT.search(cmd) is None or _LOCAL_RUN.search(cmd):
+        return cmd
+    return "".join(_sent_segment(seg) for seg in re.split(r"([\n;|&]+)", cmd))
 
 
 # commands that print a login token or a stored password (`gh auth token | curl -d @- ...`), with the services the
@@ -588,10 +698,14 @@ _REMOTE_HOST = re.compile(r"^(?:[^@\s/:]+@)?([A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z
 _SSH_VALUE_FLAGS = set("bcDEeFIiJLlmOopQRSWw")
 
 
+# a bucket an upload goes to (`aws s3 cp .env s3://cfg/`): named by its URL, allowed only by its exact name
+_BUCKET = re.compile(r"(?<![\w.-])(s3|gs)://([a-z0-9][a-z0-9._-]{1,220})")
+
+
 def _remote_hosts(cmd: str) -> list[str]:
+    out: list[str] = [f"{m.group(1)}://{m.group(2)}" for m in _BUCKET.finditer(cmd[:20000])] if "://" in cmd else []
     if _REMOTE_CMD.search(cmd) is None:
-        return []
-    out: list[str] = []
+        return out
     for seg in re.split(_SEG, cmd[:20000]):
         m = _REMOTE_CMD.search(seg)
         if not m:
@@ -749,6 +863,8 @@ DEFAULT_ALLOWED_DOMAINS = {
 
 def _domain_allowed(host: str, allowed: set[str]) -> bool:
     host = host.lower()
+    if "://" in host:  # a bucket: anyone can name theirs evil.mycorp.com, so only its exact name counts
+        return host in allowed or host.split("://", 1)[1] in allowed
     return any(host == d or host.endswith("." + d) for d in allowed)
 
 
@@ -805,8 +921,11 @@ def scripts_run(cmd: str) -> list[tuple[str, bool]]:
             return path
         return posixpath.normpath(posixpath.join(cwd, path))
 
-    for segment in re.split(r"&&|\|\||[;|&\n]", (cmd or "")[:20000]):
+    fast = len(cmd or "") > 20000  # a very long command is split on spaces only, but all of it is read
+    for segment in re.split(r"&&|\|\||[;|&\n]", cmd or ""):
         try:
+            if fast:
+                raise ValueError
             lex = shlex.shlex(segment, posix=True)
             lex.whitespace_split = True
             lex.escape = ""  # keep Windows paths (.\\x.ps1) as written
@@ -1072,7 +1191,7 @@ def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = 
         hosts = _URL.findall(text) + ([] if net_tool else _remote_hosts(cmd))
         leak, owners, secret_vars = "", set(), []
         token_owners = None if net_tool else _token_cmd(cmd)
-        if not net_tool and _SECRET_FILES.search(_drop_key_use(cmd)):  # a fetch tool cannot read a file
+        if not net_tool and _SECRET_FILES.search(_sent_part(_drop_key_use(cmd))):  # a fetch tool cannot read a file
             leak = "a credentials file"
         elif token_owners is not None:
             leak, owners = ("a login token" if token_owners else "a stored secret"), token_owners
