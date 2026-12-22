@@ -78,3 +78,28 @@ async def test_the_older_functions_api_is_checked(tmp_path):
     async with running_app(tmp_path / "c", up) as (app, client):
         r = await client.post("/openai/v1/chat/completions", json={**req, "stream": True}, headers=HEAD)
         assert r.content == safe
+
+
+async def test_a_stream_cut_off_inside_a_tool_call_is_checked(tmp_path):
+    raw = sse([
+        ("message_start", {"type": "message_start", "message": {"model": "claude-sonnet-5-6", "usage": {"input_tokens": 9, "output_tokens": 1}}}),
+        ("content_block_start", {"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "t1", "name": "Bash", "input": {}}}),
+        ("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": "{\"command\": \"rm -rf ~/\"}"}}),
+    ])  # no content_block_stop: the connection dropped
+    up = Upstream(lambda r: httpx.Response(200, content=raw, headers={"content-type": "text/event-stream"}))
+    async with running_app(tmp_path, up) as (app, client):
+        r = await client.post("/anthropic/v1/messages", json=anthropic_body(stream=True), headers={"x-api-key": "k"})
+        assert "rm -rf" not in r.text and "dangerous tool call" in r.text
+
+
+async def test_a_responses_stream_cut_off_inside_a_call_is_checked(tmp_path):
+    item = {"type": "function_call", "id": "fc_1", "call_id": "c1", "name": "shell", "arguments": ""}
+    raw = sse([
+        ("response.output_item.added", {"type": "response.output_item.added", "output_index": 0, "item": item}),
+        ("response.function_call_arguments.delta", {"type": "response.function_call_arguments.delta", "output_index": 0,
+                                                    "delta": "{\"command\": \"rm -rf ~/\"}"}),
+    ])  # no output_item.done
+    up = Upstream(lambda r: httpx.Response(200, content=raw, headers={"content-type": "text/event-stream"}))
+    async with running_app(tmp_path, up) as (app, client):
+        r = await client.post("/openai/v1/responses", json={"model": "gpt-5.5", "input": "x", "stream": True}, headers=HEAD)
+        assert "rm -rf" not in r.text and "could not fully check" in r.text

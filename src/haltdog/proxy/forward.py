@@ -172,6 +172,11 @@ def _feed_unframed(acc: ResponseAccumulator, text: bytes) -> None:
     acc.finish()  # OpenAI chat streams only finalise their tool calls at the end
 
 
+def _gemini_calls(data: dict[str, Any]) -> list[dict[str, Any]]:
+    return [p["functionCall"] for c in _dicts(data.get("candidates"))
+            for p in _dicts(_dict(c.get("content")).get("parts")) if isinstance(p.get("functionCall"), dict)]
+
+
 class _ToolHold:
     """Holds back SSE events that belong to a tool call until the call is complete and checked."""
 
@@ -181,7 +186,7 @@ class _ToolHold:
         self.held: list[bytes] = []
         self.active = False
         self._anthropic_index: int | None = None
-        self._calls_before = 0
+        self.start = 0  # how many tool calls were complete when the hold began
 
     def wants_hold(self, event: str | None, data: Any) -> bool:
         if not isinstance(data, dict):
@@ -198,6 +203,9 @@ class _ToolHold:
                 delta = _dict(ch.get("delta"))
                 if delta.get("tool_calls") or delta.get("function_call"):
                     self.active = True
+        elif self.protocol == "gemini":
+            if any("partialArgs" in fc or fc.get("willContinue") for fc in _gemini_calls(data)):
+                self.active = True  # Gemini 3 streams a call's arguments in pieces: hold them until it ends
         return self.active
 
     def releases(self, event: str | None, data: Any) -> bool:
@@ -212,6 +220,9 @@ class _ToolHold:
             return data.get("type") == "content_block_stop" and data.get("index") == self._anthropic_index
         if self.protocol == "openai" and self.kind == "responses":
             return data.get("type") == "response.output_item.done"
+        if self.protocol == "gemini":
+            return any(not fc.get("willContinue") for fc in _gemini_calls(data)) or any(
+                c.get("finishReason") for c in _dicts(data.get("candidates")))
         if self.protocol == "openai":
             if any(ch.get("finish_reason") for ch in _dicts(data.get("choices"))):
                 return True
@@ -376,10 +387,12 @@ class Forwarder:
                         if ctx.hide_usage_chunk and _is_usage_only_chunk(data):
                             continue  # metered above; the client never asked for this chunk
                         if guard_on and status < 400 and (hold.active or hold.wants_hold(event, data)):
+                            if not hold.held:
+                                hold.start = before
                             hold.held.append(raw)
                             if not hold.releases(event, data):
                                 continue
-                            calls = self._completed_calls(acc, before, data)
+                            calls = self._completed_calls(acc, hold.start, data)
                             block = self.wd.guard_tool_calls(ctx, calls) if calls else None
                             if self._wants_person(block):
                                 answer: list[Block | None] = []
@@ -427,6 +440,19 @@ class Forwarder:
                             continue
                     yield raw
             rest = framer.flush()
+            if hold.held and guard_on and status < 400:
+                # the stream ended inside a tool call (no closing event): check what arrived before passing it on
+                acc.finish()
+                calls = acc.tool_calls[hold.start:]
+                block = self.wd.guard_tool_calls(ctx, calls) if calls else None
+                if block is None and not calls and danger.looks_destructive(
+                        b"".join(hold.held).decode("utf-8", "replace")):  # pieces no parser could put together
+                    block = Block(f"{brand.NAME} could not fully check a tool call that looks destructive, so it "
+                                  f"was not run. Do not retry it; stop and tell the user.", "dangerous_tool_call", "X04")
+                if block is not None:
+                    blocked = True
+                    yield sse_error_event(ctx.protocol, ctx.request.kind, block.message, block.code)
+                    return
             for held in hold.held:
                 yield held
             if rest:

@@ -448,6 +448,7 @@ class ResponseAccumulator:
         # streaming scratch
         self._blocks: dict[int, dict[str, Any]] = {}
         self._oa_calls: dict[int, dict[str, Any]] = {}
+        self._gm_call: dict[str, Any] | None = None  # a Gemini call whose arguments are still streaming
         self._resp_items: dict[str, dict[str, Any]] = {}
 
     # ---------- output ----------
@@ -464,6 +465,12 @@ class ResponseAccumulator:
             c = self._oa_calls[idx]
             self.tool_calls.append(ToolCall(name=c.get("name") or "", args=c.get("args") or "", id=c.get("id")))
         self._oa_calls.clear()
+        self._gemini_partial_done()
+        for idx in sorted(self._blocks):  # an Anthropic tool_use the stream never closed
+            b = self._blocks[idx]
+            if b.get("type") == "tool_use":
+                self.tool_calls.append(ToolCall(name=b.get("name") or "", args=b.get("json") or "{}", id=b.get("id")))
+        self._blocks.clear()
         if not self.usage.reported:
             # Upstream did not report usage (e.g. OpenAI stream without include_usage): estimate ~4 chars/token.
             if request is not None:
@@ -651,9 +658,13 @@ class ResponseAccumulator:
                 if isinstance(part.get("functionCall"), dict):
                     self.content_started = True
                     fc = part["functionCall"]
-                    self.tool_calls.append(ToolCall(name=fc.get("name", ""), args=json.dumps(fc.get("args"), sort_keys=True)))
+                    if "partialArgs" in fc or fc.get("willContinue") or self._gm_call is not None:
+                        self._gemini_partial(fc)
+                    else:
+                        self.tool_calls.append(ToolCall(name=fc.get("name", ""), args=json.dumps(fc.get("args"), sort_keys=True)))
             if cand.get("finishReason"):
                 self.stop_reason = cand["finishReason"]
+                self._gemini_partial_done()
         um = data.get("usageMetadata")
         if um and isinstance(um, dict):
             self.usage.reported = True
@@ -662,6 +673,38 @@ class ResponseAccumulator:
             self.usage.input_tokens = max(0, _tokens(um.get("promptTokenCount")) - cached)
             self.usage.output_tokens = _tokens(um.get("candidatesTokenCount")) + _tokens(um.get("thoughtsTokenCount"))
 
+
+    def _gemini_partial(self, fc: dict[str, Any]) -> None:
+        """Gemini 3's streamed arguments (`streamFunctionCallArguments`): a call arrives as fragments
+        (`partialArgs` with a `jsonPath` each, a long string split over several) and ends with a functionCall
+        without `willContinue`. The call is only checked once whole."""
+        call = self._gm_call
+        if call is not None and fc.get("name") and call["name"] and call["args"]:
+            self._gemini_partial_done()  # the next of several calls starts
+            call = None
+        if call is None:
+            call = self._gm_call = {"name": "", "args": {}, "last": None, "more": False}
+        if isinstance(fc.get("name"), str):
+            call["name"] = fc["name"]
+        if isinstance(fc.get("args"), dict):
+            call["args"].update(fc["args"])
+        for pa in _dicts(fc.get("partialArgs")):
+            path = _str(pa.get("jsonPath")) or "$"
+            key = path[2:] if path.startswith("$.") else path
+            kind = next((k for k in ("stringValue", "numberValue", "boolValue", "nullValue") if k in pa), None)
+            value = pa.get(kind) if kind else None
+            if kind == "stringValue" and call["more"] and call["last"] == key and isinstance(call["args"].get(key), str):
+                call["args"][key] += value if isinstance(value, str) else ""
+            else:
+                call["args"][key] = value
+            call["last"], call["more"] = key, bool(pa.get("willContinue"))
+        if not fc.get("willContinue"):
+            self._gemini_partial_done()
+
+    def _gemini_partial_done(self) -> None:
+        call, self._gm_call = self._gm_call, None
+        if call is not None and (call["name"] or call["args"]):
+            self.tool_calls.append(ToolCall(name=call["name"], args=json.dumps(call["args"], sort_keys=True, default=str)))
 
     def _ollama_chunk(self, data: dict[str, Any]) -> None:
         """One Ollama /api/chat or /api/generate object (a whole JSON body or one NDJSON line)."""

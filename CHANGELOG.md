@@ -139,6 +139,10 @@
   answers are read as SSE or JSON lines, checked, metered and sent on decoded.
 - **The older OpenAI `functions` API was not guarded.** A `function_call` in a chat completion (instead of
   `tool_calls`), streamed or not, reached the agent unchecked. It is a tool call now.
+- **Gemini 3's streamed arguments** (`streamFunctionCallArguments`, a call's arguments in pieces, even a command
+  split over several chunks) were checked piece by piece, so no piece looked dangerous. The pieces are held and
+  the call is checked whole. A stream that ends inside a tool call (no closing event) is checked before the
+  pieces are passed on, instead of being passed on unchecked.
 - A command under an argument name no list knows (`{"shell_cmd": "rm -rf ~"}`, `{"params": {"cmd": "rm -rf /"}}`)
   was read from the JSON text, where the target looked like `~"}` and passed. Every string in the arguments is read
   on its own line now. Codex CLI's `write_stdin` (`chars`) is read as a command.
