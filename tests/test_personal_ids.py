@@ -115,6 +115,9 @@ async def test_a_call_that_cannot_be_checked_is_refused(tmp_path, monkeypatch):
         r = await client.post("/anthropic/v1/messages", headers=_hdr("f-2"), json=_ask("a long message here"))
         assert r.status_code == 403 and "more new text than it can check" in r.json()["error"]["message"]
         app.state.wd._ID_SCAN_LIMIT = 5_000_000
+        big = "Ledger line, nothing personal here. " * 5000 + "Client TFN 123 456 782."  # ~180 KB: off the loop
+        r = await client.post("/anthropic/v1/messages", headers=_hdr("f-4"), json=_ask(big))
+        assert r.status_code == 403 and "tax file number" in r.json()["error"]["message"]
         r = await client.post("/anthropic/v1/messages", headers=_hdr("f-3"), json=_ask("hello"))
         assert r.status_code == 200
 

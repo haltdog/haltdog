@@ -513,9 +513,9 @@ class Watchdog:
             return Block(f"{brand.NAME}: agent '{ctx.actor_name}' reached its daily budget of "
                          f"${g.daily_budget_usd:,.2f}. It stays stopped until midnight UTC, or until a person raises "
                          f"the budget at {url}{tg}. Do not retry.", "budget_exhausted", "B01")
-        return self.personal_data_check(ctx)
+        return await self.personal_data_check(ctx)
 
-    def personal_data_check(self, ctx: CallContext) -> Block | None:
+    async def personal_data_check(self, ctx: CallContext) -> Block | None:
         """X09 when it is on in Protect for this agent; never raises."""
         try:
             g = ctx.guard
@@ -523,11 +523,12 @@ class Watchdog:
                 return None
         except Exception:
             return None
-        return self._personal_data_gate(ctx)
+        return await self._personal_data_gate(ctx)
 
     _ID_SCAN_LIMIT = 5_000_000  # characters of new content per call; a bigger call is refused, not half-checked
+    _ID_SCAN_INLINE = 64_000  # about 15 ms; bigger content is scanned off the event loop so other calls keep moving
 
-    def _personal_data_gate(self, ctx: CallContext) -> Block | None:
+    async def _personal_data_gate(self, ctx: CallContext) -> Block | None:
         """X09 in Protect: refuse a call that would send a personal identifier, before it leaves.
 
         Fail-closed, unlike the rest of the gate: a call that cannot be checked is refused too."""
@@ -537,7 +538,10 @@ class Watchdog:
             if len(outgoing) > self._ID_SCAN_LIMIT:
                 found = "more new text than it can check in one call"
             else:
-                ids = find_personal_ids(outgoing, limit=self._ID_SCAN_LIMIT)
+                if len(outgoing) > self._ID_SCAN_INLINE:
+                    ids = await asyncio.to_thread(find_personal_ids, outgoing, self._ID_SCAN_LIMIT)
+                else:
+                    ids = find_personal_ids(outgoing, self._ID_SCAN_LIMIT)
                 found = f"a {', '.join(ids)}" if ids else ""
         except Exception:
             log.exception("personal data check failed; refusing the call (fail-closed)")

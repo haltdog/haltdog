@@ -224,7 +224,7 @@ class Forwarder:
             self.wd.stats["fail_open"] += 1
             log.exception("watchdog pre-check failed; forwarding anyway (fail-open)")
             # The personal-ID guard is fail-closed: it still runs (it needs no database) before anything is sent.
-            strict = self.wd.personal_data_check(ctx) if ctx is not None else None
+            strict = await self.wd.personal_data_check(ctx) if ctx is not None else None
             if strict:
                 self.wd.record_block(ctx, strict)
                 return stopped_response(ctx, strict, body, query)
