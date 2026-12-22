@@ -533,3 +533,18 @@ dialog.sheet .foot { display: flex; justify-content: flex-end; gap: 10px; margin
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+/* ------------------------------------------------------------ span waterfall (task page) */
+.wf { display: flex; flex-direction: column; gap: 2px; }
+.wf-row { display: grid; grid-template-columns: 180px 1fr 72px; gap: 10px; align-items: center; font-size: 12.5px; padding: 2px 0; }
+.wf-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
+.wf-track { position: relative; height: 14px; background: var(--surface-2); border-radius: 4px; }
+.wf-bar { position: absolute; top: 2px; bottom: 2px; min-width: 2px; background: var(--blue); border-radius: 3px; }
+.wf-bar.bad { background: var(--red); }
+.wf-bar b { position: absolute; top: -2px; bottom: -2px; width: 2px; margin-left: -1px; background: var(--text); border-radius: 1px; }
+.wf-ms { text-align: right; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.wf-axis { display: flex; justify-content: space-between; margin: 6px 82px 0 190px; color: var(--text-3); font-size: 12px; }
+@media (max-width: 640px) {
+  .wf-row { grid-template-columns: 92px 1fr 56px; gap: 6px; }
+  .wf-axis { margin: 6px 62px 0 98px; }
+}

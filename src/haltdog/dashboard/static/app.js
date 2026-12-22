@@ -412,6 +412,15 @@
         st.ttft_ms != null ? "first token " + ms(st.ttft_ms) : "", st.status_code ? "HTTP " + st.status_code : "", money(st.cost_usd, 4), st.rule_ms != null ? "rules " + ms(st.rule_ms) : "", st.estimated ? "estimated" : ""].filter(Boolean).join(" · ");
       return `<div class="tl-step${sigs.length || st.blocked ? " bad" : ""}"><div class="h">#${st.seq} ${head} ${tags}</div>${st.evidence && st.evidence.reply ? `<div class="say">${esc(st.evidence.reply)}</div>` : ""}<div class="m">${meta}</div></div>`;
     }).join("");
+    // span waterfall for engineers: when each call started, how long it took, where the first token came
+    const spans = d.steps.slice(-200).map((st) => ({ st, end: +st.created_ms || 0, start: (+st.created_ms || 0) - (+st.latency_ms || 0) }));
+    const t0 = spans.length ? Math.min(...spans.map((x) => x.start)) : 0, total = spans.length ? Math.max(1, Math.max(...spans.map((x) => x.end)) - t0) : 1;
+    const waterfall = spans.map(({ st, start, end }) => {
+      const tool = (st.tool_calls || [])[0], bad = st.blocked || (sigByStep[st.id] || []).length;
+      const ttft = st.ttft_ms != null && st.latency_ms ? Math.min(100, 100 * st.ttft_ms / st.latency_ms) : null;
+      return `<div class="wf-row" title="${esc(`#${st.seq} · ${ms(st.latency_ms)}${st.ttft_ms != null ? " · first token " + ms(st.ttft_ms) : ""} · ${money(st.cost_usd, 4)}`)}"><div class="wf-label">#${st.seq} ${esc(tool ? tool.name : st.model || "Model call")}</div>
+        <div class="wf-track"><i class="wf-bar${bad ? " bad" : ""}" style="left:${(100 * (start - t0) / total).toFixed(2)}%;width:${Math.max(0.4, 100 * (end - start) / total).toFixed(2)}%">${ttft != null ? `<b style="left:${ttft.toFixed(1)}%"></b>` : ""}</i></div><div class="wf-ms">${ms(st.latency_ms)}</div></div>`;
+    }).join("");
     root.innerHTML = `<div class="crumbs">${sessionPill(s)}<a href="/sessions">Tasks</a></div>
       ${pageHead(s.title || "Untitled task", [s.agent, s.id, PROVIDERS[s.provider] || s.provider, s.model].filter(Boolean).join(" · "), stopSig ? `<a class="btn" href="/reports?card=${encodeURIComponent(stopSig.id)}">Share report card</a>` : "")}
       <div class="card story">
@@ -426,6 +435,7 @@
         <div class="kpi"><div class="label">Model calls</div><div class="value">${num(s.steps)}</div></div>
         <div class="kpi"><div class="label">Tokens</div><div class="value">${num(tokens)}</div></div></div></div>
       <div class="acc">
+        ${spans.length ? accItem("waterfall", "Timeline", `Span waterfall · ${ms(total)} · first token marked`, `<div class="wf">${waterfall}</div><div class="wf-axis"><span>0</span><span>${ms(total)}</span></div>`) : ""}
         ${accItem("log", "Step-by-step log", `${plural(d.steps.length, "call")} · oldest first`, d.steps.length ? `<div class="timeline">${steps}</div>` : `<p class="muted">No steps recorded.</p>`).replace('class="acc-body"', 'class="acc-body flush"')}
         ${accItem("matches", "Rule matches", `${plural(d.signals.length, "event")}${d.signals.some((g, i) => d.signals.findIndex((x) => x.rule_id === g.rule_id) !== i) ? " · includes repeated alerts" : ""}`, d.signals.length ? `<div class="sig-list" style="border-top:0">${d.signals.map(sigRow).join("")}</div>` : `<p class="muted">No rule matched. This task looks healthy.</p>`)}
         ${accItem("acts", "Actions", "Who acted and when", d.actions.length ? `<table><tbody>${d.actions.map((a) => `<tr><td><div class="t1">${esc(cap(a.kind))}</div><div class="t2">by ${esc(a.by === "rule" || a.by === "gate" ? window.HD.brand : a.by === "dashboard" ? "you" : a.by)}${a.rule_id ? " · " + esc(a.rule_id) : ""}</div></td><td class="num muted">${[a.latency_ms != null ? ms(a.latency_ms) : "", a.saved_usd ? money(a.saved_usd) + " saved (est.)" : "", ago(a.created_ms)].filter(Boolean).join(" · ")}</td></tr>`).join("")}</tbody></table>` : `<p class="muted">Nobody needed to act.</p>`)}
