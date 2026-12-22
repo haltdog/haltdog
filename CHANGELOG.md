@@ -140,6 +140,8 @@
 - A call whose text held half of an emoji (a lone `\ud83d` JSON escape, which models sometimes produce) was
   not recorded at all, because no database accepts such text. The half is now stored as “?”; what is sent
   and returned is never changed (when Haltdog adds `include_usage` to an OpenAI stream, the half stays escaped).
+- The Agents page asked the database once per agent; with 400 agents each refresh took about half a second.
+  It is one query now (about 20 ms), and so is the start-up read of today's spend per agent.
 - Pausing, resuming or setting rules for an agent name that has never connected answered “ok” but changed
   nothing that lasted (a typo in a script looked like it worked). It is now a 404 that says so.
 - `haltdog doctor` reads the settings saved on the dashboard (mode, Telegram, webhook), so it no longer says

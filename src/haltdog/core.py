@@ -307,9 +307,9 @@ class Watchdog:
     async def _load_today(self) -> None:
         self.today = day_of(now_ms())
         self.cost_today = {}
+        meters = await self.repo.meter_by_actor(self.today)
         for a in self.known_actors:
-            m = await self.repo.meter_for(self.today, a)
-            self.cost_today[a] = float(m.get("cost_usd") or 0.0)
+            self.cost_today[a] = float((meters.get(a) or {}).get("cost_usd") or 0.0)
         self.cost_today_project = {}
         midnight = int(datetime.strptime(self.today, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp() * 1000)
         self.cost_today_project = await self.repo.cost_by_project_since(midnight)

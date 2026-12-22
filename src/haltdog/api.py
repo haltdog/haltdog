@@ -195,9 +195,10 @@ async def resume_session(session_id: str, request: Request, body: ResumeBody | N
 async def agents(request: Request) -> list[dict[str, Any]]:
     wd = wd_of(request)
     rows = await wd.repo.list_actors()
-    today = day_of(now_ms())
+    meters = await wd.repo.meter_by_actor(day_of(now_ms()))
+    zero = {"requests": 0, "cost_usd": 0.0, "blocked": 0, "saved_usd": 0.0}
     for r in rows:
-        m = await wd.repo.meter_for(today, r["id"])
+        m = meters.get(r["id"]) or zero
         r["today"] = {k: m.get(k) for k in ("requests", "cost_usd", "blocked", "saved_usd")}
         r["paused"] = r["id"] in wd.paused_actors
         g = wd.guardrails_for(r["id"])

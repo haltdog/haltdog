@@ -189,6 +189,9 @@ class Repository(ABC):
     async def meter_for(self, day: str, actor_id: str | None = None) -> dict[str, Any]: ...
 
     @abstractmethod
+    async def meter_by_actor(self, day: str) -> dict[str, dict[str, Any]]: ...
+
+    @abstractmethod
     async def meter_range(self, days: Iterable[str]) -> list[dict[str, Any]]: ...
 
     # config
@@ -643,6 +646,23 @@ class SqlRepository(Repository):
             stmt = stmt.where(meter_daily.c.actor_id == actor_id)
         row = await self._fetchone(stmt)
         return row or {}
+
+    async def meter_by_actor(self, day: str) -> dict[str, dict[str, Any]]:
+        """Each agent's totals for one day in one query (the Agents page with hundreds of agents)."""
+        stmt = (
+            select(
+                meter_daily.c.actor_id,
+                func.coalesce(func.sum(meter_daily.c.requests), 0).label("requests"),
+                func.coalesce(func.sum(meter_daily.c.input_tokens), 0).label("input_tokens"),
+                func.coalesce(func.sum(meter_daily.c.output_tokens), 0).label("output_tokens"),
+                func.coalesce(func.sum(meter_daily.c.cost_usd), 0.0).label("cost_usd"),
+                func.coalesce(func.sum(meter_daily.c.blocked), 0).label("blocked"),
+                func.coalesce(func.sum(meter_daily.c.saved_usd), 0.0).label("saved_usd"),
+            )
+            .where(meter_daily.c.day == day)
+            .group_by(meter_daily.c.actor_id)
+        )
+        return {r["actor_id"]: r for r in await self._fetchall(stmt)}
 
     async def meter_range(self, days: Iterable[str]) -> list[dict[str, Any]]:
         days = list(days)

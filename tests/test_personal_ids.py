@@ -5,6 +5,7 @@ HKID, UK NI number or labelled bank account is refused before it leaves, and so 
 cannot be checked (fail-closed). In Watch only it is recorded and the call goes through."""
 
 import asyncio
+import json
 
 import httpx
 import pytest
@@ -79,7 +80,9 @@ async def test_off_by_default_then_refused_before_sending_in_protect(tmp_path):
         assert [a["rule_id"] for a in detail["actions"] if a["kind"] == "reject"] == ["X09"]
         audit = (await client.get("/api/v1/audit/export", params={"format": "json"})).json()
         refused = [e for e in audit["entries"] if e["event"] == "refused"]
-        assert len(refused) == 2 and all("123 456" not in str(e) and "4111" not in str(e) for e in refused)
+        # look in what was written about the call, not in the hashes and times (hex can hold "4111" by chance)
+        assert len(refused) == 2 and all("123 456" not in json.dumps(e["detail"]) and "4111" not in json.dumps(e["detail"])
+                                         for e in refused)
         x09 = [r for r in (await client.get("/api/v1/rules")).json() if r["rule_id"] == "X09"][0]
         assert x09["enabled"] and x09["fired_7d"] == 2
 
