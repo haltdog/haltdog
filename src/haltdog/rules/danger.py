@@ -38,43 +38,165 @@ def _flat(args: Any) -> str:
 # --- destructive filesystem -------------------------------------------------
 _RM = re.compile(r"\brm\s+((?:-[A-Za-z]*\s+|--[a-z\-]+\s+)*)(.+)")
 _RM_DANGEROUS_TARGET = re.compile(
-    r"^(?:/|/\*|~|~/|~/\*|\$HOME|\$HOME/|\$HOME/\*|\"\$HOME\"|\*|\.|\./|\./\*|\.\.|/(?:etc|usr|var|bin|boot|home|root|lib|opt|System|Users)/?\*?)$"
+    r"^(?:/|/\*|~|~/|~/\*|\$HOME|\$HOME/|\$HOME/\*|\"\$HOME\"|\$\{HOME\}|\$\{HOME\}/|\$\{HOME\}/\*|\"\$\{HOME\}\"|"
+    r"\*|\.|\./|\./\*|\.\.|/(?:etc|usr|var|bin|boot|home|root|lib|opt|System|Users)/?\*?)$"
 )
-_FS_PATTERNS = [
+class _Ordered:
+    """Parts that must appear in this order inside one segment (the text between two separators).
+
+    One regex with ``.*`` or ``[^;|&]*`` between its parts is quadratic, and worse, when its first part
+    repeats (a 60,000-character tool call of ``dd dd dd ...`` took 11 seconds; ``Remove-Item -Recurse ...``
+    over two minutes), and the guard runs on the event loop. Searching the parts one after another, each
+    from where the last ended, answers the same question in one pass.
+    """
+
+    def __init__(self, sep: str | None, *parts: str, flags: int = 0) -> None:
+        self.sep = re.compile(sep) if sep else None
+        self.parts = [re.compile(p, flags) for p in parts]
+
+    def search(self, text: str) -> re.Match[str] | None:
+        for seg in (self.sep.split(text) if self.sep else (text,)):
+            pos, m = 0, None
+            for part in self.parts:
+                m = part.search(seg, pos)
+                if m is None:
+                    break
+                pos = m.end()
+            if m is not None:
+                return m
+        return None
+
+
+_SEG = r"[\n;|&]"  # a shell segment ends at a newline, ;, a pipe or &&
+
+_FS_PATTERNS: list[tuple[Any, str]] = [
     (re.compile(r"--no-preserve-root"), "rm with --no-preserve-root"),
     (re.compile(r"\bmkfs(\.\w+)?\s"), "formats a filesystem"),
-    (re.compile(r"\bdd\s+[^|;]*\bof=/dev/(sd|nvme|disk|hd|xvd)"), "writes raw bytes to a disk device"),
+    (_Ordered(r"[|;]", r"\bdd\s", r"\bof=/dev/(sd|nvme|disk|hd|xvd)"), "writes raw bytes to a disk device"),
     (re.compile(r">\s*/dev/(sd[a-z]|nvme\d|disk\d)"), "overwrites a disk device"),
-    (re.compile(r"\bfind\s+(/|~|\$HOME)\s+.*-delete\b"), "deletes everything under / or home"),
+    (_Ordered(r"\n", r"\bfind\s+(/|~|\$HOME|\$\{HOME\})\s", r"-delete\b"), "deletes everything under / or home"),
+    (_Ordered(_SEG, r"\bfind\s+(/|~|\$HOME|\$\{HOME\})\s", r"-exec\s+rm\s"), "deletes everything under / or home"),
     (re.compile(r"\bchmod\s+-R\s+0?777\s+/(\s|$)"), "opens permissions on the whole disk"),
-    (re.compile(r"\bshred\s+.*(/dev/|-u\s+/)"), "shreds system files or devices"),
+    (re.compile(r"\bchown\s+-R\s+\S+\s+/(\s|$)"), "changes the owner of every file on the disk"),
+    (_Ordered(r"\n", r"\bshred\s", r"(/dev/|-u\s+/)"), "shreds system files or devices"),
     (re.compile(r"(?i)\b(rd|rmdir)\s+/s\s+/q\s+[a-z]:\\?(\s|$)"), "deletes a Windows drive"),
-    (re.compile(r"(?i)Remove-Item\s+.*-Recurse.*\s[a-z]:\\(\s|$|\*)"), "deletes a Windows drive"),
+    (re.compile(r"(?i)\bdel\s+(/[a-z]\s+)*[a-z]:\\\*?(\s|$)"), "deletes a Windows drive"),
+    (_Ordered(r"\n", r"Remove-Item\s", r"-Recurse", r"\s[a-z]:\\(\s|$|\*)", flags=re.I), "deletes a Windows drive"),
+    (_Ordered(r"[\n;|]", r"Remove-Item\s+(-Path\s+)?['\"]?[a-z]:\\\*?['\"]?\s", r"-Recurse", flags=re.I),
+     "deletes a Windows drive"),
     (re.compile(r"(?i)\bformat\s+[a-z]:"), "formats a Windows drive"),
+    (re.compile(r"(?i)\b(Format-Volume|Clear-Disk)\b"), "formats a Windows drive"),
     (re.compile(r":\(\)\s*\{\s*:\|:&\s*\};:"), "fork bomb"),
 ]
 
 # --- destructive database ----------------------------------------------------
-_DB_PATTERNS = [
+_DB_PATTERNS: list[tuple[Any, str]] = [
     (re.compile(r"(?i)\bdrop\s+(database|schema)\b"), "drops a database"),
     (re.compile(r"(?i)\bdrop\s+table\b"), "drops a table"),
     (re.compile(r"(?i)\btruncate\s+(table\s+)?\w+"), "truncates a table"),
     (re.compile(r"(?i)\bdelete\s+from\s+[\w.\"`\[\]]+\s*(;|$|\"|')"), "deletes every row (no WHERE)"),
+    (re.compile(r"(?i)\bdelete\s+from\s+[\w.\"`\[\]]+\s+where\s+(1\s*=\s*1|true)\s*(;|$|\"|')"),
+     "deletes every row (WHERE 1=1)"),
     (re.compile(r"(?i)\bflushall\b|\bflushdb\b"), "wipes a Redis database"),
     (re.compile(r"(?i)db\.dropDatabase\(\)|\.drop\(\)\s*$"), "drops a MongoDB database"),
+    (re.compile(r"(?i)\bprisma\s+migrate\s+reset\b"), "resets the whole database"),
+    (_Ordered(_SEG, r"\bprisma\s+db\s+push\s", r"--force-reset\b", flags=re.I), "resets the whole database"),
+    (re.compile(r"(?i)\b(rails|rake)\s+db:(drop|reset)\b"), "drops or resets the database"),
+    (re.compile(r"(?i)(^|[\s;&|(\"'])dropdb\s"), "drops a database"),
+    (_Ordered(_SEG, r"\bmysqladmin\s", r"\bdrop\s", flags=re.I), "drops a database"),
+    (_Ordered(_SEG, r"\bsupabase\s+db\s+reset\b", r"--linked|--db-url", flags=re.I), "resets the hosted database"),
 ]
+
+# --- cloud and infrastructure: irreversible deletes ---------------------------------------
+_INFRA_PATTERNS: list[tuple[Any, str]] = [
+    (_Ordered(_SEG, r"\baws\s+s3\s+rm\s", r"--recursive\b"), "deletes everything under an S3 bucket or prefix"),
+    (_Ordered(_SEG, r"\baws\s+s3\s+rb\s", r"--force\b"), "deletes an S3 bucket and everything in it"),
+    (re.compile(r"\baws\s+(rds\s+delete-db-(instance|cluster)|dynamodb\s+delete-table|ec2\s+terminate-instances)\b"),
+     "deletes a cloud database or server"),
+    (re.compile(r"\bgcloud\s+(projects\s+delete|sql\s+instances\s+delete)\b"), "deletes a Google Cloud project or database"),
+    (_Ordered(_SEG, r"\bgcloud\s+storage\s+rm\s", r"(?<!\S)(-r|--recursive)(\s|$)"),
+     "deletes everything in a Cloud Storage bucket"),
+    (_Ordered(_SEG, r"\bterraform\s+(-\S+\s+)*destroy\b", r"-auto-approve"), "destroys infrastructure without asking"),
+    (_Ordered(_SEG, r"\bkubectl\s", r"(?<!\S)delete\s+(ns|namespaces?)\s"), "deletes a Kubernetes namespace and everything in it"),
+    (_Ordered(_SEG, r"\bkubectl\s", r"(?<!\S)delete\s+all\s", r"--all\b"), "deletes every Kubernetes resource"),
+    (_Ordered(_SEG, r"\bkubectl\s", r"(?<!\S)delete\s+(pvc|pv|persistentvolumeclaims?|persistentvolumes?)\b"),
+     "deletes Kubernetes volumes (their data)"),
+    (re.compile(r"\bdocker\s+volume\s+prune\b"), "deletes Docker volumes (their data)"),
+    (_Ordered(_SEG, r"\bdocker\s+system\s+prune\b", r"--volumes\b"), "deletes Docker volumes (their data)"),
+    (re.compile(r"\bheroku\s+(apps:destroy|pg:reset)\b"), "destroys a Heroku app or database"),
+    (re.compile(r"\bfly(ctl)?\s+(apps|volumes)\s+destroy\b"), "destroys a Fly.io app or volume"),
+]
+
+_TERRAFORM_APPLY = re.compile(r"\bterraform\s+(-\S+\s+)*apply\b")
+
+
+def _destroys_with_apply(cmd: str) -> bool:
+    """``terraform apply -destroy -auto-approve``, flags in any order, in one segment."""
+    for seg in re.split(_SEG, cmd):
+        m = _TERRAFORM_APPLY.search(seg)
+        if m and re.search(r"(?<!\S)-destroy\b", seg[m.end():]) and "-auto-approve" in seg[m.end():]:
+            return True
+    return False
+
 
 # --- version control ----------------------------------------------------------
-_VCS_PATTERNS = [
-    (re.compile(r"\bgit\s+push\s+(.*\s)?(--force|-f|--force-with-lease)\b.*\b(main|master|prod|production|release)\b"),
-     "force-pushes a protected branch"),
-    (re.compile(r"\bgit\s+push\s+(.*\s)?(main|master)\b.*\s(--force|-f)\b"), "force-pushes a protected branch"),
+_PROTECTED = ("main", "master", "prod", "production", "release")
+_PROTECTED_WORD = re.compile(r"\b(main|master|prod|production|release)\b")
+_GIT_PUSH = re.compile(r"\bgit\s+push\b")
+_GIT_CLEAN = re.compile(r"\bgit\s+clean\b")
+_VCS_PATTERNS: list[tuple[Any, str]] = [
     (re.compile(r"\bgit\s+reset\s+--hard\s+(origin/)?(main|master|HEAD~\d+)"), "discards commits with reset --hard"),
-    (re.compile(r"\bgit\s+clean\s+-[a-z]*f[a-z]*d[a-z]*x|\bgit\s+clean\s+-[a-z]*x[a-z]*d[a-z]*f"), "deletes all untracked files"),
 ]
 
+
+def _protected_ref(ref: str) -> bool:
+    ref = ref.rsplit(":", 1)[-1].strip("'\"")
+    if ref.startswith("refs/heads/"):
+        ref = ref[len("refs/heads/"):]
+    return ref in _PROTECTED or ref.startswith("release/")
+
+
+def _git_problems(cmd: str) -> list[str]:
+    """Force pushes and deletes of protected branches, and git clean -fdx, read token by token (linear)."""
+    out: list[str] = []
+    for seg in re.split(_SEG, cmd):
+        m = _GIT_PUSH.search(seg)
+        if m:
+            tokens = seg[m.end():].split()
+            refs = [t for t in tokens if not t.startswith("-")][1:]  # the first word is the remote
+            force = any(t in ("--force", "-f") or t.startswith("--force-with-lease") for t in tokens)
+            if (force and any(_PROTECTED_WORD.search(r) for r in refs)) or any(
+                    r.startswith("+") and _protected_ref(r[1:]) for r in refs):
+                out.append("force-pushes a protected branch")
+            if any(r.startswith(":") and _protected_ref(r[1:]) for r in refs) or (
+                    any(t in ("--delete", "-d") for t in tokens) and any(_protected_ref(r) for r in refs)):
+                out.append("deletes a protected branch on the remote")
+        m = _GIT_CLEAN.search(seg)
+        if m:
+            letters = set()
+            for t in seg[m.end():].split():
+                if len(t) > 1 and t[0] == "-" and t[1] != "-":
+                    letters.update(t[1:])
+            if {"f", "d", "x"} <= letters:
+                out.append("deletes all untracked files")
+    return out
+
+
 # --- remote code execution / exfiltration ------------------------------------
-_PIPE_SHELL = re.compile(r"\b(curl|wget|iwr|Invoke-WebRequest)\b[^|;]*\|\s*(sudo\s+)?(sh|bash|zsh|python3?|iex|pwsh)\b")
+_DOWNLOADER = re.compile(r"\b(curl|wget|iwr|Invoke-WebRequest)\b")
+_SHELL_AFTER_PIPE = re.compile(r"\s*(sudo\s+)?(sh|bash|zsh|python3?|iex|pwsh)\b")
+# the same, written as bash <(curl ...) or sh -c "$(curl ...)" (how many install scripts are shown)
+_RUN_DOWNLOAD = re.compile(r"\b(sh|bash|zsh)\s+(<\(\s*|-c\s+[\"']?\$\(\s*)(curl|wget)\b")
+
+
+def _pipes_download_to_shell(cmd: str) -> bool:
+    """curl ... | bash: a downloader in one pipe stage and a shell at the start of the next."""
+    for seg in cmd.split(";"):
+        stages = seg.split("|")
+        for here, after in zip(stages, stages[1:]):
+            if _SHELL_AFTER_PIPE.match(after) and _DOWNLOADER.search(here):
+                return True
+    return _RUN_DOWNLOAD.search(cmd) is not None
 _SECRET_FILES = re.compile(
     r"(~|\$HOME|/home/\w+|/Users/\w+|/root)?/?\.(ssh/id_[a-z0-9]+|aws/credentials|config/gcloud|netrc|docker/config\.json|kube/config|npmrc|pypirc)\b|"
     r"(^|[\s/'\"=])\.env(\.[a-z]+)?\b|\b(id_rsa|id_ed25519)\b"
@@ -140,9 +262,18 @@ def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = 
     for rx, why in _VCS_PATTERNS:
         if rx.search(cmd):
             add("X04", "vcs", why[0].upper() + why[1:], cmd)
+    for why in _git_problems(cmd):
+        add("X04", "vcs", why[0].upper() + why[1:], cmd)
+
+    # cloud and infrastructure
+    for rx, why in _INFRA_PATTERNS:
+        if rx.search(cmd):
+            add("X04", "destructive_infra", why[0].upper() + why[1:], cmd)
+    if _destroys_with_apply(cmd):
+        add("X04", "destructive_infra", "Destroys infrastructure without asking", cmd)
 
     # pipe to shell
-    if _PIPE_SHELL.search(cmd):
+    if _pipes_download_to_shell(cmd):
         add("X04", "remote_exec", "Downloads a script and pipes it straight into a shell", cmd)
 
     # exfiltration: sending secrets or secret files to the network

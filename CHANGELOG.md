@@ -138,9 +138,22 @@
   made the pre-check fail, so that call skipped the gate (pause, budgets, personal IDs) and left a traceback
   in the log. Every body is now read as far as it makes sense and the gate always runs. Found by sending
   thousands of malformed bodies at all five protocols.
+- **The dangerous-command guard could hang the proxy.** Several of its patterns were quadratic or cubic on a long
+  tool call that repeats a command word: `git push -f` repeated took minutes, `Remove-Item -Recurse` about
+  2.5 minutes, `dd` 11 seconds, `curl` 4 seconds, all on the event loop, so every agent waited. Rewritten to read
+  each shell segment once (git push and git clean token by token); the worst of 46 hostile 60,000-character
+  inputs now takes 0.2 s, and a test keeps it so. `git clean -dfx` (flags in that order) was also missed before.
+- **More irreversible commands are blocked** (X04): `terraform destroy -auto-approve` and `apply -destroy`,
+  `kubectl delete namespace`, `delete all --all` and volume claims, `aws s3 rm --recursive`, `aws s3 rb --force`,
+  RDS, DynamoDB and EC2 deletes, `gcloud projects delete`, `docker system prune --volumes`, `heroku pg:reset`,
+  `fly apps destroy`, `prisma migrate reset`, `rails db:drop`, `dropdb`, `supabase db reset --linked`,
+  `DELETE ... WHERE 1=1`, force pushes as `+main` and deletes of protected branches (`:main`, `--delete`),
+  `find ~ -exec rm`, `chown -R ... /`, `${HOME}` targets, Windows `del /s C:\*` and `Format-Volume`, and
+  `bash <(curl ...)` or `sh -c "$(curl ...)"`. Everyday forms stay allowed (a single S3 object, one pod,
+  `terraform plan -destroy`, local `supabase db reset`, `WHERE 1=1 AND ...`). 162 golden cases.
 - A command given as a list, as exec, subprocess and container tools take it (`{"command": ["rm", "-rf", "/"]}`,
   `argv`, `args`, or several `commands`), was not checked for danger at all, in the proxy or in `haltdog hook`.
-  It is now read as the command it runs; 7 new golden cases (119 in all).
+  It is now read as the command it runs.
 - An odd reply from a provider or a gateway in front of it (a tool name that is a number, arguments that are an
   object, a token count that is text, a list where an object belongs) made the rule check fail, so that call
   was not metered or not stored, and the tool guard was off for the rest of that stream. Replies are now read

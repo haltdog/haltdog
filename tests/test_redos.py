@@ -117,3 +117,22 @@ def test_long_text_is_cut_at_a_space_before_masking():
     text = "x " * 500 + key + " tail"
     out = mask(text, limit=160)
     assert "sk-ant-AAAA" not in out and len(out) <= 160
+
+
+# Shell words that start a danger pattern, repeated: each one was a start position for a regex with .* or
+# [^;|&]* after it (quadratic), and a few were cubic (git push -f: minutes; Remove-Item -Recurse: 2.5 minutes).
+COMMAND_WORDS = ["git push ", "git push -d ", "git push -f ", "git clean -", "-fdfdfd", "terraform destroy ",
+                 "terraform apply -destroy ", "kubectl delete ", "aws s3 rm ", "aws s3 rb ", "del /s ", "Remove-Item C:\\ ",
+                 "Remove-Item -Recurse ", "find / ", "find ~ -a ", "dd ", "shred ", "curl ", "curl a |", "mysqladmin ",
+                 "supabase db reset ", "gcloud storage rm ", "docker system prune ", "prisma db push ", "git push origin +",
+                 "git push origin :"]
+
+
+@pytest.mark.parametrize("word", COMMAND_WORDS)
+def test_danger_guard_is_linear_on_repeated_command_words(word):
+    text = word * (N // len(word))
+    for args in ({"command": text}, {"file_path": "deploy.sh", "content": text}):
+        t = time.perf_counter()
+        danger.check_tool_call("Bash", args)
+        took = time.perf_counter() - t
+        assert took < LIMIT_S, f"{word!r} took {took:.2f}s"
