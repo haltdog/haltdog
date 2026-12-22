@@ -11,6 +11,9 @@
 - Two suspected fake-completion signals: **S02** “edited, never checked” and **S05** “made-up data”
   (random or mock data in backtest/results code, or results reported on synthetic data).
 - `x-haltdog-project` header; the project shows in alerts and webhooks.
+- Masking of Australian, Hong Kong and UK personal data before anything is stored: TFN and Medicare numbers
+  (check digits verified), IBAN (mod-97), UK National Insurance numbers, and BSB, sort code and account
+  numbers next to their label.
 - `x-haltdog-overhead-ms` response header: the time Haltdog itself added.
 - Telegram stop alerts: project, what happened, burned and saved, “already stopped, you can go back to
   sleep”, and **Resume / +10 steps (or +$5 today) / Keep stopped / False alarm** buttons.

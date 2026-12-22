@@ -27,6 +27,60 @@ PII_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 
 _CARD = re.compile(r"\b(?:\d[ \-]?){13,19}\b")
 
+# Australian, Hong Kong and UK identifiers. Numbers with a check digit are masked only when the check
+# digit is right, so order numbers and timestamps survive; bank details only next to their label.
+_TFN = re.compile(r"(?<![\d-])\d{3}[ -]?\d{3}[ -]?\d{3}(?![\d-])")
+_MEDICARE = re.compile(r"(?<![\d-])[2-6]\d{3}[ -]?\d{5}[ -]?\d(?:[ -]?\d)?(?![\d-])")
+_IBAN = re.compile(r"(?<![A-Z0-9])[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?(?![A-Z0-9])")
+_NINO = re.compile(r"(?<![A-Za-z0-9])(?!BG|GB|NK|KN|TN|NT|ZZ)[A-CEGHJ-PR-TW-Z][A-CEGHJ-NPR-TW-Z] ?\d{2} ?\d{2} ?\d{2} ?[A-D](?![A-Za-z0-9])")
+_BANK_LABELLED = [
+    ("bsb", re.compile(r"(?i)\bBSB(?: number| no\.?)?[:#\s]{0,3}\d{3}[- ]?\d{3}(?!\d)")),
+    ("sort_code", re.compile(r"(?i)\bsort[ -]?code[:#\s]{0,3}\d{2}[- ]?\d{2}[- ]?\d{2}(?!\d)")),
+    ("account_number", re.compile(r"(?i)\b(?:account|acct|a/c)(?: number| no\.?)?[:#\s]{0,3}\d{6,12}(?!\d)")),
+]
+
+
+def _digits(text: str) -> str:
+    return "".join(ch for ch in text if ch.isdigit())
+
+
+def _tfn_ok(d: str) -> bool:
+    """Australian Tax File Number (9 digits): weighted sum divisible by 11."""
+    weights = (1, 4, 3, 7, 5, 8, 6, 9, 10)
+    return len(d) == 9 and int(d) != 0 and sum(w * int(c) for w, c in zip(weights, d)) % 11 == 0
+
+
+def _medicare_ok(d: str) -> bool:
+    """Australian Medicare card: 10 digits (+ optional reference), check digit 9 = weighted sum mod 10."""
+    if len(d) not in (10, 11) or d[0] not in "23456":
+        return False
+    return sum(w * int(c) for w, c in zip((1, 3, 7, 9, 1, 3, 7, 9), d[:8])) % 10 == int(d[8])
+
+
+def _iban_ok(text: str) -> bool:
+    raw = text.replace(" ", "")
+    if not 15 <= len(raw) <= 34:
+        return False
+    moved = raw[4:] + raw[:4]
+    try:
+        return int("".join(str(int(ch, 36)) for ch in moved)) % 97 == 1
+    except ValueError:
+        return False
+
+
+def _validated(rx: re.Pattern[str], ok, label: str):  # type: ignore[no-untyped-def]
+    def sub(text: str) -> str:
+        return rx.sub(lambda m: label if ok(m.group(0)) else m.group(0), text)
+    return sub
+
+
+_IBAN_SUB = _validated(_IBAN, _iban_ok, "[iban]")
+_PII_VALIDATED = [
+    _validated(_MEDICARE, lambda t: _medicare_ok(_digits(t)), "[medicare]"),
+    _validated(_TFN, lambda t: _tfn_ok(_digits(t)), "[tfn]"),
+    _validated(_NINO, lambda t: True, "[nino]"),
+]
+
 
 def _luhn_ok(digits: str) -> bool:
     total, alt = 0, False
@@ -67,8 +121,14 @@ def mask(text: str, *, pii: bool = True, limit: int | None = 400) -> str:
         digits = re.sub(r"\D", "", m.group(0))
         return "[card]" if 13 <= len(digits) <= 19 and _luhn_ok(digits) else m.group(0)
 
+    if pii:
+        out = _IBAN_SUB(out)  # before cards: an IBAN's digits can pass the card check
     out = _CARD.sub(_card, out)
     if pii:
+        for name, rx in _BANK_LABELLED:
+            out = rx.sub(f"[{name}]", out)
+        for sub in _PII_VALIDATED:
+            out = sub(out)
         for name, rx in PII_PATTERNS:
             out = rx.sub(f"[{name}]", out)
     if limit is not None and len(out) > limit:
