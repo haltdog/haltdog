@@ -550,6 +550,9 @@ class ResponseAccumulator:
                 msg = _dict(data.get("message"))
                 self.model = msg.get("model")
                 self._anthropic_usage(_dict(msg.get("usage")))
+                for b in _dicts(msg.get("content")):  # empty from Anthropic; the SDK keeps what a server puts here
+                    if b.get("type") == "tool_use":
+                        self.tool_calls.append(_block_call({**b, "json": ""}))
             elif t == "content_block_start":
                 block = _dict(data.get("content_block"))
                 self._blocks[_index(data.get("index", 0))] = {"type": block.get("type"), "name": block.get("name"),

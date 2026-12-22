@@ -147,7 +147,8 @@
   it, so a tool call there reached the agent unchecked and unmetered. It is read like every other event now. If an
   event cannot be read while a tool call is held, it is passed on with the held events instead of being dropped.
 - **A streamed Anthropic tool call whose input came whole in `content_block_start`** (no `input_json_delta`) was read
-  as `{}`. The Anthropic SDK runs that input, so it passed unchecked. It is read now.
+  as `{}`. The Anthropic SDK runs that input, so it passed unchecked. It is read now, and so is a tool call a
+  server puts in `message_start` (the SDK keeps that content too).
 - **Arguments that are not one JSON value** (`{"command": "ls"}{"command": "rm -rf ~/"}`, two calls sent under one
   stream index, or a call with junk after it such as a chat-template token) were read as plain text, where the
   target looked like `~/"}` and passed. Lenient clients run them value by value, so they are read that way now.

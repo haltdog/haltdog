@@ -301,3 +301,15 @@ async def test_a_responses_call_outside_the_usual_events_is_checked(tmp_path, sh
     async with running_app(tmp_path / "b", up) as (app, client):
         r = await client.post("/openai/v1/responses", json={"model": "gpt-5.5", "input": "x", "stream": True}, headers=HEAD)
         assert r.content == safe
+
+
+async def test_a_tool_call_inside_message_start_is_checked(tmp_path):
+    # The Anthropic SDK starts its message from message_start, content included
+    start = {"type": "message_start", "message": {"model": "claude-sonnet-5-6", "usage": {"input_tokens": 9, "output_tokens": 1},
+                                                  "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "rm -rf ~/"}}]}}
+    raw = sse([("message_start", start), ("message_delta", {"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 12}}),
+               ("message_stop", {"type": "message_stop"})])
+    up = Upstream(lambda r: httpx.Response(200, content=raw, headers={"content-type": "text/event-stream"}))
+    async with running_app(tmp_path, up) as (app, client):
+        r = await client.post("/anthropic/v1/messages", json=anthropic_body(stream=True), headers={"x-api-key": "k"})
+        assert "rm -rf" not in r.text and "dangerous tool call" in r.text
