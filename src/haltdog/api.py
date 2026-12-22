@@ -432,7 +432,8 @@ class DemoBody(BaseModel):
 
 
 @router.post("/demo/start")
-async def demo_start(body: DemoBody, request: Request) -> dict[str, Any]:
+async def demo_start(request: Request, body: DemoBody | None = None) -> dict[str, Any]:
+    body = body or DemoBody()  # a bare POST runs the default loop scenario
     demo = request.app.state.demo
     if demo is None:
         raise HTTPException(400, "Demo mode is off (HALTDOG_DEMO=0)")

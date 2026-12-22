@@ -289,3 +289,12 @@ async def test_two_reasons_on_one_step_make_one_stop_and_one_alert(tmp_path):
         assert len(stop_alerts) == 1
         acts = [a for a in await app.state.wd.repo.list_actions(session_id="task-1") if a["by"] == "rule"]
         assert len(acts) == 1
+
+
+async def test_demo_start_accepts_a_bare_post(tmp_path):
+    """`curl -X POST .../api/v1/demo/start` with no body runs the default loop demo (was a 422)."""
+    async with running_app(tmp_path) as (app, client):
+        r = await client.post("/api/v1/demo/start")
+        assert r.status_code == 200 and r.json()["ok"] is True
+        r = await client.post("/api/v1/demo/start", json={"scenario": "loop", "seconds": 5})
+        assert r.status_code == 200
