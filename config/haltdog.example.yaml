@@ -29,7 +29,7 @@ public_url: ""             # https URL of the dashboard if you expose it, for li
 
 # Your own model prices, US$ per million tokens, matched by model-name prefix (longest wins). Built-in prices cover
 # Claude, OpenAI GPT-5.x, Gemini and DeepSeek; other models are costed at a fallback and marked "estimated" until
-# you add them here (yours win over the built-in ones).
+# you add them here. An entry with the same name as a built-in one replaces it.
 # cache_read / cache_write default to the input price.
 # pricing:
 #   acme-chat: {input: 0.60, output: 2.50, cache_read: 0.15}   # example values
