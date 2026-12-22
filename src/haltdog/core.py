@@ -527,8 +527,11 @@ class Watchdog:
     async def _persist(self, ctx: CallContext, record: dict[str, Any], decisions: list, light: str,
                        kill_ms: float) -> None:
         await self._ensure_actor_session(ctx)
-        await self.repo.add_step(record)
-        sess = await self.repo.get_session(ctx.session_id) or {}
+        paused = ctx.session_id in self.paused_sessions
+        # one transaction: the step, the session's running totals and today's meter
+        await self.repo.record_step(record, actor_id=ctx.actor_id, light=light,
+                                    status="paused" if paused else "active")
+        sess = (await self.repo.get_session(ctx.session_id) or {}) if (decisions or paused) else {}
         saved_total = 0.0
         stop_recorded = False
         for d, disposition, saved in decisions:
@@ -567,25 +570,12 @@ class Watchdog:
             self.publish({"type": "signal", "session_id": ctx.session_id, "agent": ctx.actor_name,
                           "label": d.label, "rule_id": d.rule_id, "severity": d.severity, "summary": d.summary,
                           "disposition": disposition, "saved_usd": saved, "kill_ms": round(kill_ms, 3)})
-        paused = ctx.session_id in self.paused_sessions
-        await self.repo.update_session(
-            ctx.session_id,
-            last_ms=now_ms(), steps=(sess.get("steps") or 0) + 1,
-            input_tokens=(sess.get("input_tokens") or 0) + record["input_tokens"],
-            output_tokens=(sess.get("output_tokens") or 0) + record["output_tokens"],
-            cache_read_tokens=(sess.get("cache_read_tokens") or 0) + record["cache_read_tokens"],
-            cache_write_tokens=(sess.get("cache_write_tokens") or 0) + record["cache_write_tokens"],
-            cost_usd=(sess.get("cost_usd") or 0.0) + record["cost_usd"],
-            saved_usd=(sess.get("saved_usd") or 0.0) + saved_total,
-            light=light, status="paused" if paused else "active",
-            model=record["model"] or sess.get("model"),
-            meta={**(sess.get("meta") or {}),
-                  **({"pause_reason": self.paused_sessions[ctx.session_id].reason} if paused else {})},
-        )
-        await self.repo.meter_add(record["created_ms"], ctx.actor_id, requests=1,
-                                  input_tokens=record["input_tokens"] + record["cache_read_tokens"] + record["cache_write_tokens"],
-                                  output_tokens=record["output_tokens"], cost_usd=record["cost_usd"],
-                                  saved_usd=saved_total)
+        if saved_total:
+            await self.repo.add_saved(ctx.session_id, ctx.actor_id, record["created_ms"], saved_total)
+        if paused and ctx.session_id in self.paused_sessions:
+            reason = self.paused_sessions[ctx.session_id].reason
+            if (sess.get("meta") or {}).get("pause_reason") != reason:
+                await self.repo.update_session(ctx.session_id, meta={**(sess.get("meta") or {}), "pause_reason": reason})
         self.publish({"type": "step", "session_id": ctx.session_id, "agent": ctx.actor_name,
                       "cost_usd": record["cost_usd"], "light": light, "status": record["status_code"]})
 

@@ -111,6 +111,13 @@ class Repository(ABC):
 
     # metering
     @abstractmethod
+    async def record_step(self, step: dict[str, Any], *, actor_id: str, light: str, status: str) -> str:
+        """Insert a step and add its tokens and cost to its session and to today's meter, atomically."""
+
+    @abstractmethod
+    async def add_saved(self, session_id: str, actor_id: str, ms: int, saved_usd: float) -> None: ...
+
+    @abstractmethod
     async def meter_add(self, ms: int, actor_id: str, *, requests: int = 0, input_tokens: int = 0,
                         output_tokens: int = 0, cost_usd: float = 0.0, blocked: int = 0,
                         saved_usd: float = 0.0) -> None: ...
@@ -310,10 +317,42 @@ class SqlRepository(Repository):
             stmt = stmt.where(actions.c.session_id == session_id)
         return await self._fetchall(stmt)
 
+    async def record_step(self, step: dict[str, Any], *, actor_id: str, light: str, status: str) -> str:
+        # Counters are added in SQL (x = x + n), never read-modify-write in Python: parallel calls in one
+        # session (Claude Code sub-agents share a session id) would otherwise overwrite each other's totals.
+        step = dict(step)
+        step.setdefault("id", new_id("st_"))
+        step.setdefault("created_ms", now_ms())
+        c = sessions.c
+        n_in, n_out = int(step.get("input_tokens") or 0), int(step.get("output_tokens") or 0)
+        n_cr, n_cw = int(step.get("cache_read_tokens") or 0), int(step.get("cache_write_tokens") or 0)
+        cost = float(step.get("cost_usd") or 0.0)
+        bump = update(sessions).where(c.id == step["session_id"]).values(
+            last_ms=now_ms(), steps=c.steps + 1, input_tokens=c.input_tokens + n_in,
+            output_tokens=c.output_tokens + n_out, cache_read_tokens=c.cache_read_tokens + n_cr,
+            cache_write_tokens=c.cache_write_tokens + n_cw, cost_usd=c.cost_usd + cost, light=light, status=status,
+            model=func.coalesce(step.get("model"), c.model),
+        )
+        meter = self._meter_stmt(step["created_ms"], actor_id, requests=1, input_tokens=n_in + n_cr + n_cw,
+                                 output_tokens=n_out, cost_usd=cost)
+        await self._write(steps.insert().values(**step), bump, meter)
+        return step["id"]
+
+    async def add_saved(self, session_id: str, actor_id: str, ms: int, saved_usd: float) -> None:
+        bump = update(sessions).where(sessions.c.id == session_id).values(
+            saved_usd=sessions.c.saved_usd + saved_usd)
+        await self._write(bump, self._meter_stmt(ms, actor_id, saved_usd=saved_usd))
+
     # ---------- metering ----------
     async def meter_add(self, ms: int, actor_id: str, *, requests: int = 0, input_tokens: int = 0,
                         output_tokens: int = 0, cost_usd: float = 0.0, blocked: int = 0,
                         saved_usd: float = 0.0) -> None:
+        await self._write(self._meter_stmt(ms, actor_id, requests=requests, input_tokens=input_tokens,
+                                           output_tokens=output_tokens, cost_usd=cost_usd, blocked=blocked,
+                                           saved_usd=saved_usd))
+
+    def _meter_stmt(self, ms: int, actor_id: str, *, requests: int = 0, input_tokens: int = 0,
+                    output_tokens: int = 0, cost_usd: float = 0.0, blocked: int = 0, saved_usd: float = 0.0) -> Any:
         d = day_of(ms)
         stmt = self._insert(meter_daily).values(
             day=d, actor_id=actor_id, requests=requests, input_tokens=input_tokens,
@@ -330,7 +369,7 @@ class SqlRepository(Repository):
                 "saved_usd": meter_daily.c.saved_usd + saved_usd,
             },
         )
-        await self._write(stmt)
+        return stmt
 
     async def meter_for(self, day: str, actor_id: str | None = None) -> dict[str, Any]:
         stmt = select(
