@@ -119,7 +119,7 @@ async def test_a_stuck_database_drops_plain_records_but_never_stops(tmp_path, mo
         await wd.repo._write_lock.acquire()  # the database stops answering
         try:
             for i in range(12):
-                r = await client.post("/anthropic/v1/messages", headers={"x-haltdog-session": f"q{i}"},
+                r = await client.post("/anthropic/v1/messages", headers={"x-haltdog-session": "q"},
                                       json=anthropic_body([{"role": "user", "content": f"q {i}"}]))
                 assert r.status_code == 200  # agents are never slowed down by the database
             await asyncio.sleep(0.2)

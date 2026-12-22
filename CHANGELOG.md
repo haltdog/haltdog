@@ -102,6 +102,20 @@
 - Parallel calls in one session (for example Claude Code sub-agents) could overwrite each other's step,
   token and cost totals. Totals are now added inside the database, in one transaction with the step and the
   daily meter; this also cuts the writes per call from five to two (about 28% more calls per second).
+- A budget stop (agent B01 or project B05) also paused the agent or the task, so it stayed stopped after
+  midnight UTC or after a person raised the budget, until someone resumed it by hand. The budget check alone
+  holds it now, as the stop message says.
+- **Allow once** on a call with two findings (say a recursive delete and a credentials upload) showed only the
+  first, and the second then stopped the task again after the call ran. The person now sees every finding
+  and one answer covers them all.
+- Behind a reverse proxy that rewrites Host, every dashboard change was refused as cross-site. The address in
+  `HALTDOG_PUBLIC_URL` now counts as the dashboard's own.
+- Call numbers in a task come from the database when written, so they continue after a restart, after a long
+  idle time and across parallel callers, and never repeat. Tasks idle for a day leave memory, so a long-running
+  proxy (a support bot opens a task per conversation) no longer grows without limit.
+- The batch writer never drops a task's or agent's first call, and tasks deleted by Keep task history are
+  forgotten in memory too, so a task that comes back is stored again.
+- Shutting down while the live demo ran could hang on a database connection.
 
 ## 0.1.0 (2026-12-22)
 

@@ -32,6 +32,7 @@ async def test_parallel_steps_in_one_session_are_all_counted(tmp_path):
         steps = await app.state.wd.repo.list_steps("shared-1")
         assert len(steps) == 24
         assert s["steps"] == 24
+        assert sorted(st["seq"] for st in steps) == list(range(1, 25))  # numbered in write order, never repeated
         assert s["input_tokens"] == 24 * 1000 and s["output_tokens"] == 24 * 100
         assert abs(s["cost_usd"] - sum(st["cost_usd"] for st in steps)) < 1e-9
         m = await app.state.wd.repo.meter_for(day_of(s["started_ms"]))

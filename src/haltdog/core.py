@@ -46,6 +46,10 @@ SETTING_KEYS = {
 WRITE_EVERY_S = 0.1  # how long a quiet writer waits to gather more calls into one transaction
 WRITE_BATCH = 500  # most calls per transaction
 WRITE_QUEUE_MAX = 20_000  # plain steps beyond this are dropped (counted, logged); stops and alerts never are
+# Budget stops are held by the gate's budget check, which lifts at midnight UTC or when a person raises the
+# budget. Pausing the agent or task as well would keep it stopped after that, until someone resumed it by hand.
+GATE_HELD = frozenset({"B01", "B05"})
+IDLE_FORGET_S = 86_400  # a task idle this long leaves memory (rule state, counters); it is recalled if it returns
 
 
 def slug(text: str) -> str:
@@ -69,6 +73,7 @@ class CallContext:
     gate_ms: float = 0.0
     blocked_by_guard: list[SignalDraft] = field(default_factory=list)
     approved: list[SignalDraft] = field(default_factory=list)  # blocked, then allowed once by a person
+    last_guard_drafts: list[SignalDraft] = field(default_factory=list)  # findings of the latest tool-call check
     hide_usage_chunk: bool = False  # we added include_usage; the client did not ask for the usage chunk
     project: str | None = None  # from the x-haltdog-project header; shown in alerts
 
@@ -132,6 +137,7 @@ class Watchdog:
         self.session_light: dict[str, str] = {}
         self.session_actor: dict[str, str] = {}
         self.known_sessions: set[str] = set()
+        self.session_last: dict[str, float] = {}  # last call per task (time.time()), for forget_idle
         self.known_actors: set[str] = set()
         self.recent_pauses: dict[str, deque] = {}
         self.pending_eval: dict[str, asyncio.Event] = {}
@@ -172,6 +178,7 @@ class Watchdog:
             self.session_light[s["id"]] = s["light"]
             self.session_seq[s["id"]] = s["steps"]
             self.session_actor[s["id"]] = s["actor_id"]
+            self.session_last[s["id"]] = s["last_ms"] / 1000
             self.known_sessions.add(s["id"])
         await self._load_today()
         for st in await self.repo.steps_since(now_ms() - 900_000):
@@ -216,7 +223,9 @@ class Watchdog:
             self.spawn(self._run_jobs([job]))  # not started (scripts, some tests): write right away
             return
         urgent = job[0] != "step" or job[2] is not None  # a stop, a block or an alert: write it now
-        if not urgent and len(self._wq) >= WRITE_QUEUE_MAX:
+        # a task's or agent's first call creates its row: dropping it would orphan every later call
+        keep = urgent or job[1].session is not None or job[1].actor is not None
+        if not keep and len(self._wq) >= WRITE_QUEUE_MAX:
             n = self.stats["write_dropped"] = self.stats.get("write_dropped", 0) + 1
             if n in (1, 10, 100, 1000) or n % 10_000 == 0:
                 log.warning("the database is not keeping up: %d call records dropped so far "
@@ -336,15 +345,41 @@ class Watchdog:
         days = int(self.settings.retention_days or 0)
         if days <= 0:
             return 0
-        n = await self.repo.purge_before(now_ms() - days * 86_400_000)
+        n, gone = await self.repo.purge_before(now_ms() - days * 86_400_000)
+        self.forget_sessions(gone)
         if n:
             await self.repo.audit("system", "history_deleted", {"older_than_days": days, "steps": n})
             log.info("deleted %d steps older than %d days", n, days)
         return n
 
+    def forget_sessions(self, ids: Any) -> None:
+        """Drop tasks from memory (rule state and counters). A task that comes back is written as a first sight
+        (an upsert, so an existing row is kept) and its call numbers continue from the database."""
+        for sid in ids:
+            if sid in self.paused_sessions:
+                continue
+            self.known_sessions.discard(sid)
+            for d in (self.session_seq, self.session_light, self.session_actor, self.session_last):
+                d.pop(sid, None)
+            ev = self.pending_eval.get(sid)
+            if ev is None or ev.is_set():
+                self.pending_eval.pop(sid, None)
+            self.engine.forget(sid)
+
+    def forget_idle(self, max_idle_s: float = IDLE_FORGET_S) -> int:
+        """A long-running proxy sees new tasks every day (a support bot: one per conversation); without this its
+        memory would grow for ever. Paused tasks and tasks waiting for a person stay. Loop detection for a task
+        that comes back after this long starts fresh."""
+        cutoff = time.time() - max_idle_s
+        held = {a.session_id for a in self.approvals.values()}
+        idle = [sid for sid, t in self.session_last.items() if t <= cutoff and sid not in held]
+        self.forget_sessions(idle)
+        return len(idle)
+
     async def _retention_loop(self) -> None:
         while True:
             try:
+                self.forget_idle()
                 await self.purge_history()
             except asyncio.CancelledError:
                 raise
@@ -512,6 +547,7 @@ class Watchdog:
         if not drafts:
             return None
         ctx.blocked_by_guard.extend(drafts)
+        ctx.last_guard_drafts = list(drafts)
         enforce = [d for d in drafts if self._mode(ctx.guard, d.rule_id) == "enforce"]
         kill_ms = (time.perf_counter() - t0) * 1000
         if enforce:
@@ -537,10 +573,12 @@ class Watchdog:
 
         ttl = max(1, min(int(self.settings.approval_wait_s), 300))
         call_text = "\n".join(f"{c.name} {c.args}" for c in calls)
-        drafts = [d for d in ctx.blocked_by_guard if d.rule_id == block.rule_id] or ctx.blocked_by_guard[-1:]
+        # every finding on these calls: the person sees them all, and Allow once covers them all
+        drafts = list(ctx.last_guard_drafts) or [d for d in ctx.blocked_by_guard if d.rule_id == block.rule_id]
+        summaries = list(dict.fromkeys(d.summary for d in drafts))
         a = Approval(id=secrets.token_urlsafe(9), session_id=ctx.session_id, agent=ctx.actor_name,
                      project=ctx.project, rule_id=block.rule_id,
-                     summary=drafts[0].summary if drafts else block.code, tool=calls[0].name if calls else "",
+                     summary="; ".join(summaries) if summaries else block.code, tool=calls[0].name if calls else "",
                      preview=mask(call_text, limit=300), call_hash=hashlib.sha256(call_text.encode()).hexdigest()[:16],
                      created_ms=now_ms(), expires_ms=now_ms() + ttl * 1000,
                      future=asyncio.get_running_loop().create_future())
@@ -570,7 +608,7 @@ class Watchdog:
             self.publish({"type": "approval_done", "session_id": ctx.session_id, "id": a.id, "decision": decision})
         if decision == "allow":
             p = self.paused_sessions.get(ctx.session_id)
-            if p and p.rule_id == block.rule_id and p.by == "rule":
+            if p and p.by == "rule" and p.rule_id in {d.rule_id for d in drafts} | {block.rule_id}:
                 self.paused_sessions.pop(ctx.session_id, None)
                 self.session_light[ctx.session_id] = "yellow"
             ctx.approved.extend(drafts)
@@ -635,6 +673,7 @@ class Watchdog:
                                            f"${budget:,.2f}; only this project is stopped", scope="project")
         seq = self.session_seq.get(ctx.session_id, 0) + 1
         self.session_seq[ctx.session_id] = seq
+        self.session_last[ctx.session_id] = time.time()
         prior_light = self.session_light.get(ctx.session_id, "green")
 
         drafts: list[SignalDraft] = list(ctx.blocked_by_guard) + list(ctx.approved)
@@ -697,7 +736,9 @@ class Watchdog:
                 # a blocked dangerous action is about what was prevented, not money: no saved-dollars claim
                 saved = 0.0 if d.label == "policy_violation" else self._saved_estimate(ctx, st)
                 info = PauseInfo(d.summary, "rule", d.rule_id, now_ms())
-                if d.scope == "actor":
+                if d.rule_id in GATE_HELD:
+                    pass  # held by the gate's budget check until midnight UTC or a raise
+                elif d.scope == "actor":
                     self.paused_actors[ctx.actor_id] = info
                 elif not already_blocked or ctx.session_id not in self.paused_sessions:
                     self.paused_sessions[ctx.session_id] = info
@@ -869,7 +910,7 @@ class Watchdog:
                                             "kind": "pause" if disposition == "paused" else "block", "by": "rule",
                                             "reason": d.summary, "rule_id": d.rule_id, "saved_usd": saved,
                                             "latency_ms": round(kill_ms, 3)})
-                if d.scope == "actor":
+                if d.scope == "actor" and d.rule_id not in GATE_HELD:
                     await self.repo.update_actor(ctx.actor_id, paused=True, pause_reason=d.summary)
                 await self.repo.audit("rule", "paused" if disposition == "paused" else "blocked",
                                       {"session": ctx.session_id, "rule": d.rule_id, "saved_usd": saved,

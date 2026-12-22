@@ -39,7 +39,8 @@ async def test_purge_keeps_recent_and_paused_tasks(tmp_path):
 
     size = await repo.storage_bytes()
     assert size and size > 0
-    assert await repo.purge_before(now_ms() - 30 * DAY) == 1
+    n, gone = await repo.purge_before(now_ms() - 30 * DAY)
+    assert n == 1 and gone == ["old"]
     left = {s["id"] for s in await repo.list_sessions(limit=10)}
     assert left == {"old-paused", "new"}
     assert await repo.list_steps("old") == [] and await repo.list_signals(session_id="old") == []

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import logging
 import re
@@ -73,6 +74,8 @@ class LocalGuard:
     def __init__(self, settings: Settings, proxy_prefixes: set[str]) -> None:
         self.proxy_prefixes = proxy_prefixes
         self.public_host = (urlsplit(settings.public_url).hostname or "").lower() if settings.public_url else ""
+        # a reverse proxy often rewrites Host to 127.0.0.1:<port>, while the browser's Origin is the public address
+        self.public_origin = urlsplit(settings.public_url).netloc.lower() if settings.public_url else ""
 
     @staticmethod
     def _hostname(host: str) -> str:
@@ -101,7 +104,8 @@ class LocalGuard:
                     f"or set HALTDOG_PUBLIC_URL to the address you use.")
         if request.method not in ("GET", "HEAD", "OPTIONS"):
             origin = request.headers.get("origin")
-            if origin is not None and (origin == "null" or urlsplit(origin).netloc.lower() != host.lower()):
+            netloc = urlsplit(origin).netloc.lower() if origin else ""
+            if origin is not None and (origin == "null" or netloc not in {host.lower(), self.public_origin} - {""}):
                 return f"{brand.NAME} refused a request from another site ({origin})."
         return None
 
@@ -162,6 +166,8 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
         finally:
             if app.state.demo and app.state.demo.running:
                 app.state.demo.task.cancel()
+                # let it finish before the database closes, or a cancelled read can wait on a closed connection
+                await asyncio.gather(app.state.demo.task, return_exceptions=True)
             await self_client.aclose()
             await upstream.aclose()
             if demo_upstream_client:

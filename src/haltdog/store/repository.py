@@ -195,9 +195,9 @@ class Repository(ABC):
     async def steps_since(self, since_ms: int) -> list[dict[str, Any]]: ...
 
     @abstractmethod
-    async def purge_before(self, before_ms: int) -> int:
+    async def purge_before(self, before_ms: int) -> tuple[int, list[str]]:
         """Delete tasks last active before before_ms (not paused ones), their steps and signals, and older
-        alert records. Returns the number of steps deleted."""
+        alert records. Returns the number of steps deleted and the ids of the deleted tasks."""
 
     @abstractmethod
     async def storage_bytes(self) -> int | None:
@@ -435,7 +435,7 @@ class SqlRepository(Repository):
             out.append(self._actor_stmt(**it.actor))
         if it.session:
             out.append(self._session_stmt(**it.session))
-        out += self._step_stmts(it.step, it.actor_id, it.light, it.status)
+        out += self._step_stmts(it.step, it.actor_id, it.light, it.status, seq_from_db=True)
         return out + [signals.insert().values(**sg) for sg in it.signals or ()]
 
     async def record_steps(self, items: list[StepWrite]) -> list[StepWrite]:
@@ -487,6 +487,7 @@ class SqlRepository(Repository):
             m["tokens_out"] += n_out
             m["cost"] += cost
         ts = now_ms()
+        c = sessions.c
         new_tasks: dict[tuple[str, ...], list[dict[str, Any]]] = {}
         for it in items:
             if it.session:
@@ -502,6 +503,17 @@ class SqlRepository(Repository):
                         await conn.execute(self._actor_stmt(**it.actor))
                 for rows in new_tasks.values():
                     await conn.execute(self._sessions_upsert_many(), rows)
+                # Call numbers come from the database, in write order: they continue across restarts, tasks that
+                # left memory and parallel callers, and never repeat.
+                base: dict[str, int] = {}
+                ids = list(per_task)
+                for i in range(0, len(ids), 500):
+                    res = await conn.execute(select(c.id, c.steps).where(c.id.in_(ids[i:i + 500])))
+                    base.update({r[0]: int(r[1] or 0) for r in res.fetchall()})
+                for it in items:
+                    sid = it.step["session_id"]
+                    base[sid] = base.get(sid, 0) + 1
+                    it.step["seq"] = base[sid]
                 for rows in by_keys.values():
                     await conn.execute(steps.insert(), rows)
                 for rows in sig_by_keys.values():
@@ -512,10 +524,14 @@ class SqlRepository(Repository):
                                                         input_tokens=m["tokens_in"], output_tokens=m["tokens_out"],
                                                         cost_usd=m["cost"]))
 
-    def _step_stmts(self, step: dict[str, Any], actor_id: str, light: str, status: str) -> list[Any]:
+    def _step_stmts(self, step: dict[str, Any], actor_id: str, light: str, status: str,
+                    seq_from_db: bool = False) -> list[Any]:
         # Counters are added in SQL (x = x + n), never read-modify-write in Python: parallel calls in one
         # session (Claude Code sub-agents share a session id) would otherwise overwrite each other's totals.
         c = sessions.c
+        if seq_from_db:  # the call's number is the task's count before this call, plus one
+            step = {**step, "seq": func.coalesce(select(c.steps).where(c.id == step["session_id"]).scalar_subquery(),
+                                                 0) + 1}
         n_in, n_out = int(step.get("input_tokens") or 0), int(step.get("output_tokens") or 0)
         n_cr, n_cw = int(step.get("cache_read_tokens") or 0), int(step.get("cache_write_tokens") or 0)
         cost = float(step.get("cost_usd") or 0.0)
@@ -661,16 +677,17 @@ class SqlRepository(Repository):
         return await self._fetchall(select(alerts_log).order_by(desc(alerts_log.c.created_ms)).limit(limit))
 
     # ---------- retention ----------
-    async def purge_before(self, before_ms: int) -> int:
+    async def purge_before(self, before_ms: int) -> tuple[int, list[str]]:
         async with self._write_lock:
             async with self.engine.begin() as conn:
                 stale = and_(sessions.c.last_ms < before_ms, sessions.c.status != "paused")
                 old = select(sessions.c.id).where(stale)
+                gone = [r[0] for r in (await conn.execute(old)).fetchall()]
                 n = (await conn.execute(steps.delete().where(steps.c.session_id.in_(old)))).rowcount or 0
                 await conn.execute(signals.delete().where(signals.c.session_id.in_(old)))
                 await conn.execute(sessions.delete().where(stale))
                 await conn.execute(alerts_log.delete().where(alerts_log.c.created_ms < before_ms))
-                return n
+                return n, gone
 
     async def storage_bytes(self) -> int | None:
         try:
