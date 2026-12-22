@@ -245,6 +245,7 @@ class AgentConfig(BaseModel):
 
 CUSTOMER_REPLY_MAX = 1000
 
+
 def _number(key: str, value: Any) -> float | int:
     """A guard-rail number from a form or JSON, checked against config.LIMITS; HTTP 400 when it is not one."""
     try:

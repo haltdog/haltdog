@@ -83,6 +83,7 @@ class Block:
     message: str
     code: str
     rule_id: str | None = None
+    detail: str = ""  # what was found, for the alert (never the data itself)
 
 
 @dataclass
@@ -146,6 +147,7 @@ class Watchdog:
         self._tasks: set[asyncio.Task] = set()
         self._subscribers: set[asyncio.Queue] = set()
         self._alert_times: deque = deque(maxlen=60)
+        self._refused_alerted: dict[str, float] = {}  # task -> when its last X09 refusal was alerted
         self._alert_client = alert_client or httpx.AsyncClient()
         self._owns_alert_client = alert_client is None
         self._poller: asyncio.Task | None = None
@@ -544,7 +546,8 @@ class Watchdog:
             return None
         self.stats["personal_data_blocked"] = self.stats.get("personal_data_blocked", 0) + 1
         return Block(f"{brand.NAME} kept this request from the model: it contains {found}. Nothing was sent. "
-                     f"Remove or mask it, then send again. Do not retry the same request.", "personal_data", "X09")
+                     f"Remove or mask it, then send again. Do not retry the same request.", "personal_data", "X09",
+                     detail=found)
 
     def dashboard_link(self) -> str:
         """The dashboard address as a person can open it (a server bound to every interface is reached locally)."""
@@ -876,6 +879,18 @@ class Watchdog:
             await self.repo.audit("rule", "refused", {"session": ctx.session_id, "rule": "X09",
                                                       "reason": mask(block.message, limit=300),
                                                       "policy": ctx.guard.version()})
+            now = time.time()
+            if now - self._refused_alerted.get(ctx.session_id, 0.0) >= 600:  # one alert per task per 10 minutes
+                if len(self._refused_alerted) > 5000:
+                    self._refused_alerted = {k: t for k, t in self._refused_alerted.items() if now - t < 600}
+                self._refused_alerted[ctx.session_id] = now
+                self.spawn(self.send_alert(Alert(
+                    kind="refused", agent=ctx.actor_name, label="policy_violation", rule_id="X09",
+                    rule_name=RULES["X09"]["name"], summary=f"Refused a call that contained {block.detail or 'personal data'}",
+                    session_id=ctx.session_id, signal_id=None, spent_usd=self.engine.state(ctx.session_id).total_cost,
+                    saved_usd=0.0, kill_ms=round(ctx.gate_ms, 3),
+                    dashboard_url=f"{self.settings.dashboard_url}/sessions/{ctx.session_id}", project=ctx.project,
+                ), session_id=ctx.session_id))
         self.publish({"type": "block", "session_id": ctx.session_id, "agent": ctx.actor_name, "code": block.code})
 
     # ------------------------------------------------------------------ persistence

@@ -4,6 +4,8 @@ Off by default. When on in Protect, a call that would send a tax file number, Me
 HKID, UK NI number or labelled bank account is refused before it leaves, and so is a call that
 cannot be checked (fail-closed). In Watch only it is recorded and the call goes through."""
 
+import asyncio
+
 import httpx
 import pytest
 
@@ -130,3 +132,32 @@ async def test_still_refused_when_the_rest_of_the_gate_fails(tmp_path, monkeypat
         assert r.status_code == 403 and r.headers["x-haltdog-blocked"] == "personal_data" and up.requests == []
         r = await client.post("/anthropic/v1/messages", headers=_hdr("g-2"), json=_ask("hello"))
         assert r.status_code == 200 and len(up.requests) == 1  # the rest stays fail-open
+
+
+async def test_the_person_is_told_once_per_task(tmp_path):
+    import json
+
+    sent = []
+
+    def tg(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={"ok": True, "result": {}})
+
+    up = Upstream(lambda r: httpx.Response(200, json=anthropic_json([{"type": "text", "text": "ok"}])))
+    async with running_app(tmp_path, up, alert_handler=tg, telegram_bot_token="1:a", telegram_chat_id="42",
+                           mode="enforce") as (app, client):
+        await _turn_on(client)
+        for _ in range(3):  # an agent that retries anyway
+            r = await client.post("/anthropic/v1/messages", headers={**_hdr("a-1"), "x-haltdog-project": "tax-2026"},
+                                  json=_ask("Lodge for TFN 123 456 782"))
+            assert r.status_code == 403
+        await app.state.wd.drain()
+        for _ in range(50):
+            if sent:
+                break
+            await asyncio.sleep(0.02)
+        msgs = [m for m in sent if "personal data" in m.get("text", "")]
+        assert len(msgs) == 1 and "reply_markup" not in msgs[0]
+        text = msgs[0]["text"]
+        assert "Refused a call that contained a tax file number" in text and "Project: <b>tax-2026</b>" in text
+        assert "Nothing was sent" in text and "123" not in text

@@ -25,7 +25,7 @@ log = logging.getLogger("haltdog.alerts")
 
 @dataclass
 class Alert:
-    kind: str  # paused | blocked | shadow | alerted | test | resumed
+    kind: str  # paused | blocked | shadow | alerted | test | resumed | approval | refused (one call, nothing sent)
     agent: str
     label: str
     rule_id: str
@@ -63,6 +63,7 @@ class Alert:
             "test": f"✅ {brand.NAME} test alert",
             "resumed": "▶️ Agent resumed",
             "approval": f"✋ {brand.NAME} needs your OK",
+            "refused": f"🔒 {brand.NAME} kept personal data from a model",
         }.get(self.kind, brand.NAME)
 
     def as_dict(self) -> dict[str, Any]:
@@ -110,6 +111,16 @@ class TelegramChannel:
             return "\n".join(lines), {"inline_keyboard": [[
                 {"text": "✅ Allow once", "callback_data": f"hd:al:{aid}"},
                 {"text": "❌ Deny", "callback_data": f"hd:dn:{aid}"}]]}
+        if alert.kind == "refused":
+            lines = [f"<b>{e(alert.title)}</b>", ""]
+            if alert.project:
+                lines.append(f"Project: <b>{e(alert.project)}</b>")
+            lines += [f"Agent: <b>{e(alert.agent)}</b>", f"What happened: {e(alert.summary)}", "",
+                      "✅ Nothing was sent. The agent was told to remove or mask it and send again; "
+                      "it keeps working otherwise."]
+            if alert.dashboard_url.startswith("https://"):
+                lines.append(f'<a href="{e(alert.dashboard_url)}">Open in dashboard</a>')
+            return "\n".join(lines), None
         stopped = alert.kind in ("paused", "blocked")
         lines = [f"<b>{e(alert.title)}</b>", ""]
         if alert.project:
