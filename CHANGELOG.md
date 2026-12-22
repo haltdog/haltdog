@@ -133,6 +133,8 @@
 - A task whose calls were refused before sending (personal ID, paused agent or project, spent budget) no longer
   reads “No problems found”. Long agent sheets scroll instead of squeezing their rows, and saving one keeps
   `disabled_rules` set through the API.
+- Pausing, resuming or setting rules for an agent name that has never connected answered “ok” but changed
+  nothing that lasted (a typo in a script looked like it worked). It is now a 404 that says so.
 - `haltdog doctor` reads the settings saved on the dashboard (mode, Telegram, webhook), so it no longer says
   “no alert channel” when alerts were set up on the Alerts page, and it warns when all agents are paused.
 - Your own model prices: `pricing:` in `haltdog.yaml` was documented but never read, so OpenAI, Gemini and other

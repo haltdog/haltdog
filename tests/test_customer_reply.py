@@ -148,3 +148,12 @@ async def test_a_broken_reply_never_lets_the_call_through(tmp_path, monkeypatch)
         calls = len(up.requests)
         r = await client.post("/anthropic/v1/messages", headers=hdr, json=anthropic_body())
         assert r.status_code == 403 and len(up.requests) == calls
+
+
+async def test_unknown_agent_is_a_404_not_a_silent_ok(tmp_path):
+    """A typo in a script must not look like it worked: the change would only live in memory."""
+    async with running_app(tmp_path) as (app, client):
+        for method, path, body in (("PUT", "config", {"customer_reply": "hi"}), ("POST", "pause", {}), ("POST", "resume", {})):
+            r = await client.request(method, f"/api/v1/agents/no-such-bot/{path}", json=body)
+            assert r.status_code == 404 and "has connected yet" in r.json()["detail"]
+        assert "no-such-bot" not in app.state.wd.actor_cfg and "no-such-bot" not in app.state.wd.paused_actors

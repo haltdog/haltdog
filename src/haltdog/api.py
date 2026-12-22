@@ -263,8 +263,17 @@ def _url(key: str, value: Any) -> str:
     return text
 
 
+async def _known_agent(request: Request, actor_id: str) -> None:
+    """A typo in a script must not get {"ok": true}: the change would live in memory only and be lost."""
+    wd = wd_of(request)
+    if actor_id not in wd.known_actors and await wd.repo.get_actor(actor_id) is None:
+        raise HTTPException(404, f"No agent called {actor_id[:80]!r} has connected yet. "
+                                 "It appears on the Agents page after its first call.")
+
+
 @router.put("/agents/{actor_id}/config")
 async def agent_config(actor_id: str, body: AgentConfig, request: Request) -> dict[str, Any]:
+    await _known_agent(request, actor_id)
     cfg = {k: v for k, v in body.model_dump().items() if v not in (None, "", "inherit")}
     if cfg.get("mode") and cfg["mode"] not in ("shadow", "enforce"):
         raise HTTPException(400, "mode must be shadow or enforce")
@@ -294,12 +303,14 @@ async def agent_config(actor_id: str, body: AgentConfig, request: Request) -> di
 
 @router.post("/agents/{actor_id}/pause")
 async def pause_agent(actor_id: str, request: Request) -> dict[str, Any]:
+    await _known_agent(request, actor_id)
     await wd_of(request).pause_actor(actor_id, "dashboard")
     return {"ok": True}
 
 
 @router.post("/agents/{actor_id}/resume")
 async def resume_agent(actor_id: str, request: Request) -> dict[str, Any]:
+    await _known_agent(request, actor_id)
     await wd_of(request).resume_actor(actor_id, "dashboard")
     return {"ok": True}
 
