@@ -133,7 +133,10 @@ COMMAND_WORDS = ["git push ", "git push -d ", "git push -f ", "git clean -", "-f
                  "supabase db reset ", "gcloud storage rm ", "docker system prune ", "prisma db push ", "git push origin +",
                  "git push origin :", "wipefs -a ", "sgdisk -Z ", "blkdiscard ", "diskutil eraseDisk ", "vercel rm ",
                  "mkfs.ext4 ", "shred -u /etc ", "git rm -rf ", "bash x.sh ", "cd a && ", "Remove-Item -Recurse ", "rd /s ", "cmd /c ",
-                 "iex (irm ", "gci C:\\ | ri "]
+                 "iex (irm ", "gci C:\\ | ri ", "pulumi destroy ", "pulumi -s ", "cdk destroy ", "sam delete ",
+                 "az group delete ", "firebase firestore:delete ", "doctl databases delete ", "docker volume rm ",
+                 "docker volume ls |", "rsync --delete ", "rsync -a ", "chmod -R ", "chown -R x ", "crontab -r",
+                 "-X DELETE ", "-X DELETE /", ".deleteMany({})", "User.destroy_all ", "rm -rf ~/Documents/.. "]
 
 
 @pytest.mark.parametrize("word", COMMAND_WORDS)

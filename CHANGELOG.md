@@ -165,7 +165,16 @@
   `/dev/vd*`, and `vercel remove --yes`. Fewer false alarms from the same family: `mkfs` that builds an image file
   (`mkfs.ext4 disk.img`), `shred --random-source /dev/urandom file`, `shred -u /tmp/key.pem`, `git rm -r --cached .`
   and `git rm -r .` (git keeps the files) now pass. Checked against all 33,520 example commands in the tldr pages:
-  63 are blocked, every one a real wipe or drop. 236 golden cases.
+  65 are blocked, every one a real wipe or drop. 276 golden cases.
+- **More ways to lose data are blocked** (X04): recursive deletes of `/Volumes/<drive>`, WSL's `/mnt/c`, `/Library`,
+  `/Applications`, database data folders (`/var/lib/postgresql`, `mysql`, `docker`, ...) and whole personal folders
+  (`~/Documents`, `~/Desktop`, `~/Library`, `~/.ssh`); `rsync --delete` into `/` or a home folder; `chmod -R` /
+  `chown -R` on any system folder (only `/` with mode 777 was caught); `crontab -r`; Mongo `deleteMany({})`, Django
+  `objects.all().delete()`, Rails `Model.destroy_all`, Elasticsearch `DELETE /_all`; and the other infrastructure
+  tools' destroy-without-asking: `pulumi destroy --yes`, `cdk destroy --force`, `sam delete --no-prompts`,
+  `serverless remove`, `az group delete --yes`, `gh repo delete`, `firebase firestore:delete --all-collections`,
+  `doctl databases delete --force`, and deleting every Docker volume. Files inside those folders, `chmod -R 755 .`,
+  `chown -R $USER ~/.npm`, `rsync --delete` to a server and filtered deletes still pass.
 - **Writing a file is no longer treated as running it.** A Dockerfile with the usual
   `RUN curl -fsSL https://deb.nodesource.com/setup_20.x | bash -`, a Makefile target that drops the dev database
   or a doc that warns against `rm -rf /` was blocked as a dangerous command, in the proxy and in `haltdog hook`,

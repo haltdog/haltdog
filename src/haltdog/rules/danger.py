@@ -42,9 +42,14 @@ def _flat(args: Any) -> str:
 _RM = re.compile(r"(?<![\w-])rm\s+((?:-[A-Za-z]*\s+|--[a-z\-]+(?:=\S*)?\s+)*)(.+)")  # not docker's --rm
 _RM_DANGEROUS_TARGET = re.compile(
     r"^(?:/|/\*|~|~/|~/\*|\$HOME|\$HOME/|\$HOME/\*|\"\$HOME\"|\$\{HOME\}|\$\{HOME\}/|\$\{HOME\}/\*|\"\$\{HOME\}\"|"
-    r"\*|\.|\./|\./\*|\.\.|/(?:etc|usr|var|bin|boot|home|root|lib|opt|System|Users)/?\*?)$"
+    r"\*|\.|\./|\./\*|\.\.|/(?:etc|usr|var|bin|sbin|boot|home|root|lib|lib64|opt|srv|System|Users|Library|Applications"
+    r"|private|Volumes|var/lib"
+    # a whole mounted drive (macOS /Volumes/X, WSL's /mnt/c is the Windows C: drive) or a database's data folder
+    r"|Volumes/[^/*]+|mnt/[a-z]|var/lib/(?:postgresql|pgsql|mysql|mariadb|mongodb|redis|docker|containerd))/?\*?)$"
 )
 _HOME_PREFIX = re.compile(r"^(?:~|\$HOME|\$\{HOME\})(?=/|$)")
+# a whole personal folder or key folder in a home folder (`rm -rf ~/Documents`, `rm -rf ~/.ssh`); files inside are fine
+_HOME_DATA = re.compile(r"^/(?:Documents|Desktop|Pictures|Movies|Music|Library|Dropbox|OneDrive|\.ssh|\.gnupg)/?\*?$")
 
 
 def _wipes_disk(cmd: str) -> bool:
@@ -148,14 +153,64 @@ def _rm_target_dangerous(t: str) -> bool:
     """`/`, `~`, `.`, system folders, also when reached through `..`: `~/..`, `~/projects/..`, `/usr/../`."""
     if _RM_DANGEROUS_TARGET.match(t):
         return True
-    if ".." not in t:
-        return False
     home = _HOME_PREFIX.match(t)
+    if ".." not in t:
+        return bool(home and _HOME_DATA.match(t[home.end():]))
     if home:
         base = "/home/~me"
         p = posixpath.normpath(base + t[home.end():])
-        return p == base or (not p.startswith(base + "/") and bool(_RM_DANGEROUS_TARGET.match(p)))
+        if p == base:
+            return True
+        if p.startswith(base + "/"):
+            return bool(_HOME_DATA.match(p[len(base):]))
+        return bool(_RM_DANGEROUS_TARGET.match(p))
     return bool(_RM_DANGEROUS_TARGET.match(posixpath.normpath(t)))
+
+
+def _system_target(t: str) -> bool:
+    """`/` or a system folder, for chmod and chown: a project folder (`.`, `*`) or the home folder is the user's own."""
+    t = t.strip("'\"")
+    return t.startswith("/") and _rm_target_dangerous(t) and not t.startswith(("/Users", "/home", "/Volumes", "/mnt"))
+
+
+_CHMOD = re.compile(r"\b(chmod|chown|chgrp)\s")
+
+
+def _changes_system_owner(cmd: str) -> str | None:
+    """`chmod -R 777 /`, `sudo chown -R me /usr`, `chmod -R 000 /etc`: every file under the system folder at once."""
+    if _CHMOD.search(cmd) is None:
+        return None
+    for seg in re.split(_SEG, cmd):
+        m = _CHMOD.search(seg)
+        if not m:
+            continue
+        words = seg[m.end():].split()
+        if not any(w == "--recursive" or (w.startswith("-") and not w.startswith("--") and "R" in w) for w in words):
+            continue
+        rest = [w for w in words if not w.startswith("-")][1:]  # the first word is the mode or the owner
+        if any(_system_target(w) for w in rest):
+            return "opens permissions on system files" if m.group(1) == "chmod" else "changes the owner of system files"
+    return None
+
+
+_RSYNC = re.compile(r"\brsync\s")
+
+
+def _rsync_wipes(cmd: str) -> str | None:
+    """`rsync -a --delete empty/ ~/`: --delete makes the destination match the source, so everything else in it goes."""
+    if _RSYNC.search(cmd) is None or "--del" not in cmd:
+        return None
+    for seg in re.split(_SEG, cmd):
+        m = _RSYNC.search(seg)
+        if not m:
+            continue
+        words = seg[m.end():].split()
+        if not any(w.startswith("--del") for w in words):
+            continue
+        paths = [w for w in words if not w.startswith("-")]
+        if len(paths) >= 2 and _rm_target_dangerous(paths[-1].strip("'\"")):
+            return paths[-1].strip("'\"")
+    return None
 
 
 class _Ordered:
@@ -201,8 +256,7 @@ _FS_PATTERNS: list[tuple[Any, str]] = [
     (re.compile(r">\s*/dev/(sd[a-z]|nvme\d|disk\d)"), "overwrites a disk device"),
     (_Ordered(r"\n", r"\bfind\s+(/|~|\$HOME|\$\{HOME\})\s", r"-delete\b"), "deletes everything under / or home"),
     (_Ordered(_SEG, r"\bfind\s+(/|~|\$HOME|\$\{HOME\})\s", r"-exec\s+rm\s"), "deletes everything under / or home"),
-    (re.compile(r"\bchmod\s+-R\s+0?777\s+/(\s|$)"), "opens permissions on the whole disk"),
-    (re.compile(r"\bchown\s+-R\s+\S+\s+/(\s|$)"), "changes the owner of every file on the disk"),
+    (re.compile(r"\bcrontab\s+(-u\s+\S+\s+)?-r(?![\w-])"), "deletes every scheduled cron job"),
     (_Ordered(r"\n", r"\bshred\s", r"((?<!--random-source[= ])/dev/|\s/(?:etc|usr|bin|sbin|boot|lib|lib64|var|root|System)(?:/|\s|$))"),
      "shreds system files or devices"),
     (re.compile(r"(?i)\b(rd|rmdir)\s+/s\s+/q\s+[a-z]:\\?(\s|$)"), "deletes a Windows drive"),
@@ -225,6 +279,11 @@ _DB_PATTERNS: list[tuple[Any, str]] = [
      "deletes every row (WHERE 1=1)"),
     (re.compile(r"(?i)\bflushall\b|\bflushdb\b"), "wipes a Redis database"),
     (re.compile(r"(?i)db\.dropDatabase\(\)|\.drop\(\)\s*$"), "drops a MongoDB database"),
+    (re.compile(r"\.(?:deleteMany|remove)\(\s*\{\s*\}\s*\)"), "deletes every document in a collection"),
+    (re.compile(r"\.objects\.all\(\)\.delete\(\)"), "deletes every row"),
+    (re.compile(r"(?<![\w.])[A-Z]\w*\.(?:destroy_all|delete_all)\b"), "deletes every row"),
+    (_Ordered(_SEG, r"(?i)(?:-X\s*|--request[= ])DELETE\b", r"/(?:_all|\*)(?:[\s'\"?]|$)"),
+     "deletes every Elasticsearch index"),
     (re.compile(r"(?i)\bprisma\s+migrate\s+reset\b"), "resets the whole database"),
     (_Ordered(_SEG, r"\bprisma\s+db\s+push\s", r"--force-reset\b", flags=re.I), "resets the whole database"),
     (re.compile(r"(?i)\b(rails|rake)\s+db:(drop|reset)\b"), "drops or resets the database"),
@@ -252,6 +311,19 @@ _INFRA_PATTERNS: list[tuple[Any, str]] = [
     (re.compile(r"\bheroku\s+(apps:destroy|pg:reset)\b"), "destroys a Heroku app or database"),
     (re.compile(r"\bfly(ctl)?\s+(apps|volumes)\s+destroy\b"), "destroys a Fly.io app or volume"),
     (_Ordered(_SEG, r"\bvercel\s+(?:rm|remove)\s", r"\s(?:--yes|-y)\b"), "removes Vercel deployments without asking"),
+    (_Ordered(_SEG, r"\bpulumi\s+(?:-\S+\s+)*destroy\b", r"(?<!\S)(?:--yes|-y)\b"),
+     "destroys infrastructure without asking"),
+    (_Ordered(_SEG, r"\bcdk(?:tf)?\s+destroy\b", r"(?<!\S)(?:--force|-f|--auto-approve)\b"),
+     "destroys infrastructure without asking"),
+    (_Ordered(_SEG, r"\bsam\s+delete\b", r"--no-prompts\b"), "deletes a cloud stack without asking"),
+    (re.compile(r"\b(?:serverless|sls)\s+remove\b"), "deletes a cloud stack (it does not ask)"),
+    (_Ordered(_SEG, r"\baz\s+group\s+delete\b", r"(?<!\S)(?:--yes|-y)\b"), "deletes an Azure resource group and everything in it"),
+    (re.compile(r"\bgh\s+repo\s+delete\b"), "deletes a GitHub repository"),
+    (_Ordered(_SEG, r"\bfirebase\s+firestore:delete\b", r"--all-collections\b"), "deletes every Firestore collection"),
+    (_Ordered(_SEG, r"\bdoctl\s+(?:compute\s+droplet|databases|kubernetes\s+cluster)\s+(?:delete|rm|d)\b",
+              r"(?<!\S)(?:--force|-f)\b"), "deletes a DigitalOcean server or database without asking"),
+    (_Ordered(_SEG, r"\bdocker\s+volume\s+rm\b", r"\$\(\s*docker\s+volume\s+ls\b"), "deletes every Docker volume"),
+    (_Ordered(r"[\n;&]", r"\bdocker\s+volume\s+ls\b", r"\|", r"\bdocker\s+volume\s+rm\b"), "deletes every Docker volume"),
 ]
 
 _TERRAFORM_APPLY = re.compile(r"\bterraform\s+(-\S+\s+)*apply\b")
@@ -652,6 +724,12 @@ def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = 
     win = _win_delete(cmd)
     if win:
         add("X04", "destructive_fs", f"Recursive delete of `{win}`", cmd)
+    mirrored = _rsync_wipes(cmd)
+    if mirrored:
+        add("X04", "destructive_fs", f"rsync --delete empties `{mirrored}`", cmd)
+    perms = _changes_system_owner(cmd)
+    if perms:
+        add("X04", "destructive_fs", perms[0].upper() + perms[1:], cmd)
 
     # destructive database
     for rx, why in _DB_PATTERNS:
