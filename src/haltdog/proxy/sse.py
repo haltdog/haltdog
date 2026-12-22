@@ -8,6 +8,11 @@ from typing import Any
 _SEPARATORS = (b"\r\n\r\n", b"\n\n", b"\r\r")
 
 
+class Unparsed(str):
+    """Event data that is JSON nested deeper than Python's parser goes. A JavaScript client reads it, so the
+    proxy checks its strings (see forward._deep_call)."""
+
+
 class SSEFramer:
     def __init__(self) -> None:
         self._buf = bytearray()
@@ -52,5 +57,7 @@ def parse_block(raw: bytes) -> tuple[str | None, Any]:
         return event, "[DONE]"
     try:
         return event, json.loads(data)
+    except RecursionError:
+        return event, Unparsed(data)
     except ValueError:
         return event, data

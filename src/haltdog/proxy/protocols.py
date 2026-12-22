@@ -50,7 +50,7 @@ class ToolCall:
     def args_obj(self) -> Any:
         try:
             return json.loads(self.args) if self.args else {}
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, RecursionError):
             return self.args
 
 
@@ -246,6 +246,12 @@ def parse_request(protocol: str, path: str, query: str, body: bytes) -> RequestI
     info.total_chars = len(body)
     try:
         data = json.loads(body) if body else {}
+    except RecursionError:  # nested deeper than Python parses: the gate still runs, and X09 reads every string
+        from ..rules.fingerprints import json_strings
+
+        info.new_user_text = "\n".join(json_strings(body.decode("utf-8", "replace")))
+        info.stream = b'"stream":true' in body[:10_000_000].replace(b" ", b"")
+        return info
     except ValueError:
         return info
     if not isinstance(data, dict):

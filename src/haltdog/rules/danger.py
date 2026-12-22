@@ -17,7 +17,7 @@ import shlex
 from dataclasses import dataclass
 from typing import Any
 
-from .fingerprints import command_of
+from .fingerprints import command_of, parse_args
 from .mask import SECRET_PATTERNS
 
 
@@ -49,7 +49,7 @@ def _json_values(text: str) -> tuple[list[Any], str]:
     while i < len(text) and len(values) < 1000:
         try:
             value, i = dec.raw_decode(text, i)
-        except ValueError:
+        except (ValueError, RecursionError):
             break
         values.append(value)
         while i < len(text) and text[i] in " \t\r\n,":
@@ -63,7 +63,7 @@ def command_text(name: str, args: Any) -> str:
     value, as lenient clients read them."""
     if isinstance(args, str) and args.lstrip().startswith(("{", "[")):
         try:
-            json.loads(args)
+            args = parse_args(args)
         except ValueError:
             values, rest = _json_values(args)
             if values:
@@ -72,12 +72,24 @@ def command_text(name: str, args: Any) -> str:
     return command_of(name, args) or _values_text(args)
 
 
+def _json_inside(text: str) -> Any:
+    """The object or list a string holds as JSON, else None."""
+    t = text.strip()
+    if len(t) < 2 or t[0] not in "{[" or t[-1] not in "}]":
+        return None
+    try:
+        value = parse_args(t)
+    except ValueError:
+        return None
+    return value if isinstance(value, (dict, list)) else None
+
+
 def _values_text(args: Any) -> str:
     """Every string in the arguments, one per line. A command under a key no list knows (`{"shell_cmd": "rm -rf ~"}`,
     `{"params": {"cmd": ...}}`) is then read as `rm -rf ~`, not as `rm -rf ~"}` from the JSON text."""
     if isinstance(args, str):
         try:
-            args = json.loads(args)
+            args = parse_args(args)
         except ValueError:
             return args
     out: list[str] = []
@@ -87,7 +99,11 @@ def _values_text(args: Any) -> str:
         value, depth = stack.pop()
         seen += 1
         if isinstance(value, str):
-            out.append(value)
+            inner = _json_inside(value) if depth < 8 else None
+            if inner is None:
+                out.append(value)
+            else:  # JSON sent as a string (`{"request": "{\"cmd\": \"rm -rf /\"}"}`, or arguments encoded twice)
+                stack.append((inner, depth + 1))
         elif depth < 8 and isinstance(value, dict):
             stack.extend((v, depth + 1) for v in reversed(list(value.values())))
         elif depth < 8 and isinstance(value, list):
@@ -1037,7 +1053,7 @@ def codex_patch(args: Any) -> str | None:
     """The patch text when a shell tool call is Codex CLI's apply_patch, else None."""
     if isinstance(args, str):
         try:
-            args = json.loads(args)
+            args = parse_args(args)
         except ValueError:
             return None
     argv = args.get("command") if isinstance(args, dict) else None
@@ -1104,7 +1120,7 @@ def script_written(name: str, args: Any) -> tuple[str, str, str, bool] | None:
         return None
     if isinstance(args, str):
         try:
-            args = json.loads(args)
+            args = parse_args(args)
         except ValueError:
             return None
     if not isinstance(args, dict):

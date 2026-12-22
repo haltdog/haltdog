@@ -29,6 +29,7 @@ from .. import brand
 from ..config import ProviderConfig
 from ..core import Block, CallContext, Watchdog
 from ..rules import danger
+from ..rules.fingerprints import json_strings
 from .protocols import (
     RESPONSES_CALLS,
     ResponseAccumulator,
@@ -41,7 +42,7 @@ from .protocols import (
     sse_error_event,
 )
 from .reply import customer_reply
-from .sse import SSEFramer, parse_block
+from .sse import SSEFramer, Unparsed, parse_block
 
 log = logging.getLogger("haltdog.proxy")
 
@@ -172,6 +173,14 @@ def _feed_unframed(acc: ResponseAccumulator, text: bytes) -> None:
     acc.finish()  # OpenAI chat streams only finalise their tool calls at the end
 
 
+def _deep_call(text: str | bytes) -> ToolCall:
+    """A body, event or line nested deeper than Python's JSON parser goes (a JavaScript agent reads it): its
+    strings, as one call the guard can read, so a command next to the deep part is still checked."""
+    if isinstance(text, bytes):
+        text = text.decode("utf-8", "replace")
+    return ToolCall(name="unreadable_tool_call", args=json.dumps(json_strings(text[:5_000_000])))
+
+
 def _gemini_calls(data: dict[str, Any]) -> list[dict[str, Any]]:
     return [p["functionCall"] for c in _dicts(data.get("candidates"))
             for p in _dicts(_dict(c.get("content")).get("parts")) if isinstance(p.get("functionCall"), dict)]
@@ -262,6 +271,15 @@ class Forwarder:
         except Exception:
             self.wd.stats["fail_open"] += 1
             log.exception("watchdog pre-check failed; forwarding anyway (fail-open)")
+            try:  # a pause still holds: failing open must not restart a stopped agent
+                stop = self.wd.pause_block(ctx)
+            except Exception:
+                stop = None
+            if stop is not None:
+                if ctx is None:
+                    return block_response(protocol, kind, stop)
+                self.wd.record_block(ctx, stop)
+                return stopped_response(ctx, stop, body, query)
             # The personal-ID guard is fail-closed: it still runs (it needs no database) before anything is sent.
             strict = await self.wd.personal_data_check(ctx) if ctx is not None else None
             if strict:
@@ -335,10 +353,13 @@ class Forwarder:
         latency = (t_end - t_start) * 1000
         acc = ResponseAccumulator(ctx.protocol, ctx.request.kind)
         self.wd.mark_evaluating(ctx.session_id)
+        deep: ToolCall | None = None
         try:
             text = raw  # httpx has already undone any content-encoding
             try:
                 data = json.loads(text) if text else None
+            except RecursionError:
+                deep = _deep_call(text)
             except ValueError:
                 _feed_unframed(acc, text)
             else:
@@ -346,13 +367,14 @@ class Forwarder:
         except Exception:
             log.debug("could not read the response body", exc_info=True)
         block = None
-        if resp.status_code < 400 and acc.tool_calls:
+        calls = acc.tool_calls or ([deep] if deep else [])
+        if resp.status_code < 400 and calls:
             try:
-                block = self.wd.guard_tool_calls(ctx, acc.tool_calls)
+                block = self.wd.guard_tool_calls(ctx, calls)
             except Exception:
                 log.exception("tool guard failed; failing open")
             if self._wants_person(block):
-                block = await self._ask_person(ctx, acc.tool_calls, block)
+                block = await self._ask_person(ctx, calls, block)
         self.wd.evaluate(ctx, acc, status=resp.status_code, latency_ms=latency, ttft_ms=latency, stream=False,
                          blocked_stream=block is not None)
         if block is not None:
@@ -383,6 +405,12 @@ class Forwarder:
                 for raw in frames:
                     try:
                         event, data = parse_block(raw)
+                        if isinstance(data, Unparsed) and guard_on and status < 400:
+                            block = self.wd.guard_tool_calls(ctx, [_deep_call(data)])
+                            if block is not None:
+                                blocked = True
+                                yield sse_error_event(ctx.protocol, ctx.request.kind, block.message, block.code)
+                                return
                         before = len(acc.tool_calls)
                         if data not in (None, "[DONE]"):
                             acc.on_event(event, data)
@@ -494,8 +522,13 @@ class Forwarder:
             nonlocal ttft, blocked, guard_on
             try:
                 data = json.loads(line)
+            except RecursionError:
+                data = None
+                calls = [_deep_call(line)]
             except ValueError:
                 return None  # blank or not JSON: pass it through untouched
+            else:
+                calls = []
             try:
                 before = len(acc.tool_calls)
                 acc.on_event(None, data)
@@ -503,7 +536,7 @@ class Forwarder:
                     ttft = (time.perf_counter() - t_start) * 1000
                 if isinstance(data, dict) and data.get("done"):
                     self.wd.mark_evaluating(ctx.session_id)
-                calls = acc.tool_calls[before:]
+                calls = calls or acc.tool_calls[before:]
                 if guard_on and status < 400 and calls:
                     block = self.wd.guard_tool_calls(ctx, calls)
                     if self._wants_person(block):

@@ -53,6 +53,35 @@ def _scrub(text: str) -> str:
     return _WS.sub(" ", text).strip()
 
 
+_STRING_REST = re.compile(r'(?:[^"\\]|\\.)*+"', re.S)  # the rest of a JSON string after its opening quote
+
+
+def json_strings(text: str) -> list[str]:
+    """Every whole JSON string in ``text``, in order (keys too), found in one pass."""
+    out: list[str] = []
+    i = text.find('"')
+    while i != -1 and len(out) < 200_000:
+        m = _STRING_REST.match(text, i + 1)
+        if m is None:
+            break  # no closing quote: nothing after this one is a whole string
+        try:
+            out.append(json.loads(text[i:m.end()]))
+        except ValueError:
+            pass
+        i = text.find('"', m.end())
+    return out
+
+
+def parse_args(text: str) -> Any:
+    """``json.loads`` for tool arguments. Arguments nested deeper than Python's parser goes (a JavaScript agent
+    reads them, and drops a field it does not know) come back as the list of their strings, so a command in them
+    is still read. Text that is not JSON raises ValueError, as ``json.loads`` does."""
+    try:
+        return json.loads(text)
+    except RecursionError:
+        return json_strings(text)
+
+
 def _canon(value: Any) -> Any:
     if isinstance(value, dict):
         return {k: _canon(value[k]) for k in sorted(value)}
@@ -66,7 +95,7 @@ def _canon(value: Any) -> Any:
 def action_fp(name: str, args: Any) -> str:
     if isinstance(args, str):
         try:
-            args = json.loads(args)
+            args = parse_args(args)
         except ValueError:
             pass
     return _h(name + "|" + json.dumps(_canon(args), sort_keys=True, ensure_ascii=False, default=str))
@@ -161,7 +190,7 @@ _SHELL_ARGV = ("bash", "sh", "zsh", "dash", "pwsh", "powershell", "cmd")
 def command_of(name: str, args: Any) -> str:
     if isinstance(args, str):
         try:
-            args = json.loads(args)
+            args = parse_args(args)
         except ValueError:
             return args
     if isinstance(args, dict):

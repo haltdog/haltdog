@@ -165,6 +165,24 @@ def _deny(summary: str, hint: str = "") -> dict[str, Any]:
                                    "permissionDecisionReason": reason}}
 
 
+def _unreadable(raw: str) -> dict[str, Any] | None:
+    """The answer for an event that could not be parsed or checked (one nested deeper than Python's JSON parser
+    goes, which Claude Code reads fine): its strings are checked, then the crude check runs on the raw text."""
+    if not raw:
+        return None
+    try:
+        from .rules.fingerprints import json_strings
+
+        strings = json_strings(raw[:2_000_000])
+        name = next((strings[i + 1] for i, s in enumerate(strings[:-1]) if s == "tool_name"), "tool")
+        found = danger.check_tool_call(name, strings, allowed_domains=allowed_domains())
+    except Exception:
+        found = []
+    if found:
+        return _deny(found[0].summary)
+    return _deny("it could not be fully checked and looks destructive") if danger.looks_destructive(raw) else None
+
+
 def main(stdin: TextIO | None = None, stdout: TextIO | None = None) -> int:
     stdin = stdin or sys.stdin
     stdout = stdout or sys.stdout
@@ -173,9 +191,8 @@ def main(stdin: TextIO | None = None, stdout: TextIO | None = None) -> int:
         raw = stdin.read()
         event = json.loads(raw or "{}")
         answer = decide(event, guarded_patterns(), allowed_domains()) if isinstance(event, dict) else None
-    except Exception:  # fail open, unless the raw call plainly looks destructive
-        answer = _deny("it could not be fully checked and looks destructive") \
-            if raw and danger.looks_destructive(raw) else None
+    except Exception:  # fail open, unless the call plainly looks dangerous
+        answer = _unreadable(raw)
     if answer:
         stdout.write(json.dumps(answer))
         stdout.flush()

@@ -468,6 +468,33 @@ class Watchdog:
         await self.repo.audit(by, "budget_raised_today", {"agent": actor_id, "usd": usd})
 
     # ------------------------------------------------------------------ gate (before forwarding)
+    def pause_block(self, ctx: CallContext | None) -> Block | None:
+        """The stop a person or a rule put on all agents, this agent, its project or this task. Checked again
+        when the rest of the gate fails, so a proxy that fails open still honours a pause."""
+        url = self.dashboard_link()
+        tg = " or in Telegram" if self.settings.telegram_bot_token and self.settings.telegram_chat_id else ""
+        if self.global_pause:
+            return Block(f"{brand.NAME}: all agents are paused ({self.global_pause.reason}). Nothing more is spent "
+                         f"until a person resumes them at {url}{tg}. Do not retry.", "all_paused")
+        if ctx is None:
+            return None
+        p = self.paused_actors.get(ctx.actor_id)
+        if p:
+            return Block(f"{brand.NAME} paused agent '{ctx.actor_name}': {p.reason}. It costs nothing while paused. "
+                         f"A person can resume it at {url}{tg}. Do not retry; stop and tell the user.",
+                         "agent_paused", p.rule_id)
+        p = self.paused_projects.get(ctx.project) if ctx.project else None
+        if p:
+            return Block(f"{brand.NAME} paused project '{ctx.project}': {p.reason}. Other projects keep running. "
+                         f"A person can resume it at {url}/agents{tg}. Do not retry; stop and tell the user.",
+                         "project_paused", p.rule_id)
+        p = self.paused_sessions.get(ctx.session_id)
+        if p:
+            return Block(f"{brand.NAME} stopped this task: {p.reason}. It costs nothing while stopped. "
+                         f"A person can resume it at {url}/sessions/{ctx.session_id}{tg}. "
+                         f"Do not retry; stop and tell the user.", "task_paused", p.rule_id)
+        return None
+
     async def gate(self, ctx: CallContext) -> Block | None:
         ev = self.pending_eval.get(ctx.session_id)
         if ev is not None and not ev.is_set():
@@ -482,20 +509,10 @@ class Watchdog:
         # stopped, and the one next step. The last sentence is for the agent itself.
         url = self.dashboard_link()
         tg = " or in Telegram" if self.settings.telegram_bot_token and self.settings.telegram_chat_id else ""
-        if self.global_pause:
-            return Block(f"{brand.NAME}: all agents are paused ({self.global_pause.reason}). Nothing more is spent "
-                         f"until a person resumes them at {url}{tg}. Do not retry.", "all_paused")
-        p = self.paused_actors.get(ctx.actor_id)
-        if p:
-            return Block(f"{brand.NAME} paused agent '{ctx.actor_name}': {p.reason}. It costs nothing while paused. "
-                         f"A person can resume it at {url}{tg}. Do not retry; stop and tell the user.",
-                         "agent_paused", p.rule_id)
+        stop = self.pause_block(ctx)
+        if stop is not None:
+            return stop
         if ctx.project:
-            p = self.paused_projects.get(ctx.project)
-            if p:
-                return Block(f"{brand.NAME} paused project '{ctx.project}': {p.reason}. Other projects keep running. "
-                             f"A person can resume it at {url}/agents{tg}. Do not retry; stop and tell the user.",
-                             "project_paused", p.rule_id)
             budget = self.project_budget(ctx.project)
             g0 = ctx.guard
             if budget > 0 and self.cost_today_project.get(ctx.project, 0.0) >= budget \
@@ -503,11 +520,6 @@ class Watchdog:
                 return Block(f"{brand.NAME}: project '{ctx.project}' reached its daily budget of ${budget:,.2f}. "
                              f"Other projects keep running. It stays stopped until midnight UTC, or until a person "
                              f"raises the budget at {url}/agents{tg}. Do not retry.", "project_budget_exhausted", "B05")
-        p = self.paused_sessions.get(ctx.session_id)
-        if p:
-            return Block(f"{brand.NAME} stopped this task: {p.reason}. It costs nothing while stopped. "
-                         f"A person can resume it at {url}/sessions/{ctx.session_id}{tg}. "
-                         f"Do not retry; stop and tell the user.", "task_paused", p.rule_id)
         g = ctx.guard
         if g.daily_budget_usd > 0 and self.cost_today.get(ctx.actor_id, 0.0) >= g.daily_budget_usd \
                 and "B01" not in g.disabled_rules and self._mode(g, "B01") == "enforce":
