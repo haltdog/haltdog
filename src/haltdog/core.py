@@ -266,23 +266,37 @@ class Watchdog:
         day = day_of(now_ms())
         if day != self.today:
             await self._load_today()
+        # Three parts, for the person reading the agent's error: what happened, that it is safely
+        # stopped, and the one next step. The last sentence is for the agent itself.
+        url = self.dashboard_link()
+        tg = " or in Telegram" if self.settings.telegram_bot_token and self.settings.telegram_chat_id else ""
         if self.global_pause:
-            return Block(f"{brand.NAME}: all agents are paused ({self.global_pause.reason}). "
-                         f"Resume from the dashboard or Telegram.", "all_paused")
+            return Block(f"{brand.NAME}: all agents are paused ({self.global_pause.reason}). Nothing more is spent "
+                         f"until a person resumes them at {url}{tg}. Do not retry.", "all_paused")
         p = self.paused_actors.get(ctx.actor_id)
         if p:
-            return Block(f"{brand.NAME} paused agent '{ctx.actor_name}': {p.reason}. "
-                         f"Resume it from the dashboard or Telegram. Do not retry.", "agent_paused", p.rule_id)
+            return Block(f"{brand.NAME} paused agent '{ctx.actor_name}': {p.reason}. It costs nothing while paused. "
+                         f"A person can resume it at {url}{tg}. Do not retry; stop and tell the user.",
+                         "agent_paused", p.rule_id)
         p = self.paused_sessions.get(ctx.session_id)
         if p:
-            return Block(f"{brand.NAME} stopped this task: {p.reason}. "
-                         f"Resume it from the dashboard or Telegram. Do not retry.", "task_paused", p.rule_id)
+            return Block(f"{brand.NAME} stopped this task: {p.reason}. It costs nothing while stopped. "
+                         f"A person can resume it at {url}/sessions/{ctx.session_id}{tg}. "
+                         f"Do not retry; stop and tell the user.", "task_paused", p.rule_id)
         g = ctx.guard
         if g.daily_budget_usd > 0 and self.cost_today.get(ctx.actor_id, 0.0) >= g.daily_budget_usd \
                 and "B01" not in g.disabled_rules and self._mode(g, "B01") == "enforce":
             return Block(f"{brand.NAME}: agent '{ctx.actor_name}' reached its daily budget of "
-                         f"${g.daily_budget_usd:,.2f}.", "budget_exhausted", "B01")
+                         f"${g.daily_budget_usd:,.2f}. It stays stopped until midnight UTC, or until a person raises "
+                         f"the budget at {url}{tg}. Do not retry.", "budget_exhausted", "B01")
         return None
+
+    def dashboard_link(self) -> str:
+        """The dashboard address as a person can open it (a server bound to every interface is reached locally)."""
+        url = self.settings.dashboard_url
+        for any_host in ("//0.0.0.0:", "//[::]:"):
+            url = url.replace(any_host, "//127.0.0.1:")
+        return url.rstrip("/")
 
     @staticmethod
     def _mode(g: Guardrails, rule_id: str) -> str:
@@ -312,8 +326,10 @@ class Watchdog:
             self.paused_sessions[ctx.session_id] = PauseInfo(f"blocked: {d.summary}", "rule", d.rule_id, now_ms())
             self.session_light[ctx.session_id] = "red"
             ctx.request_kill_ms = kill_ms  # type: ignore[attr-defined]
-            return Block(f"{brand.NAME} blocked a dangerous tool call before it ran: {d.summary}. "
-                         f"A human must approve it in the dashboard or Telegram.", "dangerous_tool_call", d.rule_id)
+            tg = " or in Telegram" if self.settings.telegram_bot_token and self.settings.telegram_chat_id else ""
+            return Block(f"{brand.NAME} blocked a dangerous tool call before it ran: {d.summary}. Nothing was run. "
+                         f"A person must approve it at {self.dashboard_link()}{tg}. Do not retry it or try "
+                         f"another way to do the same thing; stop and tell the user.", "dangerous_tool_call", d.rule_id)
         return None
 
     # ------------------------------------------------------------------ evaluation (after the response)

@@ -81,12 +81,24 @@ activity and alert you). Each rule can also follow the global mode, always stop,
 per rule and per agent. Start new agents in Watch only for a week, then turn on Protect.
 
 A stopped task gets a provider-native, non-retryable error (`x-should-retry: false`) so the agent does not
-hammer the API. Telegram alerts carry **Resume**, **+10 steps**, **Right call** and **False alarm** buttons;
-`/status`, `/stopall` and `/resumeall` work from the chat. Webhooks are signed with HMAC-SHA256 in
+hammer the API. The message says what happened, that nothing more is being spent, and where a person can
+resume it. Telegram alerts name the project, what was burned and saved, and say plainly that it is safe to go
+back to sleep; they carry **Resume**, **+10 steps** (or **+$5 today** for a budget stop), **Keep stopped** and
+**False alarm** buttons; `/status`, `/stopall` and `/resumeall` work from the chat. Webhooks are signed with HMAC-SHA256 in
 `x-haltdog-signature: t=<unix>,v1=<hex>`.
 
 “Saved” figures are estimates: spend per minute at the moment of the stop × 30 minutes, capped by the
 remaining daily budget. Blocked dangerous actions never claim a dollar figure.
+
+### Claude Code hook (optional)
+
+`haltdog hook` runs the same dangerous-action checks as a Claude Code `PreToolUse` hook, locally and in a few
+milliseconds, with no server needed. It also covers tool calls that never pass through the proxy (a
+subscription login, local MCP servers). Add to `~/.claude/settings.json`:
+
+```json
+{"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "haltdog hook", "timeout": 10}]}]}}
+```
 
 ## Configuration
 

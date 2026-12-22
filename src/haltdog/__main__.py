@@ -115,7 +115,12 @@ def main(argv: list[str] | None = None) -> None:
     doc = sub.add_parser("doctor", help="check this machine is ready (read-only)")
     doc.add_argument("--offline", action="store_true", help="skip the connection test to each upstream")
     doc.add_argument("--json", action="store_true", help="machine-readable output")
+    sub.add_parser("hook", help="Claude Code PreToolUse hook: deny dangerous tool calls (reads JSON on stdin)")
     args = p.parse_args(argv)
+    if args.cmd == "hook":
+        from .hook import main as hook_main
+
+        sys.exit(hook_main())
     if args.cmd == "doctor":
         from .doctor import main as doctor_main
 
