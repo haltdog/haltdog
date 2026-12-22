@@ -18,7 +18,6 @@ import asyncio
 import json
 import logging
 import time
-import zlib
 from typing import Any, AsyncIterator
 from urllib.parse import unquote
 
@@ -149,6 +148,28 @@ def stopped_response(ctx: CallContext, block: Block, body: bytes = b"", query: s
                             headers={"x-should-retry": "false", brand.HEADER_PREFIX + "blocked": block.code,
                                      brand.HEADER_PREFIX + "reply": "customer"})
     return block_response(ctx.protocol, ctx.request.kind, block)
+
+
+def _feed_unframed(acc: ResponseAccumulator, text: bytes) -> None:
+    """A stream sent as one plain body (a wrong content type, or compressed although identity was asked for): read
+    its SSE events or JSON lines, so its tool calls are still checked and its tokens counted."""
+    head = text.lstrip()[:16]
+    if head.startswith((b"data:", b"event:", b":")):
+        framer = SSEFramer()
+        for raw in [*framer.feed(text), framer.flush()]:
+            event, data = parse_block(raw)
+            if data not in (None, "[DONE]"):
+                acc.on_event(event, data)
+    else:
+        for line in text.splitlines():
+            line = line.strip()
+            if line.startswith(b"{"):
+                try:
+                    data = json.loads(line)
+                except ValueError:
+                    continue
+                acc.on_event(None, data)
+    acc.finish()  # OpenAI chat streams only finalise their tool calls at the end
 
 
 class _ToolHold:
@@ -303,13 +324,15 @@ class Forwarder:
         acc = ResponseAccumulator(ctx.protocol, ctx.request.kind)
         self.wd.mark_evaluating(ctx.session_id)
         try:
-            text = raw
-            if encoding in ("gzip", "deflate"):
-                text = zlib.decompress(raw, 16 + zlib.MAX_WBITS if encoding == "gzip" else zlib.MAX_WBITS)
-            data = json.loads(text) if text else None
-            acc.on_body(data)
+            text = raw  # httpx has already undone any content-encoding
+            try:
+                data = json.loads(text) if text else None
+            except ValueError:
+                _feed_unframed(acc, text)
+            else:
+                acc.on_body(data)
         except Exception:
-            data = None
+            log.debug("could not read the response body", exc_info=True)
         block = None
         if resp.status_code < 400 and acc.tool_calls:
             try:
@@ -323,6 +346,7 @@ class Forwarder:
         if block is not None:
             return stopped_response(ctx, block)
         headers = _response_headers(resp)
+        headers.pop("content-encoding", None)  # the body is sent decoded (an upstream that ignored identity)
         headers[OVERHEAD_HEADER] = f"{ctx.gate_ms + (time.perf_counter() - t_end) * 1000:.2f}"
         return Response(content=raw, status_code=resp.status_code, headers=headers)
 

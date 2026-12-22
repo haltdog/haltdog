@@ -1,0 +1,56 @@
+"""Upstreams that do not answer the way they were asked (a stream with the wrong content type, a compressed body
+although identity was asked for) are still checked, metered and passed on readable."""
+
+from __future__ import annotations
+
+import gzip
+import json
+
+import httpx
+import pytest
+
+from helpers import Upstream, anthropic_body, anthropic_json, running_app, sse
+
+pytestmark = pytest.mark.anyio
+
+HEAD = {"authorization": "Bearer sk-x", "x-haltdog-session": "task-q", "x-haltdog-agent": "Coder"}
+
+
+async def test_a_stream_sent_with_the_wrong_content_type_is_still_checked(tmp_path):
+    chunks = sse([
+        (None, {"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "c1", "type": "function", "function": {"name": "shell", "arguments": ""}}]}, "finish_reason": None}]}),
+        (None, {"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"command\":\"rm -rf ~/\"}"}}]}, "finish_reason": None}]}),
+        (None, {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}),
+        (None, "[DONE]")])
+    for ctype, enc in (("text/plain", None), ("application/json", None), ("text/event-stream", "gzip")):
+        content = gzip.compress(chunks) if enc else chunks
+        headers = {"content-type": ctype, **({"content-encoding": enc} if enc else {})}
+        up = Upstream(lambda r, c=content, h=headers: httpx.Response(200, content=c, headers=h))
+        async with running_app(tmp_path / ctype.replace("/", "_") / str(enc), up) as (app, client):
+            r = await client.post("/openai/v1/chat/completions", json={"model": "gpt-5.5", "stream": True, "messages": [
+                {"role": "user", "content": "x"}]}, headers=HEAD)
+            assert r.status_code == 403 and "rm -rf" not in r.text, (ctype, enc)
+
+
+def _gz(body):
+    return gzip.compress(json.dumps(body).encode())
+
+
+async def test_a_compressed_body_is_checked_and_sent_on_decoded(tmp_path):
+    danger = anthropic_json([{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "rm -rf ~/"}}],
+                            stop="tool_use")
+    up = Upstream(lambda r: httpx.Response(200, content=_gz(danger), headers={"content-type": "application/json",
+                                                                              "content-encoding": "gzip"}))
+    async with running_app(tmp_path / "a", up) as (app, client):
+        r = await client.post("/anthropic/v1/messages", json=anthropic_body(), headers={"x-api-key": "k"})
+        assert r.status_code == 403 and "rm -rf" not in r.text
+    safe = anthropic_json([{"type": "text", "text": "hello"}])
+    up = Upstream(lambda r: httpx.Response(200, content=_gz(safe), headers={"content-type": "application/json",
+                                                                            "content-encoding": "gzip"}))
+    async with running_app(tmp_path / "b", up) as (app, client):
+        r = await client.post("/anthropic/v1/messages", json=anthropic_body(), headers={"x-api-key": "k"})
+        assert r.status_code == 200 and "content-encoding" not in r.headers and r.json()["content"][0]["text"] == "hello"
+        await app.state.wd.drain()
+        s = (await app.state.wd.repo.list_sessions())[0]
+        st = (await app.state.wd.repo.list_steps(s["id"]))[0]
+        assert st["input_tokens"] == 100 and st["output_tokens"] == 20

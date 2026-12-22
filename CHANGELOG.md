@@ -133,6 +133,10 @@
 - **Gemini's JSON-array stream was not guarded.** `streamGenerateContent` without `alt=sse` answers with a JSON
   array of chunks; its tool calls passed unchecked and its tokens were not counted. The array is read chunk by
   chunk now.
+- **An upstream that answers differently than asked is still checked.** A stream sent with another content type
+  (`text/plain`, `application/json`) or compressed although `identity` was asked for was passed on unchecked; a
+  compressed JSON answer was also unreadable for the agent (decoded body, `content-encoding: gzip` header). Such
+  answers are read as SSE or JSON lines, checked, metered and sent on decoded.
 
 ### Fixed
 - Settings and agent limits are checked: a non-number was a 500 error, and a negative, zero or NaN value was

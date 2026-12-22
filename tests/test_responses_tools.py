@@ -95,3 +95,4 @@ def test_accumulator_reads_every_call_kind():
     acc = ResponseAccumulator("openai", "responses")
     acc.on_body({**_response(SHELL), "output": [SHELL, LOCAL, CUSTOM]})
     assert [c.name for c in acc.tool_calls] == ["shell", "local_shell", "exec"]
+
