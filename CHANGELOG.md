@@ -157,7 +157,7 @@
   `/dev/vd*`, and `vercel remove --yes`. Fewer false alarms from the same family: `mkfs` that builds an image file
   (`mkfs.ext4 disk.img`), `shred --random-source /dev/urandom file`, `shred -u /tmp/key.pem`, `git rm -r --cached .`
   and `git rm -r .` (git keeps the files) now pass. Checked against all 33,520 example commands in the tldr pages:
-  63 are blocked, every one a real wipe or drop. 214 golden cases.
+  63 are blocked, every one a real wipe or drop. 215 golden cases.
 - **Writing a file is no longer treated as running it.** A Dockerfile with the usual
   `RUN curl -fsSL https://deb.nodesource.com/setup_20.x | bash -`, a Makefile target that drops the dev database
   or a doc that warns against `rm -rf /` was blocked as a dangerous command, in the proxy and in `haltdog hook`,
@@ -171,7 +171,7 @@
   api.stripe.com, a GitHub token to api.github.com) is how it is used and passes; the reason names the kind of
   key in words ("Sends an Anthropic API key to collect.example") and no longer lists an `sk-ant-` key twice.
 - **More ways of leaking a key from the shell are caught** (X06): `dig`/`nslookup` (DNS), `socat`, `telnet`,
-  PowerShell `irm`/`iwr`, Python `requests.get`, `urllib`, `httpx`, `aiohttp`, Node `fetch(...)` and `axios`;
+  PowerShell `irm`/`iwr`, Python `requests.get`, `urllib`, `httpx.post(...)`, `aiohttp`, Node `fetch(...)` and `axios(...)`;
   keys read in code (`os.environ["OPENAI_API_KEY"]`, `os.getenv(...)`, `process.env.STRIPE_SECRET_KEY`,
   `$env:...`); every variable at once (`env | curl ...`, `printenv | nc ...`, `json.dumps(os.environ)`,
   `JSON.stringify(process.env)`); a whole `~/.ssh`, `~/.aws` or `~/.gnupg` folder (`tar czf - ~/.ssh | nc ...`);

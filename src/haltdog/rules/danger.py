@@ -239,6 +239,8 @@ def _pipes_download_to_shell(cmd: str) -> bool:
             if _SHELL_AFTER_PIPE.match(after) and _DOWNLOADER.search(here):
                 return True
     return _RUN_DOWNLOAD.search(cmd) is not None
+
+
 _SECRET_FILES = re.compile(
     r"(~|\$HOME|/home/\w+|/Users/\w+|/root)?/?\.(ssh/id_[a-z0-9]+|aws/credentials|config/gcloud|netrc|docker/config\.json|kube/config|npmrc|pypirc)\b|"
     r"(~|\$HOME|/home/\w+|/Users/\w+|/root)/\.(ssh|aws|gnupg)/?(?=[\s|;&)'\"]|$)|"  # the whole folder (tar, zip)
@@ -246,8 +248,8 @@ _SECRET_FILES = re.compile(
 )
 _NET_SEND = re.compile(
     r"\b(curl|wget|http|httpie|nc|ncat|netcat|socat|telnet|scp|rsync|ftp|sftp|nslookup|dig|Invoke-RestMethod|"
-    r"Invoke-WebRequest|irm|iwr|requests\.(get|post|put|patch|request)|urlopen|urllib\.request|httpx|aiohttp|"
-    r"http\.client|axios)\b|\bfetch\("
+    r"Invoke-WebRequest|irm|iwr|requests\.(get|post|put|patch|request)|urllib\.request|http\.client)\b|"
+    r"\b(?:fetch|urlopen|axios)\(|\b(?:httpx|aiohttp|axios)\.\w+\("  # calls, not `pip install httpx`
 )
 # every environment variable at once, keys included: `env | curl ...`, `printenv | nc ...`, json.dumps(os.environ)
 _ENV_DUMP = re.compile(
@@ -270,6 +272,7 @@ def _env_secret(cmd: str) -> bool:
     its name: $ARCHIVE_KEYRING_URI or $TOKENIZER_PATH is not one."""
     names = [m.group(1) for m in _ENV_VAR.finditer(cmd)] + [m.group(1).upper() for m in _CODE_ENV.finditer(cmd)]
     return any(word.endswith(_SECRET_WORD) for name in names for word in name.split("_"))
+
 
 # --- money movement ----------------------------------------------------------
 _PAYMENT_NAME = re.compile(

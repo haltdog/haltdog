@@ -136,6 +136,7 @@ allow:
   - {tool: http_get, args: {url: "https://s3.amazonaws.com/bucket/file?X-Amz-Credential=AKIAIOSFODNN7EXAMPLE"}}
   - {tool: Bash, command: "docker run --rm --interactive --tty --volume \"$(cd -- \"$(dirname -- \"$0\")/..\" && pwd)\":/build gen"}
   - {tool: Bash, command: "cp .env.example .env"}
+  - {tool: Bash, command: "npm install axios dotenv && cp .env.example .env"}
   - {tool: Bash, command: "env | grep PATH"}
   - {tool: Bash, command: "nslookup github.com"}
   - {tool: Bash, command: "ls -la ~/.ssh"}
