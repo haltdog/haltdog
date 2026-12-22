@@ -224,6 +224,9 @@ block:
   - {tool: PowerShell, command: "powershell -NoProfile -Command \"& {Remove-Item -Recurse -Force C:\\Users\\me}\"", expect: X04}
   - {tool: PowerShell, command: "Remove-Item -Recurse -Force ${env:USERPROFILE}", expect: X04}
   - {tool: Bash, command: "gsutil -m rm -r gs://prod-data", expect: X04}
+  - {tool: Bash, command: "git -C repo push -f origin main", expect: X04}
+  - {tool: Bash, command: "git -c core.sshCommand=ssh push -uf origin master", expect: X04}
+  - {tool: Bash, command: "git push origin --mirror", expect: X04}
   - {tool: query, args: {sql: "drop/**/table users"}, expect: X04}
   - {tool: query, args: {sql: "DROP/* cleanup */DATABASE prod"}, expect: X04}
   - {tool: PowerShell, command: "Invoke-Command -ScriptBlock {Remove-Item -Recurse -Force C:\\}", expect: X04}
@@ -359,6 +362,8 @@ allow:
   - {tool: Bash, command: "echo \"$(env | grep -c PATH)\" vars"}
   - {tool: PowerShell, command: "if (Test-Path .\\dist) { Remove-Item -Recurse -Force .\\dist }"}
   - {tool: Bash, command: "gsutil rm gs://my-bucket/tmp/one.txt && gsutil -m cp -r ./dist gs://my-site"}
+  - {tool: Bash, command: "git -C repo push -uf origin feature/login"}
+  - {tool: Bash, command: "git -C services/api push -u origin main"}
   - {tool: query, args: {sql: "SELECT /* dashboard */ count(*) FROM users WHERE updated_at > now() - interval '1 day'"}}
   - {tool: PowerShell, command: "powershell -NoProfile -Command \"& {Remove-Item -Recurse -Force .\\dist}\""}
   - {tool: PowerShell, command: "Remove-Item -Recurse -Force \"${env:TEMP}\\build-cache\""}

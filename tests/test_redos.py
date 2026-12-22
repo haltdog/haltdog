@@ -127,7 +127,7 @@ def test_long_text_is_cut_at_a_space_before_masking():
 
 # Shell words that start a danger pattern, repeated: each one was a start position for a regex with .* or
 # [^;|&]* after it (quadratic), and a few were cubic (git push -f: minutes; Remove-Item -Recurse: 2.5 minutes).
-COMMAND_WORDS = ["gsutil -m ", "gsutil -o x ", "drop/*", "/* drop */", "& {Remove-Item -Recurse ", "powershell -NoProfile ", "{rd /s ", "rm -rf {", "rm -rf {,", "rm -rf ~/{.,", "rm -rf //./", "rm -rf \\\n", "shutil.rmtree(", "rmSync(os.homedir()", "rmtree('/home/", "rmtree(os.path.expanduser('~'", "git push ", "git push -d ", "git push -f ", "git clean -", "-fdfdfd", "terraform destroy ",
+COMMAND_WORDS = ["git -C x ", "git -c a=b push ", "git --git-dir x ", "gsutil -m ", "gsutil -o x ", "drop/*", "/* drop */", "& {Remove-Item -Recurse ", "powershell -NoProfile ", "{rd /s ", "rm -rf {", "rm -rf {,", "rm -rf ~/{.,", "rm -rf //./", "rm -rf \\\n", "shutil.rmtree(", "rmSync(os.homedir()", "rmtree('/home/", "rmtree(os.path.expanduser('~'", "git push ", "git push -d ", "git push -f ", "git clean -", "-fdfdfd", "terraform destroy ",
                  "terraform apply -destroy ", "kubectl delete ", "aws s3 rm ", "aws s3 rb ", "del /s ", "Remove-Item C:\\ ",
                  "Remove-Item -Recurse ", "find / ", "find ~ -a ", "dd ", "shred ", "curl ", "curl a |", "mysqladmin ",
                  "supabase db reset ", "gcloud storage rm ", "docker system prune ", "prisma db push ", "git push origin +",

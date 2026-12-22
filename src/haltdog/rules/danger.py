@@ -532,9 +532,11 @@ def _destroys_with_apply(cmd: str) -> bool:
 # --- version control ----------------------------------------------------------
 _PROTECTED = ("main", "master", "prod", "production", "release")
 _PROTECTED_WORD = re.compile(r"\b(main|master|prod|production|release)\b")
-_GIT_PUSH = re.compile(r"\bgit\s+push\b")
-_GIT_CLEAN = re.compile(r"\bgit\s+clean\b")
-_GIT_ADD = re.compile(r"\bgit\s+(?:-C\s+\S+\s+)?add\s")
+# git's own options before the command: git -C repo push, git -c k=v push, git --git-dir=x push
+_GIT_OPTS = r"(?:-[Cc]\s+\S+\s+|--(?:git-dir|work-tree|namespace)(?:=\S+|\s+\S+)\s+|--no-pager\s+|-P\s+)*"
+_GIT_PUSH = re.compile(r"\bgit\s+" + _GIT_OPTS + r"push\b")
+_GIT_CLEAN = re.compile(r"\bgit\s+" + _GIT_OPTS + r"clean\b")
+_GIT_ADD = re.compile(r"\bgit\s+" + _GIT_OPTS + r"add\s")
 
 
 def _git_adds_secret(cmd: str) -> str | None:
@@ -569,7 +571,10 @@ def _git_problems(cmd: str) -> list[str]:
         if m:
             tokens = seg[m.end():].split()
             refs = [t for t in tokens if not t.startswith("-")][1:]  # the first word is the remote
-            force = any(t in ("--force", "-f") or t.startswith("--force-with-lease") for t in tokens)
+            force = any(t == "--force" or t.startswith("--force-with-lease") or (
+                t.startswith("-") and not t.startswith("--") and "f" in t[1:]) for t in tokens)  # -f, -uf, -fu
+            if "--mirror" in tokens:
+                out.append("mirrors every branch to the remote, overwriting or deleting what is there")
             if (force and any(_PROTECTED_WORD.search(r) for r in refs)) or any(
                     r.startswith("+") and _protected_ref(r[1:]) for r in refs):
                 out.append("force-pushes a protected branch")
