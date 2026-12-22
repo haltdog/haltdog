@@ -10,25 +10,29 @@ _SEPARATORS = (b"\r\n\r\n", b"\n\n", b"\r\r")
 
 class SSEFramer:
     def __init__(self) -> None:
-        self._buf = b""
+        self._buf = bytearray()
+        self._scanned = 0  # bytes already searched for a separator (a big event arriving in small chunks stays linear)
 
     def feed(self, chunk: bytes) -> list[bytes]:
         self._buf += chunk
         out: list[bytes] = []
         while True:
+            start = max(0, self._scanned - 3)  # a separator may straddle the previous chunk boundary
             best = -1
             sep_len = 0
             for sep in _SEPARATORS:
-                i = self._buf.find(sep)
+                i = self._buf.find(sep, start)
                 if i != -1 and (best == -1 or i < best):
                     best, sep_len = i, len(sep)
             if best == -1:
+                self._scanned = len(self._buf)
                 return out
-            out.append(self._buf[: best + sep_len])
-            self._buf = self._buf[best + sep_len:]
+            out.append(bytes(self._buf[: best + sep_len]))
+            del self._buf[: best + sep_len]
+            self._scanned = 0
 
     def flush(self) -> bytes:
-        rest, self._buf = self._buf, b""
+        rest, self._buf, self._scanned = bytes(self._buf), bytearray(), 0
         return rest
 
 

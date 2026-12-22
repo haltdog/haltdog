@@ -1,4 +1,9 @@
-"""Zero-token fingerprints. Hashes only; no raw content needs to be kept."""
+"""Zero-token fingerprints. Hashes only; no raw content needs to be kept.
+
+Every pattern here runs on untrusted text (tool output, model replies) on the hot path, so each
+one must stay linear: bounded repeats, and a look-behind wherever a match could start at every
+character of a long run. tests/test_redos.py checks this with adversarial inputs.
+"""
 
 from __future__ import annotations
 
@@ -15,7 +20,7 @@ _UUID = re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{
 _HEX = re.compile(r"\b(0x)?[0-9a-fA-F]{16,}\b")
 _TMP = re.compile(r"(/tmp/|/var/folders/|\\Temp\\)[\w.\-/\\]+")
 _DURATION = re.compile(r"\b\d+(\.\d+)?\s?(ms|s|sec|secs|seconds|m|min|minutes)\b", re.I)
-_PID = re.compile(r"\b(pid|PID|process)\s*[:=]?\s*\d+\b")
+_PID = re.compile(r"\b(pid|PID|process)\s{0,3}[:=]?\s{0,3}\d{1,10}\b")
 _ADDR = re.compile(r"\bat 0x[0-9a-fA-F]+\b")
 _WS = re.compile(r"\s+")
 
@@ -24,7 +29,17 @@ def _h(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", "ignore")).hexdigest()[:16]
 
 
+_SCRUB_MAX = 100_000  # characters; a longer text keeps its start and end, and its length
+
+
 def scrub(text: str) -> str:
+    if len(text) > _SCRUB_MAX:
+        half = _SCRUB_MAX // 2
+        return f"{_scrub(text[:half])} <{len(text) - _SCRUB_MAX} chars> {_scrub(text[-half:])}"
+    return _scrub(text)
+
+
+def _scrub(text: str) -> str:
     text = _ANSI.sub("", text)
     text = _ISO_TS.sub("<ts>", text)
     text = _CLOCK.sub("<clock>", text)
@@ -57,18 +72,20 @@ def action_fp(name: str, args: Any) -> str:
     return _h(name + "|" + json.dumps(_canon(args), sort_keys=True, ensure_ascii=False, default=str))
 
 
+_ERROR_HEAD = re.compile(r"(\b[A-Za-z_][\w.]{0,100}?(Error|Exception)\b|FAILED|failed|error)[^\n]{0,160}")
+
+
 def result_fp(text: str, is_error: bool = False) -> str:
     clean = scrub(text)
     if is_error:
         # keep the error type and its first line; drop the noisy rest (stack frames, timings)
-        lines = [ln for ln in clean.split(" | ") if ln] or [clean]
-        m = re.search(r"([A-Za-z_][\w.]*(Error|Exception)|FAILED|failed|error)[^\n]{0,160}", clean)
-        clean = m.group(0) if m else lines[0][:200]
+        m = _ERROR_HEAD.search(clean)
+        clean = m.group(0) if m else clean[:200]
     return _h(clean)
 
 
 def simhash(text: str, bits: int = 64) -> int:
-    tokens = re.findall(r"\w+", text.lower())
+    tokens = re.findall(r"\w+", text[:40_000].lower())[:4000]  # a long reply's opening is enough to compare
     if not tokens:
         return 0
     shingles = [" ".join(tokens[i:i + 3]) for i in range(max(1, len(tokens) - 2))]
@@ -93,16 +110,18 @@ def similar(a: int, b: int, max_bits: int = 8) -> bool:
 
 
 _TEST_COUNTS = [
-    (re.compile(r"(\d+)\s+failed", re.I), "failed"),
-    (re.compile(r"(\d+)\s+passed", re.I), "passed"),
-    (re.compile(r"(\d+)\s+errors?\b", re.I), "errors"),
-    (re.compile(r"Tests?:\s+(\d+)\s+failed", re.I), "failed"),
-    (re.compile(r"exit (?:code|status)[:\s]+(\d+)", re.I), "exit"),
+    (re.compile(r"(?<!\d)(\d{1,9})\s{1,5}failed", re.I), "failed"),
+    (re.compile(r"(?<!\d)(\d{1,9})\s{1,5}passed", re.I), "passed"),
+    (re.compile(r"(?<!\d)(\d{1,9})\s{1,5}errors?\b", re.I), "errors"),
+    (re.compile(r"Tests?:\s{1,5}(\d{1,9})\s{1,5}failed", re.I), "failed"),
+    (re.compile(r"exit (?:code|status)[:\s]{1,5}(\d{1,9})", re.I), "exit"),
 ]
+_SUMMARY_TAIL = 100_000  # test runners print their counts at the end
 
 
 def verification_signature(text: str) -> dict[str, int] | None:
     sig: dict[str, int] = {}
+    text = text[-_SUMMARY_TAIL:]
     for rx, key in _TEST_COUNTS:
         m = rx.search(text)
         if m:

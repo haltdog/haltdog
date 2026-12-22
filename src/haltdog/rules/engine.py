@@ -166,7 +166,7 @@ _ACK = re.compile(
     r"will do|of course|absolutely|you're welcome|no problem|let me know|happy to help|好的|收到|明白|謝謝|谢谢)\b",
     re.I,
 )
-_HAS_SUBSTANCE = re.compile(r"(\d{2,}|/[\w.\-]+/|```|\bhttps?://|\w+\.(py|js|ts|go|rs|md|json|yaml|sql)\b)")
+_HAS_SUBSTANCE = re.compile(r"(\d{2}|/[\w.\-]{1,200}/|```|\bhttps?://|\b\w{1,100}\.(py|js|ts|go|rs|md|json|yaml|sql)\b)")
 _DONE_CLAIM = re.compile(
     r"(?i)\b(all tests (now )?pass(ing)?|tests? (are |now )?passing|(is|are|has been|have been) (now )?(fixed|resolved|completed|done)|"
     r"successfully (fixed|completed|implemented|deployed)|task (is )?complete|i('ve| have) (fixed|completed|implemented|finished))\b|已完成|已修復|已修复|測試通過|测试通过"

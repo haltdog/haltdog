@@ -1,0 +1,119 @@
+"""Every pattern that reads untrusted text must stay linear (no ReDoS on the hot path).
+
+Each input below made an earlier version take seconds: a quadratic pattern at 60,000 characters
+needs over a minute, a linear one a few milliseconds. The limit is generous for slow CI machines.
+"""
+
+import json
+import time
+
+import pytest
+
+from haltdog.proxy.protocols import RequestInfo, ResponseAccumulator, ToolCall, ToolResult, looks_like_error
+from haltdog.proxy.sse import SSEFramer
+from haltdog.rules import danger
+from haltdog.rules.engine import Guardrails, RuleEngine, StepInput
+from haltdog.rules.fingerprints import result_fp, scrub, simhash, verification_signature
+from haltdog.rules.mask import find_secrets, mask
+
+N = 60_000
+LIMIT_S = 1.5
+
+ADVERSARIAL = {
+    "digits": "0" * N,
+    "pid-spaces": "pid" + " " * N + "x",
+    "word": "a" * N,
+    "dotted": "a." * (N // 2),
+    "dashed": "a-" * (N // 2),
+    "dotted-words": "aa.bb." * (N // 6),
+    "jwt-like": "eyJ-" * (N // 4),
+    "slack-like": "xoxb-" * (N // 5),
+    "url-like": "a://a:" * (N // 6),
+    "creds-like": "a:a@" * (N // 4),
+    "email-like": "a@a." * (N // 4),
+    "spaced-digits": "1 " * (N // 2),
+    "underscores": "_" * N,
+    "pem-headers": "-----BEGIN RSA PRIVATE KEY-----" * (N // 31),
+    "think-tags": "<think>" * (N // 7),
+}
+FUNCS = {
+    "verification_signature": verification_signature,
+    "result_fp": result_fp,
+    "result_fp(error)": lambda t: result_fp(t, True),
+    "scrub": scrub,
+    "simhash": simhash,
+    "mask": lambda t: mask(t, limit=4000),
+    "find_secrets": find_secrets,
+    "danger(Bash)": lambda t: danger.check_tool_call("Bash", {"command": t}),
+    "danger(Write)": lambda t: danger.check_tool_call("Write", {"file_path": "x.py", "content": t}),
+    "looks_like_error": looks_like_error,
+}
+
+
+def _acc_text(t):
+    acc = ResponseAccumulator("openai", "chat")
+    acc.text_parts.append(t)
+    return acc.text
+
+
+FUNCS["reply text"] = _acc_text
+
+
+@pytest.mark.parametrize("fname", list(FUNCS))
+def test_patterns_are_linear(fname):
+    f = FUNCS[fname]
+    for name, text in ADVERSARIAL.items():
+        t = time.perf_counter()
+        f(text)
+        took = time.perf_counter() - t
+        assert took < LIMIT_S, f"{fname} took {took:.2f}s on {name!r}"
+
+
+def test_engine_step_with_huge_hostile_output_is_fast():
+    for name, text in ADVERSARIAL.items():
+        eng = RuleEngine()
+        req = RequestInfo(protocol="anthropic", kind="chat", tool_results=[ToolResult(text=text)],
+                          new_user_text=text[:1000], body_hash="x", tools_available=2)
+        t = time.perf_counter()
+        eng.evaluate(StepInput(session_id="s", actor_id="a", request=req, output_text=text, stop_reason="end_turn",
+                               tool_calls=[ToolCall("Write", json.dumps({"file_path": "bt.py", "content": text}))]),
+                     Guardrails())
+        assert time.perf_counter() - t < LIMIT_S * 2, name
+
+
+def test_big_sse_event_in_small_chunks_is_linear():
+    payload = b"data: " + b"x" * 2_000_000 + b"\n\n"
+    fr = SSEFramer()
+    t = time.perf_counter()
+    out = []
+    for i in range(0, len(payload), 1024):
+        out += fr.feed(payload[i:i + 1024])
+    assert time.perf_counter() - t < LIMIT_S
+    assert out == [payload]
+
+
+def test_sse_separator_split_across_chunks():
+    fr = SSEFramer()
+    assert fr.feed(b"data: 1\r\n") == []
+    assert fr.feed(b"\r") == []
+    assert fr.feed(b"\ndata: 2\n") == [b"data: 1\r\n\r\n"]
+    assert fr.feed(b"\n") == [b"data: 2\n\n"]
+    assert fr.flush() == b""
+
+
+def test_masking_still_works_after_the_rewrite():
+    text = ("mail me at jane.doe@example.co.uk, db postgres://admin:hunter2@db.internal:5432/x, "
+            "token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U "
+            "slack xoxb-1234567890-abcdefghij")
+    out = mask(text, limit=None)
+    for leaked in ("jane.doe@", "hunter2", "eyJhbGciOiJIUzI1NiJ9.", "xoxb-1234567890"):
+        assert leaked not in out
+    assert {"conn_string", "jwt", "slack_token"} <= set(find_secrets(text))
+    assert verification_signature("===== 3 failed, 41 passed in 2.1s =====") == {"failed": 3, "passed": 41}
+
+
+def test_long_text_is_cut_at_a_space_before_masking():
+    key = "sk-ant-" + "A" * 90
+    text = "x " * 500 + key + " tail"
+    out = mask(text, limit=160)
+    assert "sk-ant-AAAA" not in out and len(out) <= 160
