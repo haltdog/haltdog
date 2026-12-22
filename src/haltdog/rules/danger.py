@@ -784,6 +784,7 @@ def _token_cmd(cmd: str) -> set[str] | None:
 # every environment variable at once, keys included: `env | curl ...`, `printenv | nc ...`, json.dumps(os.environ)
 _ENV_DUMP = re.compile(
     r"(?:^|[;&|(]\s*)(?:env|printenv|export\s+-p|Get-ChildItem\s+env:|gci\s+env:)\s*(?:\||>)|"
+    r"(?:\$\(|`)\s*(?:env|printenv|export\s+-p)\s*(?:\)|`|\|)|"  # "$(env)", `printenv | base64`
     r"\bdict\(\s*os\.environ\s*\)|\bos\.environ\.copy\(|\bjson\.dumps\(\s*(?:dict\()?os\.environ\b|"
     r"\bJSON\.stringify\(\s*process\.env\s*\)"
 )
