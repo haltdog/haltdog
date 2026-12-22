@@ -568,7 +568,7 @@ class RuleEngine:
         outgoing = req.new_user_text + "\n" + "\n".join(r.text for r in req.tool_results)
         kinds = find_secrets(outgoing)
         if kinds:
-            fire("X01", WARN, f"Sent {', '.join(sorted(set(kinds)))} to the model", mask(outgoing, limit=160))
+            fire("X01", WARN, f"Sent {danger._key_names(sorted(set(kinds)))} to the model", mask(outgoing, limit=160))
         if "X09" not in guard.disabled_rules:
             ids = find_personal_ids(outgoing)
             if ids:  # in Protect the gate refuses the call first; this is Watch only and Alert only

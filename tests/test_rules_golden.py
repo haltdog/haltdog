@@ -186,6 +186,7 @@ def test_secret_in_prompt_flagged_and_masked():
     sim.step(text="ok", result="OPENAI_API_KEY=sk-proj-abcdefghijklmnopqrstuvwxyz0123456789")
     sig = [s for s in sim.signals if s.rule_id == "X01"][0]
     assert "sk-proj-abc" not in sig.evidence and "[openai_key]" in sig.evidence
+    assert sig.summary == "Sent an API key (sk-...) to the model"
 
 
 def test_grace_after_resume_keeps_loop_rules_quiet():

@@ -192,6 +192,8 @@
   Stripe webhook secrets (`whsec_`) and Slack and Discord webhook addresses are treated the same way.
 
 ### Fixed
+- The credential alert (X01) names the key in words ("Sent a GitHub token to the model") instead of an internal
+  label ("github_token").
 - Settings and agent limits are checked: a non-number was a 500 error, and a negative, zero or NaN value was
   saved, which could switch a rule off without a word (a NaN budget) or stop every call (identical calls in a
   row = 0). Each number now has a range and a bad one is refused with a reason; alert and dashboard addresses
