@@ -1,0 +1,23 @@
+# Haltdog as a systemd *user* service on a Linux machine or server.
+#   pipx install haltdog            # or: uv tool install haltdog
+#   mkdir -p ~/.config/systemd/user && cp deploy/haltdog.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now haltdog
+#   loginctl enable-linger "$USER"   # keep it running after you log out (overnight agents)
+#   journalctl --user -u haltdog -f  # logs
+# The dashboard and proxy listen on 127.0.0.1:8787 only. Reach a remote server's dashboard with
+#   ssh -L 8787:127.0.0.1:8787 you@server
+[Unit]
+Description=Haltdog - sleep-safe kill switch for AI agents
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=%h/.local/bin/haltdog run
+Restart=on-failure
+RestartSec=3
+Environment=HALTDOG_DATA_DIR=%h/.haltdog
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

@@ -17,11 +17,21 @@ Made by LEAF GLOW PTY LTD, Sydney, Australia. Core licensed under Apache-2.0.
 ## Quick start
 
 ```bash
-# Python 3.11+ with uv (https://docs.astral.sh/uv/)
-uv sync
-uv run haltdog run            # dashboard and proxy on http://127.0.0.1:8787
-uv run haltdog demo loop      # 30-second terminal demo, no API key needed
+# Python 3.11+ on Linux, macOS or Windows
+pipx install haltdog          # or: uv tool install haltdog   or: pip install haltdog (in a venv)
+haltdog run                   # dashboard and proxy on http://127.0.0.1:8787
+haltdog demo loop             # 30-second terminal demo, no API key needed
 ```
+
+From a clone: `uv sync && uv run haltdog run`.
+
+Tested on 2026-12-22 with `scripts/smoke_test.py` (install from PyPI, then a normal agent, a runaway
+loop, `rm -rf` and the panic button): macOS on Apple silicon; Linux x86_64 on Debian 12 and 13,
+Ubuntu 22.04 and 24.04, Fedora, Rocky Linux 9, Amazon Linux 2023 and Alpine (musl); Linux aarch64
+(Ubuntu 22.04); Python 3.11 to 3.15; the Docker image.
+
+On a Linux server, run it as a service so it keeps watching overnight agents after you log out:
+see [deploy/haltdog.service](deploy/haltdog.service).
 
 Or one container:
 
@@ -42,6 +52,11 @@ kill switch, side by side.
 | Gemini | `genai.Client(http_options=HttpOptions(base_url="http://127.0.0.1:8787/gemini"))` |
 | DeepSeek | `OpenAI(base_url="http://127.0.0.1:8787/deepseek")` |
 | Ollama | `OpenAI(base_url="http://127.0.0.1:8787/ollama/v1", api_key="ollama")` |
+| OpenAI Codex CLI | in `~/.codex/config.toml`: `openai_base_url = "http://127.0.0.1:8787/openai/v1"` |
+| Aider | `export OPENAI_API_BASE=http://127.0.0.1:8787/openai/v1`, then `aider --model openai/<model>` |
+| OpenHands | `LLM_BASE_URL=http://<haltdog-host>:8787/openai/v1` (the address its container can reach) |
+| OpenClaw | a `models.providers` entry with `baseUrl: "http://127.0.0.1:8787/anthropic"`, `api: "anthropic-messages"` |
+| Anything else | set the tool's base URL for its provider to the matching Haltdog path above |
 
 Optional headers: `x-haltdog-agent: <name>` names the agent, `x-haltdog-session: <id>` groups calls into one
 task. Without them Haltdog detects agents and tasks automatically.

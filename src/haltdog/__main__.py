@@ -83,7 +83,24 @@ def _demo(args: argparse.Namespace) -> None:
     asyncio.run(main())
 
 
+def _never_crash_on_output() -> None:
+    """Print ``?`` for characters the terminal cannot show instead of crashing.
+
+    Windows consoles and redirected output often use a legacy code page (cp1252, cp936 ...) that has
+    no box-drawing characters or arrows, and ``print`` would raise UnicodeEncodeError.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        encoding = (getattr(stream, "encoding", None) or "").lower().replace("-", "").replace("_", "")
+        if encoding in {"utf8", "utf8sig"}:
+            continue
+        try:
+            stream.reconfigure(errors="replace")
+        except (AttributeError, ValueError, OSError):
+            pass
+
+
 def main(argv: list[str] | None = None) -> None:
+    _never_crash_on_output()
     p = argparse.ArgumentParser(prog=brand.SLUG, description=f"{brand.NAME}: {brand.TAGLINE}")
     p.add_argument("--version", action="version", version=f"{brand.NAME} {__version__}")
     sub = p.add_subparsers(dest="cmd")
