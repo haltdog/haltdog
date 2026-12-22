@@ -5,6 +5,7 @@
   "description": "haltdog.com: static site plus Cloudflare Pages Functions for Paddle",
   "scripts": {
     "test": "node --test tests/*.test.mjs",
-    "deploy": "npx wrangler pages deploy . --project-name haltdog"
+    "build:worker": "node scripts/build-worker.mjs",
+    "deploy": "node scripts/build-worker.mjs && npx wrangler pages deploy . --project-name haltdog"
   }
 }
