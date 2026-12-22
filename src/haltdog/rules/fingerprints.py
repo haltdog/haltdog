@@ -165,6 +165,14 @@ def command_of(name: str, args: Any) -> str:
         for key in ("command", "cmd", "script", "code", "sql", "query", "input"):
             if isinstance(args.get(key), str):
                 return args[key]
+        # argv-style tools (exec, subprocess, container runners): ["rm", "-rf", "/"] is the command rm -rf /
+        for key in ("command", "cmd", "argv", "args"):
+            value = args.get(key)
+            if isinstance(value, list) and value and all(isinstance(v, str) for v in value):
+                return " ".join(value)
+        value = args.get("commands")  # several commands, one after another
+        if isinstance(value, list) and value and all(isinstance(v, str) for v in value):
+            return "\n".join(value)
     return ""
 
 
