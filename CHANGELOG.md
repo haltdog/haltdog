@@ -25,6 +25,8 @@
 - Telegram stop alerts: project, what happened, burned and saved, “already stopped, you can go back to
   sleep”, and **Resume / +10 steps (or +$5 today) / Keep stopped / False alarm** buttons.
 - Settings: daily budget quick picks ($0.50, $1, $5, $20).
+- Show money in A$: the dashboard and Telegram alerts convert at a rate you set (1.54 by default, no
+  online lookups). Limits, prices and webhooks stay in US$. `HALTDOG_CURRENCY=AUD`, `HALTDOG_AUD_PER_USD`.
 - Linux: tested install matrix in the README, a systemd user unit (`deploy/haltdog.service`), agent setup for
   Codex CLI, Aider, OpenHands and OpenClaw.
 - Docker: Alpine variant (164 MB vs 271 MB); multi-arch images (amd64, arm64) published to GHCR on release.

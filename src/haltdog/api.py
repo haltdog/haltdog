@@ -334,6 +334,10 @@ async def put_settings(body: dict[str, Any], request: Request) -> dict[str, Any]
         clean[k] = v
     if "mode" in clean and clean["mode"] not in ("shadow", "enforce"):
         raise HTTPException(400, "mode must be shadow or enforce")
+    if "currency" in clean and clean["currency"] not in ("USD", "AUD"):
+        raise HTTPException(400, "currency must be USD or AUD")
+    if "aud_per_usd" in clean and not 0.1 <= clean["aud_per_usd"] <= 10:
+        raise HTTPException(400, "aud_per_usd must be between 0.1 and 10")
     await wd.update_settings(clean)
     return _settings_view(wd)
 

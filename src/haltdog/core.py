@@ -35,7 +35,8 @@ _SAFE_ID = re.compile(r"[^A-Za-z0-9_.:\-]")
 SETTING_KEYS = {
     "mode", "fail_open", "record_level", "daily_budget_usd", "burst_cost_usd", "burst_tokens", "drift_steps",
     "loop_repeat", "spend_per_minute_usd", "max_steps_per_session", "telegram_bot_token", "telegram_chat_id",
-    "webhook_url", "webhook_secret", "public_url", "offline", "retention_days", "global_pause",
+    "webhook_url", "webhook_secret", "public_url", "offline", "retention_days", "global_pause", "currency",
+    "aud_per_usd",
 }
 
 
@@ -667,6 +668,7 @@ class Watchdog:
 
     async def send_alert(self, alert: Alert, *, signal_id: str | None = None, session_id: str | None = None) -> list[tuple[str, bool, str]]:
         now = time.time()
+        alert.currency, alert.aud_per_usd = self.settings.currency, self.settings.aud_per_usd
         if alert.kind != "test":
             recent = [t for t in self._alert_times if now - t < 60]
             if len(recent) >= 20:

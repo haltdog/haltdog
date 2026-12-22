@@ -52,6 +52,8 @@ class Settings(BaseModel):
     # Kill switch behaviour
     mode: Mode = "enforce"  # "shadow" only records what would have been blocked
     fail_open: bool = True  # internal errors never block traffic
+    currency: Literal["USD", "AUD"] = "USD"  # how the dashboard shows money; limits and prices stay in US$
+    aud_per_usd: float = 1.54  # set by the user (no network lookups); 1.54 was the rate on 2026-12-22
     rule_timeout_ms: int = 50  # rule evaluation budget; on timeout we fail open
     upstream_timeout_s: float = 600.0
     # OpenAI-style streams only report token usage when the request asks for it. For these providers
@@ -107,6 +109,8 @@ _ENV_CASTS: dict[str, Any] = {
     "rule_timeout_ms": int,
     "upstream_timeout_s": float,
     "daily_budget_usd": float,
+    "aud_per_usd": float,
+    "currency": lambda v: "AUD" if v.strip().upper() == "AUD" else "USD",
     "burst_cost_usd": float,
     "burst_tokens": int,
     "drift_steps": int,

@@ -5,7 +5,10 @@
   const $ = (s, el = document) => el.querySelector(s);
   const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-  const money = (v, d = 2) => "$" + Number(v || 0).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
+  // Money arrives in US$. People who think in A$ can see it converted at the rate they set (no network lookups).
+  const cur = { code: "USD", rate: 1 };
+  const setCur = (s) => { cur.code = s && s.currency === "AUD" ? "AUD" : "USD"; cur.rate = cur.code === "AUD" ? (+s.aud_per_usd || 1) : 1; };
+  const money = (v, d = 2) => (cur.code === "AUD" ? "A$" : "$") + (Number(v || 0) * cur.rate).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
   const num = (v) => Number(v || 0).toLocaleString("en-US");
   const tok = (v) => { v = Number(v || 0); return v >= 1e6 ? (v / 1e6).toFixed(2).replace(/\.?0+$/, "") + "M" : v >= 1e3 ? Math.round(v / 1e3) + "k" : String(v); };
   const ms = (v) => v == null ? "—" : v < 1 ? v.toFixed(2) + " ms" : v < 1000 ? v.toFixed(v < 10 ? 1 : 0) + " ms" : (v / 1000).toFixed(1) + " s";
@@ -172,6 +175,7 @@
     try {
       const [s, ov] = await Promise.all([api("/settings"), state.ov ? Promise.resolve(state.ov) : api("/overview")]);
       state.ov = ov; state.settings = s;
+      if (s.currency !== cur.code || (s.currency === "AUD" && +s.aud_per_usd !== cur.rate)) { setCur(s); render(true); }
       $$("#mode-seg button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.mode === s.mode)));
       const p = $("#panic-btn");
       p.textContent = ov.global_pause ? "Resume all" : "Panic";
@@ -747,7 +751,10 @@
           <div class="card"><h2>Privacy</h2><p class="muted" style="font-size:14px;margin:4px 0 8px">Rules use fingerprints of each step.</p>
             ${lvl(0, "Numbers only", "Level 0 · Tokens, cost, fingerprints and signals.")}${lvl(1, "Masked evidence · default", "Level 1 · Short excerpts with sensitive data masked.")}${lvl(2, "Full content", "Level 2 · Longer masked text for debugging.")}
             <hr class="divider" style="margin:10px 0 4px"><div class="field-row" style="border:0"><div class="t"><b>Offline mode</b><small>Allow only providers and alert channels.</small></div><label class="switch"><input type="checkbox" role="switch" name="offline" aria-label="Offline mode"${s.offline ? " checked" : ""}><span class="track"></span></label></div></div>
-          <div class="card"><h2 style="margin-bottom:16px">Appearance</h2><div class="seg fill" role="group" aria-label="Appearance">${["system", "light", "dark"].map((k) => `<button type="button" data-theme-set="${k}" aria-pressed="${pref === k}">${cap(k)}</button>`).join("")}</div></div>
+          <div class="card"><h2 style="margin-bottom:16px">Appearance</h2><div class="seg fill" role="group" aria-label="Appearance">${["system", "light", "dark"].map((k) => `<button type="button" data-theme-set="${k}" aria-pressed="${pref === k}">${cap(k)}</button>`).join("")}</div>
+            <div class="field-row" style="border:0;margin-top:8px;padding-bottom:0"><div class="t"><b>Show money in</b><small>Providers bill in US$. Limits stay in US$.</small></div><div class="seg" role="group" aria-label="Currency">${[["USD", "US$"], ["AUD", "A$"]].map(([k, t]) => `<button type="button" data-cur="${k}" aria-pressed="${(s.currency || "USD") === k}">${t}</button>`).join("")}</div></div>
+            <input type="hidden" name="currency" value="${esc(s.currency || "USD")}">
+            <div class="field-row" id="aud-rate"${s.currency === "AUD" ? "" : " hidden"}><label class="t" for="s-aud_per_usd"><b>A$ per US$1</b><small>Your rate. Nothing is looked up online.</small></label><input id="s-aud_per_usd" type="number" min="0.1" max="10" step="0.0001" name="aud_per_usd" value="${esc(s.aud_per_usd)}"></div></div>
         </div></div>
         <div class="row"><button class="btn primary" type="submit">Save settings</button><span class="hint" style="margin:0 0 0 8px">Changes apply to the next request and appear in the audit log.</span></div></form>
       <div class="acc">
@@ -760,13 +767,18 @@
       $$("[data-budget]").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
     });
     $$("[data-theme-set]").forEach((b) => b.onclick = () => { setTheme(b.dataset.themeSet); $$("[data-theme-set]").forEach((x) => x.setAttribute("aria-pressed", String(x === b))); });
+    $$("[data-cur]").forEach((b) => b.onclick = () => {
+      $("#set-form").currency.value = b.dataset.cur; $("#aud-rate").hidden = b.dataset.cur !== "AUD";
+      $$("[data-cur]").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+    });
     $("#set-form").onsubmit = async (e) => {
       e.preventDefault();
       const f = e.target, body = {};
       ["daily_budget_usd", "burst_cost_usd", "spend_per_minute_usd", "loop_repeat", "drift_steps", "max_steps_per_session"].forEach((k) => body[k] = f[k].value);
       body.fail_open = f.fail_open.checked; body.offline = f.offline.checked;
       body.record_level = (f.querySelector("[name=record_level]:checked") || {}).value || 1;
-      await api("/settings", { method: "PUT", body }); toast("Settings saved."); render(true);
+      body.currency = f.currency.value; body.aud_per_usd = f.aud_per_usd.value;
+      setCur(await api("/settings", { method: "PUT", body })); toast("Settings saved."); render(true);
     };
   };
   function summarizeDetail(d) {
@@ -780,7 +792,7 @@
     try { await (PAGES[view] || (() => { }))(); }
     catch (e) { if (!quiet) root.innerHTML = `<div class="card"><div class="empty">${icon("info", "ic-big")}<h2>Something went wrong</h2><p>${esc(e.message)}</p></div></div>`; }
   }
-  render().then(refreshTop);
+  api("/settings").then(setCur, () => {}).finally(() => render().then(refreshTop));
   connect();
   if (view === "demo") api("/demo/last").then((d) => {
     if (d.running) { demoRunning = true; (d.log || []).forEach(demoEvent); const b = $("#demo-run"); if (b) b.disabled = true; }

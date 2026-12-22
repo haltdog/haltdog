@@ -38,6 +38,13 @@ class Alert:
     kill_ms: float | None
     dashboard_url: str
     project: str | None = None
+    currency: str = "USD"  # how the person reads money (display only; webhooks always carry US$)
+    aud_per_usd: float = 1.0
+
+    def money(self, usd: float) -> str:
+        if self.currency == "AUD":
+            return f"A${usd * self.aud_per_usd:,.2f}"
+        return f"${usd:,.2f}"
 
     @property
     def budget_stop(self) -> bool:
@@ -93,9 +100,9 @@ class TelegramChannel:
         lines += [f"Agent: <b>{e(alert.agent)}</b>",
                   f"What happened: {e(alert.summary)}",
                   f"Signal: <code>{e(alert.label)}</code> · {e(alert.rule_name)}"]
-        money = f"Burned so far: ${alert.spent_usd:,.2f}"
+        money = f"Burned so far: {alert.money(alert.spent_usd)}"
         if alert.saved_usd:
-            money += f" · Saved (est.): <b>${alert.saved_usd:,.2f}</b>"
+            money += f" · Saved (est.): <b>{alert.money(alert.saved_usd)}</b>"
         lines.append(money)
         if alert.kill_ms is not None and stopped:
             lines.append(f"Stopped in {alert.kill_ms:.1f} ms")
@@ -112,7 +119,8 @@ class TelegramChannel:
             if stopped:
                 row.append({"text": "▶️ Resume", "callback_data": f"hd:r:{sid}"})
                 if alert.budget_stop:
-                    row.append({"text": "➕ $5 today", "callback_data": f"hd:b:{sid}"})
+                    row.append({"text": "➕ $5 today" if alert.currency == "USD" else "➕ US$5 today",
+                                "callback_data": f"hd:b:{sid}"})
                 else:
                     row.append({"text": "➕ 10 steps", "callback_data": f"hd:x:{sid}"})
                 feedback = [{"text": "🔒 Keep stopped", "callback_data": f"hd:k:{sid}"},

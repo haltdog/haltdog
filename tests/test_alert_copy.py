@@ -98,3 +98,10 @@ async def test_keep_stopped_records_a_right_call(tmp_path):
             "id": "q", "data": f"hd:k:{sig_id}", "message": {"chat": {"id": 42}}}})
         assert reply == "It stays stopped. Sleep well."
         assert (await wd.repo.get_signal(sig_id))["feedback"] == "correct"
+
+
+def test_alert_money_in_australian_dollars():
+    text, markup = TelegramChannel.render(_alert(rule_id="B01", currency="AUD", aud_per_usd=1.5))
+    assert "Burned so far: A$6.30" in text and "Saved (est.): <b>A$56.25</b>" in text
+    assert any(b["text"] == "➕ US$5 today" for row in markup["inline_keyboard"] for b in row)
+    assert _alert(currency="AUD", aud_per_usd=1.5).as_dict()["spent_usd"] == 4.2  # webhooks stay in US$
