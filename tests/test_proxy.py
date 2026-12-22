@@ -179,3 +179,68 @@ async def test_rule_overhead_is_small(tmp_path):
         rule_ms = sorted(s["rule_ms"] for s in steps)
         assert rule_ms[len(rule_ms) // 2] < 10  # median rule evaluation under 10 ms
         assert rule_ms[-1] < 50  # worst case under 50 ms
+
+
+def _oa_stream_handler(seen):
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        seen.append(body)
+        events = [(None, {"id": "c2", "object": "chat.completion.chunk", "model": "gpt-5",
+                          "choices": [{"index": 0, "delta": {"content": "Hello"}, "finish_reason": None}]}),
+                  (None, {"id": "c2", "object": "chat.completion.chunk", "model": "gpt-5",
+                          "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})]
+        if (body.get("stream_options") or {}).get("include_usage"):
+            events.append((None, {"id": "c2", "object": "chat.completion.chunk", "model": "gpt-5", "choices": [],
+                                  "usage": {"prompt_tokens": 1234, "completion_tokens": 56}}))
+        events.append((None, "[DONE]"))
+        return httpx.Response(200, content=sse(events), headers={"content-type": "text/event-stream"})
+    return handler
+
+
+async def test_openai_stream_usage_is_requested_and_hidden_from_the_client(tmp_path):
+    seen: list = []
+    up = Upstream(_oa_stream_handler(seen))
+    async with running_app(tmp_path, up) as (app, client):
+        r = await client.post("/openai/v1/chat/completions", json={
+            "model": "gpt-5", "stream": True, "messages": [{"role": "user", "content": "hi"}]})
+        assert seen[0]["stream_options"] == {"include_usage": True}
+        assert b'"usage"' not in r.content  # the client did not ask for the usage chunk
+        assert r.content.endswith(b"data: [DONE]\n\n") and b"Hello" in r.content
+        await app.state.wd.drain()
+        s = (await app.state.wd.repo.list_sessions())[0]
+        st = (await app.state.wd.repo.list_steps(s["id"]))[0]
+        assert (st["input_tokens"], st["output_tokens"]) == (1234, 56)  # exact, not estimated from text
+
+
+async def test_openai_stream_client_choice_is_respected(tmp_path):
+    seen: list = []
+    up = Upstream(_oa_stream_handler(seen))
+    async with running_app(tmp_path, up) as (app, client):
+        r = await client.post("/openai/v1/chat/completions", json={
+            "model": "gpt-5", "stream": True, "stream_options": {"include_usage": False},
+            "messages": [{"role": "user", "content": "hi"}]})
+        assert seen[0]["stream_options"] == {"include_usage": False}
+        assert b'"usage"' not in r.content
+        r = await client.post("/openai/v1/chat/completions", json={
+            "model": "gpt-5", "stream": True, "stream_options": {"include_usage": True},
+            "messages": [{"role": "user", "content": "hi"}]})
+        assert b'"usage"' in r.content  # asked for it, gets it
+
+
+async def test_stream_usage_injection_can_be_turned_off(tmp_path):
+    seen: list = []
+    up = Upstream(_oa_stream_handler(seen))
+    async with running_app(tmp_path, up, stream_usage_providers=[]) as (app, client):
+        body = {"model": "gpt-5", "stream": True, "messages": [{"role": "user", "content": "hi"}]}
+        await client.post("/openai/v1/chat/completions", json=body)
+        assert "stream_options" not in seen[0]
+
+
+async def test_overhead_header_reports_haltdog_time(tmp_path):
+    body = json.dumps(anthropic_json([{"type": "text", "text": "hey"}])).encode()
+    up = Upstream(lambda r: httpx.Response(200, content=body, headers={"content-type": "application/json"}))
+    async with running_app(tmp_path, up) as (app, client):
+        r = await client.post("/anthropic/v1/messages", json=anthropic_body())
+        assert r.content == body
+        ms = float(r.headers["x-haltdog-overhead-ms"])
+        assert 0 <= ms < 1000

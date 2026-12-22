@@ -1,0 +1,124 @@
+"""haltdog doctor: read-only readiness checks."""
+
+import json
+import sqlite3
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from haltdog.doctor import FAIL, OK, WARN, run_checks
+
+
+def _by_name(checks):
+    return {c.name: c for c in checks}
+
+
+def _free_port():
+    import socket
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+def test_fresh_machine_has_no_failures(tmp_path):
+    port = _free_port()
+    checks = run_checks({"HALTDOG_DATA_DIR": str(tmp_path), "HALTDOG_PORT": str(port)}, online=False)
+    c = _by_name(checks)
+    assert c["Data folder"].status == OK
+    assert c["Database"].status == OK and "created on first start" in c["Database"].detail
+    assert c["Server"].status == WARN  # not running yet
+    assert c["Alerts"].status == WARN  # nobody would be told
+    assert not [x for x in checks if x.status == FAIL]
+
+
+def test_broken_config_is_a_failure(tmp_path):
+    (tmp_path / "haltdog.yaml").write_text("port: [not, a, number]\n")
+    checks = run_checks({"HALTDOG_DATA_DIR": str(tmp_path)}, online=False)
+    assert checks[-1].name == "Settings" and checks[-1].status == FAIL
+
+
+def test_corrupt_database_is_reported(tmp_path):
+    (tmp_path / "haltdog.db").write_bytes(b"this is not sqlite" * 100)
+    c = _by_name(run_checks({"HALTDOG_DATA_DIR": str(tmp_path), "HALTDOG_PORT": str(_free_port())}, online=False))
+    assert c["Database"].status == FAIL
+
+
+def test_healthy_database_and_running_server(tmp_path):
+    con = sqlite3.connect(tmp_path / "haltdog.db")
+    con.execute("PRAGMA journal_mode=WAL")
+    con.execute("create table t(x)")
+    con.commit()
+    con.close()
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            b = json.dumps({"ok": True, "name": "Haltdog", "version": "9.9.9"}).encode()
+            self.send_response(200)
+            self.send_header("content-length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        env = {"HALTDOG_DATA_DIR": str(tmp_path), "HALTDOG_PORT": str(srv.server_address[1]),
+               "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{srv.server_address[1]}/anthropic",
+               "OPENAI_BASE_URL": "https://api.openai.com/v1"}
+        c = _by_name(run_checks(env, online=False))
+    finally:
+        srv.shutdown()
+    assert c["Database"].status == OK and "wal" in c["Database"].detail.lower()
+    assert c["Server"].status == OK and "9.9.9" in c["Server"].detail
+    assert c["Claude Code / Anthropic SDK"].status == OK
+    assert c["OpenAI SDK"].status == WARN and "bypasses" in c["OpenAI SDK"].detail
+
+
+def test_port_taken_by_something_else(tmp_path):
+    import socket
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    s.listen(1)
+    try:
+        c = _by_name(run_checks({"HALTDOG_DATA_DIR": str(tmp_path), "HALTDOG_PORT": str(s.getsockname()[1])},
+                                online=False))
+    finally:
+        s.close()
+    assert c["Server"].status == FAIL
+
+
+def test_exposed_host_warns(tmp_path):
+    c = _by_name(run_checks({"HALTDOG_DATA_DIR": str(tmp_path), "HALTDOG_HOST": "0.0.0.0",
+                             "HALTDOG_PORT": str(_free_port())}, online=False))
+    assert c["Network exposure"].status == WARN
+
+
+def test_upstream_reachability(tmp_path):
+    port = _free_port()  # nothing listens there
+    (tmp_path / "haltdog.yaml").write_text(
+        f"providers:\n  ollama:\n    base_url: http://127.0.0.1:{port}\n    protocol: openai\n    label: Local\n")
+    checks = run_checks({"HALTDOG_DATA_DIR": str(tmp_path), "HALTDOG_PORT": str(_free_port())}, online=True)
+    c = _by_name(checks)
+    assert c["Upstream ollama"].status == WARN and "Is it running?" in c["Upstream ollama"].fix
+
+
+def test_doctor_changes_nothing(tmp_path):
+    target = tmp_path / "not-yet"
+    run_checks({"HALTDOG_DATA_DIR": str(target), "HALTDOG_PORT": str(_free_port())}, online=False)
+    assert not target.exists()
+
+
+def test_app_creates_an_owner_only_data_folder(tmp_path):
+    import os
+    import stat
+
+    from haltdog.app import create_app
+    from haltdog.config import load_settings
+
+    target = tmp_path / "fresh"
+    create_app(load_settings(env={}, data_dir=target, telegram_poll=False))
+    if os.name == "posix":
+        assert stat.S_IMODE(target.stat().st_mode) == 0o700

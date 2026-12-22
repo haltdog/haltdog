@@ -1,7 +1,10 @@
 """Transparent forwarding.
 
 * Request bytes go upstream unchanged (only hop-by-hop headers and our own ``x-haltdog-*``
-  headers are dropped; ``accept-encoding`` is set to ``identity`` so usage can be read).
+  headers are dropped; ``accept-encoding`` is set to ``identity`` so usage can be read). One
+  exception: OpenAI-style streams for providers in ``stream_usage_providers`` get
+  ``stream_options.include_usage`` so token counts are exact; the extra usage chunk is then
+  hidden from a client that did not ask for it.
 * Response bytes come back unchanged and unbuffered. SSE is passed through event by event;
   the only thing ever held back is a tool-call block, for the few milliseconds it takes to
   check it is not dangerous.
@@ -40,6 +43,7 @@ HOP_BY_HOP = {
     "proxy-connection", "te", "trailer", "trailers", "transfer-encoding", "upgrade", "accept-encoding",
 }
 RESPONSE_DROP = {"connection", "keep-alive", "transfer-encoding", "content-length", "proxy-connection"}
+OVERHEAD_HEADER = brand.HEADER_PREFIX + "overhead-ms"  # time Haltdog itself added to this call
 
 
 def _request_headers(request: Request) -> dict[str, str]:
@@ -64,6 +68,27 @@ async def _iter_raw(resp: httpx.Response) -> AsyncIterator[bytes]:
 
 def _response_headers(resp: httpx.Response) -> dict[str, str]:
     return {k: v for k, v in resp.headers.items() if k.lower() not in RESPONSE_DROP}
+
+
+def _with_stream_usage(body: bytes) -> bytes | None:
+    """Return the body with ``stream_options.include_usage = true`` added, or None to leave it alone."""
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or data.get("stream") is not True:
+        return None
+    opts = data.get("stream_options")
+    if opts is None:
+        opts = {}
+    if not isinstance(opts, dict) or "include_usage" in opts:
+        return None  # the client chose; respect it either way
+    data["stream_options"] = {**opts, "include_usage": True}
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def _is_usage_only_chunk(data: Any) -> bool:
+    return isinstance(data, dict) and not data.get("choices") and bool(data.get("usage"))
 
 
 def block_response(ctx_protocol: str, kind: str, block: Block) -> JSONResponse:
@@ -138,6 +163,11 @@ class Forwarder:
             kind = info.kind
             if info.kind != "other" and request.method == "POST":
                 ctx = self.wd.prepare(provider_name, protocol, info, request.headers)
+                if (protocol == "openai" and info.kind == "chat"
+                        and provider_name in self.wd.settings.stream_usage_providers):
+                    patched = _with_stream_usage(body)
+                    if patched is not None:
+                        body, ctx.hide_usage_chunk = patched, True
                 block = await self.wd.gate(ctx)
                 ctx.gate_ms = (time.perf_counter() - t_start) * 1000
                 self.wd.stats["gate_ms_total"] += ctx.gate_ms
@@ -171,8 +201,9 @@ class Forwarder:
         if ctx is None:
             return StreamingResponse(self._raw(resp), status_code=resp.status_code, headers=_response_headers(resp))
         if "text/event-stream" in ctype and encoding in ("identity", ""):
-            return StreamingResponse(self._sse(ctx, resp, t_start), status_code=resp.status_code,
-                                     headers=_response_headers(resp))
+            headers = _response_headers(resp)
+            headers[OVERHEAD_HEADER] = f"{ctx.gate_ms:.2f}"  # checks before the stream; per-event work is not counted
+            return StreamingResponse(self._sse(ctx, resp, t_start), status_code=resp.status_code, headers=headers)
         return await self._buffered(ctx, resp, t_start, encoding)
 
     # ------------------------------------------------------------------ helpers
@@ -223,7 +254,9 @@ class Forwarder:
                          blocked_stream=block is not None)
         if block is not None:
             return block_response(ctx.protocol, ctx.request.kind, block)
-        return Response(content=raw, status_code=resp.status_code, headers=_response_headers(resp))
+        headers = _response_headers(resp)
+        headers[OVERHEAD_HEADER] = f"{ctx.gate_ms + (time.perf_counter() - t_end) * 1000:.2f}"
+        return Response(content=raw, status_code=resp.status_code, headers=headers)
 
     async def _sse(self, ctx: CallContext, resp: httpx.Response, t_start: float) -> AsyncIterator[bytes]:
         acc = ResponseAccumulator(ctx.protocol, ctx.request.kind)
@@ -247,6 +280,8 @@ class Forwarder:
                             # the client may fire its next request as soon as it sees this event:
                             # make that request wait (≤ rule_timeout_ms) for this step's verdict
                             self.wd.mark_evaluating(ctx.session_id)
+                        if ctx.hide_usage_chunk and _is_usage_only_chunk(data):
+                            continue  # metered above; the client never asked for this chunk
                         if guard_on and status < 400 and (hold.active or hold.wants_hold(event, data)):
                             hold.held.append(raw)
                             if not hold.releases(event, data):

@@ -1,4 +1,5 @@
-"""Command line: ``haltdog run`` starts everything; ``haltdog demo`` plays the demo in the terminal."""
+"""Command line: ``haltdog run`` starts everything; ``haltdog demo`` plays the demo in the terminal;
+``haltdog doctor`` checks the machine is ready."""
 
 from __future__ import annotations
 
@@ -111,7 +112,14 @@ def main(argv: list[str] | None = None) -> None:
     d = sub.add_parser("demo", help="play the side-by-side demo in this terminal")
     d.add_argument("scenario", nargs="?", default="loop", choices=["loop", "burn", "chatter", "danger", "healthy"])
     d.add_argument("--seconds", type=float, default=20.0)
+    doc = sub.add_parser("doctor", help="check this machine is ready (read-only)")
+    doc.add_argument("--offline", action="store_true", help="skip the connection test to each upstream")
+    doc.add_argument("--json", action="store_true", help="machine-readable output")
     args = p.parse_args(argv)
+    if args.cmd == "doctor":
+        from .doctor import main as doctor_main
+
+        sys.exit(doctor_main(args))
     if args.cmd == "demo":
         _demo(args)
     else:

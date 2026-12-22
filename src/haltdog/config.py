@@ -51,6 +51,10 @@ class Settings(BaseModel):
     fail_open: bool = True  # internal errors never block traffic
     rule_timeout_ms: int = 50  # rule evaluation budget; on timeout we fail open
     upstream_timeout_s: float = 600.0
+    # OpenAI-style streams only report token usage when the request asks for it. For these providers
+    # Haltdog asks on the client's behalf (stream_options.include_usage) and hides the extra usage chunk
+    # from clients that did not ask, so costs are exact instead of estimated. Empty list = never touch.
+    stream_usage_providers: list[str] = Field(default_factory=lambda: ["openai", "deepseek"])
 
     # Privacy: 0 = numbers and fingerprints only, 1 = + masked evidence snippets, 2 = + full content
     record_level: int = 1

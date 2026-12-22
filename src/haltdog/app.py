@@ -32,7 +32,7 @@ DEMO_PROVIDERS = {
 def create_app(settings: Settings | None = None, *, upstream_transport: httpx.AsyncBaseTransport | None = None,
                alert_transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
     settings = settings or load_settings()
-    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    settings.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)  # holds prompts and audit data: owner only
     for name in settings.providers:
         if name in RESERVED:
             raise ValueError(f"provider name '{name}' is reserved")

@@ -1,0 +1,241 @@
+"""``haltdog doctor``: check that this machine is ready, in plain words, without changing anything.
+
+Every check is read-only. Network checks only open a connection to the configured upstreams (no
+request body, no API key) and can be skipped with ``--offline``.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import socket
+import sqlite3
+import stat
+import sys
+import tempfile
+import urllib.error
+import urllib.request
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from urllib.parse import urlparse
+
+from . import __version__, brand
+
+OK, WARN, FAIL, INFO = "ok", "warn", "fail", "info"
+_LOOPBACK = {"127.0.0.1", "localhost", "::1"}
+
+
+@dataclass
+class Check:
+    name: str
+    status: str
+    detail: str
+    fix: str = ""
+
+
+def _python() -> Check:
+    v = sys.version_info
+    ver = f"{v.major}.{v.minor}.{v.micro}"
+    if v < (3, 11):
+        return Check("Python", FAIL, f"{ver} is too old", "Install Python 3.11 or newer.")
+    return Check("Python", OK, f"{ver} ({sys.executable})")
+
+
+def _settings(env: dict[str, str]):
+    from .config import load_settings
+
+    try:
+        return load_settings(env=env), None
+    except Exception as exc:  # a broken haltdog.yaml or a bad HALTDOG_* value
+        data_dir = Path(env.get(f"{brand.ENV_PREFIX}DATA_DIR", str(Path.home() / ".haltdog"))).expanduser()
+        cfg = env.get(f"{brand.ENV_PREFIX}CONFIG", str(data_dir / "haltdog.yaml"))
+        return None, Check("Settings", FAIL, f"could not load: {exc}".splitlines()[0][:300],
+                           f"Fix {cfg} or the {brand.ENV_PREFIX}* environment variables.")
+
+
+def _data_dir(path: Path) -> list[Check]:
+    out: list[Check] = []
+    if not path.exists():
+        parent = path.parent
+        while not parent.exists() and parent != parent.parent:
+            parent = parent.parent
+        if os.access(parent, os.W_OK):
+            return [Check("Data folder", OK, f"{path} will be created on first start (owner-only)")]
+        return [Check("Data folder", FAIL, f"{path} does not exist and {parent} is not writable",
+                      f"Point {brand.ENV_PREFIX}DATA_DIR at a folder you can write to.")]
+    try:
+        with tempfile.NamedTemporaryFile(dir=path, prefix=".doctor-", delete=True):
+            pass
+        out.append(Check("Data folder", OK, f"{path} is writable"))
+    except OSError as exc:
+        return [Check("Data folder", FAIL, f"{path}: {exc.strerror or exc}",
+                      f"Make it writable or point {brand.ENV_PREFIX}DATA_DIR somewhere else.")]
+    if os.name == "posix":
+        mode = stat.S_IMODE(path.stat().st_mode)
+        if mode & 0o077:
+            out.append(Check("Data folder privacy", WARN, f"permissions {oct(mode)}: other users can read it",
+                             f"chmod 700 {path}"))
+    free = shutil.disk_usage(path).free
+    if free < 500 * 1024 * 1024:
+        out.append(Check("Disk space", WARN, f"only {free // (1024 * 1024)} MB free where data is kept",
+                         "Free some space; Haltdog stops recording when the disk is full."))
+    return out
+
+
+def _database(settings) -> Check:
+    url = settings.resolved_database_url
+    if not url.startswith("sqlite"):
+        try:
+            import asyncpg  # noqa: F401
+        except ImportError:
+            return Check("Database", FAIL, "Postgres is configured but asyncpg is not installed",
+                         "pip install 'haltdog[postgres]'")
+        host = urlparse(url.replace("+asyncpg", "")).hostname or "?"
+        return Check("Database", INFO, f"Postgres at {host} (not opened by doctor)")
+    path = Path(url.split("///", 1)[-1])
+    if not path.exists():
+        return Check("Database", OK, f"{path.name} will be created on first start")
+    try:
+        con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
+        try:
+            quick = con.execute("PRAGMA quick_check").fetchone()[0]
+            journal = con.execute("PRAGMA journal_mode").fetchone()[0]
+        finally:
+            con.close()
+    except sqlite3.Error as exc:
+        return Check("Database", FAIL, f"{path}: {exc}", "Stop Haltdog and move the file aside; a new one is made on start.")
+    if quick != "ok":
+        return Check("Database", FAIL, f"{path} failed its integrity check: {quick}",
+                     "Stop Haltdog, back the file up and move it aside.")
+    size = path.stat().st_size // 1024
+    return Check("Database", OK, f"SQLite {path.name}, {size:,} KB, journal {journal}")
+
+
+def _probe(host: str, port: int) -> dict | None | str:
+    """dict = a Haltdog answered /healthz; "busy" = something else holds the port; None = free."""
+    try:
+        with socket.create_connection((host, port), timeout=1.5):
+            pass
+    except OSError:
+        return None
+    try:
+        with urllib.request.urlopen(f"http://{host}:{port}/healthz", timeout=2) as r:  # noqa: S310 (local)
+            data = json.loads(r.read() or b"{}")
+            if data.get("name") == brand.NAME:
+                return data
+    except (OSError, ValueError, urllib.error.URLError):
+        pass
+    return "busy"
+
+
+def _server(settings) -> list[Check]:
+    host = "127.0.0.1" if settings.host in ("0.0.0.0", "::", "") else settings.host
+    out: list[Check] = []
+    state = _probe(host, settings.port)
+    if isinstance(state, dict):
+        out.append(Check("Server", OK, f"{brand.NAME} {state.get('version', '?')} is running on {host}:{settings.port}"))
+    elif state == "busy":
+        out.append(Check("Server", FAIL, f"port {settings.port} is used by another program",
+                         f"Stop that program or start with: {brand.SLUG} run --port 8788"))
+    else:
+        out.append(Check("Server", WARN, f"not running on {host}:{settings.port}",
+                         f"Start it with: {brand.SLUG} run   (or the service / container you set up)"))
+    if settings.host not in _LOOPBACK:
+        out.append(Check("Network exposure", WARN,
+                         f"listening on {settings.host}: other machines can open the dashboard and proxy",
+                         "Bind to 127.0.0.1 and use an SSH tunnel or a reverse proxy with a login."))
+    return out
+
+
+def _alerts(settings) -> Check:
+    channels = [n for n, on in (("Telegram", settings.telegram_bot_token and settings.telegram_chat_id),
+                                ("webhook", settings.webhook_url)) if on]
+    if channels:
+        return Check("Alerts", OK, " and ".join(channels) + " configured")
+    return Check("Alerts", WARN, "no alert channel: stops are recorded but nobody is told",
+                 "Add Telegram or a webhook on the Alerts page.")
+
+
+def _proxied(host: str, scheme: str, env: dict[str, str]) -> str | None:
+    proxy = env.get(f"{scheme}_proxy") or env.get(f"{scheme.upper()}_PROXY")
+    if not proxy or host in _LOOPBACK:
+        return None
+    no_proxy = (env.get("no_proxy") or env.get("NO_PROXY") or "").split(",")
+    if any(n.strip() and (host == n.strip().lstrip("*.") or host.endswith("." + n.strip().lstrip("*."))) for n in no_proxy):
+        return None
+    return urlparse(proxy).hostname or proxy
+
+
+def _reach(name: str, base_url: str, env: dict[str, str]) -> Check:
+    u = urlparse(base_url)
+    host = u.hostname or ""
+    port = u.port or (443 if u.scheme == "https" else 80)
+    via = _proxied(host, u.scheme or "https", env)
+    if via:
+        return Check(f"Upstream {name}", INFO, f"{host} goes through proxy {via} (not tested)")
+    try:
+        with socket.create_connection((host, port), timeout=3):
+            pass
+    except OSError as exc:
+        local = host in _LOOPBACK or host.startswith("host.docker")
+        hint = "Is it running?" if local else "Only matters if your agents use it: check DNS, firewall or proxy."
+        return Check(f"Upstream {name}", WARN, f"cannot connect to {host}:{port} ({exc.__class__.__name__})", hint)
+    return Check(f"Upstream {name}", OK, f"{host}:{port} reachable")
+
+
+def _agent_env(settings, env: dict[str, str]) -> list[Check]:
+    base = f"http://{'127.0.0.1' if settings.host in ('0.0.0.0', '::') else settings.host}:{settings.port}"
+    out: list[Check] = []
+    for var, label, path in (("ANTHROPIC_BASE_URL", "Claude Code / Anthropic SDK", "/anthropic"),
+                             ("OPENAI_BASE_URL", "OpenAI SDK", "/openai/v1"),
+                             ("OPENAI_API_BASE", "Aider", "/openai/v1")):
+        val = env.get(var)
+        if not val:
+            continue
+        through = val.rstrip("/").startswith(base) or f":{settings.port}" in val
+        if through:
+            out.append(Check(label, OK, f"{var} goes through {brand.NAME}"))
+        else:
+            out.append(Check(label, WARN, f"{var}={val} bypasses {brand.NAME}", f"export {var}={base}{path}"))
+    if not out:
+        out.append(Check("Agents", INFO, f"no agent base URL set in this shell; see the Connect page at {base}/connect"))
+    return out
+
+
+def run_checks(env: dict[str, str] | None = None, *, online: bool = True) -> list[Check]:
+    env = dict(os.environ if env is None else env)
+    checks = [Check(brand.NAME, INFO, __version__), _python()]
+    settings, err = _settings(env)
+    if err:
+        return checks + [err]
+    checks.append(Check("Mode", INFO, "Protect (stops runaway agents)" if settings.mode == "enforce"
+                        else "Watch only (records, never stops)"))
+    checks += _data_dir(Path(settings.data_dir))
+    checks.append(_database(settings))
+    checks += _server(settings)
+    checks.append(_alerts(settings))
+    if online:
+        for name, p in settings.providers.items():
+            checks.append(_reach(name, p.base_url, env))
+    checks += _agent_env(settings, env)
+    return checks
+
+
+_MARK = {OK: "OK  ", WARN: "WARN", FAIL: "FAIL", INFO: "    "}
+
+
+def main(args) -> int:
+    checks = run_checks(online=not args.offline)
+    if args.json:
+        print(json.dumps([asdict(c) for c in checks], indent=2))
+    else:
+        print(f"\n{brand.NAME} doctor\n")
+        for c in checks:
+            print(f"  {_MARK[c.status]}  {c.name:<28} {c.detail}")
+            if c.fix and c.status in (WARN, FAIL):
+                print(f"        {'':<28} -> {c.fix}")
+        fails = sum(c.status == FAIL for c in checks)
+        warns = sum(c.status == WARN for c in checks)
+        print(f"\n  {fails} problem(s), {warns} warning(s).\n")
+    return 1 if any(c.status == FAIL for c in checks) else 0

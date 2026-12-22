@@ -58,6 +58,7 @@ class CallContext:
     wall_start: float = field(default_factory=time.time)
     gate_ms: float = 0.0
     blocked_by_guard: list[SignalDraft] = field(default_factory=list)
+    hide_usage_chunk: bool = False  # we added include_usage; the client did not ask for the usage chunk
 
 
 @dataclass
