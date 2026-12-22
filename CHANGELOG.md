@@ -137,6 +137,8 @@
   (`text/plain`, `application/json`) or compressed although `identity` was asked for was passed on unchecked; a
   compressed JSON answer was also unreadable for the agent (decoded body, `content-encoding: gzip` header). Such
   answers are read as SSE or JSON lines, checked, metered and sent on decoded.
+- **The older OpenAI `functions` API was not guarded.** A `function_call` in a chat completion (instead of
+  `tool_calls`), streamed or not, reached the agent unchecked. It is a tool call now.
 
 ### Fixed
 - Settings and agent limits are checked: a non-number was a 500 error, and a negative, zero or NaN value was

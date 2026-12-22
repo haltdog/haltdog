@@ -195,7 +195,8 @@ class _ToolHold:
                 self.active = True
         elif self.protocol == "openai":
             for ch in _dicts(data.get("choices")):
-                if _dict(ch.get("delta")).get("tool_calls"):
+                delta = _dict(ch.get("delta"))
+                if delta.get("tool_calls") or delta.get("function_call"):
                     self.active = True
         return self.active
 

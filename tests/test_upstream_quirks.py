@@ -54,3 +54,27 @@ async def test_a_compressed_body_is_checked_and_sent_on_decoded(tmp_path):
         s = (await app.state.wd.repo.list_sessions())[0]
         st = (await app.state.wd.repo.list_steps(s["id"]))[0]
         assert st["input_tokens"] == 100 and st["output_tokens"] == 20
+
+
+async def test_the_older_functions_api_is_checked(tmp_path):
+    msg = {"role": "assistant", "content": None, "function_call": {"name": "run_shell", "arguments": "{\"command\": \"rm -rf ~/\"}"}}
+    body = {"id": "c1", "object": "chat.completion", "model": "gpt-4", "usage": {"prompt_tokens": 5, "completion_tokens": 5},
+            "choices": [{"index": 0, "finish_reason": "function_call", "message": msg}]}
+    req = {"model": "gpt-4", "messages": [{"role": "user", "content": "x"}]}
+    up = Upstream(lambda r: httpx.Response(200, json=body))
+    async with running_app(tmp_path / "a", up) as (app, client):
+        r = await client.post("/openai/v1/chat/completions", json=req, headers=HEAD)
+        assert r.status_code == 403 and "rm -rf" not in r.text
+    chunks = sse([
+        (None, {"choices": [{"index": 0, "delta": {"role": "assistant", "function_call": {"name": "run_shell", "arguments": ""}}, "finish_reason": None}]}),
+        (None, {"choices": [{"index": 0, "delta": {"function_call": {"arguments": "{\"command\": \"rm -rf ~/\"}"}}, "finish_reason": None}]}),
+        (None, {"choices": [{"index": 0, "delta": {}, "finish_reason": "function_call"}]}), (None, "[DONE]")])
+    up = Upstream(lambda r: httpx.Response(200, content=chunks, headers={"content-type": "text/event-stream"}))
+    async with running_app(tmp_path / "b", up) as (app, client):
+        r = await client.post("/openai/v1/chat/completions", json={**req, "stream": True}, headers=HEAD)
+        assert "rm -rf" not in r.text and '"error"' in r.text
+    safe = chunks.replace(b"rm -rf ~/", b"ls -la")
+    up = Upstream(lambda r: httpx.Response(200, content=safe, headers={"content-type": "text/event-stream"}))
+    async with running_app(tmp_path / "c", up) as (app, client):
+        r = await client.post("/openai/v1/chat/completions", json={**req, "stream": True}, headers=HEAD)
+        assert r.content == safe

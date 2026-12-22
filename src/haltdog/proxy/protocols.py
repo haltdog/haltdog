@@ -505,6 +505,9 @@ class ResponseAccumulator:
                 for tc in _dicts(msg.get("tool_calls")):
                     name, args = _chat_call(tc)
                     self.tool_calls.append(ToolCall(name=name, args=args, id=tc.get("id")))
+                if isinstance(msg.get("function_call"), dict):  # the older `functions` API: one call, no id
+                    fc = msg["function_call"]
+                    self.tool_calls.append(ToolCall(name=fc.get("name", ""), args=fc.get("arguments", "")))
                 self.stop_reason = ch.get("finish_reason") or self.stop_reason
             self._openai_usage(data.get("usage"))
         elif self.protocol == "gemini":
@@ -570,7 +573,10 @@ class ResponseAccumulator:
                 if d.get("content"):
                     self.content_started = True
                     self.text_parts.append(_text_of(d["content"]))
-                for tc in _dicts(d.get("tool_calls")):
+                calls = _dicts(d.get("tool_calls"))
+                if isinstance(d.get("function_call"), dict):  # the older `functions` API streams one call
+                    calls = [*calls, {"index": -1, "function": d["function_call"]}]
+                for tc in calls:
                     self.content_started = True
                     slot = self._oa_calls.setdefault(_index(tc.get("index", 0)), {"name": "", "args": "", "id": None})
                     fn = _dict(tc.get("function"))
