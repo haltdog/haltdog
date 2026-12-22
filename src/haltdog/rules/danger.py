@@ -1190,7 +1190,45 @@ def ran_script(run: str, rule_id: str, why: str) -> Finding:
     return Finding(rule_id, "script", f"Runs `{run}`, a script with a dangerous line ({why[0].lower() + why[1:]})", run)
 
 
+# The shell removes quotes and backslashes from a word before it runs it: r''m, "rm", 'rm', $'rm' and r\m all run rm
+_WORD_SPLIT = re.compile(r"(\s+|[;&|()<>]+)")
+_PLAIN_WORD = re.compile(r"[\w./-]+")
+_HOME_GUARD = re.compile(r"\$\{HOME:[?-][^}\s]*\}")  # ${HOME:?} is $HOME (and stops the script if it is unset)
+
+
+def _plain_word(word: str) -> str:
+    if not any(c in word for c in "'\"\\"):
+        return word
+    w = word.replace("''", "").replace('""', "")
+    if len(w) >= 2 and w[0] == w[-1] and w[0] in "'\"":
+        w = w[1:-1]
+    elif len(w) >= 3 and w.startswith("$'") and w.endswith("'"):
+        w = w[2:-1]
+    w = w.replace("\\", "")
+    return w if _PLAIN_WORD.fullmatch(w) else word
+
+
+def _dequoted(cmd: str) -> str:
+    """The command with the quoting the shell would take off plain words taken off (and ${HOME:?} read as $HOME)."""
+    if len(cmd) > 200_000 or not any(c in cmd for c in "'\"\\$"):
+        return cmd
+    parts = _WORD_SPLIT.split(cmd)
+    out = "".join(_plain_word(part) if i % 2 == 0 else part for i, part in enumerate(parts))
+    return _HOME_GUARD.sub("$HOME", out)
+
+
 def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = None) -> list[Finding]:
+    found = _check_tool_call(name, args, allowed_domains=allowed_domains)
+    if found or is_file_edit(name) or codex_patch(args) is not None:
+        return found
+    cmd = command_text(name, args)
+    plain = _dequoted(cmd) if cmd else ""
+    if plain and plain != cmd:  # read again as the shell will run it
+        return _check_tool_call(name, {"command": plain}, allowed_domains=allowed_domains)
+    return found
+
+
+def _check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = None) -> list[Finding]:
     if is_file_edit(name) or codex_patch(args) is not None:
         return []
     allowed = DEFAULT_ALLOWED_DOMAINS | (allowed_domains or set())
