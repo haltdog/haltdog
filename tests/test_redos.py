@@ -142,7 +142,9 @@ COMMAND_WORDS = ["git push ", "git push -d ", "git push -f ", "git clean -", "-f
                  "ssh ", "-i ", "-i a ", "IdentityFile=", "gh auth token ", "printenv A", "npm config get ",
                  "aws s3 cp ", "mail ", "; mail ", "op read ", "cat .env | ssh ",
                  "find ", "find / ", "find ~ -delete ", "-exec rm ", "find -L ", "-name ",
-                 "scp a@b: ", "ssh -p ", "ssh a ", "rsync a:b ", "source .env ", "--env-file ", "$STRIPE_KEY ", "git add ", "git add .env ", "docker compose ", "docker compose down ", "apply_patch <<'EOF'\n", "*** Begin Patch\n", "ssh -i ", "-i -i ", "\"ssh "]
+                 "scp a@b: ", "ssh -p ", "ssh a ", "rsync a:b ", "source .env ", "--env-file ", "$STRIPE_KEY ", "git add ", "git add .env ", "docker compose ", "docker compose down ", "apply_patch <<'EOF'\n", "*** Begin Patch\n", "ssh -i ", "-i -i ", "\"ssh ",
+                 "s3://a ", "gs://a.b ", "aws s3 cp s3://a ", "gsutil -m ", "gsutil cp ", "gcloud storage cp ",
+                 "--exclude ", "--exclude .env ", "scp a b: ", "a@b:c ", "ssh h < ", "-o ProxyCommand=", "rsync -e "]
 
 
 @pytest.mark.parametrize("word", COMMAND_WORDS)
