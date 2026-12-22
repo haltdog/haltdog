@@ -227,7 +227,23 @@ def _domain_allowed(host: str, allowed: set[str]) -> bool:
     return any(host == d or host.endswith("." + d) for d in allowed)
 
 
+# Tools that only write text into a file. A Dockerfile with `curl ... | bash`, a Makefile target that drops the
+# dev database or a doc that warns against `rm -rf /` is text, not a command being run; blocking the edit
+# stopped coding agents for nothing. Running the file later goes through the shell tool and is checked there.
+_FILE_EDIT_NAME = re.compile(
+    r"(?i)^(write|edit|multiedit|notebookedit|create_file|write_file|edit_file|append_file|apply_patch|"
+    r"str_replace_editor|str_replace_based_edit_tool|text_editor)$|"
+    r"(^|__|[_\-.])(write_file|edit_file|create_file|append_file|apply_patch)$"
+)
+
+
+def is_file_edit(name: str) -> bool:
+    return bool(_FILE_EDIT_NAME.search(name or ""))
+
+
 def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = None) -> list[Finding]:
+    if is_file_edit(name):
+        return []
     allowed = DEFAULT_ALLOWED_DOMAINS | (allowed_domains or set())
     flat = _flat(args)
     cmd = command_of(name, args) or flat

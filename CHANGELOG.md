@@ -150,7 +150,13 @@
   `DELETE ... WHERE 1=1`, force pushes as `+main` and deletes of protected branches (`:main`, `--delete`),
   `find ~ -exec rm`, `chown -R ... /`, `${HOME}` targets, Windows `del /s C:\*` and `Format-Volume`, and
   `bash <(curl ...)` or `sh -c "$(curl ...)"`. Everyday forms stay allowed (a single S3 object, one pod,
-  `terraform plan -destroy`, local `supabase db reset`, `WHERE 1=1 AND ...`). 162 golden cases.
+  `terraform plan -destroy`, local `supabase db reset`, `WHERE 1=1 AND ...`). 167 golden cases.
+- **Writing a file is no longer treated as running it.** A Dockerfile with the usual
+  `RUN curl -fsSL https://deb.nodesource.com/setup_20.x | bash -`, a Makefile target that drops the dev database
+  or a doc that warns against `rm -rf /` was blocked as a dangerous command, in the proxy and in `haltdog hook`,
+  which stopped coding agents for nothing. File edits (Write, Edit, MultiEdit, NotebookEdit, the text editor
+  tool, `apply_patch`, MCP `write_file`/`edit_file`) are not checked for commands; running the file goes
+  through the shell tool and is checked there.
 - A command given as a list, as exec, subprocess and container tools take it (`{"command": ["rm", "-rf", "/"]}`,
   `argv`, `args`, or several `commands`), was not checked for danger at all, in the proxy or in `haltdog hook`.
   It is now read as the command it runs.

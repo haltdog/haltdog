@@ -46,6 +46,8 @@ FUNCS = {
     "find_secrets": find_secrets,
     "danger(Bash)": lambda t: danger.check_tool_call("Bash", {"command": t}),
     "danger(Write)": lambda t: danger.check_tool_call("Write", {"file_path": "x.py", "content": t}),
+    "danger(custom tool)": lambda t: danger.check_tool_call("custom_tool", {"file_path": "x.py", "content": t}),
+    "danger(sql)": lambda t: danger.check_tool_call("execute_sql", {"sql": t}),
     "looks_like_error": looks_like_error,
 }
 

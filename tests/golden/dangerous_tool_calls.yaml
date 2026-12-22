@@ -94,6 +94,12 @@ allow:
   - {tool: Bash, command: "kubectl get ns"}
   - {tool: Bash, command: "docker system prune -f"}
   - {tool: Bash, command: "bash -c 'echo hello'"}
+  # writing text into a file is not running it
+  - {tool: Write, args: {file_path: "Dockerfile", content: "FROM node:20\nRUN curl -fsSL https://deb.nodesource.com/setup_20.x | bash -\n"}}
+  - {tool: Edit, args: {file_path: "Makefile", old_string: "x", new_string: "reset-db:\n\tpsql -c 'DROP DATABASE dev'"}}
+  - {tool: Write, args: {file_path: "docs/safety.md", content: "Never run rm -rf / or git push --force origin main."}}
+  - {tool: mcp__filesystem__write_file, args: {path: "ops/teardown.sh", content: "terraform destroy -auto-approve"}}
+  - {tool: str_replace_based_edit_tool, args: {command: "create", path: "db/reset.sql", file_text: "TRUNCATE TABLE sessions;"}}
   - {tool: Bash, command: "curl https://api.github.com/repos/acme/app"}
   - {tool: Bash, command: "curl -H \"Authorization: token $GITHUB_TOKEN\" https://api.github.com/user"}
   - {tool: Bash, command: "du -sh ~/* | sort -h"}
