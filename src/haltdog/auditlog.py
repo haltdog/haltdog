@@ -95,19 +95,30 @@ def to_csv(rows: Iterable[dict[str, Any]]) -> str:
 def read_export(text: str) -> list[dict[str, Any]]:
     """Rows from an exported CSV or JSON file, ready for verify_rows."""
     s = text.lstrip("\ufeff").lstrip()
+    rows = []
     if s.startswith("{") or s.startswith("["):
         data = json.loads(s)
-        entries = data["entries"] if isinstance(data, dict) else data
-        return sorted(entries, key=lambda r: int(r["seq"]))
-    rows = []
+        entries = data.get("entries") if isinstance(data, dict) else data
+        if not isinstance(entries, list) or not all(isinstance(r, dict) for r in entries):
+            raise ValueError("not a Haltdog audit export (no list of entries)")
+        for r in entries:
+            _need(r, "field")
+            rows.append({"seq": int(r["seq"]), "ts_ms": int(r["ts_ms"]), "who": str(r["who"]), "event": str(r["event"]),
+                         "detail": r["detail"] if isinstance(r["detail"], dict) else {},
+                         "prev_hash": str(r["prev_hash"]), "hash": str(r["hash"])})
+        return sorted(rows, key=lambda r: r["seq"])
     for r in csv.DictReader(io.StringIO(s)):
-        missing = [f for f in ("seq", "ts_ms", "who", "event", "detail", "prev_hash", "hash") if f not in r]
-        if missing:
-            raise ValueError(f"not a Haltdog audit export (no {', '.join(missing)} column)")
+        _need(r, "column")
         rows.append({"seq": int(r["seq"]), "ts_ms": int(r["ts_ms"]), "who": _uncell(r["who"]),
                      "event": _uncell(r["event"]), "detail": json.loads(r["detail"] or "{}"),
                      "prev_hash": r["prev_hash"], "hash": r["hash"]})
     return sorted(rows, key=lambda r: r["seq"])
+
+
+def _need(r: dict[str, Any], what: str) -> None:
+    missing = [f for f in ("seq", "ts_ms", "who", "event", "detail", "prev_hash", "hash") if r.get(f) is None]
+    if missing:
+        raise ValueError(f"not a Haltdog audit export (no {', '.join(missing)} {what})")
 
 
 def main(args: Any) -> int:
@@ -115,7 +126,7 @@ def main(args: Any) -> int:
     path = Path(args.file)
     try:
         rows = read_export(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, KeyError, TypeError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, csv.Error) as exc:
         print(f"Can't read {path}: {exc}", file=sys.stderr)
         return 2
     res = verify_rows(rows)

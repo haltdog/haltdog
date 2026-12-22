@@ -91,6 +91,10 @@ async def test_cli_verify_ok_tampered_and_unreadable(tmp_path, capsys):
     assert _verify(gap) == 1
     assert "record #4 does not follow" in capsys.readouterr().out
 
+    for name, text in (("a.json", '{"entries":[{"seq":1}]}'), ("b.json", '{"entries":5}'), ("c.json", "[1,2]"),
+                       ("d.csv", "seq,ts_ms,who,event,detail,prev_hash,hash\n1,x,a,b,{},p,h\n")):
+        (tmp_path / name).write_text(text, encoding="utf-8")
+        assert _verify(tmp_path / name) == 2, name
     junk = tmp_path / "junk.csv"
     junk.write_text("a,b\n1,2\n", encoding="utf-8")
     assert _verify(junk) == 2
