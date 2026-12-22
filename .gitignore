@@ -13,3 +13,4 @@ build/
 haltdog.yaml
 node_modules/
 .wrangler/
+smoke-result-*.json
