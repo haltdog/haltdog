@@ -19,9 +19,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 from dataclasses import dataclass, field
 from typing import Any
+
+
+log = logging.getLogger("haltdog")
 
 
 def sha(text: str, n: int = 16) -> str:
@@ -92,7 +96,26 @@ def _text_of(content: Any) -> str:
         return "\n".join(out)
     if isinstance(content, dict):
         return _text_of(content.get("text") or content.get("content"))
-    return str(content)
+    if isinstance(content, (int, float)) and not isinstance(content, bool):
+        return str(content)  # a number is still text the model reads (an ID sent as a JSON number)
+    return ""
+
+
+def _dicts(value: Any) -> list[dict[str, Any]]:
+    """The dict items of a list; anything else is no items. Bodies come from agents and may be malformed."""
+    return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
+
+
+def _str(value: Any) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def _count(value: Any) -> int:
+    return len(value) if isinstance(value, list) else 0
+
+
+def _dict(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
 
 
 _OLLAMA_NATIVE = ("api/chat", "api/generate")
@@ -131,15 +154,15 @@ def effective_protocol(protocol: str, path: str) -> str:
 
 def _chat_messages(info: RequestInfo, msgs: list[Any]) -> None:
     """OpenAI-style ``messages`` (also Ollama's /api/chat, whose tool results carry ``tool_name``)."""
-    msgs = [m for m in msgs if isinstance(m, dict)]
+    msgs = _dicts(msgs)
     info.n_messages = len(msgs)
     names = {}
     for m in msgs:
         if m.get("role") in ("system", "developer"):
             info.system_text += _text_of(m.get("content"))
         if m.get("role") == "assistant":
-            for tc in m.get("tool_calls") or []:
-                names[tc.get("id")] = (tc.get("function") or {}).get("name")
+            for tc in _dicts(m.get("tool_calls")):
+                names[_str(tc.get("id"))] = _str(_dict(tc.get("function")).get("name"))
     for m in msgs:
         if m.get("role") == "user":
             info.first_user_text = _text_of(m.get("content"))
@@ -148,9 +171,10 @@ def _chat_messages(info: RequestInfo, msgs: list[Any]) -> None:
         role = m.get("role")
         if role == "tool":
             text = _text_of(m.get("content"))
-            info.tool_results.insert(0, ToolResult(text=text, tool_use_id=m.get("tool_call_id"),
-                                                   name=(m.get("tool_name") or m.get("name")
-                                                         or names.get(m.get("tool_call_id"))),
+            call_id = _str(m.get("tool_call_id"))
+            info.tool_results.insert(0, ToolResult(text=text, tool_use_id=call_id,
+                                                   name=(_str(m.get("tool_name")) or _str(m.get("name"))
+                                                         or names.get(call_id)),
                                                    is_error=looks_like_error(text)))
         elif role == "user":
             if not info.tool_results:
@@ -184,20 +208,48 @@ def parse_request(protocol: str, path: str, query: str, body: bytes) -> RequestI
     if not isinstance(data, dict):
         return info
     info.end_user = _end_user(data)
+    try:
+        _parse_body(info, protocol, kind, path, data)
+    except Exception:  # noqa: BLE001 - keep what was read; the gate still runs on it
+        log.debug("could not read all of a %s request", protocol, exc_info=True)
+    if b"\\ud" in body or b"\\uD" in body:
+        _no_lone_surrogates(info)
+    return info
 
+
+def _fix(text: str | None) -> str | None:
+    if not text:
+        return text
+    try:
+        text.encode("utf-8")
+        return text
+    except UnicodeEncodeError:
+        return text.encode("utf-8", "replace").decode("utf-8")
+
+
+def _no_lone_surrogates(info: RequestInfo) -> None:
+    """JSON can escape half of an emoji ("\\ud83d" alone). Python keeps it, but no database or UTF-8 file can,
+    so the call would not be recorded. Replace such halves with "?" in what Haltdog keeps (never in what it sends)."""
+    for name in ("model", "system_text", "first_user_text", "new_user_text", "end_user"):
+        setattr(info, name, _fix(getattr(info, name)))
+    for r in info.tool_results:
+        r.text, r.name, r.tool_use_id = _fix(r.text) or "", _fix(r.name), _fix(r.tool_use_id)
+
+
+def _parse_body(info: RequestInfo, protocol: str, kind: str, path: str, data: dict[str, Any]) -> None:
     if protocol == "anthropic":
-        info.model = data.get("model")
+        info.model = _str(data.get("model"))
         info.stream = bool(data.get("stream"))
         info.system_text = _text_of(data.get("system"))
-        info.tools_available = len(data.get("tools") or [])
-        msgs = data.get("messages") or []
+        info.tools_available = _count(data.get("tools"))
+        msgs = _dicts(data.get("messages"))
         info.n_messages = len(msgs)
         names = {}
         for m in msgs:
             if m.get("role") == "assistant" and isinstance(m.get("content"), list):
                 for b in m["content"]:
                     if isinstance(b, dict) and b.get("type") == "tool_use":
-                        names[b.get("id")] = b.get("name")
+                        names[_str(b.get("id"))] = _str(b.get("name"))
         for m in msgs:
             if m.get("role") == "user":
                 info.first_user_text = _text_of(m.get("content"))
@@ -207,12 +259,15 @@ def parse_request(protocol: str, path: str, query: str, body: bytes) -> RequestI
             if isinstance(content, list):
                 for b in content:
                     if isinstance(b, dict) and b.get("type") == "tool_result":
+                        use_id = _str(b.get("tool_use_id"))
                         info.tool_results.append(ToolResult(
-                            text=_text_of(b.get("content")), is_error=bool(b.get("is_error")),
-                            tool_use_id=b.get("tool_use_id"), name=names.get(b.get("tool_use_id")),
+                            text=_text_of(b.get("content")), is_error=b.get("is_error") is True,
+                            tool_use_id=use_id, name=names.get(use_id),
                         ))
                     elif isinstance(b, dict) and b.get("type") == "text":
-                        info.new_user_text += b.get("text", "")
+                        info.new_user_text += _text_of(b.get("text"))
+                    elif isinstance(b, str):
+                        info.new_user_text += b
             else:
                 info.new_user_text = _text_of(content)
         prefix = json.dumps(msgs[:-1], sort_keys=True, default=str) if msgs else ""
@@ -220,10 +275,10 @@ def parse_request(protocol: str, path: str, query: str, body: bytes) -> RequestI
         info.new_chars = len(json.dumps(msgs[-1], default=str)) if msgs else 0
 
     elif protocol == "openai" and kind == "responses":
-        info.model = data.get("model")
+        info.model = _str(data.get("model"))
         info.stream = bool(data.get("stream"))
         info.system_text = _text_of(data.get("instructions"))
-        info.tools_available = len(data.get("tools") or [])
+        info.tools_available = _count(data.get("tools"))
         items = data.get("input")
         if isinstance(items, str):
             info.first_user_text = info.new_user_text = items
@@ -233,7 +288,7 @@ def parse_request(protocol: str, path: str, query: str, body: bytes) -> RequestI
             names = {}
             for it in items:
                 if isinstance(it, dict) and it.get("type") == "function_call":
-                    names[it.get("call_id")] = it.get("name")
+                    names[_str(it.get("call_id"))] = _str(it.get("name"))
             for it in items:
                 if isinstance(it, dict) and it.get("role") == "user":
                     info.first_user_text = _text_of(it.get("content"))
@@ -243,8 +298,9 @@ def parse_request(protocol: str, path: str, query: str, body: bytes) -> RequestI
                     break
                 if it.get("type") == "function_call_output":
                     out = it.get("output")
-                    info.tool_results.insert(0, ToolResult(text=_text_of(out), tool_use_id=it.get("call_id"),
-                                                           name=names.get(it.get("call_id"))))
+                    call_id = _str(it.get("call_id"))
+                    info.tool_results.insert(0, ToolResult(text=_text_of(out), tool_use_id=call_id,
+                                                           name=names.get(call_id)))
                 elif it.get("role") == "user":
                     info.new_user_text = _text_of(it.get("content"))
                     break
@@ -255,15 +311,15 @@ def parse_request(protocol: str, path: str, query: str, body: bytes) -> RequestI
             info.new_chars = len(json.dumps(items[-1], default=str)) if items else 0
 
     elif protocol == "openai":
-        info.model = data.get("model")
+        info.model = _str(data.get("model"))
         info.stream = bool(data.get("stream"))
-        info.tools_available = len(data.get("tools") or data.get("functions") or [])
-        _chat_messages(info, data.get("messages") or [])
+        info.tools_available = _count(data.get("tools")) or _count(data.get("functions"))
+        _chat_messages(info, data.get("messages"))
 
     elif protocol == "ollama":
-        info.model = data.get("model")
+        info.model = _str(data.get("model"))
         info.stream = data.get("stream", True) is not False  # Ollama streams unless told not to
-        info.tools_available = len(data.get("tools") or [])
+        info.tools_available = _count(data.get("tools"))
         if kind == "generate":
             info.system_text = _text_of(data.get("system"))
             info.first_user_text = info.new_user_text = _text_of(data.get("prompt"))
@@ -271,33 +327,34 @@ def parse_request(protocol: str, path: str, query: str, body: bytes) -> RequestI
             info.prefix_hash = sha(info.system_text)
             info.new_chars = len(info.new_user_text)
         else:
-            _chat_messages(info, data.get("messages") or [])
+            _chat_messages(info, data.get("messages"))
 
     elif protocol == "gemini":
         m = re.search(r"models/([^:/]+)", path)
-        info.model = m.group(1) if m else data.get("model")
+        info.model = m.group(1) if m else _str(data.get("model"))
         info.stream = ":streamgeneratecontent" in path.lower()
-        info.system_text = _text_of((data.get("systemInstruction") or data.get("system_instruction") or {}).get("parts"))
-        tools = data.get("tools") or []
-        info.tools_available = sum(len(t.get("functionDeclarations") or t.get("function_declarations") or []) for t in tools)
-        contents = data.get("contents") or []
+        system = _dict(data.get("systemInstruction") or data.get("system_instruction"))
+        info.system_text = _text_of(system.get("parts"))
+        info.tools_available = sum(_count(t.get("functionDeclarations") or t.get("function_declarations"))
+                                   for t in _dicts(data.get("tools")))
+        contents = _dicts(data.get("contents"))
         info.n_messages = len(contents)
         for c in contents:
             if c.get("role", "user") == "user":
                 info.first_user_text = _text_of(c.get("parts"))
                 break
         if contents and contents[-1].get("role", "user") == "user":
-            for part in contents[-1].get("parts") or []:
-                if "functionResponse" in part:
+            for part in _dicts(contents[-1].get("parts")):
+                if isinstance(part.get("functionResponse"), dict):
                     fr = part["functionResponse"]
                     text = json.dumps(fr.get("response"), sort_keys=True, default=str)
-                    info.tool_results.append(ToolResult(text=text, name=fr.get("name"), is_error=looks_like_error(text)))
+                    info.tool_results.append(ToolResult(text=text, name=_str(fr.get("name")),
+                                                        is_error=looks_like_error(text)))
                 elif "text" in part:
-                    info.new_user_text += part["text"]
+                    info.new_user_text += _text_of(part["text"])
         prefix = json.dumps(contents[:-1], sort_keys=True, default=str) if contents else ""
         info.prefix_hash = sha(info.system_text + prefix)
         info.new_chars = len(json.dumps(contents[-1], default=str)) if contents else 0
-    return info
 
 
 _ERROR_RE = re.compile(

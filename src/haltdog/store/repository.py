@@ -50,6 +50,39 @@ class StepWrite:
     signals: list[dict[str, Any]] | None = None  # quiet signals of this call (with ids), written with it
 
 
+def _utf8_safe(value: Any) -> tuple[Any, bool]:
+    """(value with lone surrogates replaced by "?", whether anything changed). A model reply or a request can
+    carry half of an emoji as a JSON escape; SQLite and Postgres both refuse such text."""
+    if isinstance(value, str):
+        try:
+            value.encode("utf-8")
+            return value, False
+        except UnicodeEncodeError:
+            return value.encode("utf-8", "replace").decode("utf-8"), True
+    if isinstance(value, dict):
+        changed = False
+        out = {}
+        for k, v in value.items():
+            out[k], c = _utf8_safe(v)
+            changed = changed or c
+        return (out, True) if changed else (value, False)
+    if isinstance(value, list):
+        pairs = [_utf8_safe(v) for v in value]
+        if any(c for _, c in pairs):
+            return [v for v, _ in pairs], True
+    return value, False
+
+
+def _utf8_safe_item(it: StepWrite) -> bool:
+    changed = False
+    for name in ("step", "actor", "session", "signals"):
+        value, c = _utf8_safe(getattr(it, name))
+        if c:
+            setattr(it, name, value)
+            changed = True
+    return changed
+
+
 def day_of(ms: int) -> str:
     return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
 
@@ -458,11 +491,17 @@ class SqlRepository(Repository):
             await self._write_batch(items)
             return []
         except Exception:
-            if len(items) == 1:
-                return list(items)
+            pass
         failed = []
         for it in items:
             try:
+                await self._write(*self._item_stmts(it))
+                continue
+            except Exception:
+                if not _utf8_safe_item(it):
+                    failed.append(it)
+                    continue
+            try:  # the only problem was text no database can hold: keep the call with "?" in its place
                 await self._write(*self._item_stmts(it))
             except Exception:
                 failed.append(it)

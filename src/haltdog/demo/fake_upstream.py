@@ -34,7 +34,27 @@ def scenario_of(model: str) -> str:
 
 
 def _turns(messages: list[dict[str, Any]]) -> int:
-    return sum(1 for m in messages if m.get("role") == "assistant")
+    return sum(1 for m in messages if isinstance(m, dict) and m.get("role") == "assistant")
+
+
+async def _read(request: Request) -> tuple[dict[str, Any], str, list[Any]] | None:
+    """The body, model and messages, or None when the body is not a JSON object (a real API answers 400)."""
+    try:
+        body = await request.json()
+    except ValueError:
+        return None
+    if not isinstance(body, dict):
+        return None
+    model = body.get("model")
+    msgs = body.get("messages")
+    return body, model if isinstance(model, str) and model else "demo-opus-healthy", msgs if isinstance(msgs, list) else []
+
+
+def _bad_request(openai: bool) -> JSONResponse:
+    msg = "The request body must be a JSON object."
+    if openai:
+        return JSONResponse({"error": {"message": msg, "type": "invalid_request_error"}}, status_code=400)
+    return JSONResponse({"type": "error", "error": {"type": "invalid_request_error", "message": msg}}, status_code=400)
 
 
 def plan(model: str, messages: list[dict[str, Any]]) -> dict[str, Any]:
@@ -93,9 +113,11 @@ def create_fake_app(latency: tuple[float, float] = (0.0, 0.0)) -> FastAPI:
     # ---------------- Anthropic ----------------
     @app.post("/v1/messages")
     async def messages(request: Request):
-        body = await request.json()
-        model = body.get("model", "demo-opus-healthy")
-        p = plan(model, body.get("messages") or [])
+        read = await _read(request)
+        if read is None:
+            return _bad_request(openai=False)
+        body, model, msgs = read
+        p = plan(model, msgs)
         await _sleep()
         msg_id = "msg_demo_" + uuid.uuid4().hex[:16]
         content: list[dict[str, Any]] = [{"type": "text", "text": p["text"]}]
@@ -143,9 +165,11 @@ def create_fake_app(latency: tuple[float, float] = (0.0, 0.0)) -> FastAPI:
     # ---------------- OpenAI ----------------
     @app.post("/v1/chat/completions")
     async def chat(request: Request):
-        body = await request.json()
-        model = body.get("model", "demo-opus-healthy")
-        p = plan(model, body.get("messages") or [])
+        read = await _read(request)
+        if read is None:
+            return _bad_request(openai=True)
+        body, model, msgs = read
+        p = plan(model, msgs)
         await _sleep()
         cid = "chatcmpl-demo" + uuid.uuid4().hex[:12]
         tool_calls = None
@@ -159,7 +183,8 @@ def create_fake_app(latency: tuple[float, float] = (0.0, 0.0)) -> FastAPI:
                                  "choices": [{"index": 0, "finish_reason": finish, "message": {
                                      "role": "assistant", "content": p["text"], "tool_calls": tool_calls}}],
                                  "usage": usage})
-        include_usage = bool((body.get("stream_options") or {}).get("include_usage"))
+        opts = body.get("stream_options")
+        include_usage = bool(opts.get("include_usage")) if isinstance(opts, dict) else False
 
         async def gen():
             def ch(delta: dict[str, Any], finish_reason: str | None = None) -> bytes:

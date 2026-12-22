@@ -133,6 +133,13 @@
 - A task whose calls were refused before sending (personal ID, paused agent or project, spent budget) no longer
   reads “No problems found”. Long agent sheets scroll instead of squeezing their rows, and saving one keeps
   `disabled_rules` set through the API.
+- An odd request body (a message that is a bare string, a model that is a number, tools that are not a list)
+  made the pre-check fail, so that call skipped the gate (pause, budgets, personal IDs) and left a traceback
+  in the log. Every body is now read as far as it makes sense and the gate always runs. Found by sending
+  thousands of malformed bodies at all five protocols.
+- A call whose text held half of an emoji (a lone `\ud83d` JSON escape, which models sometimes produce) was
+  not recorded at all, because no database accepts such text. The half is now stored as “?”; what is sent
+  and returned is never changed.
 - Pausing, resuming or setting rules for an agent name that has never connected answered “ok” but changed
   nothing that lasted (a typo in a script looked like it worked). It is now a 404 that says so.
 - `haltdog doctor` reads the settings saved on the dashboard (mode, Telegram, webhook), so it no longer says

@@ -107,7 +107,7 @@ def is_peak(when: datetime | None = None) -> bool:
 
 def _match(model: str | None, extra: dict[str, Any] | None) -> tuple[str, Price]:
     """(the matching table key or "", its price). Longest prefix wins; the user's entries replace built-in ones."""
-    name = (model or "").lower()
+    name = model.lower() if isinstance(model, str) else ""
     table: dict[str, Price] = dict(PRICES)
     for key, value in (extra or {}).items():
         table[key.lower()] = Price(**value) if isinstance(value, dict) else value
