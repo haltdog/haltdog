@@ -138,6 +138,11 @@
   made the pre-check fail, so that call skipped the gate (pause, budgets, personal IDs) and left a traceback
   in the log. Every body is now read as far as it makes sense and the gate always runs. Found by sending
   thousands of malformed bodies at all five protocols.
+- An odd reply from a provider or a gateway in front of it (a tool name that is a number, arguments that are an
+  object, a token count that is text, a list where an object belongs) made the rule check fail, so that call
+  was not metered or not stored, and the tool guard was off for the rest of that stream. Replies are now read
+  defensively too. Checked with 1,200 odd replies and streams across five protocols: every byte reached the
+  agent unchanged, every call was recorded, no errors.
 - A call whose text held half of an emoji (a lone `\ud83d` JSON escape, which models sometimes produce) was
   not recorded at all, because no database accepts such text. The half is now stored as “?”; what is sent
   and returned is never changed (when Haltdog adds `include_usage` to an OpenAI stream, the half stays escaped).

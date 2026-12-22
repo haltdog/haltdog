@@ -33,6 +33,8 @@ from ..rules import danger
 from .protocols import (
     ResponseAccumulator,
     ToolCall,
+    _dict,
+    _dicts,
     block_payload,
     effective_protocol,
     parse_request,
@@ -163,15 +165,15 @@ class _ToolHold:
         if not isinstance(data, dict):
             return self.active
         if self.protocol == "anthropic":
-            if data.get("type") == "content_block_start" and (data.get("content_block") or {}).get("type") == "tool_use":
+            if data.get("type") == "content_block_start" and _dict(data.get("content_block")).get("type") == "tool_use":
                 self.active = True
                 self._anthropic_index = data.get("index")
         elif self.protocol == "openai" and self.kind == "responses":
-            if data.get("type") == "response.output_item.added" and (data.get("item") or {}).get("type") == "function_call":
+            if data.get("type") == "response.output_item.added" and _dict(data.get("item")).get("type") == "function_call":
                 self.active = True
         elif self.protocol == "openai":
-            for ch in data.get("choices") or []:
-                if (ch.get("delta") or {}).get("tool_calls"):
+            for ch in _dicts(data.get("choices")):
+                if _dict(ch.get("delta")).get("tool_calls"):
                     self.active = True
         return self.active
 
@@ -188,7 +190,7 @@ class _ToolHold:
         if self.protocol == "openai" and self.kind == "responses":
             return data.get("type") == "response.output_item.done"
         if self.protocol == "openai":
-            if any(ch.get("finish_reason") for ch in data.get("choices") or []):
+            if any(ch.get("finish_reason") for ch in _dicts(data.get("choices"))):
                 return True
             return bool(data.get("usage")) and not data.get("choices")
         return False

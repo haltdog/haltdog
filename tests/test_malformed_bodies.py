@@ -81,3 +81,36 @@ def test_stream_usage_patch_keeps_half_an_emoji_escaped():
     assert out is not None and b"\\ud800" in out
     data = json.loads(out)
     assert data["stream_options"] == {"include_usage": True} and data["messages"] == json.loads(raw)["messages"]
+
+
+def test_odd_replies_and_stream_events_are_read_without_raising():
+    """A provider (or a gateway in front of it) can send odd shapes; metering and tool guards must keep working."""
+    from haltdog.proxy.forward import _ToolHold
+    from haltdog.proxy.protocols import ResponseAccumulator, ToolCall
+
+    rnd = random.Random(11)
+    shapes = ODD + [{"type": "content_block_start", "index": [], "content_block": "x"},
+                    {"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": 5}},
+                    {"choices": [{"delta": {"tool_calls": [{"index": [], "function": {"name": 5, "arguments": {"a": 1}}}]}}]},
+                    {"choices": "x", "usage": {"prompt_tokens": "9", "completion_tokens": float("nan")}},
+                    {"candidates": [{"content": {"parts": [{"functionCall": {"name": None, "args": "x"}}]}}],
+                     "usageMetadata": {"promptTokenCount": [], "candidatesTokenCount": True}},
+                    {"type": "response.output_item.done", "item": {"type": "function_call", "name": {}, "arguments": [1]}}]
+    for protocol, kind in (("anthropic", "chat"), ("openai", "chat"), ("openai", "responses"), ("gemini", "gemini"),
+                           ("ollama", "chat")):
+        for _ in range(400):
+            acc = ResponseAccumulator(protocol, kind)
+            hold = _ToolHold(protocol, kind)
+            for _ in range(rnd.randint(1, 6)):
+                ev = rnd.choice(shapes)
+                acc.on_event(rnd.choice([None, "content_block_start", "message_delta"]), ev)
+                hold.wants_hold(None, ev)
+                hold.releases(None, ev)
+            acc.on_body(rnd.choice(shapes))
+            acc.finish()
+            assert isinstance(acc.text, str) and (acc.model is None or isinstance(acc.model, str))
+            u = acc.usage
+            assert all(isinstance(v, int) and v >= 0 for v in (u.input_tokens, u.output_tokens, u.cache_read_tokens))
+            assert all(isinstance(t.name, str) and isinstance(t.args, str) for t in acc.tool_calls)
+    t = ToolCall(name=5, args={"command": "rm -rf /"})
+    assert t.name == "5" and json.loads(t.args) == {"command": "rm -rf /"}

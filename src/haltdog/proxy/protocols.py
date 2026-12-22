@@ -38,6 +38,15 @@ class ToolCall:
     args: str  # JSON text (as sent by the model)
     id: str | None = None
 
+    def __post_init__(self) -> None:
+        # A provider (or a proxy in front of one) can send odd shapes; the guards downstream expect text.
+        if not isinstance(self.name, str):
+            self.name = "" if self.name is None else json.dumps(self.name, sort_keys=True, default=str)
+        if not isinstance(self.args, str):
+            self.args = "" if self.args is None else json.dumps(self.args, sort_keys=True, default=str)
+        if self.id is not None and not isinstance(self.id, str):
+            self.id = json.dumps(self.id, default=str)
+
     def args_obj(self) -> Any:
         try:
             return json.loads(self.args) if self.args else {}
@@ -367,6 +376,17 @@ def looks_like_error(text: str) -> bool:
     return bool(_ERROR_RE.search(text[:4000]))
 
 
+def _tokens(value: Any) -> int:
+    """A token count from a usage object: a whole number of at least 0, anything else counts as 0."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value or value in (float("inf"), float("-inf")):
+        return 0
+    return max(0, int(value))
+
+
+def _index(value: Any) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
 @dataclass
 class Usage:
     input_tokens: int = 0  # uncached input
@@ -398,10 +418,12 @@ class ResponseAccumulator:
     @property
     def text(self) -> str:
         """The model's answer, without any ``<think>`` reasoning (DeepSeek R1, Qwen and others via Ollama)."""
-        out = "".join(self.text_parts)
+        out = "".join(p for p in self.text_parts if isinstance(p, str))
         return _THINK_RE.sub("", out) if "<think>" in out else out
 
     def finish(self, request: RequestInfo | None = None) -> None:
+        self.model = _str(self.model)
+        self.stop_reason = _str(self.stop_reason)
         for idx in sorted(self._oa_calls):
             c = self._oa_calls[idx]
             self.tool_calls.append(ToolCall(name=c.get("name") or "", args=c.get("args") or "", id=c.get("id")))
@@ -423,24 +445,24 @@ class ResponseAccumulator:
             self.error = (err.get("type") or err.get("status") or "error") if isinstance(err, dict) else str(err)
         if self.protocol == "anthropic":
             self.model = data.get("model")
-            for b in data.get("content") or []:
+            for b in _dicts(data.get("content")):
                 if b.get("type") == "text":
-                    self.text_parts.append(b.get("text", ""))
+                    self.text_parts.append(_text_of(b.get("text")))
                 elif b.get("type") == "tool_use":
                     self.tool_calls.append(ToolCall(name=b.get("name", ""), args=json.dumps(b.get("input"), sort_keys=True),
                                                     id=b.get("id")))
             self.stop_reason = data.get("stop_reason")
-            self._anthropic_usage(data.get("usage") or {})
+            self._anthropic_usage(_dict(data.get("usage")))
         elif self.protocol == "openai" and self.kind == "responses":
             self._responses_final(data)
         elif self.protocol == "openai":
             self.model = data.get("model")
-            for ch in data.get("choices") or []:
-                msg = ch.get("message") or {}
+            for ch in _dicts(data.get("choices")):
+                msg = _dict(ch.get("message"))
                 if msg.get("content"):
                     self.text_parts.append(_text_of(msg.get("content")))
-                for tc in msg.get("tool_calls") or []:
-                    fn = tc.get("function") or {}
+                for tc in _dicts(msg.get("tool_calls")):
+                    fn = _dict(tc.get("function"))
                     self.tool_calls.append(ToolCall(name=fn.get("name", ""), args=fn.get("arguments", ""), id=tc.get("id")))
                 self.stop_reason = ch.get("finish_reason") or self.stop_reason
             self._openai_usage(data.get("usage"))
@@ -456,68 +478,69 @@ class ResponseAccumulator:
         if self.protocol == "anthropic":
             t = data.get("type") or event
             if t == "message_start":
-                msg = data.get("message") or {}
+                msg = _dict(data.get("message"))
                 self.model = msg.get("model")
-                self._anthropic_usage(msg.get("usage") or {})
+                self._anthropic_usage(_dict(msg.get("usage")))
             elif t == "content_block_start":
-                block = data.get("content_block") or {}
-                self._blocks[data.get("index", 0)] = {"type": block.get("type"), "name": block.get("name"),
-                                                      "id": block.get("id"), "json": ""}
+                block = _dict(data.get("content_block"))
+                self._blocks[_index(data.get("index", 0))] = {"type": block.get("type"), "name": block.get("name"),
+                                                              "id": block.get("id"), "json": ""}
                 if block.get("type") == "text" and block.get("text"):
-                    self.text_parts.append(block["text"])
+                    self.text_parts.append(_text_of(block["text"]))
             elif t == "content_block_delta":
                 self.content_started = True
-                d = data.get("delta") or {}
+                d = _dict(data.get("delta"))
                 if d.get("type") == "text_delta":
-                    self.text_parts.append(d.get("text", ""))
+                    self.text_parts.append(_text_of(d.get("text")))
                 elif d.get("type") == "input_json_delta":
-                    b = self._blocks.setdefault(data.get("index", 0), {"type": "tool_use", "json": ""})
-                    b["json"] += d.get("partial_json", "")
+                    b = self._blocks.setdefault(_index(data.get("index", 0)), {"type": "tool_use", "json": ""})
+                    b["json"] += _text_of(d.get("partial_json"))
             elif t == "content_block_stop":
-                b = self._blocks.pop(data.get("index", 0), None)
+                b = self._blocks.pop(_index(data.get("index", 0)), None)
                 if b and b.get("type") == "tool_use":
                     self.tool_calls.append(ToolCall(name=b.get("name") or "", args=b.get("json") or "{}", id=b.get("id")))
             elif t == "message_delta":
-                self.stop_reason = (data.get("delta") or {}).get("stop_reason") or self.stop_reason
-                self._anthropic_usage(data.get("usage") or {}, delta=True)
+                self.stop_reason = _dict(data.get("delta")).get("stop_reason") or self.stop_reason
+                self._anthropic_usage(_dict(data.get("usage")), delta=True)
             elif t == "error":
-                err = data.get("error") or {}
-                self.error = err.get("type", "error")
+                err = data.get("error")
+                self.error = str(err.get("type", "error")) if isinstance(err, dict) else "error"
         elif self.protocol == "openai" and self.kind == "responses":
             t = data.get("type") or event or ""
             if t == "response.output_text.delta":
                 self.content_started = True
-                self.text_parts.append(data.get("delta", ""))
+                self.text_parts.append(_text_of(data.get("delta")))
             elif t == "response.output_item.done":
-                item = data.get("item") or {}
+                item = _dict(data.get("item"))
                 if item.get("type") == "function_call":
                     self.content_started = True
                     self.tool_calls.append(ToolCall(name=item.get("name", ""), args=item.get("arguments", ""),
                                                     id=item.get("call_id")))
             elif t in ("response.completed", "response.incomplete", "response.failed"):
-                self._responses_final(data.get("response") or {}, text=False)
+                self._responses_final(_dict(data.get("response")), text=False)
         elif self.protocol == "openai":
             if data.get("error"):
                 err = data["error"]
                 self.error = err.get("type", "error") if isinstance(err, dict) else str(err)
             self.model = data.get("model") or self.model
-            for ch in data.get("choices") or []:
-                d = ch.get("delta") or {}
+            for ch in _dicts(data.get("choices")):
+                d = _dict(ch.get("delta"))
                 if d.get("reasoning_content") or d.get("reasoning"):
                     self.content_started = True  # alive and thinking; not part of the answer
                 if d.get("content"):
                     self.content_started = True
-                    self.text_parts.append(d["content"])
-                for tc in d.get("tool_calls") or []:
+                    self.text_parts.append(_text_of(d["content"]))
+                for tc in _dicts(d.get("tool_calls")):
                     self.content_started = True
-                    slot = self._oa_calls.setdefault(tc.get("index", 0), {"name": "", "args": "", "id": None})
-                    fn = tc.get("function") or {}
-                    if tc.get("id"):
+                    slot = self._oa_calls.setdefault(_index(tc.get("index", 0)), {"name": "", "args": "", "id": None})
+                    fn = _dict(tc.get("function"))
+                    if isinstance(tc.get("id"), str) and tc["id"]:
                         slot["id"] = tc["id"]
-                    if fn.get("name"):
+                    if isinstance(fn.get("name"), str):
                         slot["name"] += fn["name"]
                     if fn.get("arguments"):
-                        slot["args"] += fn["arguments"]
+                        slot["args"] += fn["arguments"] if isinstance(fn["arguments"], str) else json.dumps(
+                            fn["arguments"], sort_keys=True, default=str)
                 if ch.get("finish_reason"):
                     self.stop_reason = ch["finish_reason"]
             if data.get("usage"):
@@ -529,41 +552,41 @@ class ResponseAccumulator:
 
     # ---------- per protocol helpers ----------
     def _anthropic_usage(self, u: dict[str, Any], delta: bool = False) -> None:
-        if not u:
+        if not u or not isinstance(u, dict):
             return
         self.usage.reported = True
         if "input_tokens" in u and (u["input_tokens"] or not delta):
-            self.usage.input_tokens = int(u.get("input_tokens") or 0)
+            self.usage.input_tokens = _tokens(u.get("input_tokens"))
         if "cache_read_input_tokens" in u and (u["cache_read_input_tokens"] or not delta):
-            self.usage.cache_read_tokens = int(u.get("cache_read_input_tokens") or 0)
+            self.usage.cache_read_tokens = _tokens(u.get("cache_read_input_tokens"))
         if "cache_creation_input_tokens" in u and (u["cache_creation_input_tokens"] or not delta):
-            self.usage.cache_write_tokens = int(u.get("cache_creation_input_tokens") or 0)
+            self.usage.cache_write_tokens = _tokens(u.get("cache_creation_input_tokens"))
         if "output_tokens" in u:
-            self.usage.output_tokens = int(u.get("output_tokens") or 0)
+            self.usage.output_tokens = _tokens(u.get("output_tokens"))
 
     def _openai_usage(self, u: dict[str, Any] | None) -> None:
-        if not u:
+        if not u or not isinstance(u, dict):
             return
         self.usage.reported = True
-        prompt = int(u.get("prompt_tokens") or u.get("input_tokens") or 0)
-        details = u.get("prompt_tokens_details") or u.get("input_tokens_details") or {}
-        cached = int(details.get("cached_tokens") or u.get("prompt_cache_hit_tokens") or 0)
+        prompt = _tokens(u.get("prompt_tokens") or u.get("input_tokens"))
+        details = _dict(u.get("prompt_tokens_details") or u.get("input_tokens_details"))
+        cached = _tokens(details.get("cached_tokens") or u.get("prompt_cache_hit_tokens"))
         self.usage.cache_read_tokens = cached
         self.usage.input_tokens = max(0, prompt - cached)
-        self.usage.output_tokens = int(u.get("completion_tokens") or u.get("output_tokens") or 0)
+        self.usage.output_tokens = _tokens(u.get("completion_tokens") or u.get("output_tokens"))
 
     def _responses_final(self, data: dict[str, Any], text: bool = True) -> None:
         self.model = data.get("model") or self.model
         self.stop_reason = data.get("status") or self.stop_reason
         known = {c.id for c in self.tool_calls}
-        for item in data.get("output") or []:
+        for item in _dicts(data.get("output")):
             if item.get("type") == "function_call" and item.get("call_id") not in known:
                 self.tool_calls.append(ToolCall(name=item.get("name", ""), args=item.get("arguments", ""),
                                                 id=item.get("call_id")))
             elif item.get("type") == "message" and text:
-                for c in item.get("content") or []:
+                for c in _dicts(item.get("content")):
                     if c.get("type") in ("output_text", "text"):
-                        self.text_parts.append(c.get("text", ""))
+                        self.text_parts.append(_text_of(c.get("text")))
         self._openai_usage(data.get("usage"))
 
     def _gemini_chunk(self, data: dict[str, Any]) -> None:
@@ -571,24 +594,24 @@ class ResponseAccumulator:
             err = data["error"]
             self.error = err.get("status", "error") if isinstance(err, dict) else str(err)
         self.model = data.get("modelVersion") or self.model
-        for cand in data.get("candidates") or []:
-            for part in (cand.get("content") or {}).get("parts") or []:
+        for cand in _dicts(data.get("candidates")):
+            for part in _dicts(_dict(cand.get("content")).get("parts")):
                 if "text" in part and not part.get("thought"):
                     self.content_started = True
-                    self.text_parts.append(part["text"])
-                if "functionCall" in part:
+                    self.text_parts.append(_text_of(part["text"]))
+                if isinstance(part.get("functionCall"), dict):
                     self.content_started = True
                     fc = part["functionCall"]
                     self.tool_calls.append(ToolCall(name=fc.get("name", ""), args=json.dumps(fc.get("args"), sort_keys=True)))
             if cand.get("finishReason"):
                 self.stop_reason = cand["finishReason"]
         um = data.get("usageMetadata")
-        if um:
+        if um and isinstance(um, dict):
             self.usage.reported = True
-            cached = int(um.get("cachedContentTokenCount") or 0)
+            cached = _tokens(um.get("cachedContentTokenCount"))
             self.usage.cache_read_tokens = cached
-            self.usage.input_tokens = max(0, int(um.get("promptTokenCount") or 0) - cached)
-            self.usage.output_tokens = int(um.get("candidatesTokenCount") or 0) + int(um.get("thoughtsTokenCount") or 0)
+            self.usage.input_tokens = max(0, _tokens(um.get("promptTokenCount")) - cached)
+            self.usage.output_tokens = _tokens(um.get("candidatesTokenCount")) + _tokens(um.get("thoughtsTokenCount"))
 
 
     def _ollama_chunk(self, data: dict[str, Any]) -> None:
@@ -603,8 +626,8 @@ class ResponseAccumulator:
         if isinstance(text, str) and text:
             self.content_started = True
             self.text_parts.append(text)
-        for tc in msg.get("tool_calls") or []:
-            fn = tc.get("function") or {}
+        for tc in _dicts(msg.get("tool_calls")):
+            fn = _dict(tc.get("function"))
             args = fn.get("arguments")
             args_text = args if isinstance(args, str) else json.dumps(args if args is not None else {}, sort_keys=True)
             self.content_started = True
@@ -613,8 +636,8 @@ class ResponseAccumulator:
             self.stop_reason = data.get("done_reason") or "stop"
             if "prompt_eval_count" in data or "eval_count" in data:
                 self.usage.reported = True
-                self.usage.input_tokens = int(data.get("prompt_eval_count") or 0)
-                self.usage.output_tokens = int(data.get("eval_count") or 0)
+                self.usage.input_tokens = _tokens(data.get("prompt_eval_count"))
+                self.usage.output_tokens = _tokens(data.get("eval_count"))
 
 
 def block_payload(protocol: str, kind: str, message: str, code: str) -> dict[str, Any]:
