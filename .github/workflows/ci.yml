@@ -60,6 +60,18 @@ jobs:
       - run: haltdog demo loop --seconds 2
       - run: python scripts/smoke_test.py --out smoke-result.json
 
+  sdk-compat:
+    # The latest official anthropic, openai and ollama Python SDKs against a real Haltdog: every stop must be
+    # the SDK's own error type, carry Haltdog's message, and never be retried.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install . anthropic openai ollama
+      - run: python scripts/sdk_compat.py
+
   docker:
     # The image builds on both bases, runs as a non-root user and passes the smoke test inside.
     name: docker (${{ matrix.base }})

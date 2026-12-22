@@ -25,6 +25,8 @@
 - Docker: Alpine variant (164 MB vs 271 MB); multi-arch images (amd64, arm64) published to GHCR on release.
 - CI: install-and-smoke-test on Linux, macOS and Windows; Docker image test; CycloneDX SBOM with a licence gate.
 - `scripts/smoke_test.py`: one-file, standard-library smoke test of an installed Haltdog.
+- `scripts/sdk_compat.py` (in CI): the official anthropic, openai and ollama SDKs surface every stop as their
+  own error type, with Haltdog's message, and never retry it.
 
 ### Changed
 - OpenAI and DeepSeek streams ask for usage (`stream_options.include_usage`), so streamed costs are exact
