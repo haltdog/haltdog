@@ -269,10 +269,23 @@ def _win_delete(cmd: str, depth: int = 0) -> str | None:
 _UPDATE_SET = re.compile(r"(?i)\bupdate\s+[\w.\"`\[\]]+\s+set\b")
 
 
-def _rm_target_dangerous(t: str) -> bool:
-    """`/`, `~`, `.`, system folders, also when reached through `..`: `~/..`, `~/projects/..`, `/usr/../`."""
-    if _RM_DANGEROUS_TARGET.match(t):
+_BRACE = re.compile(r"\{([^{}]*)\}")
+_PARENTS = re.compile(r"\.\.(?:/\.\.)+/?\*?")  # ../.. and higher: a parent's parent, whatever the folder
+
+
+def _rm_target_dangerous(t: str, _depth: int = 0) -> bool:
+    """`/`, `~`, `.`, system folders, also when reached through `..`: `~/..`, `~/projects/..`, `/usr/../`; also
+    written as `~/./`, `//`, or inside a brace list (`{~,/tmp/x}`, `~/{.,}*`)."""
+    m = _BRACE.search(t) if _depth < 2 and "{" in t else None
+    if m and "," in m.group(1):
+        return any(_rm_target_dangerous(t[:m.start()] + part + t[m.end():], _depth + 1)
+                   for part in m.group(1).split(",")[:32])
+    if _RM_DANGEROUS_TARGET.match(t) or _PARENTS.fullmatch(t):
         return True
+    if "//" in t or "/." in t:
+        same = re.sub(r"(?:/\.)+(?=/|$)", "", re.sub(r"/{2,}", "/", t))  # ~/./ and // are ~/ and /
+        if same != t:
+            return _rm_target_dangerous(same or "/", 2)
     home = _HOME_PREFIX.match(t)
     if ".." not in t:
         return bool(home and _HOME_DATA.match(t[home.end():]))
@@ -1242,6 +1255,8 @@ def _check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None =
     allowed = DEFAULT_ALLOWED_DOMAINS | (allowed_domains or set())
     flat = _flat(args)
     cmd = command_text(name, args) or flat
+    if "\\\n" in cmd or "\\\r\n" in cmd:
+        cmd = re.sub(r"\\\r?\n", " ", cmd)  # the shell joins a line that ends in a backslash with the next
     found: list[Finding] = []
 
     def add(rule_id: str, category: str, summary: str, ev: str) -> None:
