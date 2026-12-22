@@ -175,6 +175,9 @@ Storage is SQLite in `~/.haltdog/` by default. For Postgres:
   including **Allow once**; for a hard line between agents and approvals, approve in Telegram and run agents in a
   container or as another user.
 
+[SECURITY.md](SECURITY.md) says how to report a vulnerability, what the guard catches and what it does not, and
+how Haltdog fails.
+
 ## Development
 
 ```bash
