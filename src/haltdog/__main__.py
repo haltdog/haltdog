@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import asyncio
 import logging
 import os
 import re
@@ -45,6 +44,8 @@ def _run(args: argparse.Namespace) -> None:
 
 def _demo(args: argparse.Namespace) -> None:
     """Play a scenario in the terminal; no server, no API key, nothing written outside a temp dir."""
+    import asyncio  # here, not at the top: `haltdog hook` runs on every tool call and must start fast
+
     from .app import create_app
     from .config import load_settings
 
