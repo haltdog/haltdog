@@ -149,6 +149,11 @@ Settings come from (highest first): command-line flags, `HALTDOG_*` environment 
 `~/.haltdog/haltdog.yaml`, defaults. See [config/haltdog.example.yaml](config/haltdog.example.yaml).
 Most settings can also be changed in the dashboard and are written to a hash-chained audit log. Download it as CSV from Settings > Audit log; anyone can check that file offline with `haltdog audit verify FILE`.
 
+Each agent can have its own limits, mode and rules on the Agents page, or with
+`PUT /api/v1/agents/{agent}/config` (the same limits as Settings, plus `guarded_tools`, `allowed_domains`,
+`customer_reply`, `disabled_rules`, and `enabled_rules` to turn on X07 or X09 for that agent only).
+The body replaces that agent's settings; an agent that has never connected is a 404.
+
 Storage is SQLite in `~/.haltdog/` by default. For Postgres:
 `uv sync --extra postgres` and `HALTDOG_DATABASE_URL=postgresql+asyncpg://user:pass@host/haltdog`.
 
