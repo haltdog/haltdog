@@ -146,6 +146,10 @@
 - A call whose text held half of an emoji (a lone `\ud83d` JSON escape, which models sometimes produce) was
   not recorded at all, because no database accepts such text. The half is now stored as “?”; what is sent
   and returned is never changed (when Haltdog adds `include_usage` to an OpenAI stream, the half stays escaped).
+- Accessibility: an automated check (axe-core 4.14) of all 12 dashboard pages in light and dark mode now finds
+  nothing. Fixed: grey status text and the version line were too faint, links inside sentences were told apart
+  by colour alone in dark mode (now underlined), the Projects table had an unnamed column, and a task whose
+  first message was only spaces had an empty link (now named by its ID; such titles are no longer stored).
 - Typing in the Tasks search box lost the cursor whenever a live update redrew the page (a busy agent sends
   several a second). Any box on a page keeps its focus and caret through live updates now.
 - The Agents page asked the database once per agent; with 400 agents each refresh took about half a second.

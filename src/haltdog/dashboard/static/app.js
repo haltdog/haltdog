@@ -409,7 +409,7 @@
     if (!rows.length) { el.innerHTML = `<div class="empty">${icon("tasks", "ic-big")}<h2>${sessRows.length ? "No tasks match" : "No tasks yet"}</h2><p>${sessRows.length ? "Try another search or filter." : "Tasks appear after your agent's first request."}</p></div>`; return; }
     el.innerHTML = `<table class="rows-76"><thead><tr><th>Task</th><th>Agent</th><th>Status</th><th class="num">Steps</th><th class="num">Tokens</th><th class="num">Spend</th><th class="num">Saved (est.)</th><th>Last activity</th></tr></thead><tbody>
       ${rows.map((s) => { const L = LIGHT[s.light] || LIGHT.green; const tokens = (s.input_tokens || 0) + (s.output_tokens || 0) + (s.cache_read_tokens || 0) + (s.cache_write_tokens || 0);
-        return `<tr class="click${s.light === "red" ? " hot" : ""}" data-href="/sessions/${encodeURIComponent(s.id)}"><td><a class="t1" href="/sessions/${encodeURIComponent(s.id)}" style="color:inherit">${esc(s.title || s.id)}</a><div class="t2 reveal mono">${esc(s.id)}${s.model ? " · " + esc(s.model) : ""}</div></td>
+        return `<tr class="click${s.light === "red" ? " hot" : ""}" data-href="/sessions/${encodeURIComponent(s.id)}"><td><a class="t1" href="/sessions/${encodeURIComponent(s.id)}" style="color:inherit">${esc(String(s.title || "").trim() || s.id)}</a><div class="t2 reveal mono">${esc(s.id)}${s.model ? " · " + esc(s.model) : ""}</div></td>
         <td><div>${esc(s.agent)}</div><div class="t2">${L[1]}</div></td><td>${sessionPill(s)}</td><td class="num">${num(s.steps)}</td><td class="num">${tok(tokens)}</td>
         <td class="num">${money(s.cost_usd)}${s.equiv_cost ? `<div class="t2">equiv.</div>` : ""}</td><td class="num">${s.saved_usd ? money(s.saved_usd) : "—"}</td><td>${ago(s.last_ms)}</td></tr>`; }).join("")}
       </tbody></table>`;
@@ -456,7 +456,7 @@
         <div class="wf-track"><i class="wf-bar${bad ? " bad" : ""}" style="left:${(100 * (start - t0) / total).toFixed(2)}%;width:${Math.max(0.4, 100 * (end - start) / total).toFixed(2)}%">${ttft != null ? `<b style="left:${ttft.toFixed(1)}%"></b>` : ""}</i></div><div class="wf-ms">${ms(st.latency_ms)}</div></div>`;
     }).join("");
     root.innerHTML = `<div class="crumbs">${sessionPill(s)}<a href="/sessions">Tasks</a></div>
-      ${pageHead(s.title || "Untitled task", [s.agent, s.id, PROVIDERS[s.provider] || s.provider, s.model].filter(Boolean).join(" · "), stopSig ? `<a class="btn" href="/reports?card=${encodeURIComponent(stopSig.id)}">Share report card</a>` : "")}
+      ${pageHead(String(s.title || "").trim() || "Untitled task", [s.agent, s.id, PROVIDERS[s.provider] || s.provider, s.model].filter(Boolean).join(" · "), stopSig ? `<a class="btn" href="/reports?card=${encodeURIComponent(stopSig.id)}">Share report card</a>` : "")}
       <div class="card story">
         <div class="item"><span class="tile">${icon("activity")}</span><div><b>What happened</b><p>${esc(happened)}</p></div></div>
         <div class="item"><span class="tile">${icon("shield")}</span><div><b>What ${esc(window.HD.brand)} did</b><p>${esc(did)}</p></div></div>
@@ -506,7 +506,7 @@
           <div class="facts">${plural(a.today.requests, "call")} · ${num(a.today.blocked)} blocked · ${ago(a.last_seen_ms)}<br>${num(a.effective.max_steps_per_session)} calls per task${a.effective.customer_reply ? " · customer reply on" : ""}${(a.effective.opt_in_rules_on || []).includes("X09") ? " · personal IDs kept back" : ""} · <span class="mono">${esc(a.id)}</span></div>
           <div class="foot">${a.paused ? `<button class="btn primary" type="button" data-aresume="${esc(a.id)}">Resume</button>` : `<button class="btn" type="button" data-apause="${esc(a.id)}">Pause</button>`}<button class="link-btn" type="button" data-edit="${esc(a.id)}">Edit rules</button></div></div>`;
       }).join("")}</div>` + (projects.length ? `<div class="section-head" style="margin-top:28px"><h2>Projects</h2><span class="muted">One project running away stops only that project.</span></div>
-      <div class="card"><table><thead><tr><th>Project</th><th class="num">Today</th><th class="num">Daily budget</th><th>Status</th><th></th></tr></thead><tbody>${projects.map((p) => {
+      <div class="card"><table><thead><tr><th>Project</th><th class="num">Today</th><th class="num">Daily budget</th><th>Status</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>${projects.map((p) => {
         const b = +p.daily_budget_usd || 0, used = +p.cost_today_usd || 0;
         return `<tr><td><b>${esc(p.name)}</b>${p.paused ? `<div class="t2 muted">${esc(p.pause_reason || "")}</div>` : ""}</td><td class="num">${money(used)}</td><td class="num">${b ? money(b) : `<span class="muted">none</span>`}</td>
           <td>${p.paused ? status("red", "Paused") : b && used >= b ? status("red", "Budget reached") : status("green", "Running")}</td>

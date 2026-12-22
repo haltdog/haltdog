@@ -46,6 +46,9 @@ body {
   -webkit-font-smoothing: antialiased; font-feature-settings: "tnum" 0;
 }
 a { color: var(--blue-text); text-decoration: none; }
+/* A link inside a sentence is underlined: colour alone is too close to the text around it in dark mode. */
+p a:not(.btn), li a:not(.btn), .hint a:not(.btn) { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 2px; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 a:hover { text-decoration: underline; }
 h1, h2, h3, h4 { margin: 0; letter-spacing: -0.01em; }
 p { margin: 0; }
@@ -84,7 +87,7 @@ html[data-side="rail"] .app { grid-template-columns: 80px minmax(0, 1fr); }
 .side-foot { margin-top: auto; padding-top: 16px; display: flex; flex-direction: column; gap: 0; }
 .side-foot .live { display: flex; align-items: center; gap: 8px; padding: 8px 12px 2px; font-size: 13px; font-weight: 600; color: var(--green-text); }
 .side-foot .live.warn { color: var(--orange-text); }
-.side-foot .ver { padding: 2px 12px; font-size: 12px; color: var(--text-3); }
+.side-foot .ver { padding: 2px 12px; font-size: 12px; color: var(--text-2); }
 
 html[data-side="rail"] .side { padding: 20px 12px 18px; }
 html[data-side="rail"] .brand { justify-content: center; padding: 0; }
@@ -197,7 +200,7 @@ html[data-side="rail"] .side-foot .live { justify-content: center; padding: 8px 
 .status { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; white-space: nowrap; }
 .status::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; flex: none; }
 .status.green { color: var(--green-text); } .status.orange { color: var(--orange-text); } .status.red { color: var(--red-text); }
-.status.blue { color: var(--blue-text); } .status.grey { color: var(--text-3); }
+.status.blue { color: var(--blue-text); } .status.grey { color: var(--text-2); }
 .count { min-width: 28px; height: 28px; padding: 0 8px; border-radius: 14px; background: var(--grey-tint); color: var(--text-2); font-size: 13px; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; }
 .avatar { width: 44px; height: 44px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; flex: none; font-size: 15px; font-weight: 600; background: var(--blue-tint); color: var(--blue-text); }
 .avatar.c1 { background: var(--green-tint); color: var(--green-text); }

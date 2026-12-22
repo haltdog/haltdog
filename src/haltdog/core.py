@@ -903,7 +903,7 @@ class Watchdog:
             await self.repo.upsert_actor(ctx.actor_id, ctx.actor_name, tool=ctx.tool, billing=ctx.billing)
             self.known_actors.add(ctx.actor_id)
         if ctx.session_id not in self.known_sessions:
-            title = mask(ctx.request.first_user_text, limit=90) if self.settings.record_level >= 1 else None
+            title = (mask(ctx.request.first_user_text, limit=90).strip() or None) if self.settings.record_level >= 1 else None
             await self.repo.upsert_session(ctx.session_id, ctx.actor_id, provider=ctx.provider,
                                            model=ctx.request.model, title=title,
                                            equiv_cost=ctx.billing == "subscription",
@@ -920,7 +920,7 @@ class Watchdog:
             item.actor = {"actor_id": ctx.actor_id, "name": ctx.actor_name, "tool": ctx.tool, "billing": ctx.billing}
             self.known_actors.add(ctx.actor_id)
         if ctx.session_id not in self.known_sessions:
-            title = mask(ctx.request.first_user_text, limit=90) if self.settings.record_level >= 1 else None
+            title = (mask(ctx.request.first_user_text, limit=90).strip() or None) if self.settings.record_level >= 1 else None
             item.session = {"session_id": ctx.session_id, "actor_id": ctx.actor_id, "provider": ctx.provider,
                             "model": ctx.request.model, "title": title, "equiv_cost": ctx.billing == "subscription",
                             "meta": {"project": ctx.project} if ctx.project else {}, "project": ctx.project}
