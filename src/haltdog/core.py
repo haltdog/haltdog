@@ -13,6 +13,7 @@ import re
 import time
 from collections import deque
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any
 
 import httpx
@@ -36,7 +37,7 @@ SETTING_KEYS = {
     "mode", "fail_open", "record_level", "daily_budget_usd", "burst_cost_usd", "burst_tokens", "drift_steps",
     "loop_repeat", "spend_per_minute_usd", "max_steps_per_session", "telegram_bot_token", "telegram_chat_id",
     "webhook_url", "webhook_secret", "public_url", "offline", "retention_days", "global_pause", "currency",
-    "aud_per_usd", "approval_wait_s",
+    "aud_per_usd", "approval_wait_s", "project_daily_budget_usd", "project_budgets",
 }
 
 
@@ -134,6 +135,8 @@ class Watchdog:
         self._owns_alert_client = alert_client is None
         self._poller: asyncio.Task | None = None
         self.approvals: dict[str, Approval] = {}
+        self.paused_projects: dict[str, PauseInfo] = {}
+        self.cost_today_project: dict[str, float] = {}
         self.stats = {"requests": 0, "gate_ms_total": 0.0, "rule_ms_max": 0.0, "fail_open": 0}
         self.otel: Any = None  # OtlpExporter when OTEL_EXPORTER_OTLP_ENDPOINT is set
 
@@ -196,10 +199,23 @@ class Watchdog:
         for a in self.known_actors:
             m = await self.repo.meter_for(self.today, a)
             self.cost_today[a] = float(m.get("cost_usd") or 0.0)
+        self.cost_today_project = {}
+        midnight = int(datetime.strptime(self.today, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp() * 1000)
+        project_of = {s["id"]: (s.get("meta") or {}).get("project")
+                      for s in await self.repo.list_sessions(since_ms=midnight, limit=5000)}
+        for st in await self.repo.steps_since(midnight):
+            name = project_of.get(st["session_id"])
+            if name:
+                self.cost_today_project[name] = self.cost_today_project.get(name, 0.0) + float(st.get("cost_usd") or 0.0)
 
     async def _apply_saved_settings(self) -> None:
         saved = await self.repo.get_settings()
         for key, value in saved.items():
+            if key == "paused_projects":
+                for name, p in (value or {}).items():
+                    self.paused_projects[name] = PauseInfo(p.get("reason", "paused"), p.get("by", "rule"),
+                                                           p.get("rule_id"), p.get("since_ms", now_ms()))
+                continue
             if key == "global_pause":
                 if value:
                     self.global_pause = PauseInfo(value.get("reason", "all agents paused"), value.get("by", "dashboard"),
@@ -307,6 +323,19 @@ class Watchdog:
             return Block(f"{brand.NAME} paused agent '{ctx.actor_name}': {p.reason}. It costs nothing while paused. "
                          f"A person can resume it at {url}{tg}. Do not retry; stop and tell the user.",
                          "agent_paused", p.rule_id)
+        if ctx.project:
+            p = self.paused_projects.get(ctx.project)
+            if p:
+                return Block(f"{brand.NAME} paused project '{ctx.project}': {p.reason}. Other projects keep running. "
+                             f"A person can resume it at {url}/agents{tg}. Do not retry; stop and tell the user.",
+                             "project_paused", p.rule_id)
+            budget = self.project_budget(ctx.project)
+            g0 = ctx.guard
+            if budget > 0 and self.cost_today_project.get(ctx.project, 0.0) >= budget \
+                    and "B05" not in g0.disabled_rules and self._mode(g0, "B05") == "enforce":
+                return Block(f"{brand.NAME}: project '{ctx.project}' reached its daily budget of ${budget:,.2f}. "
+                             f"Other projects keep running. It stays stopped until midnight UTC, or until a person "
+                             f"raises the budget at {url}/agents{tg}. Do not retry.", "project_budget_exhausted", "B05")
         p = self.paused_sessions.get(ctx.session_id)
         if p:
             return Block(f"{brand.NAME} stopped this task: {p.reason}. It costs nothing while stopped. "
@@ -475,6 +504,14 @@ class Watchdog:
                            tokens_per_s=tps, error_kind=error_kind)
 
         self.cost_today[ctx.actor_id] = self.cost_today.get(ctx.actor_id, 0.0) + cost
+        project_over = None
+        if ctx.project:
+            before = self.cost_today_project.get(ctx.project, 0.0)
+            self.cost_today_project[ctx.project] = before + cost
+            budget = self.project_budget(ctx.project)
+            if budget > 0 and before < budget <= before + cost:
+                project_over = SignalDraft("B05", CRITICAL, f"Project '{ctx.project}' reached its daily budget of "
+                                           f"${budget:,.2f}; only this project is stopped", scope="project")
         seq = self.session_seq.get(ctx.session_id, 0) + 1
         self.session_seq[ctx.session_id] = seq
         prior_light = self.session_light.get(ctx.session_id, "green")
@@ -491,6 +528,8 @@ class Watchdog:
             )
             more, progress = self.engine.evaluate(step, ctx.guard)
             drafts.extend(more)
+        if project_over is not None and "B05" not in ctx.guard.disabled_rules:
+            drafts.append(project_over)
         rule_ms = (time.perf_counter() - t0) * 1000
         self.stats["rule_ms_max"] = max(self.stats["rule_ms_max"], rule_ms)
         self.stats["requests"] += 1
@@ -541,11 +580,21 @@ class Watchdog:
                     self.paused_actors[ctx.actor_id] = info
                 elif not already_blocked or ctx.session_id not in self.paused_sessions:
                     self.paused_sessions[ctx.session_id] = info
-                q = self.recent_pauses.setdefault(ctx.actor_id, deque(maxlen=10))
+                # stops are counted per agent, or per agent within a project when the project is known
+                key = f"{ctx.actor_id}@{ctx.project}" if ctx.project else ctx.actor_id
+                q = self.recent_pauses.setdefault(key, deque(maxlen=10))
                 q.append(time.time())
-                if len([t for t in q if time.time() - t < 3600]) >= 3 and ctx.actor_id not in self.paused_actors:
-                    self.paused_actors[ctx.actor_id] = PauseInfo("stopped 3 times within an hour", "rule", d.rule_id,
-                                                                 now_ms())
+                if d.scope == "project" and ctx.project:
+                    pass  # the gate's project budget check already holds the whole project
+                elif len([t for t in q if time.time() - t < 3600]) >= 3:
+                    reason = "stopped 3 times within an hour"
+                    if ctx.project and ctx.project not in self.paused_projects:
+                        # contain it: this client's project stops, the same agent's other projects keep running
+                        self.paused_projects[ctx.project] = PauseInfo(reason, "rule", d.rule_id, now_ms())
+                        self.spawn(self._save_paused_projects())
+                    elif not ctx.project and ctx.actor_id not in self.paused_actors:
+                        self.paused_actors[ctx.actor_id] = PauseInfo(reason, "rule", d.rule_id, now_ms())
+                        self.spawn(self.repo.update_actor(ctx.actor_id, paused=True, pause_reason=reason))
             decisions.append((d, disposition, saved))
         self.session_light[ctx.session_id] = light
 
@@ -723,6 +772,41 @@ class Watchdog:
         await self.repo.add_action({"actor_id": actor_id, "kind": "resume", "by": by})
         await self.repo.audit(by, "agent_resumed", {"agent": actor_id})
         self.publish({"type": "resume", "actor_id": actor_id})
+
+    # ------------------------------------------------------------------ projects (blast radius)
+    def project_budget(self, name: str) -> float:
+        own = (self.settings.project_budgets or {}).get(name)
+        return float(own) if own is not None else float(self.settings.project_daily_budget_usd or 0.0)
+
+    async def _save_paused_projects(self) -> None:
+        await self.repo.set_settings({"paused_projects": {
+            n: {"reason": p.reason, "by": p.by, "rule_id": p.rule_id, "since_ms": p.since_ms}
+            for n, p in self.paused_projects.items()}})
+
+    async def pause_project(self, name: str, by: str, reason: str = "paused by a person") -> None:
+        self.paused_projects[name] = PauseInfo(reason, by, None, now_ms())
+        await self._save_paused_projects()
+        await self.repo.audit(by, "project_paused", {"project": name})
+        self.publish({"type": "project_pause", "project": name})
+
+    async def resume_project(self, name: str, by: str) -> None:
+        self.paused_projects.pop(name, None)
+        for key, q in self.recent_pauses.items():
+            if key.endswith(f"@{name}"):
+                q.clear()  # a fresh start: earlier stops no longer count towards pausing it again
+        await self._save_paused_projects()
+        await self.repo.audit(by, "project_resumed", {"project": name})
+        self.publish({"type": "project_resume", "project": name})
+
+    async def set_project_budget(self, name: str, usd: float | None, by: str) -> None:
+        budgets = dict(self.settings.project_budgets or {})
+        if usd is None:
+            budgets.pop(name, None)
+        else:
+            budgets[name] = float(usd)
+        self.settings.project_budgets = budgets
+        await self.repo.set_settings({"project_budgets": budgets})
+        await self.repo.audit(by, "project_budget_set", {"project": name, "usd": usd})
 
     async def set_global_pause(self, on: bool, by: str) -> None:
         if on:

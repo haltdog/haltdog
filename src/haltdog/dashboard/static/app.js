@@ -434,7 +434,7 @@
 
   // ---------------- agents
   PAGES.agents = async () => {
-    const rows = await api("/agents");
+    const [rows, projects] = await Promise.all([api("/agents"), api("/projects").catch(() => [])]);
     if (!rows.length) {
       root.innerHTML = pageHead("No agents yet.", "Agents appear after their first request.") + `<div class="card"><div class="empty">${icon("users", "ic-big")}<h2>No agents yet</h2><p>Name each agent with the <code>x-haltdog-agent</code> header so it gets its own limits.</p><div class="row"><a class="btn primary" href="/connect">Connect an agent</a><a class="btn" href="/demo">Try the demo</a></div></div></div>`;
       return;
@@ -450,7 +450,21 @@
           <div class="meter" role="progressbar" aria-label="Daily budget used" aria-valuenow="${pct.toFixed(0)}" aria-valuemin="0" aria-valuemax="100"><i class="${pct >= 100 ? "red" : pct >= 80 ? "orange" : ""}" style="width:${pct.toFixed(1)}%"></i></div>
           <div class="facts">${plural(a.today.requests, "call")} · ${num(a.today.blocked)} blocked · ${ago(a.last_seen_ms)}<br>${num(a.effective.max_steps_per_session)} calls per task · <span class="mono">${esc(a.id)}</span></div>
           <div class="foot">${a.paused ? `<button class="btn primary" type="button" data-aresume="${esc(a.id)}">Resume</button>` : `<button class="btn" type="button" data-apause="${esc(a.id)}">Pause</button>`}<button class="link-btn" type="button" data-edit="${esc(a.id)}">Edit rules</button></div></div>`;
-      }).join("")}</div>`;
+      }).join("")}</div>` + (projects.length ? `<div class="section-head" style="margin-top:28px"><h2>Projects</h2><span class="muted">One project running away stops only that project.</span></div>
+      <div class="card"><table><thead><tr><th>Project</th><th class="num">Today</th><th class="num">Daily budget</th><th>Status</th><th></th></tr></thead><tbody>${projects.map((p) => {
+        const b = +p.daily_budget_usd || 0, used = +p.cost_today_usd || 0;
+        return `<tr><td><b>${esc(p.name)}</b>${p.paused ? `<div class="t2 muted">${esc(p.pause_reason || "")}</div>` : ""}</td><td class="num">${money(used)}</td><td class="num">${b ? money(b) : `<span class="muted">none</span>`}</td>
+          <td>${p.paused ? status("red", "Paused") : b && used >= b ? status("red", "Budget reached") : status("green", "Running")}</td>
+          <td class="num"><button class="link-btn" type="button" data-pbudget="${esc(p.name)}" data-pcur="${b}">Budget</button> ${p.paused ? `<button class="btn primary" type="button" data-presume="${esc(p.name)}">Resume</button>` : `<button class="btn" type="button" data-ppause="${esc(p.name)}">Pause</button>`}</td></tr>`;
+      }).join("")}</tbody></table><p class="hint" style="margin-top:10px">Name projects with the <code>x-haltdog-project</code> header, or let <code>haltdog env</code> do it.</p></div>` : "");
+    const pj = (n) => `/projects/${encodeURIComponent(n)}`;
+    $$("[data-ppause]").forEach((b) => b.onclick = async () => { await api(pj(b.dataset.ppause) + "/pause", { body: {} }); toast("Project paused. Other projects keep running."); render(true); });
+    $$("[data-presume]").forEach((b) => b.onclick = async () => { await api(pj(b.dataset.presume) + "/resume", { body: {} }); toast("Project resumed."); render(true); });
+    $$("[data-pbudget]").forEach((b) => b.onclick = () => sheet(`Budget for ${b.dataset.pbudget}`, `<div class="field-row"><label class="t" for="f-pb"><b>Daily budget (US$)</b><small>0 means no limit for this project. Blank follows the default.</small></label><input id="f-pb" type="number" min="0" step="any" name="daily_budget_usd" value="${esc(b.dataset.pcur === "0" ? "" : b.dataset.pcur)}"></div>`, async (f) => {
+      const v = f.daily_budget_usd.value;
+      await api(pj(b.dataset.pbudget), { method: "PUT", body: { daily_budget_usd: v === "" ? null : Number(v) } });
+      toast("Saved. The new budget applies to the next request."); render(true);
+    }));
     $$("[data-apause]").forEach((b) => b.onclick = async () => { await api(`/agents/${encodeURIComponent(b.dataset.apause)}/pause`, { body: {} }); toast("Agent paused."); render(true); });
     $$("[data-aresume]").forEach((b) => b.onclick = async () => { await api(`/agents/${encodeURIComponent(b.dataset.aresume)}/resume`, { body: {} }); toast("Agent resumed."); render(true); });
     $$("[data-edit]").forEach((b) => b.onclick = () => editAgent(rows.find((a) => a.id === b.dataset.edit)));

@@ -55,6 +55,10 @@ class Settings(BaseModel):
     # Hold a blocked dangerous tool call this many seconds for a person to allow it once (Telegram, dashboard
     # or API). 0 = off: block at once. Nobody answering within the time means it is not run (fail-closed).
     approval_wait_s: int = 0
+    # Blast radius: a project (x-haltdog-project) can have its own daily budget, so one client's runaway job
+    # stops that project only. 0 = no project budget; project_budgets overrides it per project name.
+    project_daily_budget_usd: float = 0.0
+    project_budgets: dict[str, float] = Field(default_factory=dict)
     currency: Literal["USD", "AUD"] = "USD"  # how the dashboard shows money; limits and prices stay in US$
     aud_per_usd: float = 1.54  # set by the user (no network lookups); 1.54 was the rate on 2026-12-22
     rule_timeout_ms: int = 50  # rule evaluation budget; on timeout we fail open
@@ -114,6 +118,7 @@ _ENV_CASTS: dict[str, Any] = {
     "daily_budget_usd": float,
     "aud_per_usd": float,
     "approval_wait_s": int,
+    "project_daily_budget_usd": float,
     "currency": lambda v: "AUD" if v.strip().upper() == "AUD" else "USD",
     "burst_cost_usd": float,
     "burst_tokens": int,

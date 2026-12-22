@@ -8,6 +8,10 @@
 - **DeepSeek prices** (Flash, V4 Pro) with cache-hit pricing and the off-peak half price.
 - **`haltdog doctor`**: read-only check of settings, data folder, database, port, alerts and upstreams.
 - **`haltdog hook`**: the dangerous-action guard as a Claude Code `PreToolUse` hook, no server needed.
+- **Projects, blast radius** (patch #20): spend is counted per `x-haltdog-project`; projects can have a daily budget
+  (default or per project, rule **B05**) and can be paused and resumed on their own. Three stops within an hour now
+  pause that project instead of the whole agent, so one client's runaway job never stops the others. Project pauses
+  and today's project spend survive a restart. Agents page: projects table with budget, pause and resume.
 - **Ask me first** (opt-in, `approval_wait_s`): a blocked dangerous tool call is held, not dropped, while you
   answer **Allow once** or **Deny** in Telegram, on any dashboard page or via `/api/v1/approvals`. The stream is
   kept alive with pings; answers are single-use and bound to a hash of the call; no answer in time = not run.
@@ -61,6 +65,7 @@
 - A support bot answering many customers with the same question was stopped after the third answer (identical
   replies looked like a loop). Calls carrying a per-customer id (`user`, `safety_identifier`, `metadata.user_id`,
   `prompt_cache_key` or an `x-conversation-id` header) are now kept apart, one conversation each.
+- “Stopped 3 times within an hour” paused the agent in memory only; it is now saved, so it survives a restart.
 - If the dangerous-action guard itself fails, traffic still fails open, but a call that plainly looks
   destructive is held back instead of delivered (proxy and `haltdog hook`). The hook now reads all of its
   input, so a command padded past 5 MB is no longer let through unchecked.

@@ -45,6 +45,7 @@ RULES: dict[str, dict[str, str]] = {
     "W01": {"label": "token_burn_spike", "name": "Context bloat", "desc": "Input context jumped sharply between turns."},
     "B02": {"label": "token_burn_spike", "name": "Spend velocity", "desc": "Spend per minute above the limit."},
     "B01": {"label": "token_burn_spike", "name": "Daily budget", "desc": "Agent reached 80% / 100% of its daily budget."},
+    "B05": {"label": "token_burn_spike", "name": "Project budget", "desc": "A project reached its daily budget. Only that project stops; other projects keep running."},
     "B04": {"label": "token_burn_spike", "name": "Step cap", "desc": "Task exceeded the maximum number of model calls."},
     "C1": {"label": "multi_agent_chatter", "name": "Agent ping-pong", "desc": "Two agents handing work back and forth with no progress."},
     "C2": {"label": "multi_agent_chatter", "name": "Pleasantry loop", "desc": "Short acknowledgements back and forth with no new content."},

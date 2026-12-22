@@ -340,8 +340,56 @@ async def put_settings(body: dict[str, Any], request: Request) -> dict[str, Any]
         raise HTTPException(400, "aud_per_usd must be between 0.1 and 10")
     if "approval_wait_s" in clean and not 0 <= clean["approval_wait_s"] <= 300:
         raise HTTPException(400, "approval_wait_s must be between 0 (off) and 300")
+    if "project_budgets" in clean:
+        try:
+            clean["project_budgets"] = {str(k)[:100]: float(v) for k, v in dict(clean["project_budgets"]).items()
+                                        if float(v) >= 0}
+        except (TypeError, ValueError):
+            raise HTTPException(400, "project_budgets must map project names to dollar amounts") from None
     await wd.update_settings(clean)
     return _settings_view(wd)
+
+
+class ProjectBudget(BaseModel):
+    daily_budget_usd: float | None = None  # None = follow the default project budget
+
+
+@router.get("/projects")
+async def list_projects(request: Request) -> list[dict[str, Any]]:
+    """Projects seen in the last 7 days (x-haltdog-project), with today's spend, budget and pause state."""
+    wd = wd_of(request)
+    names = set(wd.cost_today_project) | set(wd.paused_projects) | set(wd.settings.project_budgets or {})
+    for s in await wd.repo.list_sessions(since_ms=now_ms() - 7 * 86_400_000, limit=2000):
+        p = (s.get("meta") or {}).get("project")
+        if p:
+            names.add(p)
+    out = []
+    for n in sorted(names, key=str.lower):
+        p = wd.paused_projects.get(n)
+        out.append({"name": n, "cost_today_usd": round(wd.cost_today_project.get(n, 0.0), 6),
+                    "daily_budget_usd": wd.project_budget(n), "own_budget": n in (wd.settings.project_budgets or {}),
+                    "paused": p is not None, "pause_reason": p.reason if p else None})
+    return out
+
+
+@router.post("/projects/{name:path}/pause")
+async def pause_project(name: str, request: Request) -> dict[str, Any]:
+    await wd_of(request).pause_project(name, "dashboard")
+    return {"ok": True}
+
+
+@router.post("/projects/{name:path}/resume")
+async def resume_project(name: str, request: Request) -> dict[str, Any]:
+    await wd_of(request).resume_project(name, "dashboard")
+    return {"ok": True}
+
+
+@router.put("/projects/{name:path}")
+async def set_project_budget(name: str, body: ProjectBudget, request: Request) -> dict[str, Any]:
+    if body.daily_budget_usd is not None and body.daily_budget_usd < 0:
+        raise HTTPException(400, "daily_budget_usd must be 0 or more")
+    await wd_of(request).set_project_budget(name, body.daily_budget_usd, "dashboard")
+    return {"ok": True}
 
 
 class ApprovalAnswer(BaseModel):

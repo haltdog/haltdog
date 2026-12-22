@@ -96,6 +96,11 @@ back to sleep; they carry **Resume**, **+10 steps** (or **+$5 today** for a budg
 **False alarm** buttons; `/status`, `/stopall` and `/resumeall` work from the chat. Webhooks are signed with HMAC-SHA256 in
 `x-haltdog-signature: t=<unix>,v1=<hex>`.
 
+**Projects** (blast radius): calls carrying `x-haltdog-project` are also counted per project. Give projects a daily
+budget (`HALTDOG_PROJECT_DAILY_BUDGET_USD`, or per project on the Agents page) and a runaway job for one client stops
+that client's project only; the same agent keeps working on the others. An agent stopped three times within an hour
+pauses that project, not the whole agent. Without a project, limits apply per agent as before.
+
 **Ask me first** (optional, Settings or `HALTDOG_APPROVAL_WAIT_S=30`): instead of blocking a dangerous tool call
 at once, Haltdog holds it and asks you, in Telegram (**Allow once** / **Deny**), on any dashboard page, or through
 `POST /api/v1/approvals/{id}`. The stream stays open while it waits. Each answer is single-use and tied to that exact
