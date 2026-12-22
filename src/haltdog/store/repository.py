@@ -183,6 +183,9 @@ class Repository(ABC):
     async def audit_rows(self, since_ms: int | None = None) -> list[dict[str, Any]]: ...
 
     @abstractmethod
+    async def step_costs_since(self, since_ms: int, limit: int = 200_000) -> list[dict[str, Any]]: ...
+
+    @abstractmethod
     async def verify_audit_chain(self) -> bool: ...
 
     @abstractmethod
@@ -363,6 +366,14 @@ class SqlRepository(Repository):
 
     async def list_steps(self, session_id: str) -> list[dict[str, Any]]:
         return await self._fetchall(select(steps).where(steps.c.session_id == session_id).order_by(steps.c.seq))
+
+    async def step_costs_since(self, since_ms: int, limit: int = 200_000) -> list[dict[str, Any]]:
+        """Token counts and cost of each call since a time, newest first, for the savings tips."""
+        c = steps.c
+        stmt = (select(c.session_id, c.seq, c.provider, c.model, c.input_tokens, c.output_tokens, c.cache_read_tokens,
+                       c.cache_write_tokens, c.cost_usd, c.created_ms, c.stop_reason, c.blocked)
+                .where(c.created_ms >= since_ms).order_by(desc(c.created_ms)).limit(limit))
+        return await self._fetchall(stmt)
 
     async def projects_since(self, since_ms: int) -> list[str]:
         stmt = (select(sessions.c.project).where(sessions.c.last_ms >= since_ms, sessions.c.project.isnot(None))

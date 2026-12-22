@@ -320,6 +320,7 @@
         <button class="link-btn" type="button" data-expand="perf" aria-expanded="false" style="margin-top:8px">Performance ${icon("chevron")}</button></div>
       <div class="card"><div class="card-head"><h2>Last 7 days</h2>${pill("blue", "Spend")}${pill("green", "Saved · est.")}</div>${bars(series)}</div>
     </div>
+    <div id="tips-slot"></div>
     <div id="perf" class="stack" hidden>
       <div class="card"><div class="kpis" style="grid-template-columns:repeat(3,minmax(0,1fr))">
         <div class="kpi"><div class="label">Time to stop · median</div><div class="value">${ms(ov.kill_ms_median)}</div></div>
@@ -330,7 +331,26 @@
         <div class="card flush"><div class="card-head" style="padding:20px 22px 0;margin:0"><h3>Provider health</h3><a href="/providers">Details</a></div>${providerMini(ov.providers || [])}</div>
       </div></div>`;
     root.innerHTML = html;
+    loadTips();
   };
+  // ---------------- savings tips (read-only): money Haltdog stopped vs lasting cuts the owner can make
+  let tipsCache = null;
+  async function loadTips() {
+    const slot = $("#tips-slot");
+    if (!slot) return;
+    if (!tipsCache || Date.now() - tipsCache.at > 300000) {
+      try { tipsCache = { at: Date.now(), data: await api("/tips?days=7") }; } catch { return; }
+    }
+    const d = tipsCache.data;
+    if (!d.calls || !$("#tips-slot")) return;
+    const rows = d.tips.length ? d.tips.map((t) => `<div class="tip"><div class="grow"><b>${esc(t.title)}</b><p>${esc(t.detail)}</p></div><div class="save">${money(t.saving_usd)}<small>a week</small></div></div>`).join("")
+      : `<div class="quiet-row" style="padding:14px 0 0">${icon("check-circle")}<span class="grow">No savings found. Your agents already use caching and fitting models.</span></div>`;
+    $("#tips-slot").innerHTML = `<div class="card"><div class="card-head"><h2>Spend less</h2><span class="hint" style="margin:0">Last ${d.days} days · estimates</span></div>
+      <div class="kpis" style="grid-template-columns:repeat(2,minmax(0,1fr))">
+        <div class="kpi"><div class="label">Stopped by ${esc(window.HD.brand)}</div><div class="value green">${money(d.stopped_usd)}</div><div class="sub">Runaway spend cut off</div></div>
+        <div class="kpi"><div class="label">You could still save</div><div class="value">${money(d.could_save_usd)}</div><div class="sub">With the changes below</div></div></div>
+      <div class="tips">${rows}</div></div>`;
+  }
   function needItem(n, i) {
     const lead = n.lead || {};
     const tag = n.paused ? pill("red", "Stopped") : n.stopped ? pill("", "Resumed") : n.light === "red" ? pill("red", "Needs you") : pill("orange", "Keep an eye");

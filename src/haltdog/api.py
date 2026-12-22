@@ -18,6 +18,7 @@ from .alerts.channels import Alert, TelegramChannel
 from .core import SETTING_KEYS, Watchdog
 from .report.card import SIZES as CARD_SIZES
 from .report.card import incident_card_svg, summary_card_svg
+from .report.tips import compute as savings_tips
 from .rules.engine import DEFAULT_OFF, RULES
 from .store import day_of, now_ms
 
@@ -586,6 +587,27 @@ async def summary_card(request: Request, days: int = 7, size: str = "link") -> R
     sigs = await wd.repo.list_signals(since_ms=since, limit=5000)
     svg = summary_card_svg(rows, sigs, days, size=_card_size(size))
     return Response(svg, media_type="image/svg+xml")
+
+
+TIPS_TTL_S = 300
+
+
+@router.get("/tips")
+async def tips(request: Request, days: int = 7) -> dict[str, Any]:
+    """Savings tips from the last days' calls (read-only, offline). Cached for five minutes."""
+    if not 1 <= days <= 90:
+        raise HTTPException(400, "days must be between 1 and 90")
+    wd = wd_of(request)
+    cache = wd.tips_cache
+    hit = cache.get(days)
+    if hit and time.time() - hit[0] < TIPS_TTL_S:
+        return hit[1]
+    rows = await wd.repo.step_costs_since(now_ms() - days * 86_400_000)
+    stopped = sum(float(d.get("saved_usd") or 0) for d in await wd.repo.meter_range(_days(days)))
+    data = savings_tips(rows, days=days, stopped_usd=stopped)
+    data["as_of_ms"] = now_ms()
+    cache[days] = (time.time(), data)
+    return data
 
 
 @router.get("/export")

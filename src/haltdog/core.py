@@ -138,6 +138,7 @@ class Watchdog:
         self.session_actor: dict[str, str] = {}
         self.known_sessions: set[str] = set()
         self.session_last: dict[str, float] = {}  # last call per task (time.time()), for forget_idle
+        self.tips_cache: dict[int, tuple[float, dict[str, Any]]] = {}  # days -> (time.time(), savings tips)
         self.known_actors: set[str] = set()
         self.recent_pauses: dict[str, deque] = {}
         self.pending_eval: dict[str, asyncio.Event] = {}

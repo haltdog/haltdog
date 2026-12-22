@@ -36,6 +36,10 @@
 - Telegram stop alerts: project, what happened, burned and saved, “already stopped, you can go back to
   sleep”, and **Resume / +10 steps (or +$5 today) / Keep stopped / False alarm** buttons.
 - Settings: daily budget quick picks ($0.50, $1, $5, $20).
+- **Spend less** card on the Command center (patch #5/#14, read-only): what Haltdog stopped this week, kept apart
+  from what the owner could still save, with up to three tips in dollars from the week's own calls: prompt caching
+  for Claude calls that re-send their prefix at full price, DeepSeek work in its peak hours, and short calls on the
+  largest Claude models that a smaller one would answer for less. `GET /api/v1/tips?days=7`; nothing leaves the machine.
 - **Reply to customers when stopped** (patch #14, per agent, off by default): a stopped support bot answers its
   users with your text as a normal assistant message (JSON or stream, in the Anthropic, OpenAI Chat Completions
   and Responses, Gemini and Ollama formats) instead of an error, so the chat ends politely. Nothing goes upstream,
