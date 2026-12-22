@@ -875,7 +875,7 @@
           <label class="f" for="s-guarded_tools" style="margin-top:14px">Tools that always need a person</label><input id="s-guarded_tools" type="text" name="guarded_tools" value="${esc((s.guarded_tools || []).join(", "))}" placeholder="deploy_prod, send_email, post_*">
           <p class="hint">Tool names, * as a wildcard. Moving money and deleting are always caught.</p>
           <label class="f" for="s-allowed_domains" style="margin-top:14px">Hosts that may receive keys</label><input id="s-allowed_domains" type="text" name="allowed_domains" value="${esc((s.allowed_domains || []).join(", "))}" placeholder="api.mycorp.com">
-          <p class="hint">Your own APIs. A key or credentials file sent anywhere else is stopped. A key sent to its own service (a Stripe key to Stripe) is always fine.</p></div>
+          <p class="hint">Your own APIs and servers, including your project on a shared host (acme.supabase.co). A key or credentials file sent anywhere else is stopped. A key sent to its own service (a Stripe key to Stripe) is always fine.</p></div>
         <div class="stack">
           <div class="card"><h2>Privacy</h2><p class="muted" style="font-size:14px;margin:4px 0 8px">Rules use fingerprints of each step.</p>
             ${lvl(0, "Numbers only", "Level 0 · Tokens, cost, fingerprints and signals.")}${lvl(1, "Masked evidence · default", "Level 1 · Short excerpts with sensitive data masked.")}${lvl(2, "Full content", "Level 2 · Longer masked text for debugging.")}
