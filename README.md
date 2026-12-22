@@ -88,6 +88,7 @@ your code can still tell from the `x-haltdog-blocked` response header.
 | Token burn | spend per minute, context jumps, daily budget (warn at 80%, stop at 100%), step cap | stop the task |
 | Agent chatter | ping-pong between agents, pleasantry loops, an agent repeating itself | stop the task |
 | Dangerous action | destructive file/database/git commands, pipe-to-shell, secret exfiltration, payments | block the tool call before the agent sees it |
+| Guarded tool | any call to a tool you name in `guarded_tools` (for example `deploy_prod`, `send_email`, `post_*`), globally or per agent | block it, or hold it for **Allow once** |
 | Fake completion, lazy shortcuts | claims “done” without tool use, after an error or without testing its last edit; results on random or mock data; placeholder output | flag (suspected) |
 | Unapproved promise (off by default, for support bots) | a reply that promises a refund, credit, discount or compensation; refusals and policy statements do not count | alert (suspected) |
 

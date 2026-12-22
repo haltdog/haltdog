@@ -66,6 +66,9 @@ class Settings(BaseModel):
     # Hold a blocked dangerous tool call this many seconds for a person to allow it once (Telegram, dashboard
     # or API). 0 = off: block at once. Nobody answering within the time means it is not run (fail-closed).
     approval_wait_s: int = 0
+    # Tools that always need a person, by name (shell-style wildcards, any case), e.g. place_order, transfer_*,
+    # drop_database. A call to one is held for Allow once when approval_wait_s is on, otherwise blocked.
+    guarded_tools: list[str] = Field(default_factory=list)
     # Blast radius: a project (x-haltdog-project) can have its own daily budget, so one client's runaway job
     # stops that project only. 0 = no project budget; project_budgets overrides it per project name.
     project_daily_budget_usd: float = 0.0
@@ -146,6 +149,7 @@ _ENV_CASTS: dict[str, Any] = {
     "max_steps_per_session": int,
     "pricing": json.loads,  # HALTDOG_PRICING='{"gpt-5": {"input": 1.25, "output": 10}}'
     "project_budgets": json.loads,
+    "guarded_tools": lambda v: [t.strip() for t in v.split(",") if t.strip()],  # HALTDOG_GUARDED_TOOLS=a,b*
 }
 
 

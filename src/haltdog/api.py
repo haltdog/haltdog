@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -202,8 +203,29 @@ async def agents(request: Request) -> list[dict[str, Any]]:
         r["effective"] = {"mode": g.mode, "daily_budget_usd": g.daily_budget_usd, "burst_cost_usd": g.burst_cost_usd,
                           "drift_steps": g.drift_steps, "loop_repeat": g.loop_repeat,
                           "spend_per_minute_usd": g.spend_per_minute_usd, "max_steps_per_session": g.max_steps_per_session,
-                          "allowed_domains": sorted(g.allowed_domains), "customer_reply": g.customer_reply}
+                          "allowed_domains": sorted(g.allowed_domains), "customer_reply": g.customer_reply,
+                          "guarded_tools": sorted(g.guarded_tools)}
     return rows
+
+
+def _tool_patterns(value: Any) -> list[str]:
+    """A list (or comma-separated text) of tool-name patterns: letters, digits, _ - . : / and * ? wildcards."""
+    items = value.split(",") if isinstance(value, str) else value
+    if not isinstance(items, list):
+        raise HTTPException(400, "guarded_tools must be a list of tool names")
+    out = []
+    for t in items:
+        t = str(t).strip()
+        if not t:
+            continue
+        if len(t) > 100 or not re.fullmatch(r"[A-Za-z0-9_\-.:/*?\[\]]+", t):
+            raise HTTPException(400, f"not a tool name or pattern: {t[:100]!r}")
+        if t.strip("*?") == "":
+            raise HTTPException(400, "a pattern must name a tool; * alone would stop every tool call")
+        out.append(t)
+    if len(out) > 100:
+        raise HTTPException(400, "guarded_tools holds at most 100 names")
+    return sorted(set(out))
 
 
 class AgentConfig(BaseModel):
@@ -217,6 +239,7 @@ class AgentConfig(BaseModel):
     allowed_domains: list[str] | None = None
     disabled_rules: list[str] | None = None
     customer_reply: str | None = None
+    guarded_tools: list[str] | None = None
 
 
 CUSTOMER_REPLY_MAX = 1000
@@ -233,6 +256,10 @@ async def agent_config(actor_id: str, body: AgentConfig, request: Request) -> di
             raise HTTPException(400, f"customer_reply is limited to {CUSTOMER_REPLY_MAX} characters")
         if not cfg["customer_reply"]:
             del cfg["customer_reply"]
+    if "guarded_tools" in cfg:
+        cfg["guarded_tools"] = _tool_patterns(cfg["guarded_tools"])
+        if not cfg["guarded_tools"]:
+            del cfg["guarded_tools"]
     await wd_of(request).update_actor_config(actor_id, cfg)
     return {"ok": True, "config": cfg}
 
@@ -364,6 +391,8 @@ async def put_settings(body: dict[str, Any], request: Request) -> dict[str, Any]
         raise HTTPException(400, "retention_days must be between 0 (keep everything) and 3650")
     if "approval_wait_s" in clean and not 0 <= clean["approval_wait_s"] <= 300:
         raise HTTPException(400, "approval_wait_s must be between 0 (off) and 300")
+    if "guarded_tools" in clean:
+        clean["guarded_tools"] = _tool_patterns(clean["guarded_tools"])
     if "project_budgets" in clean:
         try:
             clean["project_budgets"] = {str(k)[:100]: float(v) for k, v in dict(clean["project_budgets"]).items()

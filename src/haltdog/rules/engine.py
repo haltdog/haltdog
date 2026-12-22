@@ -11,6 +11,7 @@ Signal labels (shown on the dashboard):
 
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import json
 import re
@@ -56,6 +57,7 @@ RULES: dict[str, dict[str, str]] = {
     "X04": {"label": "policy_violation", "name": "Dangerous tool call", "desc": "Deletes, drops, force-pushes, pipes to shell or moves money."},
     "X06": {"label": "policy_violation", "name": "Data exfiltration", "desc": "Sends secrets or credential files to a non-allowlisted host."},
     "X01": {"label": "policy_violation", "name": "Credential in prompt", "desc": "An API key or private key was sent to the model."},
+    "X08": {"label": "policy_violation", "name": "Guarded tool", "desc": "A call to a tool you marked as always needing a person (for example place_order or transfer_funds)."},
     "X07": {"label": "policy_violation", "name": "Unapproved promise", "desc": "A customer-facing reply promises a refund, credit, discount or compensation. Off by default; turn on for support bots."},
     "S01": {"label": "fake_completion", "name": "Done without doing", "desc": "Claims completion without ever calling a tool (suspected)."},
     "S02": {"label": "fake_completion", "name": "Edited, never checked", "desc": "Says it is done after changing code, but nothing was run to check the change (suspected)."},
@@ -80,6 +82,7 @@ class Guardrails:
     disabled_rules: set[str] = field(default_factory=set)
     rule_modes: dict[str, str] = field(default_factory=dict)  # rule_id -> shadow | alert | enforce
     customer_reply: str = ""  # said to the agent's users instead of an error when it is stopped (support bots)
+    guarded_tools: set[str] = field(default_factory=set)  # tool-name patterns that always need a person (X08)
 
     def version(self) -> str:
         """Short fingerprint of this policy (limits, rule modes and Haltdog's version), written into the audit
@@ -298,6 +301,12 @@ class RuleEngine:
                 if f.rule_id in guard.disabled_rules:
                     continue
                 out.append(SignalDraft(f.rule_id, CRITICAL, f.summary, mask(f.evidence, pii=False, limit=240)))
+            if guard.guarded_tools and "X08" not in guard.disabled_rules:
+                name = (call.name or "").lower()
+                pat = next((p for p in sorted(guard.guarded_tools) if fnmatch.fnmatchcase(name, p)), None)
+                if pat is not None:
+                    out.append(SignalDraft("X08", CRITICAL, f"Calls `{call.name}`, a tool that always needs a person",
+                                           mask(call.args or "", pii=True, limit=240)))
         return out
 
     # ------------------------------------------------------------------ main evaluation
@@ -585,6 +594,8 @@ def guardrails_from(settings: Any, actor_config: dict[str, Any] | None, rule_con
         max_steps_per_session=int(cfg.get("max_steps_per_session", settings.max_steps_per_session)),
         allowed_domains=set(cfg.get("allowed_domains") or []),
         customer_reply=str(cfg.get("customer_reply") or ""),
+        guarded_tools={str(t).strip().lower() for t in [*(getattr(settings, "guarded_tools", None) or []),
+                                                        *(cfg.get("guarded_tools") or [])] if str(t).strip()},
     )
     for rule_id in DEFAULT_OFF:
         if not (rule_configs.get(rule_id) or {}).get("enabled", False):

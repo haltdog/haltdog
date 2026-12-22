@@ -19,6 +19,10 @@
 - **Ask me first** (opt-in, `approval_wait_s`): a blocked dangerous tool call is held, not dropped, while you
   answer **Allow once** or **Deny** in Telegram, on any dashboard page or via `/api/v1/approvals`. The stream is
   kept alive with pings; answers are single-use and bound to a hash of the call; no answer in time = not run.
+- **Guarded tools** (patch #16/#19, rule **X08**): name the tools that always need a person (`guarded_tools`,
+  shell-style wildcards, in Settings, per agent, `haltdog.yaml` or `HALTDOG_GUARDED_TOOLS=a,b*`). Any call to one
+  is blocked before the agent sees it, or held for **Allow once** when Ask me first is on, whatever its arguments.
+  Money-moving and destructive calls were already caught; this covers the owner's own risky tools.
 - **X07 “Unapproved promise”** (off by default; for support bots): alerts when a reply promises a refund, credit,
   discount or compensation. Refusals (“I can’t offer a refund”), policy statements and code talk do not count.
 - Two suspected fake-completion signals: **S02** “edited, never checked” and **S05** “made-up data”

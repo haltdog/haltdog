@@ -37,7 +37,7 @@ SETTING_KEYS = {
     "mode", "fail_open", "record_level", "daily_budget_usd", "burst_cost_usd", "burst_tokens", "drift_steps",
     "loop_repeat", "spend_per_minute_usd", "max_steps_per_session", "telegram_bot_token", "telegram_chat_id",
     "webhook_url", "webhook_secret", "public_url", "offline", "retention_days", "global_pause", "currency",
-    "aud_per_usd", "approval_wait_s", "project_daily_budget_usd", "project_budgets",
+    "aud_per_usd", "approval_wait_s", "project_daily_budget_usd", "project_budgets", "guarded_tools",
 }
 
 

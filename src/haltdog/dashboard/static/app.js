@@ -513,10 +513,12 @@
       ${row("loop_repeat", "Identical calls in a row", "1")}${row("drift_steps", "Steps without progress", "1")}${row("max_steps_per_session", "Max model calls per task", "1")}
       <label class="f" for="f-dom" style="margin-top:18px">Allowed outbound domains</label><input id="f-dom" type="text" name="allowed_domains" value="${esc((c.allowed_domains || []).join(", "))}" placeholder="example.org, example.com">
       <p class="hint">Sending secrets to other domains is blocked.</p>
+      <label class="f" for="f-guard" style="margin-top:18px">Tools that always need a person</label><input id="f-guard" type="text" name="guarded_tools" value="${esc((c.guarded_tools || []).join(", "))}" placeholder="${esc((e.guarded_tools || []).join(", ") || "deploy_prod, send_email")}">
+      <p class="hint">Added to the ones in Settings. * as a wildcard.</p>
       <label class="f" for="f-reply" style="margin-top:18px">Reply to customers when stopped</label><textarea id="f-reply" name="customer_reply" rows="3" maxlength="1000" placeholder="Thanks for waiting! A colleague will reply to you here shortly.">${esc(c.customer_reply || "")}</textarea>
       <p class="hint">For support bots. When this agent is stopped, its users get this text as a normal reply instead of an error. Blank keeps the error.</p>`, async (f) => {
       const body = {};
-      for (const [k, v] of new FormData(f).entries()) { if (v.trim() === "") continue; body[k] = k === "allowed_domains" ? v.split(/[\s,]+/).filter(Boolean) : k === "mode" || k === "customer_reply" ? v : Number(v); }
+      for (const [k, v] of new FormData(f).entries()) { if (v.trim() === "") continue; body[k] = k === "allowed_domains" || k === "guarded_tools" ? v.split(/[\s,]+/).filter(Boolean) : k === "mode" || k === "customer_reply" ? v : Number(v); }
       await api(`/agents/${encodeURIComponent(a.id)}/config`, { method: "PUT", body });
       toast("Saved. New limits apply to the next request."); render(true);
     });
@@ -836,7 +838,9 @@
           ${fld("daily_budget_usd", "Daily budget per agent (US$)")}
           <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:2px 0 14px"><div class="seg" role="group" aria-label="Budget presets">${[0.5, 1, 5, 20].map((v) => `<button type="button" data-budget="${v}" aria-pressed="${+s.daily_budget_usd === v}">$${v < 1 ? v.toFixed(2) : v}</button>`).join("")}</div><small class="muted">Warns at 80%, stops at 100%.</small></div>
           ${fld("burst_cost_usd", "Stop after wasting (US$)")}${fld("spend_per_minute_usd", "Max spend per minute (US$)")}${fld("loop_repeat", "Identical calls in a row", "1")}${fld("drift_steps", "Steps without progress", "1")}${fld("max_steps_per_session", "Max model calls per task", "1")}
-          <div class="field-row"><label class="t" for="s-approval_wait_s"><b>Ask me before dangerous actions</b><small>Seconds to wait for Allow once. 0 blocks at once. No answer = not run.</small></label><input id="s-approval_wait_s" type="number" min="0" max="300" step="1" name="approval_wait_s" value="${esc(s.approval_wait_s)}"></div></div>
+          <div class="field-row"><label class="t" for="s-approval_wait_s"><b>Ask me before dangerous actions</b><small>Seconds to wait for Allow once. 0 blocks at once. No answer = not run.</small></label><input id="s-approval_wait_s" type="number" min="0" max="300" step="1" name="approval_wait_s" value="${esc(s.approval_wait_s)}"></div>
+          <label class="f" for="s-guarded_tools" style="margin-top:14px">Tools that always need a person</label><input id="s-guarded_tools" type="text" name="guarded_tools" value="${esc((s.guarded_tools || []).join(", "))}" placeholder="deploy_prod, send_email, post_*">
+          <p class="hint">Tool names, * as a wildcard. Moving money and deleting are always caught.</p></div>
         <div class="stack">
           <div class="card"><h2>Privacy</h2><p class="muted" style="font-size:14px;margin:4px 0 8px">Rules use fingerprints of each step.</p>
             ${lvl(0, "Numbers only", "Level 0 · Tokens, cost, fingerprints and signals.")}${lvl(1, "Masked evidence · default", "Level 1 · Short excerpts with sensitive data masked.")}${lvl(2, "Full content", "Level 2 · Longer masked text for debugging.")}
@@ -871,6 +875,7 @@
       e.preventDefault();
       const f = e.target, body = {};
       ["daily_budget_usd", "burst_cost_usd", "spend_per_minute_usd", "loop_repeat", "drift_steps", "max_steps_per_session", "approval_wait_s"].forEach((k) => body[k] = f[k].value);
+      body.guarded_tools = f.guarded_tools.value;
       body.fail_open = f.fail_open.checked; body.offline = f.offline.checked;
       body.record_level = (f.querySelector("[name=record_level]:checked") || {}).value || 1;
       body.currency = f.currency.value; body.aud_per_usd = f.aud_per_usd.value;
