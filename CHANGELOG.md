@@ -57,6 +57,11 @@
   keys in URLs are masked in every log line Haltdog's loggers write, at any log level. A test sends keys in
   headers, the query string and the prompt, then checks the whole data folder and the logs for them.
 
+### Security
+- The dashboard and its API refuse requests from other web sites (Origin check on every change) and host names
+  that only DNS rebinding would send, so a web page in your browser cannot read tasks, pause agents, change
+  settings or approve a held call. Agents' proxy traffic is not affected.
+
 ### Fixed
 - `haltdog demo` crashed on Windows consoles that are not UTF-8 (cp1252).
 - `POST /api/v1/demo/start` with no body returned 422.

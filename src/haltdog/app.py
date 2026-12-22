@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import re
 from contextlib import asynccontextmanager
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 
 from . import __version__, brand
 from .config import ProviderConfig, Settings, load_settings
@@ -53,6 +55,55 @@ def _redact_logs() -> None:
         lg = logging.getLogger(name)
         if not any(isinstance(x, RedactSecretsInLogs) for x in lg.filters):
             lg.addFilter(f)
+
+
+_LOCAL_SUFFIXES = (".local", ".localhost", ".internal", ".lan", ".home.arpa")
+
+
+class LocalGuard:
+    """The dashboard and its API have no login: they trust whoever can reach them. Two browser tricks could
+    reach them from a web page anyway, so they are refused (agents' proxy traffic is never affected):
+
+    * DNS rebinding: a site whose name points at 127.0.0.1 reads the API. Refused unless the Host is an IP
+      address, localhost, a single-label or local-network name, or the host of HALTDOG_PUBLIC_URL.
+    * Cross-site requests: a page posting to the API (pause, resume, approve, settings). A request with an
+      Origin header must come from the dashboard's own address.
+    """
+
+    def __init__(self, settings: Settings, proxy_prefixes: set[str]) -> None:
+        self.proxy_prefixes = proxy_prefixes
+        self.public_host = (urlsplit(settings.public_url).hostname or "").lower() if settings.public_url else ""
+
+    @staticmethod
+    def _hostname(host: str) -> str:
+        host = host.strip().lower()
+        if host.startswith("["):
+            return host[1:host.find("]")] if "]" in host else host
+        return host.rsplit(":", 1)[0] if host.count(":") == 1 else host
+
+    def host_ok(self, host: str) -> bool:
+        name = self._hostname(host)
+        if not name or name == "localhost" or name == self.public_host or "." not in name:
+            return True
+        try:
+            ipaddress.ip_address(name)
+            return True
+        except ValueError:
+            return name.endswith(_LOCAL_SUFFIXES)
+
+    def refuse(self, request: Request) -> str | None:
+        first = request.url.path.lstrip("/").split("/", 1)[0]
+        if first in self.proxy_prefixes or first == "healthz":
+            return None  # agents, often in containers, reach the proxy under many names
+        host = request.headers.get("host", "")
+        if not self.host_ok(host):
+            return (f"{brand.NAME} does not answer to '{self._hostname(host)}'. Open it at http://127.0.0.1:<port>, "
+                    f"or set HALTDOG_PUBLIC_URL to the address you use.")
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            origin = request.headers.get("origin")
+            if origin is not None and (origin == "null" or urlsplit(origin).netloc.lower() != host.lower()):
+                return f"{brand.NAME} refused a request from another site ({origin})."
+        return None
 
 
 def create_app(settings: Settings | None = None, *, upstream_transport: httpx.AsyncBaseTransport | None = None,
@@ -133,6 +184,15 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
 
     app.include_router(api_router)
     mount_dashboard(app)
+
+    guard = LocalGuard(settings, set(settings.providers) | (set(DEMO_PROVIDERS) if settings.demo else set()))
+
+    @app.middleware("http")
+    async def local_only(request: Request, call_next):  # type: ignore[no-untyped-def]
+        why = guard.refuse(request)
+        if why:
+            return PlainTextResponse(why, status_code=403)
+        return await call_next(request)
 
     @app.api_route("/{provider}/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
                    include_in_schema=False)

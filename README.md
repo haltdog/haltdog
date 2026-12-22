@@ -146,6 +146,11 @@ Storage is SQLite in `~/.haltdog/` by default. For Postgres:
   emails and phone numbers masked; level 2 stores longer masked text for debugging.
 - Credentials are forwarded, never written to disk. Alerts never include prompts or code.
 - Report cards are de-identified: no prompts, paths, commands or agent names unless you opt in.
+- The dashboard has no login: it trusts whoever can reach it, so it listens on 127.0.0.1 by default. Web pages
+  cannot use it through your browser: requests from other sites and DNS-rebinding host names are refused (set
+  `HALTDOG_PUBLIC_URL` if you open it under your own domain). A program running as you can still use the API,
+  including **Allow once**; for a hard line between agents and approvals, approve in Telegram and run agents in a
+  container or as another user.
 
 ## Development
 
