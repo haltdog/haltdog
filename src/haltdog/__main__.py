@@ -32,7 +32,7 @@ def _run(args: argparse.Namespace) -> None:
     print(f"  Dashboard:  http://{settings.host}:{settings.port}/")
     print(f"  Proxy:      http://{settings.host}:{settings.port}/anthropic  ·  /openai/v1  ·  /gemini  ·  /deepseek")
     print(f"  Data:       {settings.data_dir}  ({'Postgres' if settings.database_url.startswith('postgres') else 'SQLite'})")
-    print(f"  Mode:       {'Kill switch' if settings.mode == 'enforce' else 'Shadow (observe only)'}\n")
+    print(f"  Mode:       {'Protect' if settings.mode == 'enforce' else 'Watch only (records, never stops)'}\n")
     uvicorn.run(create_app(settings), host=settings.host, port=settings.port, log_level="warning",
                 proxy_headers=False, server_header=False)
 

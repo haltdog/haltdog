@@ -1,47 +1,62 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="light" data-side="full">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>{{ title }} · {{ brand.NAME }}</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 44 44'%3E%3Crect width='44' height='44' rx='12' fill='%23ff4d4f'/%3E%3Crect x='13' y='12' width='6' height='20' rx='2' fill='%230b0f14'/%3E%3Crect x='25' y='12' width='6' height='20' rx='2' fill='%230b0f14'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28'%3E%3Crect width='28' height='28' rx='8' fill='%23ff4d4f'/%3E%3Crect x='9' y='8' width='4' height='12' rx='2' fill='%23fff'/%3E%3Crect x='15' y='8' width='4' height='12' rx='2' fill='%23fff'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/static/app.css?v={{ version }}">
-<script>try{document.documentElement.dataset.theme=localStorage.getItem('hd-theme')||'dark'}catch(e){}</script>
+<script>
+(function () {
+  var d = document.documentElement, t = "system", s = null;
+  try { t = localStorage.getItem("hd-theme") || "system"; s = localStorage.getItem("hd-side"); } catch (e) {}
+  if (t !== "light" && t !== "dark") t = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  d.dataset.theme = t;
+  d.dataset.side = innerWidth <= 1250 ? "rail" : (s === "rail" ? "rail" : "full");
+})();
+</script>
 </head>
 <body>
-<div class="shell">
-  <aside class="side">
-    <a class="brand" href="/"><span class="logo"><i></i><i></i></span>{{ brand.NAME }}</a>
-    <nav class="nav">
+{% include "_icons.html" %}
+<a class="sr" href="#page">Skip to content</a>
+<div class="app">
+  <aside class="side" id="side" aria-label="Main">
+    <a class="brand" href="/" title="{{ brand.NAME }}"><span class="logo" aria-hidden="true"><i></i><i></i></span><span>{{ brand.NAME }}</span></a>
+    <nav class="nav" aria-label="Pages">
       {% for item in nav %}
-        {% if item == '-' %}<div class="sep"></div>{% else %}
-        <a href="{{ item.href }}" class="{{ 'on' if item.key == page else '' }}"><span class="ic">{{ item.icon }}</span>{{ item.label }}{% if item.key == 'overview' %}<span class="badge" id="nav-red" hidden></span>{% endif %}</a>
+        {% if item == '-' %}<div class="sep" role="separator"></div>{% else %}
+        <a href="{{ item.href }}" title="{{ item.label }}"{% if item.key == page %} aria-current="page"{% endif %}><svg class="ic" aria-hidden="true"><use href="#i-{{ item.icon }}"/></svg><span>{{ item.label }}</span>{% if item.key == 'overview' %}<em class="badge" id="nav-badge" hidden></em>{% endif %}</a>
         {% endif %}
       {% endfor %}
     </nav>
-    <div class="foot">
-      <div class="row"><span class="dot green" id="live-dot"></span><span id="live-text">Live</span></div>
-      <div style="margin-top:6px">v{{ version }} · local only · no telemetry</div>
-      <div style="margin-top:6px"><a href="#" id="theme-toggle">Toggle light / dark</a></div>
+    <div class="side-foot">
+      <a href="https://haltdog.com" target="_blank" rel="noopener" title="Website"><svg class="ic" aria-hidden="true"><use href="#i-globe"/></svg><span>Website</span></a>
+      <a href="/api/docs" target="_blank" rel="noopener" title="API docs"><svg class="ic" aria-hidden="true"><use href="#i-layers"/></svg><span>API docs</span></a>
+      <div class="live" id="live" role="status"><svg width="8" height="8" aria-hidden="true"><circle cx="4" cy="4" r="4" fill="currentColor"/></svg><span id="live-text">Live on this machine</span></div>
+      <div class="ver">v{{ version }} · No telemetry</div>
     </div>
   </aside>
-  <main class="main">
-    <div class="top">
-      <div class="title"><h1>{{ title }}</h1><small>{{ subtitle }}</small></div>
-      <div class="spacer"></div>
-      <div class="seg" id="mode-seg" title="Shadow: only record what would have been stopped. Kill switch: stop runaway agents.">
-        <button data-mode="shadow">👀 Shadow</button>
-        <button data-mode="enforce">🛑 Kill switch</button>
+  <div class="main">
+    <header class="top">
+      <button class="icon-btn" id="side-btn" type="button" aria-controls="side" aria-expanded="true" aria-label="Show or hide the sidebar"><svg class="ic" aria-hidden="true"><use href="#i-sidebar"/></svg></button>
+      <div class="page-name">{{ title }}</div>
+      <div class="grow"></div>
+      <div class="seg" id="mode-seg" role="group" aria-label="Global mode">
+        <button type="button" data-mode="shadow" aria-pressed="false" title="Record what would have stopped">Watch only</button>
+        <button type="button" data-mode="enforce" aria-pressed="false" title="Stop critical activity and alert you">Protect</button>
       </div>
-      <button class="btn danger" id="panic-btn" title="Pause every agent right now">Stop all agents</button>
-    </div>
-    <div class="content">
+      <button class="icon-btn" id="theme-btn" type="button" aria-label="Switch light or dark appearance"><svg class="ic" aria-hidden="true"><use href="#i-moon"/></svg></button>
+      <button class="btn soft-red" id="panic-btn" type="button">Panic</button>
+    </header>
+    <main class="content" id="main">
       <div id="global-banner"></div>
-      {% block content %}{% endblock %}
-    </div>
-  </main>
+      <div id="page" class="stack" aria-live="polite"><div class="empty"><p>Loading…</p></div></div>
+    </main>
+  </div>
 </div>
-<script>window.HD = {page: {{ page|tojson }}, id: {{ (item_id or '')|tojson }}, brand: {{ brand.NAME|tojson }}};</script>
+<div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+<script>window.HD = {page: {{ page|tojson }}, view: {{ view|tojson }}, id: {{ (item_id or '')|tojson }}, brand: {{ brand.NAME|tojson }}, version: {{ version|tojson }}};</script>
 <script src="/static/app.js?v={{ version }}"></script>
 </body>
 </html>

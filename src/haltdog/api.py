@@ -68,6 +68,7 @@ async def overview_data(wd: Watchdog) -> dict[str, Any]:
             continue
         incidents.append({**s, "agent": wd.actor_names.get(s.get("actor_id") or "", s.get("actor_id")),
                           "rule_name": RULES.get(s["rule_id"], {}).get("name", s["rule_id"])})
+    needs = _group_needs(wd, incidents, {s["id"]: s for s in sessions})
     return {
         "name": brand.NAME,
         "mode": wd.settings.mode,
@@ -83,6 +84,8 @@ async def overview_data(wd: Watchdog) -> dict[str, Any]:
         "lights": lights,
         "agents": sorted(agents.values(), key=lambda a: ({"red": 0, "yellow": 1, "green": 2}[a["light"]], -a["cost_usd"])),
         "incidents": incidents[:30],
+        "needs": needs,
+        "running": sum(1 for s in sessions if s["status"] == "active" and s["id"] not in wd.paused_sessions),
         "labels": label_counts,
         "paused_sessions": [{"session_id": k, "reason": v.reason, "by": v.by, "since_ms": v.since_ms,
                              "agent": wd.actor_names.get(wd.session_actor.get(k, ""), "")}
@@ -96,6 +99,43 @@ async def overview_data(wd: Watchdog) -> dict[str, Any]:
         "rule_ms_max": round(wd.stats["rule_ms_max"], 3),
         "fail_open_count": wd.stats["fail_open"],
     }
+
+
+STOP_DISPOSITIONS = ("paused", "blocked")
+
+
+def _group_needs(wd: Watchdog, incidents: list[dict[str, Any]], sessions: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """One entry per task (session), newest first, so four alerts about the same loop read as one item."""
+    groups: dict[str, dict[str, Any]] = {}
+    for sig in incidents:  # newest first
+        sid = sig["session_id"]
+        g = groups.get(sid)
+        if g is None:
+            sess = sessions.get(sid) or {}
+            g = groups[sid] = {
+                "session_id": sid, "title": sess.get("title") or "", "agent": sig.get("agent") or "",
+                "actor_id": sig.get("actor_id"), "cost_usd": round(float(sess.get("cost_usd") or 0), 4),
+                "saved_usd": round(float(sess.get("saved_usd") or 0), 2), "light": sess.get("light", "yellow"),
+                "status": sess.get("status", "active"), "paused": sid in wd.paused_sessions,
+                "last_ms": sig["created_ms"], "signals": [],
+            }
+        g["signals"].append(sig)
+    out = []
+    for g in groups.values():
+        sigs = list(reversed(g["signals"]))  # oldest first inside one task
+        seen: set[str] = set()
+        for s in sigs:
+            s["repeat"] = s["rule_id"] in seen
+            seen.add(s["rule_id"])
+        g["signals"] = sigs
+        lead = next((s for s in sigs if s["disposition"] in STOP_DISPOSITIONS), None) \
+            or next((s for s in sigs if s["severity"] == "critical"), None) or sigs[-1]
+        g["lead"] = lead
+        g["stopped"] = any(s["disposition"] in STOP_DISPOSITIONS for s in sigs)
+        out.append(g)
+    order = {"red": 0, "yellow": 1, "green": 2}
+    out.sort(key=lambda g: (not g["paused"], order.get(g["light"], 1), -g["last_ms"]))
+    return out[:12]
 
 
 @router.get("/overview")

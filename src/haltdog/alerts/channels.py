@@ -43,7 +43,7 @@ class Alert:
         return {
             "paused": f"🛑 {brand.NAME} stopped an agent",
             "blocked": f"⛔ {brand.NAME} blocked a dangerous action",
-            "shadow": "👀 Shadow mode: would have stopped an agent",
+            "shadow": "👀 Watch only: would have stopped an agent",
             "alerted": "⚠️ Agent needs a look",
             "test": f"✅ {brand.NAME} test alert",
             "resumed": "▶️ Agent resumed",

@@ -16,34 +16,34 @@ HERE = Path(__file__).parent
 templates = Jinja2Templates(directory=str(HERE / "templates"))
 
 NAV = [
-    {"key": "overview", "href": "/", "icon": "◉", "label": "Command center"},
-    {"key": "sessions", "href": "/sessions", "icon": "≡", "label": "Tasks"},
-    {"key": "agents", "href": "/agents", "icon": "☺", "label": "Agents"},
-    {"key": "rules", "href": "/rules", "icon": "⚙", "label": "Rules & modes"},
-    {"key": "providers", "href": "/providers", "icon": "⇄", "label": "Provider health"},
+    {"key": "overview", "href": "/", "icon": "grid", "label": "Command center"},
+    {"key": "sessions", "href": "/sessions", "icon": "tasks", "label": "Tasks"},
+    {"key": "agents", "href": "/agents", "icon": "users", "label": "Agents"},
+    {"key": "rules", "href": "/rules", "icon": "shield", "label": "Rules & modes"},
+    {"key": "providers", "href": "/providers", "icon": "activity", "label": "Provider health"},
     "-",
-    {"key": "alerts", "href": "/alerts", "icon": "✆", "label": "Alerts"},
-    {"key": "reports", "href": "/reports", "icon": "▤", "label": "Report cards"},
-    {"key": "demo", "href": "/demo", "icon": "▶", "label": "Live demo"},
-    {"key": "connect", "href": "/connect", "icon": "⌁", "label": "Connect an agent"},
+    {"key": "alerts", "href": "/alerts", "icon": "bell", "label": "Alerts"},
+    {"key": "reports", "href": "/reports", "icon": "chart", "label": "Report cards"},
+    {"key": "demo", "href": "/demo", "icon": "play", "label": "Live demo"},
+    {"key": "connect", "href": "/connect", "icon": "plug", "label": "Connect an agent"},
     "-",
-    {"key": "plan", "href": "/plan", "icon": "★", "label": "Plan"},
-    {"key": "settings", "href": "/settings", "icon": "☰", "label": "Settings"},
+    {"key": "plan", "href": "/plan", "icon": "card", "label": "Plan"},
+    {"key": "settings", "href": "/settings", "icon": "sliders", "label": "Settings"},
 ]
 
 PAGES = {
-    "overview": ("Command center", "Red, yellow, green: which agents need you right now"),
-    "sessions": ("Tasks", "Every agent task the watchdog has seen"),
-    "session": ("Task", "Step-by-step trace with the evidence behind each signal"),
-    "agents": ("Agents", "Budgets, loop limits and modes per agent"),
-    "rules": ("Rules & modes", "What the watchdog catches, and what it does about it"),
-    "providers": ("Provider health", "Time to first token, speed, rate limits and errors per provider"),
-    "alerts": ("Alerts", "Telegram and webhook alerts, with one-tap pause and resume"),
-    "reports": ("Report cards", "De-identified cards you can share, plus exports"),
-    "demo": ("Live demo", "The same runaway agent, with and without the kill switch"),
-    "connect": ("Connect an agent", "Change one line, the base URL, and your agent is covered"),
-    "plan": ("Plan", "Your plan and what's coming"),
-    "settings": ("Settings", "Privacy, safety defaults, data and audit log"),
+    "overview": "Command center",
+    "sessions": "Tasks",
+    "session": "Task detail",
+    "agents": "Agents",
+    "rules": "Rules & modes",
+    "providers": "Provider health",
+    "alerts": "Alerts",
+    "reports": "Report cards",
+    "demo": "Live demo",
+    "connect": "Connect an agent",
+    "plan": "Plan",
+    "settings": "Settings",
 }
 
 
@@ -51,9 +51,8 @@ def mount_dashboard(app: FastAPI) -> None:
     app.mount("/static", StaticFiles(directory=str(HERE / "static")), name="static")
 
     def render(request: Request, page: str, item_id: str | None = None) -> HTMLResponse:
-        title, subtitle = PAGES[page]
-        return templates.TemplateResponse(request, f"{page}.html", {
-            "page": "sessions" if page == "session" else page, "title": title, "subtitle": subtitle, "nav": NAV,
+        return templates.TemplateResponse(request, "base.html", {
+            "page": "sessions" if page == "session" else page, "view": page, "title": PAGES[page], "nav": NAV,
             "brand": brand, "version": __version__, "item_id": item_id,
         })
 

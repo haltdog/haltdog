@@ -56,8 +56,9 @@ task. Without them Haltdog detects agents and tasks automatically.
 | Dangerous action | destructive file/database/git commands, pipe-to-shell, secret exfiltration, payments | block the tool call before the agent sees it |
 | Fake completion, lazy shortcuts | claims “done” without tool use or after an error, placeholder output | flag (suspected) |
 
-Every rule can run in **shadow** (record only), **alert** or **enforce** mode, per rule, per agent or
-globally. Start new agents in shadow mode for a week, then switch on the kill switch.
+Two global modes: **Watch only** (record what would have been stopped) and **Protect** (stop critical
+activity and alert you). Each rule can also follow the global mode, always stop, alert only or record only,
+per rule and per agent. Start new agents in Watch only for a week, then turn on Protect.
 
 A stopped task gets a provider-native, non-retryable error (`x-should-retry: false`) so the agent does not
 hammer the API. Telegram alerts carry **Resume**, **+10 steps**, **Right call** and **False alarm** buttons;
