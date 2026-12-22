@@ -740,7 +740,9 @@
       `<form id="set-form" class="stack"><div class="grid g2" style="align-items:start">
         <div class="card"><h2 style="margin-bottom:10px">Safety limits</h2>
           <div class="field-row"><div class="t"><b>Fail open</b><small>If ${esc(window.HD.brand)} fails, allow traffic to pass through.</small></div><label class="switch"><input type="checkbox" role="switch" name="fail_open" aria-label="Fail open"${s.fail_open ? " checked" : ""}><span class="track"></span></label></div>
-          ${fld("daily_budget_usd", "Daily budget per agent (US$)")}${fld("burst_cost_usd", "Stop after wasting (US$)")}${fld("spend_per_minute_usd", "Max spend per minute (US$)")}${fld("loop_repeat", "Identical calls in a row", "1")}${fld("drift_steps", "Steps without progress", "1")}${fld("max_steps_per_session", "Max model calls per task", "1")}</div>
+          ${fld("daily_budget_usd", "Daily budget per agent (US$)")}
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:2px 0 14px"><div class="seg" role="group" aria-label="Budget presets">${[0.5, 1, 5, 20].map((v) => `<button type="button" data-budget="${v}" aria-pressed="${+s.daily_budget_usd === v}">$${v < 1 ? v.toFixed(2) : v}</button>`).join("")}</div><small class="muted">Warns at 80%, stops at 100%.</small></div>
+          ${fld("burst_cost_usd", "Stop after wasting (US$)")}${fld("spend_per_minute_usd", "Max spend per minute (US$)")}${fld("loop_repeat", "Identical calls in a row", "1")}${fld("drift_steps", "Steps without progress", "1")}${fld("max_steps_per_session", "Max model calls per task", "1")}</div>
         <div class="stack">
           <div class="card"><h2>Privacy</h2><p class="muted" style="font-size:14px;margin:4px 0 8px">Rules use fingerprints of each step.</p>
             ${lvl(0, "Numbers only", "Level 0 · Tokens, cost, fingerprints and signals.")}${lvl(1, "Masked evidence · default", "Level 1 · Short excerpts with sensitive data masked.")}${lvl(2, "Full content", "Level 2 · Longer masked text for debugging.")}
@@ -753,6 +755,10 @@
           <div class="row" style="margin-top:14px"><a class="btn" href="/api/v1/export?days=30" download>Export 30 days</a><a class="btn" href="/api/docs" target="_blank" rel="noopener">API docs</a></div><p class="hint" style="margin-top:12px">Switch to Postgres with <code>HALTDOG_DATABASE_URL=postgresql+asyncpg://…</code></p>`)}
         ${accItem("audit", "Audit log", `${audit.valid ? "Hash chain intact" : "Hash chain broken"} · ${plural(audit.entries.length, "record")}`, audit.entries.length ? `<div class="row" style="justify-content:flex-end;margin-bottom:6px">${audit.valid ? status("green", "Hash chain intact") : status("red", "Hash chain broken")}</div><table><tbody>${audit.entries.slice(0, 15).map((e) => `<tr><td class="mono muted">#${e.seq}</td><td class="mono">${esc(e.event)}</td><td class="muted">${esc(summarizeDetail(e.detail))}</td><td>${esc(e.who === "dashboard" ? "You" : cap(String(e.who || "")))}</td><td class="num muted">${ago(e.ts_ms)}</td></tr>`).join("")}</tbody></table>` : `<p class="muted">No entries yet.</p>`)}
       </div>`;
+    $$("[data-budget]").forEach((b) => b.onclick = () => {
+      $("#s-daily_budget_usd").value = b.dataset.budget;
+      $$("[data-budget]").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+    });
     $$("[data-theme-set]").forEach((b) => b.onclick = () => { setTheme(b.dataset.themeSet); $$("[data-theme-set]").forEach((x) => x.setAttribute("aria-pressed", String(x === b))); });
     $("#set-form").onsubmit = async (e) => {
       e.preventDefault();

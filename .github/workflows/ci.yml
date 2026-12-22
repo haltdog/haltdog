@@ -60,6 +60,26 @@ jobs:
       - run: haltdog demo loop --seconds 2
       - run: python scripts/smoke_test.py --out smoke-result.json
 
+  docker:
+    # The image builds on both bases, runs as a non-root user and passes the smoke test inside.
+    name: docker (${{ matrix.base }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        base: ["python:3.13-slim", "python:3.13-alpine"]
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build --build-arg PYTHON_IMAGE=${{ matrix.base }} -t haltdog:ci .
+      - name: Run it and test inside the container
+        run: |
+          docker run -d --name hd -p 127.0.0.1:8787:8787 haltdog:ci
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8787/healthz && break; sleep 1; done
+          test "$(docker exec hd id -u)" = "10001"
+          docker cp scripts/smoke_test.py hd:/tmp/smoke_test.py
+          docker exec hd python /tmp/smoke_test.py
+          docker image ls haltdog:ci
+
   website:
     runs-on: ubuntu-latest
     steps:

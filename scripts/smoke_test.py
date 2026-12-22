@@ -112,9 +112,12 @@ def main():
     up = ThreadingHTTPServer(("127.0.0.1", UP_PORT), FakeModel)
     threading.Thread(target=up.serve_forever, daemon=True).start()
 
-    env = dict(os.environ, HALTDOG_DATA_DIR=str(data_dir))
+    # Isolated from the user's own Haltdog: no HALTDOG_* setting (port, database, Telegram ...) leaks in.
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("HALTDOG_")}
+    env["HALTDOG_DATA_DIR"] = str(data_dir)
     log = open(data_dir / "haltdog.log", "w", encoding="utf-8")
-    proc = subprocess.Popen([sys.executable, "-m", "haltdog", "run"], env=env, stdout=log, stderr=subprocess.STDOUT)
+    proc = subprocess.Popen([sys.executable, "-m", "haltdog", "run", "--host", "127.0.0.1", "--port", str(HD_PORT)],
+                            env=env, stdout=log, stderr=subprocess.STDOUT)
     results, ok_all, health = [], True, None
 
     def check(name, ok, detail):

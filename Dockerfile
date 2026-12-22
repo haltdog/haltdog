@@ -3,6 +3,8 @@
 #   docker build -t haltdog:0.1.0 .
 #   docker run -d --name haltdog --restart unless-stopped \
 #     -p 127.0.0.1:8787:8787 -v haltdog-data:/data haltdog:0.1.0
+# Smaller image (about a third of the size) on Alpine:
+#   docker build --build-arg PYTHON_IMAGE=python:3.13-alpine -t haltdog:0.1.0-alpine .
 # Behind a TLS-inspecting corporate proxy, pass its CA without baking it into the image:
 #   docker build --secret id=ca,src=/path/to/ca.crt -t haltdog:0.1.0 .
 ARG PYTHON_IMAGE=python:3.13-slim
@@ -19,7 +21,8 @@ FROM ${PYTHON_IMAGE} AS runtime
 LABEL org.opencontainers.image.title="Haltdog" \
       org.opencontainers.image.description="Sleep-safe kill switch for AI agents." \
       org.opencontainers.image.licenses="Apache-2.0" \
-      org.opencontainers.image.vendor="LEAF GLOW PTY LTD"
+      org.opencontainers.image.vendor="LEAF GLOW PTY LTD" \
+      org.opencontainers.image.source="https://github.com/haltdog/haltdog"
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
@@ -34,7 +37,8 @@ RUN --mount=type=secret,id=ca,required=false \
  && rm /tmp/requirements.lock.txt
 COPY --from=build /wheels /wheels
 RUN pip install --no-deps /wheels/*.whl && rm -rf /wheels \
- && useradd --system --uid 10001 --home-dir /data --shell /usr/sbin/nologin haltdog \
+ && (useradd --system --uid 10001 --home-dir /data --shell /usr/sbin/nologin haltdog 2>/dev/null \
+     || adduser -S -u 10001 -h /data -s /sbin/nologin haltdog) \
  && mkdir -p /data && chown haltdog /data && chmod 700 /data
 USER haltdog
 VOLUME ["/data"]
