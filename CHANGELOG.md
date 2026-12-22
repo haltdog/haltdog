@@ -23,6 +23,7 @@
   shell-style wildcards, in Settings, per agent, `haltdog.yaml` or `HALTDOG_GUARDED_TOOLS=a,b*`). Any call to one
   is blocked before the agent sees it, or held for **Allow once** when Ask me first is on, whatever its arguments.
   Money-moving and destructive calls were already caught; this covers the owner's own risky tools.
+  `haltdog hook` answers **ask** for them, so Claude Code asks you before each call (MCP tools too).
 - **X07 “Unapproved promise”** (off by default; for support bots): alerts when a reply promises a refund, credit,
   discount or compensation. Refusals (“I can’t offer a refund”), policy statements and code talk do not count.
 - Two suspected fake-completion signals: **S02** “edited, never checked” and **S05** “made-up data”

@@ -5,7 +5,7 @@ import json
 import subprocess
 import sys
 
-from haltdog.hook import decide, main
+from haltdog.hook import decide, guarded_patterns, main
 
 
 def ev(tool, tool_input, event="PreToolUse"):
@@ -60,3 +60,43 @@ def test_unreadable_input_fails_open_unless_it_looks_destructive():
     out = io.StringIO()
     main(io.StringIO('{"tool_name": "Bash", "tool_input": {"command": "rm -rf /'), out)
     assert "could not be fully checked" in json.loads(out.getvalue())["hookSpecificOutput"]["permissionDecisionReason"]
+
+
+def test_guarded_tools_ask_a_person(tmp_path):
+    guarded = guarded_patterns({"HALTDOG_DATA_DIR": str(tmp_path), "HALTDOG_GUARDED_TOOLS": "mcp__vercel__*, Deploy"})
+    assert guarded == ["deploy", "mcp__vercel__*"]
+    out = decide(ev("mcp__vercel__deploy_project", {"project": "web"}), guarded)
+    hso = out["hookSpecificOutput"]
+    assert hso["permissionDecision"] == "ask" and "mcp__vercel__deploy_project" in hso["permissionDecisionReason"]
+    assert decide(ev("DEPLOY", {}), guarded)["hookSpecificOutput"]["permissionDecision"] == "ask"
+    assert decide(ev("mcp__github__get_issue", {"n": 1}), guarded) is None
+    # a dangerous call is still denied, not just asked about
+    assert decide(ev("Deploy", {"command": "rm -rf ~/"}), guarded)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_guarded_tools_are_read_like_the_server_reads_them(tmp_path):
+    import sqlite3
+
+    env = {"HALTDOG_DATA_DIR": str(tmp_path)}
+    assert guarded_patterns(env) == []
+    (tmp_path / "haltdog.yaml").write_text("mode: enforce\nguarded_tools: [send_email, '*']\n")
+    assert guarded_patterns(env) == ["send_email"]  # a bare wildcard is ignored
+    assert guarded_patterns({**env, "HALTDOG_GUARDED_TOOLS": "post_*"}) == ["post_*"]
+    con = sqlite3.connect(tmp_path / "haltdog.db")
+    con.execute("CREATE TABLE settings (key TEXT PRIMARY KEY, value JSON, updated_ms BIGINT)")
+    con.execute("INSERT INTO settings VALUES ('guarded_tools', ?, 1)", (json.dumps(["wire_*"]),))
+    con.commit()
+    con.close()
+    assert guarded_patterns({**env, "HALTDOG_GUARDED_TOOLS": "post_*"}) == ["wire_*"]  # dashboard wins
+    assert guarded_patterns({**env, "HALTDOG_DATABASE_URL": "postgresql://x"}) == ["send_email"]
+    (tmp_path / "haltdog.db").write_bytes(b"not a database")
+    (tmp_path / "haltdog.yaml").write_text("guarded_tools: [unclosed\n")
+    assert guarded_patterns(env) == []  # unreadable files are skipped, never an error
+
+
+def test_cli_asks_for_guarded_tools(tmp_path):
+    env = {"HALTDOG_DATA_DIR": str(tmp_path), "HALTDOG_GUARDED_TOOLS": "mcp__gmail__send_*", "PATH": ""}
+    payload = json.dumps(ev("mcp__gmail__send_message", {"to": "a@example.org"}))
+    res = subprocess.run([sys.executable, "-m", "haltdog", "hook"], input=payload, capture_output=True,
+                         text=True, env=env, timeout=60)
+    assert res.returncode == 0 and json.loads(res.stdout)["hookSpecificOutput"]["permissionDecision"] == "ask"
