@@ -432,6 +432,18 @@ class Usage:
     reported: bool = False  # True when the upstream told us (not estimated)
 
 
+def _block_call(b: dict[str, Any]) -> ToolCall:
+    """An Anthropic streamed tool_use: its input_json_delta pieces, or, when none came, the input that
+    content_block_start carried (some Anthropic-compatible servers send it whole there; the SDK then runs that)."""
+    args = b.get("json") or ""
+    if not args and b.get("input"):
+        try:
+            args = json.dumps(b["input"], ensure_ascii=False)
+        except (TypeError, ValueError):
+            args = str(b["input"])
+    return ToolCall(name=b.get("name") or "", args=args or "{}", id=b.get("id"))
+
+
 class ResponseAccumulator:
     """Collects usage, text, tool calls and stop reason from a response, JSON or SSE."""
 
@@ -469,7 +481,7 @@ class ResponseAccumulator:
         for idx in sorted(self._blocks):  # an Anthropic tool_use the stream never closed
             b = self._blocks[idx]
             if b.get("type") == "tool_use":
-                self.tool_calls.append(ToolCall(name=b.get("name") or "", args=b.get("json") or "{}", id=b.get("id")))
+                self.tool_calls.append(_block_call(b))
         self._blocks.clear()
         if not self.usage.reported:
             # Upstream did not report usage (e.g. OpenAI stream without include_usage): estimate ~4 chars/token.
@@ -535,7 +547,8 @@ class ResponseAccumulator:
             elif t == "content_block_start":
                 block = _dict(data.get("content_block"))
                 self._blocks[_index(data.get("index", 0))] = {"type": block.get("type"), "name": block.get("name"),
-                                                              "id": block.get("id"), "json": ""}
+                                                              "id": block.get("id"), "json": "",
+                                                              "input": block.get("input")}
                 if block.get("type") == "text" and block.get("text"):
                     self.text_parts.append(_text_of(block["text"]))
             elif t == "content_block_delta":
@@ -549,7 +562,7 @@ class ResponseAccumulator:
             elif t == "content_block_stop":
                 b = self._blocks.pop(_index(data.get("index", 0)), None)
                 if b and b.get("type") == "tool_use":
-                    self.tool_calls.append(ToolCall(name=b.get("name") or "", args=b.get("json") or "{}", id=b.get("id")))
+                    self.tool_calls.append(_block_call(b))
             elif t == "message_delta":
                 self.stop_reason = _dict(data.get("delta")).get("stop_reason") or self.stop_reason
                 self._anthropic_usage(_dict(data.get("usage")), delta=True)

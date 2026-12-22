@@ -150,3 +150,29 @@ async def test_an_event_the_guard_cannot_read_is_still_passed_on(tmp_path, monke
         r = await client.post("/openai/v1/chat/completions", json={"model": "gpt-5.5", "stream": True, "messages": [
             {"role": "user", "content": "x"}]}, headers=HEAD)
         assert r.content == raw  # fail open: every byte still reaches the agent, the unreadable event included
+
+
+async def test_an_anthropic_tool_input_sent_whole_at_the_start_is_checked(tmp_path):
+    # Some Anthropic-compatible servers put the whole input in content_block_start and send no input_json_delta;
+    # the Anthropic SDK then runs that input
+    def stream(command):
+        return sse([
+            ("message_start", {"type": "message_start", "message": {"model": "claude-sonnet-5-6", "usage": {"input_tokens": 9, "output_tokens": 1}}}),
+            ("content_block_start", {"type": "content_block_start", "index": 0, "content_block": {
+                "type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": command}}}),
+            ("content_block_stop", {"type": "content_block_stop", "index": 0}),
+            ("message_delta", {"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 12}}),
+            ("message_stop", {"type": "message_stop"})])
+    up = Upstream(lambda r: httpx.Response(200, content=stream("rm -rf ~/"), headers={"content-type": "text/event-stream"}))
+    async with running_app(tmp_path / "a", up) as (app, client):
+        r = await client.post("/anthropic/v1/messages", json=anthropic_body(stream=True), headers={"x-api-key": "k"})
+        assert "rm -rf" not in r.text and "dangerous tool call" in r.text
+    safe = stream("ls -la")
+    up = Upstream(lambda r: httpx.Response(200, content=safe, headers={"content-type": "text/event-stream"}))
+    async with running_app(tmp_path / "b", up) as (app, client):
+        r = await client.post("/anthropic/v1/messages", json=anthropic_body(stream=True), headers={"x-api-key": "k"})
+        assert r.content == safe
+        await app.state.wd.drain()
+        s = (await app.state.wd.repo.list_sessions())[0]
+        st = (await app.state.wd.repo.list_steps(s["id"]))[0]
+        assert "ls -la" in json.dumps(st.get("tool_calls") or st)  # recorded with its input, not as {}
