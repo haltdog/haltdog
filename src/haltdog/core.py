@@ -27,7 +27,7 @@ from .rules import danger
 from .rules.engine import CRITICAL, RULES, WARN, Guardrails, RuleEngine, SignalDraft, StepInput, guardrails_from
 from .rules.fingerprints import command_of
 from .rules.mask import mask
-from .store import Repository, day_of, new_id, now_ms
+from .store import Repository, StepWrite, day_of, new_id, now_ms
 
 log = logging.getLogger("haltdog")
 
@@ -39,6 +39,13 @@ SETTING_KEYS = {
     "webhook_url", "webhook_secret", "public_url", "offline", "retention_days", "global_pause", "currency",
     "aud_per_usd", "approval_wait_s", "project_daily_budget_usd", "project_budgets",
 }
+
+
+# Batch writer (patch #8): model calls wait in memory and are written together, so the request path never
+# waits for the database and a burst of calls costs one transaction instead of hundreds.
+WRITE_EVERY_S = 0.1  # how long a quiet writer waits to gather more calls into one transaction
+WRITE_BATCH = 500  # most calls per transaction
+WRITE_QUEUE_MAX = 20_000  # plain steps beyond this are dropped (counted, logged); stops and alerts never are
 
 
 def slug(text: str) -> str:
@@ -135,6 +142,11 @@ class Watchdog:
         self._owns_alert_client = alert_client is None
         self._poller: asyncio.Task | None = None
         self._janitor: asyncio.Task | None = None
+        self._wq: deque = deque()  # ("step", StepWrite, after_write | None, events) or ("call", coroutine factory)
+        self._wq_wake = asyncio.Event()
+        self._wq_now = asyncio.Event()
+        self._writer: asyncio.Task | None = None
+        self._writing = False
         self.approvals: dict[str, Approval] = {}
         self.paused_projects: dict[str, PauseInfo] = {}
         self.cost_today_project: dict[str, float] = {}
@@ -144,6 +156,7 @@ class Watchdog:
     # ------------------------------------------------------------------ lifecycle
     async def start(self) -> None:
         await self.repo.init()
+        self._writer = asyncio.create_task(self._writer_loop())
         await self._apply_saved_settings()
         self.rule_configs = await self.repo.get_rule_configs()
         for a in await self.repo.list_actors():
@@ -176,15 +189,96 @@ class Watchdog:
         if self._janitor:
             self._janitor.cancel()
         await self.drain()
+        if self._writer:
+            self._writer.cancel()
+            await asyncio.gather(self._writer, return_exceptions=True)
+            self._writer = None
         if self._owns_alert_client:
             await self._alert_client.aclose()
         await self.repo.close()
 
     async def drain(self, timeout: float = 10.0) -> None:
-        """Wait for background persistence and alerts (tests, shutdown)."""
+        """Write everything queued now and wait for background persistence and alerts (tests, shutdown)."""
         deadline = time.time() + timeout
-        while self._tasks and time.time() < deadline:
-            await asyncio.gather(*list(self._tasks), return_exceptions=True)
+        while time.time() < deadline:
+            if (self._wq or self._writing) and self._writer is not None and not self._writer.done():
+                self._wq_now.set()
+                self._wq_wake.set()
+                await asyncio.sleep(0.002)
+            elif self._tasks:
+                await asyncio.gather(*list(self._tasks), return_exceptions=True)
+            else:
+                break
+
+    # ------------------------------------------------------------------ batch writer
+    def _enqueue(self, job: tuple) -> None:
+        if self._writer is None or self._writer.done():
+            self.spawn(self._run_jobs([job]))  # not started (scripts, some tests): write right away
+            return
+        urgent = job[0] != "step" or job[2] is not None  # a stop, a block or an alert: write it now
+        if not urgent and len(self._wq) >= WRITE_QUEUE_MAX:
+            n = self.stats["write_dropped"] = self.stats.get("write_dropped", 0) + 1
+            if n in (1, 10, 100, 1000) or n % 10_000 == 0:
+                log.warning("the database is not keeping up: %d call records dropped so far "
+                            "(limits, stops and alerts are not affected)", n)
+            return
+        self._wq.append(job)
+        if urgent or len(self._wq) >= WRITE_BATCH:
+            self._wq_now.set()
+        self._wq_wake.set()
+
+    async def _writer_loop(self) -> None:
+        while True:
+            await self._wq_wake.wait()
+            self._wq_wake.clear()
+            if not self._wq_now.is_set():
+                try:
+                    await asyncio.wait_for(self._wq_now.wait(), WRITE_EVERY_S)
+                except asyncio.TimeoutError:
+                    pass
+            self._wq_now.clear()
+            while self._wq:
+                self._writing = True
+                try:
+                    jobs = [self._wq.popleft() for _ in range(min(WRITE_BATCH, len(self._wq)))]
+                    await self._run_jobs(jobs)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - the writer must outlive any one bad write
+                    log.exception("background write failed")
+                finally:
+                    self._writing = False
+
+    async def _run_jobs(self, jobs: list[tuple]) -> None:
+        """Write every queued call in one transaction, then, in order, what must follow a call (stops, alert
+        records) and the block records."""
+        items = [job[1] for job in jobs if job[0] == "step"]
+        failed: list[StepWrite] = []
+        if items:
+            for it in items:  # the task's state when written, not when queued (a person may have paused it)
+                it.status = "paused" if it.step["session_id"] in self.paused_sessions else "active"
+            failed = await self.repo.record_steps(items)
+            for it in failed:
+                log.error("could not store a call of task %s", it.step["session_id"])
+                if it.session:
+                    self.known_sessions.discard(it.session["session_id"])
+                if it.actor:
+                    self.known_actors.discard(it.actor["actor_id"])
+        for job in jobs:
+            try:
+                if job[0] == "step":
+                    if job[1] in failed:
+                        continue
+                    for event in job[3]:
+                        self.publish(event)
+                    if job[2] is not None:
+                        await job[2]()
+                else:
+                    await job[1]()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                log.exception("background write failed")
 
     def spawn(self, coro: Any) -> asyncio.Task:
         task = asyncio.create_task(coro)
@@ -645,7 +739,7 @@ class Watchdog:
                     project=ctx.project, error=error_kind or acc.error)
             except Exception:
                 log.exception("trace export failed; ignoring")
-        self.spawn(self._persist(ctx, record, decisions, light, kill_ms))
+        self._persist(ctx, record, decisions, light, kill_ms)
 
     def _saved_estimate(self, ctx: CallContext, st: Any) -> float:
         rate = st.spend_rate_per_min(time.time())
@@ -688,7 +782,7 @@ class Watchdog:
 
     # ------------------------------------------------------------------ blocked requests
     def record_block(self, ctx: CallContext, block: Block) -> None:
-        self.spawn(self._persist_block(ctx, block))
+        self._enqueue(("call", lambda: self._persist_block(ctx, block)))
 
     async def _persist_block(self, ctx: CallContext, block: Block) -> None:
         await self._ensure_actor_session(ctx)
@@ -712,26 +806,64 @@ class Watchdog:
             self.known_sessions.add(ctx.session_id)
             self.session_actor[ctx.session_id] = ctx.actor_id
 
-    async def _persist(self, ctx: CallContext, record: dict[str, Any], decisions: list, light: str,
-                       kill_ms: float) -> None:
-        await self._ensure_actor_session(ctx)
+    def _persist(self, ctx: CallContext, record: dict[str, Any], decisions: list, light: str,
+                 kill_ms: float) -> None:
+        """Queue the call for the batch writer: the step, its task's running totals and today's meter are
+        written in one transaction (with the agent and task the first time they are seen)."""
+        item = StepWrite(step=record, actor_id=ctx.actor_id, light=light)
+        if ctx.actor_id not in self.known_actors:
+            item.actor = {"actor_id": ctx.actor_id, "name": ctx.actor_name, "tool": ctx.tool, "billing": ctx.billing}
+            self.known_actors.add(ctx.actor_id)
+        if ctx.session_id not in self.known_sessions:
+            title = mask(ctx.request.first_user_text, limit=90) if self.settings.record_level >= 1 else None
+            item.session = {"session_id": ctx.session_id, "actor_id": ctx.actor_id, "provider": ctx.provider,
+                            "model": ctx.request.model, "title": title, "equiv_cost": ctx.billing == "subscription",
+                            "meta": {"project": ctx.project} if ctx.project else {}}
+            self.known_sessions.add(ctx.session_id)
+            self.session_actor[ctx.session_id] = ctx.actor_id
+        events: list[dict[str, Any]] = []
+        loud = []
+        for d, disposition, saved in decisions:
+            # every signal is written with its call; what follows a stop or an alert runs after that write
+            row = self._signal_row(ctx, record, d, disposition)
+            item.signals = item.signals or []
+            item.signals.append(row)
+            if disposition in ("logged", "also", "approved"):
+                events.append(self._signal_event(ctx, d, disposition, saved, kill_ms))
+            else:
+                loud.append((d, disposition, saved, row["id"]))
+        events.append({"type": "step", "session_id": ctx.session_id, "agent": ctx.actor_name,
+                       "cost_usd": record["cost_usd"], "light": light, "status": record["status_code"]})
+        after = None
+        if loud or ctx.session_id in self.paused_sessions:
+            async def after() -> None:
+                await self._persist_decisions(ctx, record, loud, kill_ms)
+        self._enqueue(("step", item, after, events))
+
+    def _signal_row(self, ctx: CallContext, record: dict[str, Any], d: Any, disposition: str) -> dict[str, Any]:
+        return {"id": new_id("sg_"), "created_ms": now_ms(), "session_id": ctx.session_id, "step_id": record["id"],
+                "actor_id": ctx.actor_id, "label": d.label, "rule_id": d.rule_id, "severity": d.severity,
+                "source": "rule", "suspected": d.suspected, "summary": d.summary,
+                "evidence": d.evidence if self.settings.record_level >= 1 else None, "disposition": disposition,
+                "feedback": None}
+
+    @staticmethod
+    def _signal_event(ctx: CallContext, d: Any, disposition: str, saved: float, kill_ms: float) -> dict[str, Any]:
+        return {"type": "signal", "session_id": ctx.session_id, "agent": ctx.actor_name, "label": d.label,
+                "rule_id": d.rule_id, "severity": d.severity, "summary": d.summary, "disposition": disposition,
+                "saved_usd": saved, "kill_ms": round(kill_ms, 3)}
+
+    async def _persist_decisions(self, ctx: CallContext, record: dict[str, Any], decisions: list,
+                                 kill_ms: float) -> None:
+        """After a call and its signals are written: stop records, audit, alerts, the saved amount."""
         paused = ctx.session_id in self.paused_sessions
-        # one transaction: the step, the session's running totals and today's meter
-        await self.repo.record_step(record, actor_id=ctx.actor_id, light=light,
-                                    status="paused" if paused else "active")
-        sess = (await self.repo.get_session(ctx.session_id) or {}) if (decisions or paused) else {}
+        sess = (await self.repo.get_session(ctx.session_id) or {}) if (paused or not ctx.project) else {}
         saved_total = 0.0
         stop_recorded = False
-        for d, disposition, saved in decisions:
+        for d, disposition, saved, sig_id in decisions:
             is_stop = disposition in ("paused", "blocked") and not stop_recorded
             if is_stop:
                 stop_recorded = True
-            sig_id = await self.repo.add_signal({
-                "session_id": ctx.session_id, "step_id": record["id"], "actor_id": ctx.actor_id, "label": d.label,
-                "rule_id": d.rule_id, "severity": d.severity, "source": "rule", "suspected": d.suspected,
-                "summary": d.summary, "evidence": d.evidence if self.settings.record_level >= 1 else None,
-                "disposition": disposition,
-            })
             if disposition in ("paused", "blocked") and is_stop:
                 saved_total += saved
                 await self.repo.add_action({"session_id": ctx.session_id, "actor_id": ctx.actor_id,
@@ -755,17 +887,13 @@ class Watchdog:
                     kill_ms=kill_ms, dashboard_url=f"{self.settings.dashboard_url}/sessions/{ctx.session_id}",
                     project=ctx.project or (sess.get("meta") or {}).get("project"),
                 ), signal_id=sig_id, session_id=ctx.session_id))
-            self.publish({"type": "signal", "session_id": ctx.session_id, "agent": ctx.actor_name,
-                          "label": d.label, "rule_id": d.rule_id, "severity": d.severity, "summary": d.summary,
-                          "disposition": disposition, "saved_usd": saved, "kill_ms": round(kill_ms, 3)})
+            self.publish(self._signal_event(ctx, d, disposition, saved, kill_ms))
         if saved_total:
             await self.repo.add_saved(ctx.session_id, ctx.actor_id, record["created_ms"], saved_total)
         if paused and ctx.session_id in self.paused_sessions:
             reason = self.paused_sessions[ctx.session_id].reason
             if (sess.get("meta") or {}).get("pause_reason") != reason:
                 await self.repo.update_session(ctx.session_id, meta={**(sess.get("meta") or {}), "pause_reason": reason})
-        self.publish({"type": "step", "session_id": ctx.session_id, "agent": ctx.actor_name,
-                      "cost_usd": record["cost_usd"], "light": light, "status": record["status_code"]})
 
     # ------------------------------------------------------------------ human actions
     async def pause_session(self, session_id: str, by: str, reason: str = "paused by a human") -> None:

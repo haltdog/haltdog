@@ -12,10 +12,11 @@ import asyncio
 import hashlib
 import json
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Iterable
 
-from sqlalchemy import and_, desc, func, select, update
+from sqlalchemy import BigInteger, Float, Integer, String, and_, bindparam, desc, func, select, update
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
@@ -34,6 +35,19 @@ from .schema import (
     signals,
     steps,
 )
+
+
+@dataclass
+class StepWrite:
+    """One model call to store: the step, plus its agent and task the first time they are seen."""
+
+    step: dict[str, Any]  # must carry its id and created_ms, so a retried write is the same row
+    actor_id: str
+    light: str
+    status: str = "active"
+    actor: dict[str, Any] | None = None  # first sight of the agent: upsert_actor(**actor)
+    session: dict[str, Any] | None = None  # first sight of the task: upsert_session(**session)
+    signals: list[dict[str, Any]] | None = None  # quiet signals of this call (with ids), written with it
 
 
 def day_of(ms: int) -> str:
@@ -113,6 +127,11 @@ class Repository(ABC):
     @abstractmethod
     async def record_step(self, step: dict[str, Any], *, actor_id: str, light: str, status: str) -> str:
         """Insert a step and add its tokens and cost to its session and to today's meter, atomically."""
+
+    @abstractmethod
+    async def record_steps(self, items: list[StepWrite]) -> list[StepWrite]:
+        """Write many steps in one transaction (the batch writer). If that fails, each item is tried on its
+        own so one bad row never loses the rest. Returns the items that could not be written."""
 
     @abstractmethod
     async def add_saved(self, session_id: str, actor_id: str, ms: int, saved_usd: float) -> None: ...
@@ -219,15 +238,19 @@ class SqlRepository(Repository):
             return _row(r) if r is not None else None
 
     # ---------- actors ----------
-    async def upsert_actor(self, actor_id: str, name: str, *, tool: str = "api", machine: str = "local",
-                           billing: str = "metered", parent_id: str | None = None) -> dict[str, Any]:
+    def _actor_stmt(self, actor_id: str, name: str, *, tool: str = "api", machine: str = "local",
+                    billing: str = "metered", parent_id: str | None = None) -> Any:
         ts = now_ms()
         stmt = self._insert(actors).values(
             id=actor_id, name=name, tool=tool, machine=machine, billing=billing, parent_id=parent_id,
             paused=False, config={}, created_ms=ts, last_seen_ms=ts,
         )
-        stmt = stmt.on_conflict_do_update(index_elements=[actors.c.id], set_={"last_seen_ms": ts})
-        await self._write(stmt)
+        return stmt.on_conflict_do_update(index_elements=[actors.c.id], set_={"last_seen_ms": ts})
+
+    async def upsert_actor(self, actor_id: str, name: str, *, tool: str = "api", machine: str = "local",
+                           billing: str = "metered", parent_id: str | None = None) -> dict[str, Any]:
+        await self._write(self._actor_stmt(actor_id, name, tool=tool, machine=machine, billing=billing,
+                                           parent_id=parent_id))
         return await self.get_actor(actor_id)  # type: ignore[return-value]
 
     async def get_actor(self, actor_id: str) -> dict[str, Any] | None:
@@ -240,13 +263,38 @@ class SqlRepository(Repository):
         await self._write(update(actors).where(actors.c.id == actor_id).values(**fields))
 
     # ---------- sessions ----------
-    async def upsert_session(self, session_id: str, actor_id: str, **fields: Any) -> dict[str, Any]:
+    @staticmethod
+    def _session_row(session_id: str, actor_id: str, **fields: Any) -> dict[str, Any]:
         ts = now_ms()
         values = {"id": session_id, "actor_id": actor_id, "started_ms": ts, "last_ms": ts, "meta": {}}
         values.update(fields)
+        return values
+
+    def _session_stmt(self, session_id: str, actor_id: str, **fields: Any) -> Any:
+        values = self._session_row(session_id, actor_id, **fields)
         stmt = self._insert(sessions).values(**values)
-        stmt = stmt.on_conflict_do_update(index_elements=[sessions.c.id], set_={"last_ms": ts})
-        await self._write(stmt)
+        return stmt.on_conflict_do_update(index_elements=[sessions.c.id], set_={"last_ms": values["last_ms"]})
+
+    def _sessions_upsert_many(self) -> Any:
+        ins = self._insert(sessions)
+        return ins.on_conflict_do_update(index_elements=[sessions.c.id], set_={"last_ms": ins.excluded.last_ms})
+
+    @staticmethod
+    def _task_bump_many() -> Any:
+        """One UPDATE run for many tasks (executemany): add each task's calls, tokens and cost."""
+        c = sessions.c
+        return update(sessions).where(c.id == bindparam("b_id", type_=String)).values(
+            last_ms=bindparam("b_ts", type_=BigInteger), steps=c.steps + bindparam("b_steps", type_=Integer),
+            input_tokens=c.input_tokens + bindparam("b_in", type_=Integer),
+            output_tokens=c.output_tokens + bindparam("b_out", type_=Integer),
+            cache_read_tokens=c.cache_read_tokens + bindparam("b_cr", type_=Integer),
+            cache_write_tokens=c.cache_write_tokens + bindparam("b_cw", type_=Integer),
+            cost_usd=c.cost_usd + bindparam("b_cost", type_=Float), light=bindparam("b_light", type_=String),
+            status=bindparam("b_status", type_=String),
+            model=func.coalesce(bindparam("b_model", type_=String), c.model))
+
+    async def upsert_session(self, session_id: str, actor_id: str, **fields: Any) -> dict[str, Any]:
+        await self._write(self._session_stmt(session_id, actor_id, **fields))
         return await self.get_session(session_id)  # type: ignore[return-value]
 
     async def get_session(self, session_id: str) -> dict[str, Any] | None:
@@ -332,11 +380,98 @@ class SqlRepository(Repository):
         return await self._fetchall(stmt)
 
     async def record_step(self, step: dict[str, Any], *, actor_id: str, light: str, status: str) -> str:
-        # Counters are added in SQL (x = x + n), never read-modify-write in Python: parallel calls in one
-        # session (Claude Code sub-agents share a session id) would otherwise overwrite each other's totals.
         step = dict(step)
         step.setdefault("id", new_id("st_"))
         step.setdefault("created_ms", now_ms())
+        await self._write(*self._step_stmts(step, actor_id, light, status))
+        return step["id"]
+
+    def _item_stmts(self, it: StepWrite) -> list[Any]:
+        out: list[Any] = []
+        if it.actor:
+            out.append(self._actor_stmt(**it.actor))
+        if it.session:
+            out.append(self._session_stmt(**it.session))
+        out += self._step_stmts(it.step, it.actor_id, it.light, it.status)
+        return out + [signals.insert().values(**sg) for sg in it.signals or ()]
+
+    async def record_steps(self, items: list[StepWrite]) -> list[StepWrite]:
+        if not items:
+            return []
+        try:
+            await self._write_batch(items)
+            return []
+        except Exception:
+            if len(items) == 1:
+                return list(items)
+        failed = []
+        for it in items:
+            try:
+                await self._write(*self._item_stmts(it))
+            except Exception:
+                failed.append(it)
+        return failed
+
+    async def _write_batch(self, items: list[StepWrite]) -> None:
+        """Few statements for many calls: one multi-row insert of the steps, one counter update per task and
+        one meter update per agent and day, in one transaction."""
+        by_keys: dict[tuple[str, ...], list[dict[str, Any]]] = {}
+        sig_by_keys: dict[tuple[str, ...], list[dict[str, Any]]] = {}
+        per_task: dict[str, dict[str, Any]] = {}
+        per_meter: dict[tuple[str, str], dict[str, Any]] = {}
+        for it in items:
+            st = it.step
+            by_keys.setdefault(tuple(sorted(st)), []).append(st)
+            for sg in it.signals or ():
+                sig_by_keys.setdefault(tuple(sorted(sg)), []).append(sg)
+            n_in, n_out = int(st.get("input_tokens") or 0), int(st.get("output_tokens") or 0)
+            n_cr, n_cw = int(st.get("cache_read_tokens") or 0), int(st.get("cache_write_tokens") or 0)
+            cost = float(st.get("cost_usd") or 0.0)
+            t = per_task.setdefault(st["session_id"], {"steps": 0, "in": 0, "out": 0, "cr": 0, "cw": 0, "cost": 0.0,
+                                                        "model": None})
+            t["steps"] += 1
+            t["in"] += n_in
+            t["out"] += n_out
+            t["cr"] += n_cr
+            t["cw"] += n_cw
+            t["cost"] += cost
+            t["light"], t["status"] = it.light, it.status
+            t["model"] = st.get("model") or t["model"]
+            m = per_meter.setdefault((day_of(st["created_ms"]), it.actor_id),
+                                     {"ms": st["created_ms"], "requests": 0, "tokens_in": 0, "tokens_out": 0, "cost": 0.0})
+            m["requests"] += 1
+            m["tokens_in"] += n_in + n_cr + n_cw
+            m["tokens_out"] += n_out
+            m["cost"] += cost
+        ts = now_ms()
+        new_tasks: dict[tuple[str, ...], list[dict[str, Any]]] = {}
+        for it in items:
+            if it.session:
+                row = self._session_row(**it.session)
+                new_tasks.setdefault(tuple(sorted(row)), []).append(row)
+        bumps = [{"b_id": sid, "b_ts": ts, "b_steps": t["steps"], "b_in": t["in"], "b_out": t["out"], "b_cr": t["cr"],
+                  "b_cw": t["cw"], "b_cost": t["cost"], "b_light": t["light"], "b_status": t["status"],
+                  "b_model": t["model"]} for sid, t in per_task.items()]
+        async with self._write_lock:
+            async with self.engine.begin() as conn:
+                for it in items:
+                    if it.actor:
+                        await conn.execute(self._actor_stmt(**it.actor))
+                for rows in new_tasks.values():
+                    await conn.execute(self._sessions_upsert_many(), rows)
+                for rows in by_keys.values():
+                    await conn.execute(steps.insert(), rows)
+                for rows in sig_by_keys.values():
+                    await conn.execute(signals.insert(), rows)
+                await conn.execute(self._task_bump_many(), bumps)
+                for (_, actor_id), m in per_meter.items():
+                    await conn.execute(self._meter_stmt(m["ms"], actor_id, requests=m["requests"],
+                                                        input_tokens=m["tokens_in"], output_tokens=m["tokens_out"],
+                                                        cost_usd=m["cost"]))
+
+    def _step_stmts(self, step: dict[str, Any], actor_id: str, light: str, status: str) -> list[Any]:
+        # Counters are added in SQL (x = x + n), never read-modify-write in Python: parallel calls in one
+        # session (Claude Code sub-agents share a session id) would otherwise overwrite each other's totals.
         c = sessions.c
         n_in, n_out = int(step.get("input_tokens") or 0), int(step.get("output_tokens") or 0)
         n_cr, n_cw = int(step.get("cache_read_tokens") or 0), int(step.get("cache_write_tokens") or 0)
@@ -349,8 +484,7 @@ class SqlRepository(Repository):
         )
         meter = self._meter_stmt(step["created_ms"], actor_id, requests=1, input_tokens=n_in + n_cr + n_cw,
                                  output_tokens=n_out, cost_usd=cost)
-        await self._write(steps.insert().values(**step), bump, meter)
-        return step["id"]
+        return [steps.insert().values(**step), bump, meter]
 
     async def add_saved(self, session_id: str, actor_id: str, ms: int, saved_usd: float) -> None:
         bump = update(sessions).where(sessions.c.id == session_id).values(

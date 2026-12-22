@@ -57,6 +57,12 @@
 - Reasoning text (DeepSeek `reasoning_content`, Ollama `thinking`, `<think>` blocks) no longer counts as a
   repeated answer.
 - The data folder is created owner-only (0700).
+- **Batch writer**: calls are queued in memory and written together (every 0.1 s, or at once for a stop, block
+  or alert), one multi-row insert plus one counter update per task, agent and day. 500 calls over 500 tasks
+  take 38 ms to store instead of 790 ms, and under 20 parallel agents the database no longer falls seconds
+  behind. A stuck database never slows agents: past 20,000 waiting records plain call records are dropped
+  (counted and logged), while limits keep counting in memory and stops, blocks and alerts are always kept.
+  Everything queued is written on shutdown.
 - A Gemini key sent as `?key=` is forwarded as the `x-goog-api-key` header, so it is in no upstream URL, and
   keys in URLs are masked in every log line Haltdog's loggers write, at any log level. A test sends keys in
   headers, the query string and the prompt, then checks the whole data folder and the logs for them.
