@@ -100,6 +100,14 @@ subscription login, local MCP servers). Add to `~/.claude/settings.json`:
 {"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "haltdog hook", "timeout": 10}]}]}}
 ```
 
+### OpenTelemetry (optional)
+
+Set `OTEL_EXPORTER_OTLP_ENDPOINT=http://<collector>:4318` (and `OTEL_EXPORTER_OTLP_HEADERS` if it needs a key)
+and every model call becomes a span with the GenAI semantic conventions (`gen_ai.*`, plus `haltdog.*` for
+cost, light and signals); all calls of one task share a trace. OTLP over HTTP/JSON, no extra packages, numbers
+and names only (never prompt or reply text). Works with Jaeger, Grafana Tempo, Honeycomb, Langfuse, Phoenix
+and any other OTLP collector. Off unless you set it.
+
 ## Configuration
 
 Settings come from (highest first): command-line flags, `HALTDOG_*` environment variables,

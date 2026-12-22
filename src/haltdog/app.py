@@ -15,6 +15,7 @@ from .config import ProviderConfig, Settings, load_settings
 from .core import Watchdog
 from .demo.fake_upstream import create_fake_app
 from .demo.runner import DemoController
+from .otel import OtlpExporter
 from .proxy.forward import Forwarder
 from .store import SqlRepository
 
@@ -45,6 +46,10 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
         alert_client = httpx.AsyncClient(transport=alert_transport) if alert_transport else None
         wd = Watchdog(settings, repo, alert_client=alert_client)
         await wd.start()
+        wd.otel = OtlpExporter.from_env(offline=settings.offline)
+        if wd.otel is not None:
+            wd.otel.start()
+            log.info("exporting traces to %s", wd.otel.url)
         limits = httpx.Limits(max_connections=200, max_keepalive_connections=50)
         upstream = httpx.AsyncClient(transport=upstream_transport, limits=limits, http2=False) \
             if upstream_transport else httpx.AsyncClient(limits=limits)
@@ -86,6 +91,8 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
                 await demo_upstream_client.aclose()
             if alert_client:
                 await alert_client.aclose()
+            if wd.otel is not None:
+                await wd.otel.stop()
             await wd.stop()
 
     app = FastAPI(title=f"{brand.NAME}", version=__version__, lifespan=lifespan, docs_url="/api/docs",

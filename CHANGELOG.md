@@ -10,6 +10,8 @@
 - **`haltdog hook`**: the dangerous-action guard as a Claude Code `PreToolUse` hook, no server needed.
 - Two suspected fake-completion signals: **S02** “edited, never checked” and **S05** “made-up data”
   (random or mock data in backtest/results code, or results reported on synthetic data).
+- **OpenTelemetry export** (opt-in with `OTEL_EXPORTER_OTLP_ENDPOINT`): one GenAI semantic-convention span per
+  model call over OTLP/HTTP JSON, no extra dependencies, never prompt or reply text.
 - `x-haltdog-project` header; the project shows in alerts and webhooks.
 - Masking of Australian, Hong Kong and UK personal data before anything is stored: TFN and Medicare numbers
   (check digits verified), IBAN (mod-97), UK National Insurance numbers, and BSB, sort code and account

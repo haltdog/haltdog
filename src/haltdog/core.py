@@ -107,6 +107,7 @@ class Watchdog:
         self._owns_alert_client = alert_client is None
         self._poller: asyncio.Task | None = None
         self.stats = {"requests": 0, "gate_ms_total": 0.0, "rule_ms_max": 0.0, "fail_open": 0}
+        self.otel: Any = None  # OtlpExporter when OTEL_EXPORTER_OTLP_ENDPOINT is set
 
     # ------------------------------------------------------------------ lifecycle
     async def start(self) -> None:
@@ -444,6 +445,18 @@ class Watchdog:
                                    latency_ms=latency_ms, ttft_ms=ttft_ms, tps=tps, rule_ms=rule_ms,
                                    stream=stream, error_kind=error_kind or acc.error, progress=progress,
                                    blocked=blocked_stream)
+        if self.otel is not None:
+            try:
+                self.otel.add_call(
+                    session_id=ctx.session_id, agent=ctx.actor_name, provider=ctx.provider,
+                    request_model=ctx.request.model, response_model=acc.model, start_s=ctx.wall_start,
+                    end_s=time.time(), status=status, stop_reason=acc.stop_reason, input_tokens=u.input_tokens,
+                    output_tokens=u.output_tokens, cache_read_tokens=u.cache_read_tokens,
+                    cache_write_tokens=u.cache_write_tokens, cost_usd=cost, estimated=estimated, light=light,
+                    signals=[d.rule_id for d, _, _ in decisions], stopped=stopped_this_step or blocked_stream,
+                    project=ctx.project, error=error_kind or acc.error)
+            except Exception:
+                log.exception("trace export failed; ignoring")
         self.spawn(self._persist(ctx, record, decisions, light, kill_ms))
 
     def _saved_estimate(self, ctx: CallContext, st: Any) -> float:

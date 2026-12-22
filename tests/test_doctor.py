@@ -122,3 +122,15 @@ def test_app_creates_an_owner_only_data_folder(tmp_path):
     create_app(load_settings(env={}, data_dir=target, telegram_poll=False))
     if os.name == "posix":
         assert stat.S_IMODE(target.stat().st_mode) == 0o700
+
+
+def test_doctor_reports_tracing_only_when_configured(tmp_path):
+    from haltdog.doctor import run_checks
+    base = {"HALTDOG_DATA_DIR": str(tmp_path)}
+    assert not any(c.name.startswith("Tracing") for c in run_checks(base, online=False))
+    on = run_checks({**base, "OTEL_EXPORTER_OTLP_ENDPOINT": "http://127.0.0.1:4318"}, online=False)
+    t = next(c for c in on if c.name.startswith("Tracing"))
+    assert t.status == "ok" and t.detail.endswith("/v1/traces")
+    off = run_checks({**base, "HALTDOG_OFFLINE": "1", "OTEL_EXPORTER_OTLP_ENDPOINT": "https://otel.example.com"},
+                     online=False)
+    assert next(c for c in off if c.name.startswith("Tracing")).status == "warn"

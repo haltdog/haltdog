@@ -157,6 +157,18 @@ def _alerts(settings) -> Check:
                  "Add Telegram or a webhook on the Alerts page.")
 
 
+def _tracing(settings, env: dict[str, str]) -> Check | None:
+    from .otel import OtlpExporter, _traces_url
+
+    url = _traces_url(env)
+    if not url:
+        return None
+    if OtlpExporter.from_env(env, offline=settings.offline) is None:
+        return Check("Tracing (OpenTelemetry)", WARN, f"{url} is set but will not be used",
+                     "Offline mode allows only a collector on this machine; OTLP must be http/json.")
+    return Check("Tracing (OpenTelemetry)", OK, f"spans go to {url}")
+
+
 def _proxied(host: str, scheme: str, env: dict[str, str]) -> str | None:
     proxy = env.get(f"{scheme}_proxy") or env.get(f"{scheme.upper()}_PROXY")
     if not proxy or host in _LOOPBACK:
@@ -215,6 +227,9 @@ def run_checks(env: dict[str, str] | None = None, *, online: bool = True) -> lis
     checks.append(_database(settings))
     checks += _server(settings)
     checks.append(_alerts(settings))
+    tracing = _tracing(settings, env)
+    if tracing:
+        checks.append(tracing)
     if online:
         for name, p in settings.providers.items():
             checks.append(_reach(name, p.base_url, env))
