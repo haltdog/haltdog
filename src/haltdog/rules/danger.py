@@ -38,6 +38,40 @@ def _flat(args: Any) -> str:
         return str(args)
 
 
+def _json_values(text: str) -> tuple[list[Any], str]:
+    """The JSON values at the start of ``text``, one after another, and what is left after them. Lenient clients
+    read `{"command": "ls"}{"command": "rm -rf ~/"}` or `{"command": "rm -rf ~/"}<junk>` this way."""
+    i = len(text) - len(text.lstrip())
+    if not text.startswith(("{", "["), i):
+        return [], text
+    dec = json.JSONDecoder()
+    values: list[Any] = []
+    while i < len(text) and len(values) < 1000:
+        try:
+            value, i = dec.raw_decode(text, i)
+        except ValueError:
+            break
+        values.append(value)
+        while i < len(text) and text[i] in " \t\r\n,":
+            i += 1
+    return values, text[i:]
+
+
+def command_text(name: str, args: Any) -> str:
+    """The command a tool call runs, else every string in its arguments. Arguments that are not one JSON value but
+    start with some (`{...}{...}`, two calls sent under one index, or `{...}` with junk after it) are read value by
+    value, as lenient clients read them."""
+    if isinstance(args, str) and args.lstrip().startswith(("{", "[")):
+        try:
+            json.loads(args)
+        except ValueError:
+            values, rest = _json_values(args)
+            if values:
+                parts = [command_of(name, v) or _values_text(v) for v in values] + [rest.strip()]
+                return "\n".join(p for p in parts if p)
+    return command_of(name, args) or _values_text(args)
+
+
 def _values_text(args: Any) -> str:
     """Every string in the arguments, one per line. A command under a key no list knows (`{"shell_cmd": "rm -rf ~"}`,
     `{"params": {"cmd": ...}}`) is then read as `rm -rf ~`, not as `rm -rf ~"}` from the JSON text."""
@@ -1145,7 +1179,7 @@ def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = 
         return []
     allowed = DEFAULT_ALLOWED_DOMAINS | (allowed_domains or set())
     flat = _flat(args)
-    cmd = command_of(name, args) or _values_text(args) or flat
+    cmd = command_text(name, args) or flat
     found: list[Finding] = []
 
     def add(rule_id: str, category: str, summary: str, ev: str) -> None:

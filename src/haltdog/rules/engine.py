@@ -335,7 +335,7 @@ class RuleEngine:
         if not st.scripts:
             return []
         out = []
-        for run, _ in danger.scripts_run(command_of(name, args)):
+        for run, _ in danger.scripts_run(danger.command_text(name, args)):
             hit = next((found for p, found in st.scripts.items() if danger.same_script(run, p)), None)
             if hit:
                 out.append(danger.ran_script(run, *hit))

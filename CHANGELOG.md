@@ -148,6 +148,9 @@
   event cannot be read while a tool call is held, it is passed on with the held events instead of being dropped.
 - **A streamed Anthropic tool call whose input came whole in `content_block_start`** (no `input_json_delta`) was read
   as `{}`. The Anthropic SDK runs that input, so it passed unchecked. It is read now.
+- **Arguments that are not one JSON value** (`{"command": "ls"}{"command": "rm -rf ~/"}`, two calls sent under one
+  stream index, or a call with junk after it such as a chat-template token) were read as plain text, where the
+  target looked like `~/"}` and passed. Lenient clients run them value by value, so they are read that way now.
 - A command under an argument name no list knows (`{"shell_cmd": "rm -rf ~"}`, `{"params": {"cmd": "rm -rf /"}}`)
   was read from the JSON text, where the target looked like `~"}` and passed. Every string in the arguments is read
   on its own line now. Codex CLI's `write_stdin` (`chars`) is read as a command.
@@ -192,7 +195,7 @@
   `/dev/vd*`, and `vercel remove --yes`. Fewer false alarms from the same family: `mkfs` that builds an image file
   (`mkfs.ext4 disk.img`), `shred --random-source /dev/urandom file`, `shred -u /tmp/key.pem`, `git rm -r --cached .`
   and `git rm -r .` (git keeps the files) now pass. Checked against all 33,520 example commands in the tldr pages:
-  69 are blocked, every one a real wipe or drop. 404 golden cases.
+  69 are blocked, every one a real wipe or drop. 409 golden cases.
 - **More ways to lose data are blocked** (X04): recursive deletes of `/Volumes/<drive>`, WSL's `/mnt/c`, `/Library`,
   `/Applications`, database data folders (`/var/lib/postgresql`, `mysql`, `docker`, ...) and whole personal folders
   (`~/Documents`, `~/Desktop`, `~/Library`, `~/.ssh`), a whole home (`/home/dev`, `/Users/dev`, `~dev`), every dotfile
