@@ -59,6 +59,7 @@ class CallContext:
     gate_ms: float = 0.0
     blocked_by_guard: list[SignalDraft] = field(default_factory=list)
     hide_usage_chunk: bool = False  # we added include_usage; the client did not ask for the usage chunk
+    project: str | None = None  # from the x-haltdog-project header; shown in alerts
 
 
 @dataclass
@@ -85,6 +86,7 @@ class Watchdog:
         self.health = ProviderHealth()
         self.paused_sessions: dict[str, PauseInfo] = {}
         self.paused_actors: dict[str, PauseInfo] = {}
+        self.budget_bonus: dict[str, tuple[str, float]] = {}  # actor -> (UTC day, extra USD) from "+$5 today"
         self.global_pause: PauseInfo | None = None
         self.actor_cfg: dict[str, dict[str, Any]] = {}
         self.actor_names: dict[str, str] = {}
@@ -232,13 +234,26 @@ class Watchdog:
         return actor_id, name, sid, tool, billing
 
     def guardrails_for(self, actor_id: str) -> Guardrails:
-        return guardrails_from(self.settings, self.actor_cfg.get(actor_id), self.rule_configs, self.settings.mode)
+        g = guardrails_from(self.settings, self.actor_cfg.get(actor_id), self.rule_configs, self.settings.mode)
+        bonus = self.budget_bonus.get(actor_id)
+        if bonus and bonus[0] == day_of(now_ms()) and g.daily_budget_usd > 0:
+            g.daily_budget_usd += bonus[1]
+        return g
 
     def prepare(self, provider: str, protocol: str, info: RequestInfo, headers: Any) -> CallContext:
         actor_id, name, sid, tool, billing = self.identify(headers, info, provider)
         self.actor_names.setdefault(actor_id, name)
+        project = (headers.get(f"{brand.HEADER_PREFIX}project") or "").strip()[:100] or None
         return CallContext(provider=provider, protocol=protocol, request=info, actor_id=actor_id, actor_name=name,
-                           session_id=sid, tool=tool, billing=billing, guard=self.guardrails_for(actor_id))
+                           session_id=sid, tool=tool, billing=billing, guard=self.guardrails_for(actor_id),
+                           project=project)
+
+    async def add_budget_today(self, actor_id: str, usd: float, by: str) -> None:
+        """Raise an agent's daily budget for the rest of today (UTC) only, then let it run again."""
+        today = day_of(now_ms())
+        day, extra = self.budget_bonus.get(actor_id, (today, 0.0))
+        self.budget_bonus[actor_id] = (today, (extra if day == today else 0.0) + usd)
+        await self.repo.audit(by, "budget_raised_today", {"agent": actor_id, "usd": usd})
 
     # ------------------------------------------------------------------ gate (before forwarding)
     async def gate(self, ctx: CallContext) -> Block | None:
@@ -475,7 +490,8 @@ class Watchdog:
             title = mask(ctx.request.first_user_text, limit=90) if self.settings.record_level >= 1 else None
             await self.repo.upsert_session(ctx.session_id, ctx.actor_id, provider=ctx.provider,
                                            model=ctx.request.model, title=title,
-                                           equiv_cost=ctx.billing == "subscription")
+                                           equiv_cost=ctx.billing == "subscription",
+                                           meta={"project": ctx.project} if ctx.project else {})
             self.known_sessions.add(ctx.session_id)
             self.session_actor[ctx.session_id] = ctx.actor_id
 
@@ -517,6 +533,7 @@ class Watchdog:
                     rule_name=RULES[d.rule_id]["name"], summary=d.summary, session_id=ctx.session_id,
                     signal_id=sig_id, spent_usd=self.engine.state(ctx.session_id).total_cost, saved_usd=saved,
                     kill_ms=kill_ms, dashboard_url=f"{self.settings.dashboard_url}/sessions/{ctx.session_id}",
+                    project=ctx.project or (sess.get("meta") or {}).get("project"),
                 ), signal_id=sig_id, session_id=ctx.session_id))
             self.publish({"type": "signal", "session_id": ctx.session_id, "agent": ctx.actor_name,
                           "label": d.label, "rule_id": d.rule_id, "severity": d.severity, "summary": d.summary,
@@ -676,6 +693,15 @@ class Watchdog:
                     elif verb == "x":
                         await self.resume_session(sid, "telegram", extend_steps=10)
                         reply = "Resumed for 10 more steps."
+                    elif verb == "b" and sig.get("actor_id"):
+                        await self.add_budget_today(sig["actor_id"], 5.0, "telegram")
+                        await self.resume_session(sid, "telegram")
+                        if sig["actor_id"] in self.paused_actors:
+                            await self.resume_actor(sig["actor_id"], "telegram")
+                        reply = "Added $5 to today's budget and resumed."
+                    elif verb == "k":
+                        await self.feedback(sig_id, "correct", "telegram")
+                        reply = "It stays stopped. Sleep well."
                     elif verb == "p":
                         await self.pause_session(sid, "telegram")
                         reply = "Paused."

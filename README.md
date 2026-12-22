@@ -64,7 +64,7 @@ counted and the loop, token and danger rules still apply. Reasoning text (DeepSe
 `<think>` blocks) never counts as a repeated answer.
 
 Optional headers: `x-haltdog-agent: <name>` names the agent, `x-haltdog-session: <id>` groups calls into one
-task. Without them Haltdog detects agents and tasks automatically.
+task, `x-haltdog-project: <name>` shows the project in alerts. Without them Haltdog detects agents and tasks automatically.
 
 ## What it catches
 

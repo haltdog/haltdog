@@ -37,6 +37,11 @@ class Alert:
     saved_usd: float
     kill_ms: float | None
     dashboard_url: str
+    project: str | None = None
+
+    @property
+    def budget_stop(self) -> bool:
+        return self.rule_id == "B01"
 
     @property
     def title(self) -> str:
@@ -63,6 +68,7 @@ class Alert:
             "saved_usd_estimate": round(self.saved_usd, 2),
             "kill_ms": self.kill_ms,
             "dashboard_url": self.dashboard_url,
+            "project": self.project,
             "ts": int(time.time()),
         }
 
@@ -80,31 +86,41 @@ class TelegramChannel:
     @staticmethod
     def render(alert: Alert) -> tuple[str, dict[str, Any] | None]:
         e = html.escape
-        lines = [f"<b>{e(alert.title)}</b>", "",
-                 f"Agent: <b>{e(alert.agent)}</b>",
-                 f"Signal: <code>{e(alert.label)}</code> · {e(alert.rule_name)}",
-                 e(alert.summary)]
-        money = f"Spent: ${alert.spent_usd:,.2f}"
+        stopped = alert.kind in ("paused", "blocked")
+        lines = [f"<b>{e(alert.title)}</b>", ""]
+        if alert.project:
+            lines.append(f"Project: <b>{e(alert.project)}</b>")
+        lines += [f"Agent: <b>{e(alert.agent)}</b>",
+                  f"What happened: {e(alert.summary)}",
+                  f"Signal: <code>{e(alert.label)}</code> · {e(alert.rule_name)}"]
+        money = f"Burned so far: ${alert.spent_usd:,.2f}"
         if alert.saved_usd:
             money += f" · Saved (est.): <b>${alert.saved_usd:,.2f}</b>"
         lines.append(money)
-        if alert.kill_ms is not None and alert.kind in ("paused", "blocked"):
+        if alert.kill_ms is not None and stopped:
             lines.append(f"Stopped in {alert.kill_ms:.1f} ms")
-        if alert.kind in ("paused", "blocked"):
-            lines.append("✅ It stays stopped until you resume it. You can go back to sleep.")
+        if stopped:
+            lines.append("")
+            lines.append("✅ Already stopped. It stays stopped until you resume it, so you can go back to sleep.")
+            lines.append("Next: Resume if it was doing real work, or leave it.")
         if alert.dashboard_url.startswith("https://"):
             lines.append(f'<a href="{e(alert.dashboard_url)}">Open in dashboard</a>')
         markup = None
         if alert.signal_id and alert.kind in ("paused", "blocked", "alerted", "shadow"):
             sid = alert.signal_id
             row = []
-            if alert.kind in ("paused", "blocked"):
+            if stopped:
                 row.append({"text": "▶️ Resume", "callback_data": f"hd:r:{sid}"})
-                row.append({"text": "➕ 10 steps", "callback_data": f"hd:x:{sid}"})
+                if alert.budget_stop:
+                    row.append({"text": "➕ $5 today", "callback_data": f"hd:b:{sid}"})
+                else:
+                    row.append({"text": "➕ 10 steps", "callback_data": f"hd:x:{sid}"})
+                feedback = [{"text": "🔒 Keep stopped", "callback_data": f"hd:k:{sid}"},
+                            {"text": "👎 False alarm", "callback_data": f"hd:no:{sid}"}]
             else:
                 row.append({"text": "⏸ Pause now", "callback_data": f"hd:p:{sid}"})
-            feedback = [{"text": "👍 Right call", "callback_data": f"hd:ok:{sid}"},
-                        {"text": "👎 False alarm", "callback_data": f"hd:no:{sid}"}]
+                feedback = [{"text": "👍 Right call", "callback_data": f"hd:ok:{sid}"},
+                            {"text": "👎 False alarm", "callback_data": f"hd:no:{sid}"}]
             markup = {"inline_keyboard": [row, feedback]}
         return "\n".join(lines), markup
 
