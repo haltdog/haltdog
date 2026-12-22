@@ -509,12 +509,12 @@
           <div class="facts">${plural(a.today.requests, "call")} · ${num(a.today.blocked)} blocked · ${ago(a.last_seen_ms)}<br>${num(a.effective.max_steps_per_session)} calls per task${a.effective.customer_reply ? " · customer reply on" : ""}${(a.effective.opt_in_rules_on || []).includes("X09") ? " · personal IDs kept back" : ""} · <span class="mono">${esc(a.id)}</span></div>
           <div class="foot">${a.paused ? `<button class="btn primary" type="button" data-aresume="${esc(a.id)}">Resume</button>` : `<button class="btn" type="button" data-apause="${esc(a.id)}">Pause</button>`}<button class="link-btn" type="button" data-edit="${esc(a.id)}">Edit rules</button></div></div>`;
       }).join("")}</div>` + (projects.length ? `<div class="section-head" style="margin-top:28px"><h2>Projects</h2><span class="muted">One project running away stops only that project.</span></div>
-      <div class="card"><table><thead><tr><th>Project</th><th class="num">Today</th><th class="num">Daily budget</th><th>Status</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>${projects.map((p) => {
+      <div class="card"><div class="table-wrap narrow"><table><thead><tr><th>Project</th><th class="num">Today</th><th class="num">Daily budget</th><th>Status</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>${projects.map((p) => {
         const b = +p.daily_budget_usd || 0, used = +p.cost_today_usd || 0;
         return `<tr><td><b>${esc(p.name)}</b>${p.paused ? `<div class="t2 muted">${esc(p.pause_reason || "")}</div>` : ""}</td><td class="num">${money(used)}</td><td class="num">${b ? money(b) : `<span class="muted">none</span>`}</td>
           <td>${p.paused ? status("red", "Paused") : b && used >= b ? status("red", "Budget reached") : status("green", "Running")}</td>
           <td class="num"><button class="link-btn" type="button" data-pbudget="${esc(p.name)}" data-pcur="${b}">Budget</button> ${p.paused ? `<button class="btn primary" type="button" data-presume="${esc(p.name)}">Resume</button>` : `<button class="btn" type="button" data-ppause="${esc(p.name)}">Pause</button>`}</td></tr>`;
-      }).join("")}</tbody></table><p class="hint" style="margin-top:10px">Name projects with the <code>x-haltdog-project</code> header, or let <code>haltdog env</code> do it.</p></div>` : "");
+      }).join("")}</tbody></table></div><p class="hint" style="margin-top:10px">Name projects with the <code>x-haltdog-project</code> header, or let <code>haltdog env</code> do it.</p></div>` : "");
     const pj = (n) => `/projects/${encodeURIComponent(n)}`;
     $$("[data-ppause]").forEach((b) => b.onclick = async () => { await api(pj(b.dataset.ppause) + "/pause", { body: {} }); toast("Project paused. Other projects keep running."); render(true); });
     $$("[data-presume]").forEach((b) => b.onclick = async () => { await api(pj(b.dataset.presume) + "/resume", { body: {} }); toast("Project resumed."); render(true); });

@@ -293,7 +293,7 @@ html[data-side="rail"] .side-foot .live { justify-content: center; padding: 8px 
 .bars small { font-size: 11.5px; color: var(--text-2); white-space: nowrap; }
 
 /* ------------------------------------------------------------ tables */
-.table-wrap { overflow-x: auto; }
+.table-wrap { overflow-x: auto; position: relative; }
 table { width: 100%; border-collapse: collapse; font-size: 15px; }
 th { text-align: left; font-size: 13px; font-weight: 600; color: var(--text-2); padding: 16px 18px; border-bottom: 1px solid var(--line); white-space: nowrap; }
 td { padding: 14px 18px; border-bottom: 1px solid var(--line); vertical-align: middle; }
@@ -384,7 +384,8 @@ dialog.sheet .foot { display: flex; justify-content: flex-end; gap: 10px; margin
 /* ------------------------------------------------------------ agents */
 .agents { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
 .agent .head { display: flex; gap: 14px; align-items: center; }
-.agent .head b { display: block; font-size: 17px; font-weight: 600; }
+.agent .head > div { min-width: 0; }
+.agent .head b { display: block; font-size: 17px; font-weight: 600; overflow-wrap: anywhere; }
 .agent .head small { display: block; font-size: 13px; color: var(--text-2); margin-top: 2px; }
 .agent .line { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 16px; }
 .agent .spend { font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -392,7 +393,7 @@ dialog.sheet .foot { display: flex; justify-content: flex-end; gap: 10px; margin
 .meter i { display: block; height: 100%; border-radius: 4px; background: var(--blue); min-width: 7px; }
 .meter i.orange { background: var(--orange); } .meter i.red { background: var(--red); } .meter i.green { background: #1E7B45; } .meter i.brown { background: #8A4A0B; }
 [data-theme="dark"] .meter i.green { background: var(--green); } [data-theme="dark"] .meter i.brown { background: var(--orange); }
-.agent .facts { font-size: 13px; color: var(--text-2); line-height: 1.6; }
+.agent .facts { font-size: 13px; color: var(--text-2); line-height: 1.6; overflow-wrap: anywhere; }
 .agent .foot { display: flex; align-items: center; justify-content: space-between; margin-top: 16px; }
 
 /* ------------------------------------------------------------ rules */
@@ -519,6 +520,8 @@ dialog.sheet .foot { display: flex; justify-content: flex-end; gap: 10px; margin
   .content .seg { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
   .content .seg:not(.fill) button { flex: none; }
   .table-wrap table { min-width: 820px; }
+  .table-wrap.narrow table { min-width: 560px; }
+  .table-wrap.narrow td:first-child { white-space: nowrap; }
   .page-head h1 { font-size: 28px; }
   .g2, .g3, .g4, .kpis, .agents, .plans, .vs, .result { grid-template-columns: minmax(0, 1fr); }
   .stats { grid-template-columns: minmax(0, 1fr); padding: 6px 0; }
