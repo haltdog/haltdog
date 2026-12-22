@@ -158,7 +158,7 @@
   `/dev/vd*`, and `vercel remove --yes`. Fewer false alarms from the same family: `mkfs` that builds an image file
   (`mkfs.ext4 disk.img`), `shred --random-source /dev/urandom file`, `shred -u /tmp/key.pem`, `git rm -r --cached .`
   and `git rm -r .` (git keeps the files) now pass. Checked against all 33,520 example commands in the tldr pages:
-  63 are blocked, every one a real wipe or drop. 215 golden cases.
+  63 are blocked, every one a real wipe or drop. 220 golden cases.
 - **Writing a file is no longer treated as running it.** A Dockerfile with the usual
   `RUN curl -fsSL https://deb.nodesource.com/setup_20.x | bash -`, a Makefile target that drops the dev database
   or a doc that warns against `rm -rf /` was blocked as a dangerous command, in the proxy and in `haltdog hook`,
@@ -171,6 +171,10 @@
   now checked too, in the proxy and in `haltdog hook`. A key sent to its own service (a Stripe key to
   api.stripe.com, a GitHub token to api.github.com) is how it is used and passes; the reason names the kind of
   key in words ("Sends an Anthropic API key to collect.example") and no longer lists an `sk-ant-` key twice.
+- **Keys posted where people read them are caught** (X06): Slack and chat messages, email, issues, comments,
+  pull requests, gists and social posts (`post_message`, `send_email`, `create_issue`, `create_gist`, ...) that
+  carry a key. Placeholders from docs and examples (`sk-xxxx...`, AWS's `AKIAIOSFODNN7EXAMPLE`,
+  `YOUR_TOKEN_HERE`) are no longer counted as keys anywhere in X06.
 - **Hosts that may receive keys, for every agent** (`allowed_domains` in Settings, `haltdog.yaml` or
   `HALTDOG_ALLOWED_DOMAINS`): your own APIs, so calling them with their key does not need X06 turned off. It was
   per agent only; the hook reads it too. A pasted URL is cut to its host, `*.corp.example` means the domain and

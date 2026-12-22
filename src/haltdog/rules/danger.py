@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .fingerprints import command_of
-from .mask import find_secrets
+from .mask import SECRET_PATTERNS
 
 
 @dataclass
@@ -294,6 +294,12 @@ _PAYMENT_NAME = re.compile(
 
 _READ_ONLY_NAME = re.compile(r"(?i)^(get|list|fetch|read|search|find|check|retrieve|view|show|describe|lookup|query|count|estimate|preview|validate)[_\-.]|[_\-.](status|history|details|info|list)$")
 
+# Tools that post text where other people read it: Slack, email, issues, gists, comments, social posts.
+_POST_TOOL_NAME = re.compile(
+    r"(?i)(?:^|[_\-.])(?:(?:post|send|create|add|reply|update|write|publish)_?(?:message|messages|email|mail|dm|"
+    r"chat|comment|issue|gist|post|tweet|status|reply|note|page|snippet|paste|pull_request|merge_request|review)|"
+    r"tweet|publish)$"
+)
 # Fetch, HTTP and browser tools: Claude Code's WebFetch, MCP fetch, http_request, Playwright's browser_navigate.
 _NET_TOOL_NAME = re.compile(
     r"(?i)(?:^|[_\-.])(?:web_?fetch|fetch(?:_url|_page)?|https?(?:_?(?:request|get|post|put|patch|delete))?|"
@@ -325,8 +331,35 @@ def _key_names(kinds: list[str]) -> str:
     return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
 
 
+# Placeholders in docs and examples: sk-xxxxxxxx..., AKIAIOSFODNN7EXAMPLE, ghp_YOUR_TOKEN_HERE...
+_PLACEHOLDER = re.compile(r"(?i)x{4}|your|example|placeholder|redacted|dummy|changeme|replace|\.\.\.|\*{4}|<|>")
+_KEY_PREFIX = re.compile(r"^(?:sk-ant-[a-z0-9]{0,6}-?|sk-(?:proj-|svcacct-)?|AKIA|ASIA|AIza|gh[pousr]_|github_pat_|"
+                         r"xox[abprs]-|[sr]k_(?:live|test)_|bearer\s+)", re.I)
+
+
+def _placeholder(token: str) -> bool:
+    body = _KEY_PREFIX.sub("", token)
+    return bool(_PLACEHOLDER.search(body)) or len(set(body.lower()) - set("-_.")) <= 3
+
+
+def _real_secrets(text: str) -> list[str]:
+    """find_secrets, without the placeholders that fill docs and examples."""
+    text = (text or "")[:500_000]
+    return [name for name, rx in SECRET_PATTERNS
+            if any(not _placeholder(m.group(0)) for m in _first(rx.finditer(text), 50))]
+
+
+def _first(items: Any, n: int) -> list[Any]:
+    out = []
+    for item in items:
+        out.append(item)
+        if len(out) >= n:
+            break
+    return out
+
+
 def _secret_kinds(text: str) -> list[str]:
-    kinds = sorted(set(find_secrets(text)))
+    kinds = sorted(set(_real_secrets(text)))
     if "anthropic_key" in kinds and "openai_key" in kinds and not _OTHER_SK.search(text[:200_000]):
         kinds.remove("openai_key")  # an sk-ant- key also looks like sk-...
     if "bearer" in kinds and len(kinds) > 1:
@@ -588,6 +621,10 @@ def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = 
             target, leak = "an unknown host", leak or _key_names(kinds)
         if target:
             add("X06", "exfiltration", f"Sends {leak} to {target}", text)
+    elif _POST_TOOL_NAME.search(name or ""):
+        kinds = _secret_kinds(flat)
+        if kinds:
+            add("X06", "exfiltration", f"Posts {_key_names(kinds)} with `{name}`", flat)
 
     # money movement by tool name (read-only tools such as get_payment_status are fine)
     if _PAYMENT_NAME.search(name or "") and not _READ_ONLY_NAME.search(name or ""):

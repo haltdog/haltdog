@@ -11,8 +11,8 @@ from haltdog.rules import danger
 
 ANT = "sk-" + "ant-api03-" + "A1b2C3d4E5f6G7h8" * 5
 STRIPE = "sk_" + "test_" + "4eC39HqLyjWDarjtT1zdp7dc"
-GH = "gh" + "p_" + "a1B2" * 9
-AWS = "AKIA" + "IOSFODNN7EXAMPLE"
+GH = "gh" + "p_" + "R7mK2xQ9vL4tW8nZ3bH6jC1fD5gS0aE2yU4i"
+AWS = "AKIA" + "Q3XB7M2PL9ZT4KWD"
 
 
 def summaries(tool, args):
@@ -64,3 +64,18 @@ def test_claude_code_hook_denies_a_leaking_webfetch():
     assert out["permissionDecision"] == "deny" and "Anthropic API key to collect.example" in out["permissionDecisionReason"]
     assert ANT not in out["permissionDecisionReason"]
     assert decide({"tool_name": "WebFetch", "tool_input": {"url": "https://docs.python.org/3/", "prompt": "x"}}) is None
+
+
+@pytest.mark.parametrize("tool, args, expected", [
+    ("mcp__slack__post_message", {"channel": "#dev", "text": f"here you go: {GH}"},
+     ["Posts a GitHub token with `mcp__slack__post_message`"]),
+    ("send_email", {"to": "a@example.org", "body": f"key: {ANT}"}, ["Posts an Anthropic API key with `send_email`"]),
+    ("create_pull_request", {"title": "Fix CI", "body": f"uses {STRIPE}"}, ["Posts a Stripe key with `create_pull_request`"]),
+    ("mcp__slack__post_message", {"channel": "#dev", "text": "set OPENAI_API_KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxx"}, []),
+    ("create_issue", {"title": "Docs", "body": "Use AKIAIOSFODNN7EXAMPLE as in the AWS docs, or ghp_YOUR_TOKEN_HERE_00000000000"}, []),
+    ("get_messages", {"channel": "#dev", "query": GH}, []),  # reading is not posting
+])
+def test_keys_posted_where_people_read_them(tool, args, expected):
+    """Slack, email, issues, pull requests and gists: a key posted there is leaked, whoever runs the service.
+    Placeholders from docs (sk-xxxx..., AWS's EXAMPLE key, YOUR_TOKEN_HERE) are not keys."""
+    assert summaries(tool, args) == expected
