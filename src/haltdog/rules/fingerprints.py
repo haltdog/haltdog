@@ -177,7 +177,9 @@ def command_of(name: str, args: Any) -> str:
                         and value[1].lower() in ("-c", "-lc", "-ic", "-command", "/c"):
                     return value[2]
                 return " ".join(value)
-        value = args.get("commands")  # several commands, one after another
+        value = args.get("commands")  # several commands, one after another (OpenAI's shell tool, LangChain's)
+        if isinstance(value, str):
+            return value
         if isinstance(value, list) and value and all(isinstance(v, str) for v in value):
             return "\n".join(value)
     return ""

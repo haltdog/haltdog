@@ -127,6 +127,40 @@ def _dict(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+# Tool call items of the Responses API: functions, custom (freeform) tools such as Codex CLI's apply_patch, and
+# the built-in shell and apply_patch tools. A guard that only knew function_call never saw `shell_call` commands.
+RESPONSES_CALLS = ("function_call", "custom_tool_call", "shell_call", "local_shell_call", "apply_patch_call")
+_RESPONSES_OUTPUTS = tuple(t + "_output" for t in RESPONSES_CALLS)
+
+
+def responses_call(item: dict[str, Any]) -> ToolCall | None:
+    """The ToolCall of a Responses API output item, or None when the item is not a tool call."""
+    t = item.get("type")
+    if t not in RESPONSES_CALLS:
+        return None
+    cid = _str(item.get("call_id")) or _str(item.get("id"))
+    if t == "function_call":
+        return ToolCall(name=item.get("name", ""), args=item.get("arguments", ""), id=item.get("call_id"))
+    if t == "custom_tool_call":
+        raw = item.get("input")
+        return ToolCall(name=item.get("name", ""), args=raw if isinstance(raw, str) else json.dumps(raw, default=str),
+                        id=cid)
+    action = _dict(item.get("action"))
+    if t == "shell_call":  # {"action": {"commands": ["ls -la", ...], "timeout_ms": ...}}
+        return ToolCall(name="shell", args=json.dumps({"commands": action.get("commands")}, default=str), id=cid)
+    if t == "local_shell_call":  # {"action": {"type": "exec", "command": ["bash", "-lc", "..."]}}
+        return ToolCall(name="local_shell", args=json.dumps({"command": action.get("command")}, default=str), id=cid)
+    return ToolCall(name="apply_patch", args=json.dumps(_dict(item.get("operation")), default=str), id=cid)
+
+
+def _chat_call(tc: dict[str, Any]) -> tuple[str, Any]:
+    """(name, arguments) of a Chat Completions tool call: a function, or a custom (freeform) tool's text input."""
+    fn = _dict(tc.get("function"))
+    if not fn and isinstance(tc.get("custom"), dict):
+        return tc["custom"].get("name", ""), tc["custom"].get("input", "")
+    return fn.get("name", ""), fn.get("arguments", "")
+
+
 _OLLAMA_NATIVE = ("api/chat", "api/generate")
 _THINK_RE = re.compile(r"<think>.*?(?:</think>|\Z)", re.S)
 
@@ -296,8 +330,9 @@ def _parse_body(info: RequestInfo, protocol: str, kind: str, path: str, data: di
             info.n_messages = len(items)
             names = {}
             for it in items:
-                if isinstance(it, dict) and it.get("type") == "function_call":
-                    names[_str(it.get("call_id"))] = _str(it.get("name"))
+                call = responses_call(it) if isinstance(it, dict) else None
+                if call:
+                    names[call.id] = call.name
             for it in items:
                 if isinstance(it, dict) and it.get("role") == "user":
                     info.first_user_text = _text_of(it.get("content"))
@@ -305,11 +340,12 @@ def _parse_body(info: RequestInfo, protocol: str, kind: str, path: str, data: di
             for it in reversed(items):
                 if not isinstance(it, dict):
                     break
-                if it.get("type") == "function_call_output":
+                if it.get("type") in _RESPONSES_OUTPUTS:
                     out = it.get("output")
                     call_id = _str(it.get("call_id"))
-                    info.tool_results.insert(0, ToolResult(text=_text_of(out), tool_use_id=call_id,
-                                                           name=names.get(call_id)))
+                    text = json.dumps(out, sort_keys=True, default=str) if it.get("type") == "shell_call_output" \
+                        else _text_of(out)  # shell output is [{stdout, stderr, outcome}]
+                    info.tool_results.insert(0, ToolResult(text=text, tool_use_id=call_id, name=names.get(call_id)))
                 elif it.get("role") == "user":
                     info.new_user_text = _text_of(it.get("content"))
                     break
@@ -462,8 +498,8 @@ class ResponseAccumulator:
                 if msg.get("content"):
                     self.text_parts.append(_text_of(msg.get("content")))
                 for tc in _dicts(msg.get("tool_calls")):
-                    fn = _dict(tc.get("function"))
-                    self.tool_calls.append(ToolCall(name=fn.get("name", ""), args=fn.get("arguments", ""), id=tc.get("id")))
+                    name, args = _chat_call(tc)
+                    self.tool_calls.append(ToolCall(name=name, args=args, id=tc.get("id")))
                 self.stop_reason = ch.get("finish_reason") or self.stop_reason
             self._openai_usage(data.get("usage"))
         elif self.protocol == "gemini":
@@ -511,11 +547,10 @@ class ResponseAccumulator:
                 self.content_started = True
                 self.text_parts.append(_text_of(data.get("delta")))
             elif t == "response.output_item.done":
-                item = _dict(data.get("item"))
-                if item.get("type") == "function_call":
+                call = responses_call(_dict(data.get("item")))
+                if call:
                     self.content_started = True
-                    self.tool_calls.append(ToolCall(name=item.get("name", ""), args=item.get("arguments", ""),
-                                                    id=item.get("call_id")))
+                    self.tool_calls.append(call)
             elif t in ("response.completed", "response.incomplete", "response.failed"):
                 self._responses_final(_dict(data.get("response")), text=False)
         elif self.protocol == "openai":
@@ -534,6 +569,8 @@ class ResponseAccumulator:
                     self.content_started = True
                     slot = self._oa_calls.setdefault(_index(tc.get("index", 0)), {"name": "", "args": "", "id": None})
                     fn = _dict(tc.get("function"))
+                    if not fn and isinstance(tc.get("custom"), dict):  # a custom tool: its text input
+                        fn = {"name": tc["custom"].get("name"), "arguments": tc["custom"].get("input")}
                     if isinstance(tc.get("id"), str) and tc["id"]:
                         slot["id"] = tc["id"]
                     if isinstance(fn.get("name"), str):
@@ -580,9 +617,10 @@ class ResponseAccumulator:
         self.stop_reason = data.get("status") or self.stop_reason
         known = {c.id for c in self.tool_calls}
         for item in _dicts(data.get("output")):
-            if item.get("type") == "function_call" and item.get("call_id") not in known:
-                self.tool_calls.append(ToolCall(name=item.get("name", ""), args=item.get("arguments", ""),
-                                                id=item.get("call_id")))
+            call = responses_call(item)
+            if call:
+                if call.id not in known:
+                    self.tool_calls.append(call)
             elif item.get("type") == "message" and text:
                 for c in _dicts(item.get("content")):
                     if c.get("type") in ("output_text", "text"):

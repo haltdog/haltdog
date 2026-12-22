@@ -31,6 +31,7 @@ from ..config import ProviderConfig
 from ..core import Block, CallContext, Watchdog
 from ..rules import danger
 from .protocols import (
+    RESPONSES_CALLS,
     ResponseAccumulator,
     ToolCall,
     _dict,
@@ -169,7 +170,7 @@ class _ToolHold:
                 self.active = True
                 self._anthropic_index = data.get("index")
         elif self.protocol == "openai" and self.kind == "responses":
-            if data.get("type") == "response.output_item.added" and _dict(data.get("item")).get("type") == "function_call":
+            if data.get("type") == "response.output_item.added" and _dict(data.get("item")).get("type") in RESPONSES_CALLS:
                 self.active = True
         elif self.protocol == "openai":
             for ch in _dicts(data.get("choices")):

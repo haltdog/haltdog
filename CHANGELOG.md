@@ -125,6 +125,11 @@
 - The dashboard and its API refuse requests from other web sites (Origin check on every change) and host names
   that only DNS rebinding would send, so a web page in your browser cannot read tasks, pause agents, change
   settings or approve a held call. Agents' proxy traffic is not affected.
+- **OpenAI's built-in shell tool was not guarded.** The Responses API's `shell_call` (GPT-5.x `shell` tool, the
+  OpenAI Agents SDK), `local_shell_call` and custom freeform tools (`custom_tool_call`, also Chat Completions'
+  `type: "custom"`) reached the agent without any check, because only function calls were read. They are tool
+  calls now: held while they stream, checked, and blocked like any other (`rm -rf ~/` in `shell_call` is X04).
+  Codex CLI's `apply_patch` custom tool is a file edit.
 
 ### Fixed
 - Settings and agent limits are checked: a non-number was a 500 error, and a negative, zero or NaN value was
