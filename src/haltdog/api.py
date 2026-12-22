@@ -205,7 +205,8 @@ async def agents(request: Request) -> list[dict[str, Any]]:
                           "drift_steps": g.drift_steps, "loop_repeat": g.loop_repeat,
                           "spend_per_minute_usd": g.spend_per_minute_usd, "max_steps_per_session": g.max_steps_per_session,
                           "allowed_domains": sorted(g.allowed_domains), "customer_reply": g.customer_reply,
-                          "guarded_tools": sorted(g.guarded_tools)}
+                          "guarded_tools": sorted(g.guarded_tools),
+                          "opt_in_rules_on": sorted(DEFAULT_OFF - g.disabled_rules)}
     return rows
 
 
@@ -239,6 +240,7 @@ class AgentConfig(BaseModel):
     max_steps_per_session: int | None = None
     allowed_domains: list[str] | None = None
     disabled_rules: list[str] | None = None
+    enabled_rules: list[str] | None = None  # opt-in rules (DEFAULT_OFF) turned on for this agent only
     customer_reply: str | None = None
     guarded_tools: list[str] | None = None
 
@@ -278,6 +280,14 @@ async def agent_config(actor_id: str, body: AgentConfig, request: Request) -> di
         cfg["guarded_tools"] = _tool_patterns(cfg["guarded_tools"])
         if not cfg["guarded_tools"]:
             del cfg["guarded_tools"]
+    for key, allowed in (("enabled_rules", DEFAULT_OFF), ("disabled_rules", RULES)):
+        if key in cfg:
+            bad = [r for r in cfg[key] if r not in allowed]
+            if bad:
+                raise HTTPException(400, f"{key} can only name {', '.join(sorted(allowed))}; not {', '.join(bad)}")
+            cfg[key] = sorted(set(cfg[key]))
+            if not cfg[key]:
+                del cfg[key]
     await wd_of(request).update_actor_config(actor_id, cfg)
     return {"ok": True, "config": cfg}
 

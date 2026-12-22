@@ -610,6 +610,9 @@ def guardrails_from(settings: Any, actor_config: dict[str, Any] | None, rule_con
             g.disabled_rules.add(rule_id)
         if rc.get("mode") and rc["mode"] != "inherit":
             g.rule_modes[rule_id] = rc["mode"]
+    for rule_id in cfg.get("enabled_rules") or []:  # an opt-in rule turned on for this agent only
+        if rule_id in DEFAULT_OFF:
+            g.disabled_rules.discard(rule_id)
     for rule_id in cfg.get("disabled_rules") or []:
         g.disabled_rules.add(rule_id)
     return g

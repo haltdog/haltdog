@@ -90,8 +90,8 @@ your code can still tell from the `x-haltdog-blocked` response header.
 | Dangerous action | destructive file/database/git commands, pipe-to-shell, secret exfiltration, payments | block the tool call before the agent sees it |
 | Guarded tool | any call to a tool you name in `guarded_tools` (for example `deploy_prod`, `send_email`, `post_*`), globally or per agent | block it, or hold it for **Allow once** |
 | Fake completion, lazy shortcuts | claims “done” without tool use, after an error or without testing its last edit; results on random or mock data; placeholder output | flag (suspected) |
-| Personal ID in prompt (off by default, for accounting, health and finance) | tax file number, Medicare, card, IBAN, HKID, UK NI number or labelled bank account in new content going to the model; numbers need a valid check digit | refuse the request before it is sent; a request it cannot check is refused too |
-| Unapproved promise (off by default, for support bots) | a reply that promises a refund, credit, discount or compensation; refusals and policy statements do not count | alert (suspected) |
+| Personal ID in prompt (off by default, for accounting, health and finance; can be on for one agent only) | tax file number, Medicare, card, IBAN, HKID, UK NI number or labelled bank account in new content going to the model; numbers need a valid check digit | refuse the request before it is sent; a request it cannot check is refused too |
+| Unapproved promise (off by default, for support bots; can be on for one agent only) | a reply that promises a refund, credit, discount or compensation; refusals and policy statements do not count | alert (suspected) |
 
 Two global modes: **Watch only** (record what would have been stopped) and **Protect** (stop critical
 activity and alert you). Each rule can also follow the global mode, always stop, alert only or record only,

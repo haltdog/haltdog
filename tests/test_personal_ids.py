@@ -181,3 +181,27 @@ def test_scanning_only_around_numbers_finds_the_same_as_a_full_scan():
         parts = [rnd.choice(ids) if rnd.random() < 0.02 else rnd.choice(filler) for _ in range(rnd.randint(1, 300))]
         text = rnd.choice([" ", "", "\n"]).join(parts)
         assert find_personal_ids(text) == _scan_ids(text), text[:300]
+
+
+async def test_on_for_one_agent_only(tmp_path):
+    up = Upstream(lambda r: httpx.Response(200, json=anthropic_json([{"type": "text", "text": "ok"}])))
+    async with running_app(tmp_path, up, mode="enforce") as (app, client):
+        wd = app.state.wd
+        for agent in ("bookkeeper", "marketing-bot"):
+            await wd.repo.upsert_actor(agent, agent)
+        r = await client.put("/api/v1/agents/bookkeeper/config", json={"enabled_rules": ["X09"]})
+        assert r.status_code == 200 and r.json()["config"] == {"enabled_rules": ["X09"]}
+        tfn = _ask("Lodge for TFN 123 456 782")
+        r = await client.post("/anthropic/v1/messages", headers=_hdr("o-1"), json=tfn)
+        assert r.status_code == 403 and r.headers["x-haltdog-blocked"] == "personal_data"
+        other = {**_hdr("o-2"), "x-haltdog-agent": "marketing-bot"}
+        assert (await client.post("/anthropic/v1/messages", headers=other, json=tfn)).status_code == 200
+        agents = {a["id"]: a["effective"]["opt_in_rules_on"] for a in (await client.get("/api/v1/agents")).json()}
+        assert agents["bookkeeper"] == ["X09"] and agents["marketing-bot"] == []
+        # only opt-in rules can be turned on per agent, and only real rules turned off
+        assert (await client.put("/api/v1/agents/bookkeeper/config", json={"enabled_rules": ["X01"]})).status_code == 400
+        assert (await client.put("/api/v1/agents/bookkeeper/config", json={"disabled_rules": ["NOPE"]})).status_code == 400
+        # turning a rule off for the agent still wins
+        r = await client.put("/api/v1/agents/bookkeeper/config", json={"enabled_rules": ["X09"], "disabled_rules": ["X09"]})
+        assert r.status_code == 200
+        assert (await client.post("/anthropic/v1/messages", headers=_hdr("o-3"), json=tfn)).status_code == 200

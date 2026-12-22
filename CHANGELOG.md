@@ -29,6 +29,9 @@
   only near a BSB, sort code or bank; so order numbers, part numbers, ACNs and shop account numbers pass.
   Refusals go in the task's history and the audit log, and Telegram or the webhook (`signal.refused`) tells you
   once per task per 10 minutes. In Watch only it is recorded and alerted, and the call goes through.
+- **Opt-in rules per agent**: X09 (personal IDs) and X07 (unapproved promises) can be switched on for one agent
+  in its sheet on the Agents page (`enabled_rules` in the API), for example only the bookkeeping agent, while
+  they stay off for the rest. Switching a rule off for an agent (`disabled_rules`) still wins.
 - **Guarded tools** (patch #16/#19, rule **X08**): name the tools that always need a person (`guarded_tools`,
   shell-style wildcards, in Settings, per agent, `haltdog.yaml` or `HALTDOG_GUARDED_TOOLS=a,b*`). Any call to one
   is blocked before the agent sees it, or held for **Allow once** when Ask me first is on, whatever its arguments.
@@ -125,7 +128,8 @@
   saved, which could switch a rule off without a word (a NaN budget) or stop every call (identical calls in a
   row = 0). Each number now has a range and a bad one is refused with a reason; alert and dashboard addresses
   must be http(s). The dashboard shows why any action failed instead of doing nothing. A task whose calls were
-  refused before sending (personal ID, paused agent or project, spent budget) no longer reads “No problems found”. The same ranges apply to
+  refused before sending (personal ID, paused agent or project, spent budget) no longer reads “No problems found”.
+  Long agent sheets scroll instead of squeezing their rows, and saving one keeps `disabled_rules` set through the API. The same ranges apply to
   `haltdog.yaml` and `HALTDOG_*` (a bad one stops `haltdog run` with one line saying which; `haltdog doctor`
   shows it too), and a bad value saved by 0.1.0 is skipped with a warning, keeping the default.
 - Your own model prices: `pricing:` in `haltdog.yaml` was documented but never read, so OpenAI, Gemini and other

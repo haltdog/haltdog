@@ -516,6 +516,8 @@
   function editAgent(a) {
     const c = a.config || {}, e = a.effective;
     const row = (k, label, step = "any") => `<div class="field-row"><label class="t" for="f-${k}"><b>${label}</b></label><input id="f-${k}" type="number" min="0" step="${step}" name="${k}" value="${esc(c[k] ?? "")}" placeholder="${esc(e[k])}"></div>`;
+    const own = new Set(c.enabled_rules || []), onAll = new Set((e.opt_in_rules_on || []).filter((r) => !own.has(r)));
+    const optIn = (rid, label, sub) => `<div class="field-row"><div class="t"><b>${label}</b><small>${onAll.has(rid) ? "On for every agent in Rules & modes." : esc(sub)}</small></div><label class="switch"><input type="checkbox" role="switch" name="enabled_rules" value="${rid}" aria-label="${esc(label)}"${own.has(rid) || onAll.has(rid) ? " checked" : ""}${onAll.has(rid) ? " disabled" : ""}><span class="track"></span></label></div>`;
     sheet(a.name, `<label class="f" for="f-mode">Mode</label><select id="f-mode" name="mode"><option value="">Use global mode</option><option value="enforce"${c.mode === "enforce" ? " selected" : ""}>Protect</option><option value="shadow"${c.mode === "shadow" ? " selected" : ""}>Watch only</option></select>
       <p class="hint" style="margin-bottom:14px">Blank limits follow global settings.</p>
       ${row("daily_budget_usd", "Daily budget per agent (US$)")}${row("burst_cost_usd", "Stop after wasting (US$)")}${row("spend_per_minute_usd", "Max spend per minute (US$)")}
@@ -524,10 +526,17 @@
       <p class="hint">Sending secrets to other domains is blocked.</p>
       <label class="f" for="f-guard" style="margin-top:18px">Tools that always need a person</label><input id="f-guard" type="text" name="guarded_tools" value="${esc((c.guarded_tools || []).join(", "))}" placeholder="${esc((e.guarded_tools || []).join(", ") || "deploy_prod, send_email")}">
       <p class="hint">Added to the ones in Settings. * as a wildcard.</p>
+      <div class="f" style="margin-top:18px">Extra checks for this agent</div>
+      ${optIn("X09", "Keep personal IDs from the model", "Tax file, Medicare, card, IBAN, HKID and UK NI numbers are refused before they are sent. For accounting, health and finance agents.")}
+      ${optIn("X07", "Flag refund or discount promises", "A reply that promises money or goods is flagged. For support bots.")}
       <label class="f" for="f-reply" style="margin-top:18px">Reply to customers when stopped</label><textarea id="f-reply" name="customer_reply" rows="3" maxlength="1000" placeholder="Thanks for waiting! A colleague will reply to you here shortly.">${esc(c.customer_reply || "")}</textarea>
       <p class="hint">For support bots. When this agent is stopped, its users get this text as a normal reply instead of an error. Blank keeps the error.</p>`, async (f) => {
-      const body = {};
-      for (const [k, v] of new FormData(f).entries()) { if (v.trim() === "") continue; body[k] = k === "allowed_domains" || k === "guarded_tools" ? v.split(/[\s,]+/).filter(Boolean) : k === "mode" || k === "customer_reply" ? v : Number(v); }
+      const body = c.disabled_rules ? { disabled_rules: c.disabled_rules } : {};  // set through the API; keep it
+      for (const [k, v] of new FormData(f).entries()) {
+        if (v.trim() === "") continue;
+        if (k === "enabled_rules") { (body.enabled_rules = body.enabled_rules || []).push(v); continue; }
+        body[k] = k === "allowed_domains" || k === "guarded_tools" ? v.split(/[\s,]+/).filter(Boolean) : k === "mode" || k === "customer_reply" ? v : Number(v);
+      }
       await api(`/agents/${encodeURIComponent(a.id)}/config`, { method: "PUT", body });
       toast("Saved. New limits apply to the next request."); render(true);
     });

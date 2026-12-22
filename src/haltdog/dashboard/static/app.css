@@ -323,7 +323,7 @@ tr.click:hover .t2.reveal, tr.click:focus-within .t2.reveal, tr.hot .t2.reveal {
 .acc .acc-body.flush { padding: 0 0 6px; }
 
 /* ------------------------------------------------------------ forms */
-label.f { display: block; font-size: 14px; font-weight: 600; margin-bottom: 8px; }
+label.f, div.f { display: block; font-size: 14px; font-weight: 600; margin-bottom: 8px; }
 input[type="text"], input[type="url"], input[type="number"], input[type="password"], input[type="search"], select, textarea {
   -webkit-appearance: none; appearance: none; width: 100%; min-height: 44px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line-2);
   background: var(--surface); color: var(--text); font: inherit; font-size: 15px;
@@ -371,6 +371,7 @@ dialog .x { position: absolute; top: 12px; right: 12px; }
 dialog .box { position: relative; }
 dialog.sheet { position: fixed; inset: 0 0 0 auto; margin: 0; height: 100%; width: min(490px, 94vw); }
 dialog.sheet .box { height: 100%; overflow-y: auto; background: var(--surface); border-left: 1px solid var(--line); padding: 26px 26px 24px; box-shadow: var(--shadow-2); animation: slide .26s ease-out; display: flex; flex-direction: column; }
+dialog.sheet .box > * { flex-shrink: 0; }  /* a long sheet scrolls; its rows never squeeze */
 dialog.sheet .box h2 { font-size: 22px; font-weight: 700; padding-right: 40px; margin-bottom: 22px; }
 dialog.sheet .foot { display: flex; justify-content: flex-end; gap: 10px; margin-top: auto; padding-top: 22px; }
 @keyframes fade { from { opacity: 0; } }
