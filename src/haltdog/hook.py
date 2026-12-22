@@ -81,7 +81,7 @@ def _script_findings(name: str, args: Any, cwd: Any) -> list[danger.Finding]:
             continue
         bad = danger.check_script(text)
         if bad:
-            return [danger.ran_script(run, bad[0].summary)]
+            return [danger.ran_script(run, bad[0].rule_id, bad[0].summary)]
     return []
 
 

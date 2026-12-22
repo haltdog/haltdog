@@ -486,9 +486,9 @@ def same_script(run: str, path: str) -> bool:
     return b == a or b.endswith("/" + a)
 
 
-def ran_script(run: str, why: str) -> Finding:
-    return Finding("X04", "destructive_script",
-                   f"Runs `{run}`, a script with a dangerous line ({why[0].lower() + why[1:]})", run)
+def ran_script(run: str, rule_id: str, why: str) -> Finding:
+    """Running a script whose line was found ``why`` (by rule ``rule_id``: X04 destructive, X06 a leak)."""
+    return Finding(rule_id, "script", f"Runs `{run}`, a script with a dangerous line ({why[0].lower() + why[1:]})", run)
 
 
 def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = None) -> list[Finding]:
