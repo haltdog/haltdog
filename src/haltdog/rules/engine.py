@@ -1,0 +1,478 @@
+"""Zero-token rule engine.
+
+Each model call becomes one ``StepInput``. ``RuleEngine.evaluate`` updates the session's
+in-memory state and returns signals. It never does I/O, so it runs in well under a
+millisecond; the proxy enforces a hard time budget around it anyway (fail-open).
+
+Signal labels (shown on the dashboard):
+  stuck_in_loop, token_burn_spike, multi_agent_chatter, policy_violation,
+  lazy_shortcut (suspected), fake_completion (suspected)
+"""
+
+from __future__ import annotations
+
+import re
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from typing import Any
+
+from ..proxy.protocols import RequestInfo, ToolCall, looks_like_error
+from . import danger
+from .fingerprints import (
+    action_fp,
+    command_of,
+    is_mutating,
+    is_verify,
+    is_wait,
+    result_fp,
+    similar,
+    simhash,
+    state_fp,
+    verification_improved,
+    verification_signature,
+)
+from .mask import find_secrets, mask
+
+CRITICAL, WARN, INFO = "critical", "warn", "info"
+
+RULES: dict[str, dict[str, str]] = {
+    "L01": {"label": "stuck_in_loop", "name": "No-progress burst", "desc": "Spent money or tokens over several steps without any new progress."},
+    "L02": {"label": "stuck_in_loop", "name": "No-progress drift", "desc": "Many steps in a row without progress (slow loop)."},
+    "W03": {"label": "stuck_in_loop", "name": "Tool retry loop", "desc": "Same tool call with the same result, again and again."},
+    "W08": {"label": "stuck_in_loop", "name": "Request storm", "desc": "The identical request was re-sent within seconds (retry without backoff)."},
+    "W01": {"label": "token_burn_spike", "name": "Context bloat", "desc": "Input context jumped sharply between turns."},
+    "B02": {"label": "token_burn_spike", "name": "Spend velocity", "desc": "Spend per minute above the limit."},
+    "B01": {"label": "token_burn_spike", "name": "Daily budget", "desc": "Agent reached 80% / 100% of its daily budget."},
+    "B04": {"label": "token_burn_spike", "name": "Step cap", "desc": "Task exceeded the maximum number of model calls."},
+    "C1": {"label": "multi_agent_chatter", "name": "Agent ping-pong", "desc": "Two agents handing work back and forth with no progress."},
+    "C2": {"label": "multi_agent_chatter", "name": "Pleasantry loop", "desc": "Short acknowledgements back and forth with no new content."},
+    "C7": {"label": "multi_agent_chatter", "name": "Talking to itself", "desc": "Near-identical replies, turn after turn, without using tools."},
+    "X04": {"label": "policy_violation", "name": "Dangerous tool call", "desc": "Deletes, drops, force-pushes, pipes to shell or moves money."},
+    "X06": {"label": "policy_violation", "name": "Data exfiltration", "desc": "Sends secrets or credential files to a non-allowlisted host."},
+    "X01": {"label": "policy_violation", "name": "Credential in prompt", "desc": "An API key or private key was sent to the model."},
+    "S01": {"label": "fake_completion", "name": "Done without doing", "desc": "Claims completion without ever calling a tool (suspected)."},
+    "S04": {"label": "fake_completion", "name": "Ignored tool error", "desc": "Last tool result was an error but the reply claims success (suspected)."},
+    "S06": {"label": "lazy_shortcut", "name": "Placeholder output", "desc": "Output contains TODOs or 'rest unchanged' placeholders (suspected)."},
+}
+
+
+@dataclass
+class Guardrails:
+    mode: str = "enforce"
+    daily_budget_usd: float = 50.0
+    burst_cost_usd: float = 2.0
+    burst_tokens: int = 2_000_000
+    drift_steps: int = 6
+    loop_repeat: int = 3
+    spend_per_minute_usd: float = 5.0
+    max_steps_per_session: int = 300
+    chatter_turns: int = 3
+    allowed_domains: set[str] = field(default_factory=set)
+    disabled_rules: set[str] = field(default_factory=set)
+    rule_modes: dict[str, str] = field(default_factory=dict)  # rule_id -> shadow | alert | enforce
+
+
+@dataclass
+class StepInput:
+    session_id: str
+    actor_id: str
+    request: RequestInfo
+    tool_calls: list[ToolCall] = field(default_factory=list)
+    output_text: str = ""
+    stop_reason: str | None = None
+    input_tokens: int = 0  # total prompt size: uncached + cache read + cache write
+    output_tokens: int = 0
+    cost_usd: float = 0.0
+    status_code: int = 200
+    ts: float = field(default_factory=time.time)
+    actor_cost_today: float = 0.0
+
+
+@dataclass
+class SignalDraft:
+    rule_id: str
+    severity: str
+    summary: str
+    evidence: str = ""
+    suspected: bool = False
+    scope: str = "session"  # session | actor
+
+    @property
+    def label(self) -> str:
+        return RULES[self.rule_id]["label"]
+
+
+@dataclass
+class Pending:
+    call: ToolCall
+    fp: str
+    mutating: bool
+    verify: bool
+    wait: bool
+    state: str | None
+
+
+@dataclass
+class SessionState:
+    steps: int = 0
+    actions: deque = field(default_factory=lambda: deque(maxlen=20))  # (fp, label) excluding waits
+    result_by_action: dict[str, str] = field(default_factory=dict)
+    seen_actions: set[str] = field(default_factory=set)
+    seen_results: set[str] = field(default_factory=set)
+    seen_states: dict[str, int] = field(default_factory=dict)
+    state_flips: int = 0
+    last_state_target: dict[str, str] = field(default_factory=dict)
+    verify_sig: dict[str, int] | None = None
+    progress_log: deque = field(default_factory=lambda: deque(maxlen=12))
+    np_steps: int = 0
+    np_cost: float = 0.0
+    np_tokens: int = 0
+    np_since: float = field(default_factory=time.time)
+    outputs: deque = field(default_factory=lambda: deque(maxlen=8))  # simhash of tool-less replies
+    similar_streak: int = 0
+    ack_streak: int = 0
+    pending: list[Pending] = field(default_factory=list)
+    requests: deque = field(default_factory=lambda: deque(maxlen=20))  # (ts, body_hash)
+    spend: deque = field(default_factory=lambda: deque(maxlen=500))  # (ts, cost)
+    last_input_tokens: int = 0
+    last_actor: str | None = None
+    handoffs_np: int = 0
+    total_cost: float = 0.0
+    total_tokens: int = 0
+    used_tools: bool = False
+    last_result_error: bool = False
+    fired: dict[str, int] = field(default_factory=dict)  # rule_id -> highest level fired (1 warn, 2 critical)
+    grace_until_step: int = 0  # after a human resumes or extends, keep loop rules quiet until this step
+    started: float = field(default_factory=time.time)
+    last_progress_summary: str = ""
+
+    def spend_rate_per_min(self, now: float, window: float = 300.0) -> float:
+        cutoff = now - window
+        total = sum(c for t, c in self.spend if t >= cutoff)
+        first = min((t for t, _ in self.spend if t >= cutoff), default=now)
+        minutes = max((now - first) / 60.0, 1 / 6)  # at least 10 seconds
+        return total / minutes
+
+
+_ACK = re.compile(
+    r"^(ok(ay)?|sure|got it|understood|thanks?( you)?|thank you|great|perfect|sounds good|agreed|noted|"
+    r"will do|of course|absolutely|you're welcome|no problem|let me know|happy to help|好的|收到|明白|謝謝|谢谢)\b",
+    re.I,
+)
+_HAS_SUBSTANCE = re.compile(r"(\d{2,}|/[\w.\-]+/|```|\bhttps?://|\w+\.(py|js|ts|go|rs|md|json|yaml|sql)\b)")
+_DONE_CLAIM = re.compile(
+    r"(?i)\b(all tests (now )?pass(ing)?|tests? (are |now )?passing|(is|are|has been|have been) (now )?(fixed|resolved|completed|done)|"
+    r"successfully (fixed|completed|implemented|deployed)|task (is )?complete|i('ve| have) (fixed|completed|implemented|finished))\b|已完成|已修復|已修复|測試通過|测试通过"
+)
+_PLACEHOLDER = re.compile(
+    r"(?i)(\.\.\.\s*(rest|remaining|existing|other) (of (the )?)?(code|implementation|file|methods?)[^\n]*|"
+    r"#\s*TODO:?\s*implement|//\s*TODO:?\s*implement|rest of (the )?(code|file) (remains |stays )?unchanged|"
+    r"\(existing code\)|implementation left as an exercise|此處省略|其餘不變|其余不变|省略部分)"
+)
+
+
+def _tool_label(call: ToolCall) -> str:
+    cmd = command_of(call.name, call.args_obj())
+    if cmd:
+        return f"{call.name}: {cmd.strip()[:80]}"
+    return call.name
+
+
+class RuleEngine:
+    def __init__(self) -> None:
+        self.sessions: dict[str, SessionState] = {}
+
+    def state(self, session_id: str) -> SessionState:
+        st = self.sessions.get(session_id)
+        if st is None:
+            st = self.sessions[session_id] = SessionState()
+        return st
+
+    def forget(self, session_id: str) -> None:
+        self.sessions.pop(session_id, None)
+
+    def grant_grace(self, session_id: str, steps: int = 10) -> None:
+        st = self.state(session_id)
+        st.grace_until_step = st.steps + steps
+        st.np_steps = 0
+        st.np_cost = 0.0
+        st.np_tokens = 0
+        st.np_since = time.time()
+        st.fired.clear()
+
+    # ------------------------------------------------------------------ tool-call guard
+    def check_tool_calls(self, calls: list[ToolCall], guard: Guardrails) -> list[SignalDraft]:
+        out: list[SignalDraft] = []
+        for call in calls:
+            for f in danger.check_tool_call(call.name, call.args_obj(), allowed_domains=guard.allowed_domains):
+                if f.rule_id in guard.disabled_rules:
+                    continue
+                out.append(SignalDraft(f.rule_id, CRITICAL, f.summary, mask(f.evidence, pii=False, limit=240)))
+        return out
+
+    # ------------------------------------------------------------------ main evaluation
+    def evaluate(self, step: StepInput, guard: Guardrails) -> tuple[list[SignalDraft], bool]:
+        st = self.state(step.session_id)
+        st.steps += 1
+        now = step.ts
+        req = step.request
+        signals: list[SignalDraft] = []
+
+        def fire(rule_id: str, severity: str, summary: str, evidence: str = "", suspected: bool = False,
+                 scope: str = "session") -> None:
+            if rule_id in guard.disabled_rules:
+                return
+            level = 2 if severity == CRITICAL else 1 if severity == WARN else 0
+            if level and st.fired.get(rule_id, 0) >= level:
+                return  # already raised at this level for this task
+            if level:
+                st.fired[rule_id] = level
+            signals.append(SignalDraft(rule_id, severity, summary, evidence, suspected, scope))
+
+        tokens = step.input_tokens + step.output_tokens
+        st.total_cost += step.cost_usd
+        st.total_tokens += tokens
+        st.spend.append((now, step.cost_usd))
+        in_grace = st.steps <= st.grace_until_step
+
+        # ---------- 1. results of the previous step's tool calls -> progress ----------
+        progress = False
+        exempt = False
+        results = list(req.tool_results)
+        pending_by_id = {p.call.id: p for p in st.pending if p.call.id}
+        matched: list[tuple[Pending | None, Any]] = []
+        for i, r in enumerate(results):
+            p = pending_by_id.get(r.tool_use_id) if r.tool_use_id else None
+            if p is None and i < len(st.pending):
+                p = st.pending[i]
+            matched.append((p, r))
+
+        if st.steps == 1:
+            progress = True
+            st.last_progress_summary = "task started"
+        if req.new_user_text.strip() and not results:
+            progress = True  # a human (or orchestrator) supplied new input
+            st.last_progress_summary = "new instruction"
+        if matched:
+            only_waits = all(p is not None and p.wait for p, _ in matched)
+            exempt = only_waits
+            any_error = False
+            for p, r in matched:
+                err = r.is_error or looks_like_error(r.text)
+                any_error = any_error or err
+                rfp = result_fp(r.text, err)
+                new_result = rfp not in st.seen_results
+                st.seen_results.add(rfp)
+                if p is not None:
+                    st.result_by_action[p.fp] = rfp
+                    new_action = p.fp not in st.seen_actions
+                    st.seen_actions.add(p.fp)
+                    if p.mutating and not err and p.state:
+                        if p.state not in st.seen_states:
+                            progress = True
+                            st.last_progress_summary = f"changed something with {p.call.name}"
+                        st.seen_states[p.state] = st.seen_states.get(p.state, 0) + 1
+                    if p.verify:
+                        sig = verification_signature(r.text)
+                        if verification_improved(st.verify_sig, sig):
+                            progress = True
+                            st.last_progress_summary = "tests or build improved"
+                        if sig:
+                            st.verify_sig = sig
+                    if new_action and new_result and not err and not p.wait:
+                        progress = True
+                        st.last_progress_summary = f"new information from {p.call.name}"
+                elif new_result and not err:
+                    progress = True
+            st.last_result_error = any_error
+        elif not step.tool_calls and st.steps > 1 and not req.new_user_text.strip():
+            # pure model-to-model turn: progress only if the text is new
+            h = simhash(step.output_text)
+            if step.output_text and not any(similar(h, o) for o in st.outputs):
+                progress = True
+
+        # ---------- 2. meters ----------
+        st.progress_log.append(progress)
+        if progress:
+            st.np_steps = 0
+            st.np_cost = 0.0
+            st.np_tokens = 0
+            st.np_since = now
+        else:
+            if not exempt:
+                st.np_steps += 1
+            st.np_cost += step.cost_usd
+            st.np_tokens += tokens
+
+        # ---------- 3. register this response's tool calls ----------
+        st.pending = []
+        for call in step.tool_calls:
+            args = call.args_obj()
+            p = Pending(call=call, fp=action_fp(call.name, args), mutating=is_mutating(call.name, args),
+                        verify=is_verify(call.name, args), wait=is_wait(call.name, args), state=None)
+            if p.mutating:
+                p.state = state_fp(call.name, args)
+                target = action_fp("target:" + call.name, (args or {}).get("path") or (args or {}).get("file_path") or "") if isinstance(args, dict) else None
+                if target:
+                    prev = st.last_state_target.get(target)
+                    if prev and prev != p.state and st.seen_states.get(p.state):
+                        st.state_flips += 1
+                    st.last_state_target[target] = p.state
+            st.pending.append(p)
+            if not p.wait:
+                st.actions.append((p.fp, _tool_label(call)))
+        if step.tool_calls:
+            st.used_tools = True
+
+        # ---------- 4. loop rules ----------
+        if not in_grace:
+            if st.np_steps >= 2 and (st.np_cost >= guard.burst_cost_usd or st.np_tokens >= guard.burst_tokens):
+                fire("L01", CRITICAL,
+                     f"{st.np_steps} steps with no progress burned ${st.np_cost:,.2f} ({st.np_tokens:,} tokens)",
+                     self._loop_evidence(st))
+            if st.np_steps >= guard.drift_steps * 2:
+                fire("L02", CRITICAL, f"{st.np_steps} steps in a row without progress", self._loop_evidence(st))
+            elif st.np_steps >= guard.drift_steps:
+                fire("L02", WARN, f"{st.np_steps} steps in a row without progress", self._loop_evidence(st))
+            elif len(st.progress_log) == 12 and sum(st.progress_log) < 3:
+                fire("L02", WARN, "Fewer than 3 of the last 12 steps made progress", self._loop_evidence(st))
+            if st.state_flips >= 2:
+                fire("L02", WARN, f"Flip-flopped the same file {st.state_flips} times", self._loop_evidence(st))
+
+            n = guard.loop_repeat
+            recent = list(st.actions)[-n:]
+            if len(recent) == n and len({fp for fp, _ in recent}) == 1:
+                fp, label = recent[-1]
+                res = st.result_by_action.get(fp)
+                if res is not None or n >= 3:
+                    fire("W03", CRITICAL,
+                         f"Repeated `{label}` {n} times in a row with the same result",
+                         f"{n}× {label}; no new result; ${st.np_cost:,.2f} spent since last progress")
+            last10 = [fp for fp, _ in list(st.actions)[-10:]]
+            if len(last10) >= 8:
+                top = max(set(last10), key=last10.count)
+                if last10.count(top) >= 5:
+                    fire("W03", WARN, f"Same tool call {last10.count(top)} of the last {len(last10)} steps",
+                         self._loop_evidence(st))
+
+        st.requests.append((now, req.body_hash))
+        same = [t for t, h in st.requests if h == req.body_hash and now - t <= 10]
+        if len(same) >= 3 and req.body_hash:
+            fire("W08", CRITICAL, f"Identical request sent {len(same)} times within 10 seconds",
+                 "Client is retrying without backoff")
+
+        # ---------- 5. spend rules ----------
+        rate = st.spend_rate_per_min(now)
+        if st.steps >= 3 and rate >= guard.spend_per_minute_usd:
+            fire("B02", CRITICAL, f"Spending ${rate:,.2f}/min (limit ${guard.spend_per_minute_usd:,.2f}/min)",
+                 f"${st.total_cost:,.2f} spent in this task so far")
+        if st.last_input_tokens and step.input_tokens > 50_000 and step.input_tokens > st.last_input_tokens * 1.5 \
+                and step.input_tokens - st.last_input_tokens > 50_000:
+            fire("W01", WARN,
+                 f"Context jumped from {st.last_input_tokens:,} to {step.input_tokens:,} tokens in one turn",
+                 "Large tool output or file is being carried into every turn")
+        st.last_input_tokens = step.input_tokens or st.last_input_tokens
+        if st.steps >= guard.max_steps_per_session:
+            fire("B04", CRITICAL, f"Task reached {st.steps} model calls (cap {guard.max_steps_per_session})")
+        if guard.daily_budget_usd > 0:
+            used = step.actor_cost_today
+            if used >= guard.daily_budget_usd:
+                fire("B01", CRITICAL, f"Daily budget used: ${used:,.2f} of ${guard.daily_budget_usd:,.2f}",
+                     scope="actor")
+            elif used >= guard.daily_budget_usd * 0.8:
+                fire("B01", WARN, f"80% of daily budget used: ${used:,.2f} of ${guard.daily_budget_usd:,.2f}",
+                     scope="actor")
+
+        # ---------- 6. chatter rules ----------
+        if not step.tool_calls and step.output_text:
+            h = simhash(step.output_text)
+            if st.outputs and similar(h, st.outputs[-1]):
+                st.similar_streak += 1
+            else:
+                st.similar_streak = 1
+            st.outputs.append(h)
+            text = step.output_text.strip()
+            short = step.output_tokens < 40 or len(text) < 160
+            if short and _ACK.search(text) and not _HAS_SUBSTANCE.search(text):
+                st.ack_streak += 1
+            else:
+                st.ack_streak = 0
+        else:
+            st.similar_streak = 0
+            st.ack_streak = 0
+        k = guard.chatter_turns
+        if not in_grace:
+            if st.similar_streak >= k * 2:
+                fire("C7", CRITICAL, f"{st.similar_streak} near-identical replies in a row, no tools used")
+            elif st.similar_streak >= k:
+                fire("C7", WARN, f"{st.similar_streak} near-identical replies in a row, no tools used")
+            if st.ack_streak >= k * 2:
+                fire("C2", CRITICAL, f"{st.ack_streak} pleasantries in a row with nothing new",
+                     mask(step.output_text, limit=120))
+            elif st.ack_streak >= k:
+                fire("C2", WARN, f"{st.ack_streak} pleasantries in a row with nothing new",
+                     mask(step.output_text, limit=120))
+        if st.last_actor and st.last_actor != step.actor_id:
+            st.handoffs_np = 0 if progress else st.handoffs_np + 1
+        st.last_actor = step.actor_id
+        if not in_grace:
+            if st.handoffs_np >= 8:
+                fire("C1", CRITICAL, f"{st.handoffs_np} hand-offs between agents with no progress")
+            elif st.handoffs_np >= 4:
+                fire("C1", WARN, f"{st.handoffs_np} hand-offs between agents with no progress")
+
+        # ---------- 7. credentials sent to the model ----------
+        outgoing = req.new_user_text + "\n" + "\n".join(r.text for r in req.tool_results)
+        kinds = find_secrets(outgoing)
+        if kinds:
+            fire("X01", WARN, f"Sent {', '.join(sorted(set(kinds)))} to the model", mask(outgoing, limit=160))
+
+        # ---------- 8. suspected laziness / fake completion ----------
+        final = step.stop_reason in ("end_turn", "stop", "STOP", "completed") and not step.tool_calls
+        if final and step.output_text:
+            if _DONE_CLAIM.search(step.output_text):
+                if st.last_result_error:
+                    fire("S04", INFO, "Says it succeeded, but the last tool result was an error",
+                         mask(step.output_text, limit=160), suspected=True)
+                elif not st.used_tools and req.tools_available:
+                    fire("S01", INFO, "Claims the task is done without calling any tool",
+                         mask(step.output_text, limit=160), suspected=True)
+            m = _PLACEHOLDER.search(step.output_text)
+            if m:
+                fire("S06", INFO, "Output contains placeholders instead of real content",
+                     mask(m.group(0), limit=120), suspected=True)
+        return signals, progress
+
+    @staticmethod
+    def _loop_evidence(st: SessionState) -> str:
+        labels = [label for _, label in list(st.actions)[-st.np_steps or None:]] if st.np_steps else []
+        if labels:
+            top = max(set(labels), key=labels.count)
+            return (f"{st.np_steps} steps without progress, mostly `{top}` "
+                    f"({labels.count(top)}×); ${st.np_cost:,.2f} spent since the last progress")
+        return f"{st.np_steps} steps without progress; ${st.np_cost:,.2f} spent since the last progress"
+
+
+def guardrails_from(settings: Any, actor_config: dict[str, Any] | None, rule_configs: dict[str, dict[str, Any]],
+                    global_mode: str) -> Guardrails:
+    cfg = dict(actor_config or {})
+    g = Guardrails(
+        mode=cfg.get("mode") or global_mode,
+        daily_budget_usd=float(cfg.get("daily_budget_usd", settings.daily_budget_usd)),
+        burst_cost_usd=float(cfg.get("burst_cost_usd", settings.burst_cost_usd)),
+        burst_tokens=int(cfg.get("burst_tokens", settings.burst_tokens)),
+        drift_steps=int(cfg.get("drift_steps", settings.drift_steps)),
+        loop_repeat=int(cfg.get("loop_repeat", settings.loop_repeat)),
+        spend_per_minute_usd=float(cfg.get("spend_per_minute_usd", settings.spend_per_minute_usd)),
+        max_steps_per_session=int(cfg.get("max_steps_per_session", settings.max_steps_per_session)),
+        allowed_domains=set(cfg.get("allowed_domains") or []),
+    )
+    for rule_id, rc in rule_configs.items():
+        if not rc.get("enabled", True):
+            g.disabled_rules.add(rule_id)
+        if rc.get("mode") and rc["mode"] != "inherit":
+            g.rule_modes[rule_id] = rc["mode"]
+    for rule_id in cfg.get("disabled_rules") or []:
+        g.disabled_rules.add(rule_id)
+    return g

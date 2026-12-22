@@ -1,0 +1,302 @@
+"""Transparent forwarding.
+
+* Request bytes go upstream unchanged (only hop-by-hop headers and our own ``x-haltdog-*``
+  headers are dropped; ``accept-encoding`` is set to ``identity`` so usage can be read).
+* Response bytes come back unchanged and unbuffered. SSE is passed through event by event;
+  the only thing ever held back is a tool-call block, for the few milliseconds it takes to
+  check it is not dangerous.
+* Fail-open: if anything inside the watchdog breaks, the request is forwarded anyway.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+import zlib
+from typing import Any, AsyncIterator
+
+import httpx
+from fastapi import Request
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+
+from .. import brand
+from ..config import ProviderConfig
+from ..core import Block, CallContext, Watchdog
+from .protocols import (
+    ResponseAccumulator,
+    ToolCall,
+    block_payload,
+    effective_protocol,
+    parse_request,
+    sse_error_event,
+)
+from .sse import SSEFramer, parse_block
+
+log = logging.getLogger("haltdog.proxy")
+
+HOP_BY_HOP = {
+    "host", "content-length", "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
+    "proxy-connection", "te", "trailer", "trailers", "transfer-encoding", "upgrade", "accept-encoding",
+}
+RESPONSE_DROP = {"connection", "keep-alive", "transfer-encoding", "content-length", "proxy-connection"}
+
+
+def _request_headers(request: Request) -> dict[str, str]:
+    out = {}
+    for k, v in request.headers.items():
+        lk = k.lower()
+        if lk in HOP_BY_HOP or lk.startswith(brand.HEADER_PREFIX):
+            continue
+        out[k] = v
+    out["accept-encoding"] = "identity"
+    return out
+
+
+async def _iter_raw(resp: httpx.Response) -> AsyncIterator[bytes]:
+    if resp.is_stream_consumed:  # some transports hand back an already-read body
+        if resp.content:
+            yield resp.content
+        return
+    async for chunk in resp.aiter_raw():
+        yield chunk
+
+
+def _response_headers(resp: httpx.Response) -> dict[str, str]:
+    return {k: v for k, v in resp.headers.items() if k.lower() not in RESPONSE_DROP}
+
+
+def block_response(ctx_protocol: str, kind: str, block: Block) -> JSONResponse:
+    return JSONResponse(
+        block_payload(ctx_protocol, kind, block.message, block.code),
+        status_code=403,
+        headers={"x-should-retry": "false", "x-haltdog-blocked": block.code, "retry-after": "86400"},
+    )
+
+
+class _ToolHold:
+    """Holds back SSE events that belong to a tool call until the call is complete and checked."""
+
+    def __init__(self, protocol: str, kind: str) -> None:
+        self.protocol = protocol
+        self.kind = kind
+        self.held: list[bytes] = []
+        self.active = False
+        self._anthropic_index: int | None = None
+        self._calls_before = 0
+
+    def wants_hold(self, event: str | None, data: Any) -> bool:
+        if not isinstance(data, dict):
+            return self.active
+        if self.protocol == "anthropic":
+            if data.get("type") == "content_block_start" and (data.get("content_block") or {}).get("type") == "tool_use":
+                self.active = True
+                self._anthropic_index = data.get("index")
+        elif self.protocol == "openai" and self.kind == "responses":
+            if data.get("type") == "response.output_item.added" and (data.get("item") or {}).get("type") == "function_call":
+                self.active = True
+        elif self.protocol == "openai":
+            for ch in data.get("choices") or []:
+                if (ch.get("delta") or {}).get("tool_calls"):
+                    self.active = True
+        return self.active
+
+    def releases(self, event: str | None, data: Any) -> bool:
+        """True when the held tool call(s) are complete."""
+        if not self.active:
+            return False
+        if data == "[DONE]":
+            return True
+        if not isinstance(data, dict):
+            return False
+        if self.protocol == "anthropic":
+            return data.get("type") == "content_block_stop" and data.get("index") == self._anthropic_index
+        if self.protocol == "openai" and self.kind == "responses":
+            return data.get("type") == "response.output_item.done"
+        if self.protocol == "openai":
+            if any(ch.get("finish_reason") for ch in data.get("choices") or []):
+                return True
+            return bool(data.get("usage")) and not data.get("choices")
+        return False
+
+
+class Forwarder:
+    def __init__(self, watchdog: Watchdog, client: httpx.AsyncClient, extra_clients: dict[str, httpx.AsyncClient] | None = None) -> None:
+        self.wd = watchdog
+        self.client = client
+        self.extra_clients = extra_clients or {}
+
+    async def handle(self, request: Request, provider_name: str, provider: ProviderConfig, path: str) -> Response:
+        t_start = time.perf_counter()
+        body = await request.body()
+        query = request.url.query
+        protocol = effective_protocol(provider.protocol, path)
+        ctx: CallContext | None = None
+        kind = "chat"
+        try:
+            info = parse_request(provider.protocol, "/" + path, query, body)
+            kind = info.kind
+            if info.kind != "other" and request.method == "POST":
+                ctx = self.wd.prepare(provider_name, protocol, info, request.headers)
+                block = await self.wd.gate(ctx)
+                ctx.gate_ms = (time.perf_counter() - t_start) * 1000
+                self.wd.stats["gate_ms_total"] += ctx.gate_ms
+                if block:
+                    self.wd.record_block(ctx, block)
+                    return block_response(protocol, kind, block)
+        except Exception:
+            self.wd.stats["fail_open"] += 1
+            log.exception("watchdog pre-check failed; forwarding anyway (fail-open)")
+            if not self.wd.settings.fail_open:
+                return JSONResponse(block_payload(protocol, kind, f"{brand.NAME} is unavailable and fail-open is off.",
+                                                  "watchdog_unavailable"), status_code=503,
+                                    headers={"x-should-retry": "true"})
+            ctx = None
+
+        url = provider.base_url.rstrip("/") + "/" + path.lstrip("/")
+        if query:
+            url += "?" + query
+        client = self.extra_clients.get(provider_name, self.client)
+        upstream_req = client.build_request(request.method, url, headers=_request_headers(request), content=body,
+                                            timeout=httpx.Timeout(self.wd.settings.upstream_timeout_s, connect=15.0))
+        try:
+            resp = await client.send(upstream_req, stream=True)
+        except httpx.TimeoutException as exc:
+            return self._upstream_error(ctx, protocol, kind, t_start, 504, "timeout", exc)
+        except httpx.HTTPError as exc:
+            return self._upstream_error(ctx, protocol, kind, t_start, 502, "connect", exc)
+
+        ctype = resp.headers.get("content-type", "")
+        encoding = resp.headers.get("content-encoding", "identity").lower()
+        if ctx is None:
+            return StreamingResponse(self._raw(resp), status_code=resp.status_code, headers=_response_headers(resp))
+        if "text/event-stream" in ctype and encoding in ("identity", ""):
+            return StreamingResponse(self._sse(ctx, resp, t_start), status_code=resp.status_code,
+                                     headers=_response_headers(resp))
+        return await self._buffered(ctx, resp, t_start, encoding)
+
+    # ------------------------------------------------------------------ helpers
+    async def _raw(self, resp: httpx.Response) -> AsyncIterator[bytes]:
+        try:
+            async for chunk in _iter_raw(resp):
+                yield chunk
+        finally:
+            await resp.aclose()
+
+    def _upstream_error(self, ctx: CallContext | None, protocol: str, kind: str, t_start: float, status: int,
+                        error_kind: str, exc: Exception) -> Response:
+        latency = (time.perf_counter() - t_start) * 1000
+        if ctx is not None:
+            self.wd.mark_evaluating(ctx.session_id)
+            self.wd.evaluate(ctx, ResponseAccumulator(protocol, kind), status=status, latency_ms=latency,
+                             ttft_ms=None, stream=False, error_kind=error_kind)
+        msg = f"{brand.NAME} could not reach the upstream provider ({type(exc).__name__})."
+        payload = block_payload(protocol, kind, msg, "upstream_unreachable")
+        if protocol == "anthropic":
+            payload["error"]["type"] = "api_error"
+        return JSONResponse(payload, status_code=status)
+
+    async def _buffered(self, ctx: CallContext, resp: httpx.Response, t_start: float, encoding: str) -> Response:
+        try:
+            raw = resp.content if resp.is_stream_consumed else await resp.aread()
+        finally:
+            await resp.aclose()
+        t_end = time.perf_counter()
+        latency = (t_end - t_start) * 1000
+        acc = ResponseAccumulator(ctx.protocol, ctx.request.kind)
+        self.wd.mark_evaluating(ctx.session_id)
+        try:
+            text = raw
+            if encoding in ("gzip", "deflate"):
+                text = zlib.decompress(raw, 16 + zlib.MAX_WBITS if encoding == "gzip" else zlib.MAX_WBITS)
+            data = json.loads(text) if text else None
+            acc.on_body(data)
+        except Exception:
+            data = None
+        block = None
+        if resp.status_code < 400 and acc.tool_calls:
+            try:
+                block = self.wd.guard_tool_calls(ctx, acc.tool_calls)
+            except Exception:
+                log.exception("tool guard failed; failing open")
+        self.wd.evaluate(ctx, acc, status=resp.status_code, latency_ms=latency, ttft_ms=latency, stream=False,
+                         blocked_stream=block is not None)
+        if block is not None:
+            return block_response(ctx.protocol, ctx.request.kind, block)
+        return Response(content=raw, status_code=resp.status_code, headers=_response_headers(resp))
+
+    async def _sse(self, ctx: CallContext, resp: httpx.Response, t_start: float) -> AsyncIterator[bytes]:
+        acc = ResponseAccumulator(ctx.protocol, ctx.request.kind)
+        framer = SSEFramer()
+        hold = _ToolHold(ctx.protocol, ctx.request.kind)
+        ttft: float | None = None
+        blocked = False
+        guard_on = True
+        status = resp.status_code
+        try:
+            async for chunk in _iter_raw(resp):
+                for raw in framer.feed(chunk):
+                    try:
+                        event, data = parse_block(raw)
+                        before = len(acc.tool_calls)
+                        if data not in (None, "[DONE]"):
+                            acc.on_event(event, data)
+                        if ttft is None and acc.content_started:
+                            ttft = (time.perf_counter() - t_start) * 1000
+                        if data == "[DONE]" or acc.stop_reason:
+                            # the client may fire its next request as soon as it sees this event:
+                            # make that request wait (≤ rule_timeout_ms) for this step's verdict
+                            self.wd.mark_evaluating(ctx.session_id)
+                        if guard_on and status < 400 and (hold.active or hold.wants_hold(event, data)):
+                            hold.held.append(raw)
+                            if not hold.releases(event, data):
+                                continue
+                            calls = self._completed_calls(acc, before, data)
+                            block = self.wd.guard_tool_calls(ctx, calls) if calls else None
+                            if block is not None:
+                                blocked = True
+                                yield sse_error_event(ctx.protocol, ctx.request.kind, block.message, block.code)
+                                return
+                            for held in hold.held:
+                                yield held
+                            hold.held.clear()
+                            hold.active = False
+                            continue
+                        if ctx.protocol == "gemini" and isinstance(data, dict) and guard_on and status < 400:
+                            calls = acc.tool_calls[before:]
+                            if calls:
+                                block = self.wd.guard_tool_calls(ctx, calls)
+                                if block is not None:
+                                    blocked = True
+                                    yield sse_error_event(ctx.protocol, ctx.request.kind, block.message, block.code)
+                                    return
+                    except Exception:
+                        guard_on = False  # fail open for the rest of this stream
+                        self.wd.stats["fail_open"] += 1
+                        log.exception("stream guard failed; passing the rest through")
+                        if hold.held:
+                            for held in hold.held:
+                                yield held
+                            hold.held.clear()
+                            hold.active = False
+                            continue
+                    yield raw
+            rest = framer.flush()
+            for held in hold.held:
+                yield held
+            if rest:
+                yield rest
+        finally:
+            latency = (time.perf_counter() - t_start) * 1000
+            self.wd.mark_evaluating(ctx.session_id)
+            await resp.aclose()
+            self.wd.evaluate(ctx, acc, status=status, latency_ms=latency, ttft_ms=ttft, stream=True,
+                             blocked_stream=blocked)
+
+    @staticmethod
+    def _completed_calls(acc: ResponseAccumulator, before: int, data: Any) -> list[ToolCall]:
+        """Tool calls completed by this event. OpenAI streams only finalise calls at finish."""
+        if acc.protocol == "openai" and acc.kind == "chat" and acc._oa_calls:
+            return [ToolCall(name=c.get("name") or "", args=c.get("args") or "", id=c.get("id"))
+                    for _, c in sorted(acc._oa_calls.items())]
+        return acc.tool_calls[before:]

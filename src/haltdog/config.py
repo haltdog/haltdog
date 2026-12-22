@@ -1,0 +1,138 @@
+"""Runtime settings.
+
+Order of precedence (highest first):
+1. values saved from the dashboard (stored in the database, see ``SettingsService``)
+2. environment variables ``HALTDOG_*``
+3. ``haltdog.yaml`` in the data directory (or the file named by ``HALTDOG_CONFIG``)
+4. defaults below
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any, Literal
+
+import yaml
+from pydantic import BaseModel, Field
+
+from . import brand
+
+Mode = Literal["shadow", "enforce"]
+
+
+class ProviderConfig(BaseModel):
+    """An upstream that the proxy can forward to."""
+
+    base_url: str
+    protocol: Literal["anthropic", "openai", "gemini"]
+    label: str = ""
+
+
+DEFAULT_PROVIDERS: dict[str, ProviderConfig] = {
+    "anthropic": ProviderConfig(base_url="https://api.anthropic.com", protocol="anthropic", label="Anthropic Claude"),
+    "openai": ProviderConfig(base_url="https://api.openai.com", protocol="openai", label="OpenAI"),
+    "gemini": ProviderConfig(
+        base_url="https://generativelanguage.googleapis.com", protocol="gemini", label="Google Gemini"
+    ),
+    "deepseek": ProviderConfig(base_url="https://api.deepseek.com", protocol="openai", label="DeepSeek"),
+    "ollama": ProviderConfig(base_url="http://127.0.0.1:11434", protocol="openai", label="Ollama (local)"),
+}
+
+
+class Settings(BaseModel):
+    host: str = "127.0.0.1"
+    port: int = 8787
+    data_dir: Path = Path.home() / ".haltdog"
+    database_url: str = ""  # empty -> sqlite file inside data_dir
+
+    # Kill switch behaviour
+    mode: Mode = "enforce"  # "shadow" only records what would have been blocked
+    fail_open: bool = True  # internal errors never block traffic
+    rule_timeout_ms: int = 50  # rule evaluation budget; on timeout we fail open
+    upstream_timeout_s: float = 600.0
+
+    # Privacy: 0 = numbers and fingerprints only, 1 = + masked evidence snippets, 2 = + full content
+    record_level: int = 1
+    offline: bool = False  # refuse every outbound host that is not a configured upstream or alert channel
+
+    # Default per-agent guard rails (each agent can override them in the dashboard)
+    daily_budget_usd: float = 50.0
+    burst_cost_usd: float = 2.0
+    burst_tokens: int = 2_000_000
+    drift_steps: int = 6
+    loop_repeat: int = 3
+    spend_per_minute_usd: float = 5.0
+    max_steps_per_session: int = 300
+
+    # Alerts
+    telegram_bot_token: str = ""
+    telegram_chat_id: str = ""
+    telegram_api_base: str = "https://api.telegram.org"
+    telegram_poll: bool = True  # long-poll button presses; works behind NAT, no public URL needed
+    webhook_url: str = ""
+    webhook_secret: str = ""
+    public_url: str = ""  # used in alert links, e.g. http://127.0.0.1:8787
+
+    providers: dict[str, ProviderConfig] = Field(default_factory=lambda: dict(DEFAULT_PROVIDERS))
+
+    # Demo mode: mount the fake upstream under /demo and seed nothing else
+    demo: bool = True
+
+    @property
+    def resolved_database_url(self) -> str:
+        if self.database_url:
+            return self.database_url
+        return f"sqlite+aiosqlite:///{(self.data_dir / 'haltdog.db').as_posix()}"
+
+    @property
+    def dashboard_url(self) -> str:
+        return self.public_url or f"http://{self.host}:{self.port}"
+
+
+_ENV_CASTS: dict[str, Any] = {
+    "port": int,
+    "fail_open": lambda v: v.lower() in {"1", "true", "yes", "on"},
+    "offline": lambda v: v.lower() in {"1", "true", "yes", "on"},
+    "telegram_poll": lambda v: v.lower() in {"1", "true", "yes", "on"},
+    "demo": lambda v: v.lower() in {"1", "true", "yes", "on"},
+    "record_level": int,
+    "rule_timeout_ms": int,
+    "upstream_timeout_s": float,
+    "daily_budget_usd": float,
+    "burst_cost_usd": float,
+    "burst_tokens": int,
+    "drift_steps": int,
+    "loop_repeat": int,
+    "spend_per_minute_usd": float,
+    "max_steps_per_session": int,
+}
+
+
+def load_settings(env: dict[str, str] | None = None, **overrides: Any) -> Settings:
+    env = dict(os.environ if env is None else env)
+    data: dict[str, Any] = {}
+
+    data_dir = Path(env.get(f"{brand.ENV_PREFIX}DATA_DIR", str(Settings().data_dir))).expanduser()
+    cfg_path = Path(env.get(f"{brand.ENV_PREFIX}CONFIG", str(data_dir / "haltdog.yaml"))).expanduser()
+    if cfg_path.is_file():
+        loaded = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+        if not isinstance(loaded, dict):
+            raise ValueError(f"{cfg_path} must contain a mapping")
+        data.update(loaded)
+
+    for field in Settings.model_fields:
+        key = f"{brand.ENV_PREFIX}{field.upper()}"
+        if key in env and field != "providers":
+            raw = env[key]
+            data[field] = _ENV_CASTS.get(field, str)(raw)
+
+    if "providers" in data:
+        merged = dict(DEFAULT_PROVIDERS)
+        for name, value in (data["providers"] or {}).items():
+            merged[name] = ProviderConfig.model_validate(value)
+        data["providers"] = merged
+
+    data.setdefault("data_dir", data_dir)
+    data.update(overrides)
+    return Settings.model_validate(data)

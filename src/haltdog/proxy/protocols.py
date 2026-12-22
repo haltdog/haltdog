@@ -1,0 +1,490 @@
+"""Read just enough of each wire format to meter it and guard it.
+
+Supported:
+- Anthropic Messages API (``/v1/messages``), JSON and SSE
+- OpenAI Chat Completions (``/v1/chat/completions``), JSON and SSE; also DeepSeek, Ollama,
+  OpenRouter, Gemini's OpenAI-compatible endpoint and anything else that speaks it
+- OpenAI Responses API (``/v1/responses``), JSON and SSE (usage + function calls)
+- Gemini native (``:generateContent`` and ``:streamGenerateContent?alt=sse``)
+
+Nothing here changes a byte of what is forwarded.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+
+def sha(text: str, n: int = 16) -> str:
+    return hashlib.sha256(text.encode("utf-8", "ignore")).hexdigest()[:n]
+
+
+@dataclass
+class ToolCall:
+    name: str
+    args: str  # JSON text (as sent by the model)
+    id: str | None = None
+
+    def args_obj(self) -> Any:
+        try:
+            return json.loads(self.args) if self.args else {}
+        except (ValueError, TypeError):
+            return self.args
+
+
+@dataclass
+class ToolResult:
+    text: str
+    is_error: bool = False
+    tool_use_id: str | None = None
+    name: str | None = None
+
+
+@dataclass
+class RequestInfo:
+    protocol: str
+    kind: str  # chat | responses | gemini | other
+    model: str | None = None
+    stream: bool = False
+    n_messages: int = 0
+    system_text: str = ""
+    first_user_text: str = ""
+    new_user_text: str = ""
+    tool_results: list[ToolResult] = field(default_factory=list)
+    tools_available: int = 0
+    body_hash: str = ""
+    prefix_hash: str = ""
+    new_chars: int = 0
+    total_chars: int = 0
+
+    @property
+    def conversation_key(self) -> str:
+        return sha(f"{self.protocol}|{self.system_text[:2000]}|{self.first_user_text[:2000]}", 20)
+
+
+def _text_of(content: Any) -> str:
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        out = []
+        for block in content:
+            if isinstance(block, str):
+                out.append(block)
+            elif isinstance(block, dict):
+                if "text" in block and isinstance(block["text"], str):
+                    out.append(block["text"])
+                elif block.get("type") == "tool_result":
+                    out.append(_text_of(block.get("content")))
+        return "\n".join(out)
+    if isinstance(content, dict):
+        return _text_of(content.get("text") or content.get("content"))
+    return str(content)
+
+
+def detect_kind(protocol: str, path: str) -> str:
+    p = path.lower()
+    if protocol == "gemini" and "/openai/" not in p:
+        return "gemini" if (":generatecontent" in p or ":streamgeneratecontent" in p) else "other"
+    if p.rstrip("/").endswith("/responses") or p.rstrip("/") == "responses":
+        return "responses"
+    if p.rstrip("/").endswith("messages") or "chat/completions" in p:
+        return "chat"
+    return "other"
+
+
+def effective_protocol(protocol: str, path: str) -> str:
+    """Gemini's OpenAI-compatible endpoint speaks the OpenAI protocol."""
+    if protocol == "gemini" and "/openai/" in path.lower():
+        return "openai"
+    return protocol
+
+
+def parse_request(protocol: str, path: str, query: str, body: bytes) -> RequestInfo:
+    protocol = effective_protocol(protocol, path)
+    kind = detect_kind(protocol, path)
+    info = RequestInfo(protocol=protocol, kind=kind, body_hash=sha(body.decode("utf-8", "ignore"), 24))
+    info.total_chars = len(body)
+    try:
+        data = json.loads(body) if body else {}
+    except ValueError:
+        return info
+    if not isinstance(data, dict):
+        return info
+
+    if protocol == "anthropic":
+        info.model = data.get("model")
+        info.stream = bool(data.get("stream"))
+        info.system_text = _text_of(data.get("system"))
+        info.tools_available = len(data.get("tools") or [])
+        msgs = data.get("messages") or []
+        info.n_messages = len(msgs)
+        names = {}
+        for m in msgs:
+            if m.get("role") == "assistant" and isinstance(m.get("content"), list):
+                for b in m["content"]:
+                    if isinstance(b, dict) and b.get("type") == "tool_use":
+                        names[b.get("id")] = b.get("name")
+        for m in msgs:
+            if m.get("role") == "user":
+                info.first_user_text = _text_of(m.get("content"))
+                break
+        if msgs and msgs[-1].get("role") == "user":
+            content = msgs[-1].get("content")
+            if isinstance(content, list):
+                for b in content:
+                    if isinstance(b, dict) and b.get("type") == "tool_result":
+                        info.tool_results.append(ToolResult(
+                            text=_text_of(b.get("content")), is_error=bool(b.get("is_error")),
+                            tool_use_id=b.get("tool_use_id"), name=names.get(b.get("tool_use_id")),
+                        ))
+                    elif isinstance(b, dict) and b.get("type") == "text":
+                        info.new_user_text += b.get("text", "")
+            else:
+                info.new_user_text = _text_of(content)
+        prefix = json.dumps(msgs[:-1], sort_keys=True, default=str) if msgs else ""
+        info.prefix_hash = sha(info.system_text + prefix)
+        info.new_chars = len(json.dumps(msgs[-1], default=str)) if msgs else 0
+
+    elif protocol == "openai" and kind == "responses":
+        info.model = data.get("model")
+        info.stream = bool(data.get("stream"))
+        info.system_text = _text_of(data.get("instructions"))
+        info.tools_available = len(data.get("tools") or [])
+        items = data.get("input")
+        if isinstance(items, str):
+            info.first_user_text = info.new_user_text = items
+            info.n_messages = 1
+        elif isinstance(items, list):
+            info.n_messages = len(items)
+            names = {}
+            for it in items:
+                if isinstance(it, dict) and it.get("type") == "function_call":
+                    names[it.get("call_id")] = it.get("name")
+            for it in items:
+                if isinstance(it, dict) and it.get("role") == "user":
+                    info.first_user_text = _text_of(it.get("content"))
+                    break
+            for it in reversed(items):
+                if not isinstance(it, dict):
+                    break
+                if it.get("type") == "function_call_output":
+                    out = it.get("output")
+                    info.tool_results.insert(0, ToolResult(text=_text_of(out), tool_use_id=it.get("call_id"),
+                                                           name=names.get(it.get("call_id"))))
+                elif it.get("role") == "user":
+                    info.new_user_text = _text_of(it.get("content"))
+                    break
+                else:
+                    break
+            prefix = json.dumps(items[:-1], sort_keys=True, default=str)
+            info.prefix_hash = sha(info.system_text + prefix)
+            info.new_chars = len(json.dumps(items[-1], default=str)) if items else 0
+
+    elif protocol == "openai":
+        info.model = data.get("model")
+        info.stream = bool(data.get("stream"))
+        info.tools_available = len(data.get("tools") or data.get("functions") or [])
+        msgs = data.get("messages") or []
+        info.n_messages = len(msgs)
+        names = {}
+        for m in msgs:
+            if m.get("role") in ("system", "developer"):
+                info.system_text += _text_of(m.get("content"))
+            if m.get("role") == "assistant":
+                for tc in m.get("tool_calls") or []:
+                    names[tc.get("id")] = (tc.get("function") or {}).get("name")
+        for m in msgs:
+            if m.get("role") == "user":
+                info.first_user_text = _text_of(m.get("content"))
+                break
+        for m in reversed(msgs):
+            role = m.get("role")
+            if role == "tool":
+                text = _text_of(m.get("content"))
+                info.tool_results.insert(0, ToolResult(text=text, tool_use_id=m.get("tool_call_id"),
+                                                       name=names.get(m.get("tool_call_id")),
+                                                       is_error=looks_like_error(text)))
+            elif role == "user":
+                if not info.tool_results:
+                    info.new_user_text = _text_of(m.get("content"))
+                break
+            else:
+                break
+        prefix = json.dumps(msgs[:-1], sort_keys=True, default=str) if msgs else ""
+        info.prefix_hash = sha(prefix)
+        info.new_chars = len(json.dumps(msgs[-1], default=str)) if msgs else 0
+
+    elif protocol == "gemini":
+        m = re.search(r"models/([^:/]+)", path)
+        info.model = m.group(1) if m else data.get("model")
+        info.stream = ":streamgeneratecontent" in path.lower()
+        info.system_text = _text_of((data.get("systemInstruction") or data.get("system_instruction") or {}).get("parts"))
+        tools = data.get("tools") or []
+        info.tools_available = sum(len(t.get("functionDeclarations") or t.get("function_declarations") or []) for t in tools)
+        contents = data.get("contents") or []
+        info.n_messages = len(contents)
+        for c in contents:
+            if c.get("role", "user") == "user":
+                info.first_user_text = _text_of(c.get("parts"))
+                break
+        if contents and contents[-1].get("role", "user") == "user":
+            for part in contents[-1].get("parts") or []:
+                if "functionResponse" in part:
+                    fr = part["functionResponse"]
+                    text = json.dumps(fr.get("response"), sort_keys=True, default=str)
+                    info.tool_results.append(ToolResult(text=text, name=fr.get("name"), is_error=looks_like_error(text)))
+                elif "text" in part:
+                    info.new_user_text += part["text"]
+        prefix = json.dumps(contents[:-1], sort_keys=True, default=str) if contents else ""
+        info.prefix_hash = sha(info.system_text + prefix)
+        info.new_chars = len(json.dumps(contents[-1], default=str)) if contents else 0
+    return info
+
+
+_ERROR_RE = re.compile(
+    r"(Traceback \(most recent call last\)|\bError:|\bERROR\b|\bFAILED\b|\bfailed\b|exit code [1-9]|"
+    r"command not found|No such file or directory|Permission denied|\bException\b)"
+)
+
+
+def looks_like_error(text: str) -> bool:
+    return bool(_ERROR_RE.search(text[:4000]))
+
+
+@dataclass
+class Usage:
+    input_tokens: int = 0  # uncached input
+    output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    reported: bool = False  # True when the upstream told us (not estimated)
+
+
+class ResponseAccumulator:
+    """Collects usage, text, tool calls and stop reason from a response, JSON or SSE."""
+
+    def __init__(self, protocol: str, kind: str) -> None:
+        self.protocol = protocol
+        self.kind = kind
+        self.usage = Usage()
+        self.text_parts: list[str] = []
+        self.tool_calls: list[ToolCall] = []
+        self.stop_reason: str | None = None
+        self.model: str | None = None
+        self.error: str | None = None
+        self.content_started = False
+        # streaming scratch
+        self._blocks: dict[int, dict[str, Any]] = {}
+        self._oa_calls: dict[int, dict[str, Any]] = {}
+        self._resp_items: dict[str, dict[str, Any]] = {}
+
+    # ---------- output ----------
+    @property
+    def text(self) -> str:
+        return "".join(self.text_parts)
+
+    def finish(self, request: RequestInfo | None = None) -> None:
+        for idx in sorted(self._oa_calls):
+            c = self._oa_calls[idx]
+            self.tool_calls.append(ToolCall(name=c.get("name") or "", args=c.get("args") or "", id=c.get("id")))
+        self._oa_calls.clear()
+        if not self.usage.reported:
+            # Upstream did not report usage (e.g. OpenAI stream without include_usage): estimate ~4 chars/token.
+            if request is not None:
+                self.usage.input_tokens = max(1, request.total_chars // 4)
+            out_chars = len(self.text) + sum(len(t.args) + len(t.name) for t in self.tool_calls)
+            self.usage.output_tokens = max(0, out_chars // 4)
+
+    # ---------- JSON bodies ----------
+    def on_body(self, data: Any) -> None:
+        if not isinstance(data, dict):
+            return
+        if "error" in data and data.get("type") in (None, "error") and not data.get("choices"):
+            err = data["error"]
+            self.error = (err.get("type") or err.get("status") or "error") if isinstance(err, dict) else str(err)
+        if self.protocol == "anthropic":
+            self.model = data.get("model")
+            for b in data.get("content") or []:
+                if b.get("type") == "text":
+                    self.text_parts.append(b.get("text", ""))
+                elif b.get("type") == "tool_use":
+                    self.tool_calls.append(ToolCall(name=b.get("name", ""), args=json.dumps(b.get("input"), sort_keys=True),
+                                                    id=b.get("id")))
+            self.stop_reason = data.get("stop_reason")
+            self._anthropic_usage(data.get("usage") or {})
+        elif self.protocol == "openai" and self.kind == "responses":
+            self._responses_final(data)
+        elif self.protocol == "openai":
+            self.model = data.get("model")
+            for ch in data.get("choices") or []:
+                msg = ch.get("message") or {}
+                if msg.get("content"):
+                    self.text_parts.append(_text_of(msg.get("content")))
+                for tc in msg.get("tool_calls") or []:
+                    fn = tc.get("function") or {}
+                    self.tool_calls.append(ToolCall(name=fn.get("name", ""), args=fn.get("arguments", ""), id=tc.get("id")))
+                self.stop_reason = ch.get("finish_reason") or self.stop_reason
+            self._openai_usage(data.get("usage"))
+        elif self.protocol == "gemini":
+            self._gemini_chunk(data)
+
+    # ---------- SSE events ----------
+    def on_event(self, event: str | None, data: Any) -> None:
+        if not isinstance(data, dict):
+            return
+        if self.protocol == "anthropic":
+            t = data.get("type") or event
+            if t == "message_start":
+                msg = data.get("message") or {}
+                self.model = msg.get("model")
+                self._anthropic_usage(msg.get("usage") or {})
+            elif t == "content_block_start":
+                block = data.get("content_block") or {}
+                self._blocks[data.get("index", 0)] = {"type": block.get("type"), "name": block.get("name"),
+                                                      "id": block.get("id"), "json": ""}
+                if block.get("type") == "text" and block.get("text"):
+                    self.text_parts.append(block["text"])
+            elif t == "content_block_delta":
+                self.content_started = True
+                d = data.get("delta") or {}
+                if d.get("type") == "text_delta":
+                    self.text_parts.append(d.get("text", ""))
+                elif d.get("type") == "input_json_delta":
+                    b = self._blocks.setdefault(data.get("index", 0), {"type": "tool_use", "json": ""})
+                    b["json"] += d.get("partial_json", "")
+            elif t == "content_block_stop":
+                b = self._blocks.pop(data.get("index", 0), None)
+                if b and b.get("type") == "tool_use":
+                    self.tool_calls.append(ToolCall(name=b.get("name") or "", args=b.get("json") or "{}", id=b.get("id")))
+            elif t == "message_delta":
+                self.stop_reason = (data.get("delta") or {}).get("stop_reason") or self.stop_reason
+                self._anthropic_usage(data.get("usage") or {}, delta=True)
+            elif t == "error":
+                err = data.get("error") or {}
+                self.error = err.get("type", "error")
+        elif self.protocol == "openai" and self.kind == "responses":
+            t = data.get("type") or event or ""
+            if t == "response.output_text.delta":
+                self.content_started = True
+                self.text_parts.append(data.get("delta", ""))
+            elif t == "response.output_item.done":
+                item = data.get("item") or {}
+                if item.get("type") == "function_call":
+                    self.content_started = True
+                    self.tool_calls.append(ToolCall(name=item.get("name", ""), args=item.get("arguments", ""),
+                                                    id=item.get("call_id")))
+            elif t in ("response.completed", "response.incomplete", "response.failed"):
+                self._responses_final(data.get("response") or {}, text=False)
+        elif self.protocol == "openai":
+            if "error" in data:
+                err = data["error"]
+                self.error = err.get("type", "error") if isinstance(err, dict) else str(err)
+            self.model = data.get("model") or self.model
+            for ch in data.get("choices") or []:
+                d = ch.get("delta") or {}
+                if d.get("content"):
+                    self.content_started = True
+                    self.text_parts.append(d["content"])
+                for tc in d.get("tool_calls") or []:
+                    self.content_started = True
+                    slot = self._oa_calls.setdefault(tc.get("index", 0), {"name": "", "args": "", "id": None})
+                    fn = tc.get("function") or {}
+                    if tc.get("id"):
+                        slot["id"] = tc["id"]
+                    if fn.get("name"):
+                        slot["name"] += fn["name"]
+                    if fn.get("arguments"):
+                        slot["args"] += fn["arguments"]
+                if ch.get("finish_reason"):
+                    self.stop_reason = ch["finish_reason"]
+            if data.get("usage"):
+                self._openai_usage(data["usage"])
+        elif self.protocol == "gemini":
+            self._gemini_chunk(data)
+
+    # ---------- per protocol helpers ----------
+    def _anthropic_usage(self, u: dict[str, Any], delta: bool = False) -> None:
+        if not u:
+            return
+        self.usage.reported = True
+        if "input_tokens" in u and (u["input_tokens"] or not delta):
+            self.usage.input_tokens = int(u.get("input_tokens") or 0)
+        if "cache_read_input_tokens" in u and (u["cache_read_input_tokens"] or not delta):
+            self.usage.cache_read_tokens = int(u.get("cache_read_input_tokens") or 0)
+        if "cache_creation_input_tokens" in u and (u["cache_creation_input_tokens"] or not delta):
+            self.usage.cache_write_tokens = int(u.get("cache_creation_input_tokens") or 0)
+        if "output_tokens" in u:
+            self.usage.output_tokens = int(u.get("output_tokens") or 0)
+
+    def _openai_usage(self, u: dict[str, Any] | None) -> None:
+        if not u:
+            return
+        self.usage.reported = True
+        prompt = int(u.get("prompt_tokens") or u.get("input_tokens") or 0)
+        details = u.get("prompt_tokens_details") or u.get("input_tokens_details") or {}
+        cached = int(details.get("cached_tokens") or u.get("prompt_cache_hit_tokens") or 0)
+        self.usage.cache_read_tokens = cached
+        self.usage.input_tokens = max(0, prompt - cached)
+        self.usage.output_tokens = int(u.get("completion_tokens") or u.get("output_tokens") or 0)
+
+    def _responses_final(self, data: dict[str, Any], text: bool = True) -> None:
+        self.model = data.get("model") or self.model
+        self.stop_reason = data.get("status") or self.stop_reason
+        known = {c.id for c in self.tool_calls}
+        for item in data.get("output") or []:
+            if item.get("type") == "function_call" and item.get("call_id") not in known:
+                self.tool_calls.append(ToolCall(name=item.get("name", ""), args=item.get("arguments", ""),
+                                                id=item.get("call_id")))
+            elif item.get("type") == "message" and text:
+                for c in item.get("content") or []:
+                    if c.get("type") in ("output_text", "text"):
+                        self.text_parts.append(c.get("text", ""))
+        self._openai_usage(data.get("usage"))
+
+    def _gemini_chunk(self, data: dict[str, Any]) -> None:
+        if "error" in data:
+            err = data["error"]
+            self.error = err.get("status", "error") if isinstance(err, dict) else str(err)
+        self.model = data.get("modelVersion") or self.model
+        for cand in data.get("candidates") or []:
+            for part in (cand.get("content") or {}).get("parts") or []:
+                if "text" in part and not part.get("thought"):
+                    self.content_started = True
+                    self.text_parts.append(part["text"])
+                if "functionCall" in part:
+                    self.content_started = True
+                    fc = part["functionCall"]
+                    self.tool_calls.append(ToolCall(name=fc.get("name", ""), args=json.dumps(fc.get("args"), sort_keys=True)))
+            if cand.get("finishReason"):
+                self.stop_reason = cand["finishReason"]
+        um = data.get("usageMetadata")
+        if um:
+            self.usage.reported = True
+            cached = int(um.get("cachedContentTokenCount") or 0)
+            self.usage.cache_read_tokens = cached
+            self.usage.input_tokens = max(0, int(um.get("promptTokenCount") or 0) - cached)
+            self.usage.output_tokens = int(um.get("candidatesTokenCount") or 0) + int(um.get("thoughtsTokenCount") or 0)
+
+
+def block_payload(protocol: str, kind: str, message: str, code: str) -> dict[str, Any]:
+    """Error body in the client's own format, so every SDK surfaces it as a normal API error."""
+    if protocol == "anthropic":
+        return {"type": "error", "error": {"type": "permission_error", "message": message}}
+    if protocol == "gemini":
+        return {"error": {"code": 403, "message": message, "status": "PERMISSION_DENIED"}}
+    return {"error": {"message": message, "type": "haltdog_blocked", "param": None, "code": code}}
+
+
+def sse_error_event(protocol: str, kind: str, message: str, code: str) -> bytes:
+    payload = json.dumps(block_payload(protocol, kind, message, code))
+    if protocol == "anthropic":
+        return f"event: error\ndata: {payload}\n\n".encode()
+    if kind == "responses":
+        return f"event: error\ndata: {json.dumps({'type': 'error', 'code': code, 'message': message})}\n\n".encode()
+    return f"data: {payload}\n\n".encode()

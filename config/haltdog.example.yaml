@@ -1,0 +1,28 @@
+# Copy to ~/.haltdog/haltdog.yaml (or /data/haltdog.yaml in Docker). Every key is optional.
+# Environment variables win over this file: HALTDOG_<KEY>, e.g. HALTDOG_MODE=shadow.
+
+mode: enforce              # enforce = kill switch on; shadow = record only, never block
+host: 127.0.0.1            # keep it local; Docker sets 0.0.0.0 inside the container
+port: 8787
+record_level: 1            # 0 numbers only · 1 masked snippets (default) · 2 longer masked text
+fail_open: true            # if Haltdog itself errors, let traffic through untouched
+
+# Guard rails (per-agent overrides live on the Agents page)
+daily_budget_usd: 50
+burst_cost_usd: 2          # stop after wasting this much with no progress
+spend_per_minute_usd: 5
+loop_repeat: 3             # identical tool call + identical result this many times = loop
+drift_steps: 6             # steps without progress before a warning (stop at 2x)
+max_steps_per_session: 300
+
+# Alerts (or set them on the Alerts page)
+telegram_bot_token: ""
+telegram_chat_id: ""
+webhook_url: ""
+webhook_secret: ""
+public_url: ""             # https URL of the dashboard if you expose it, for links in alerts
+
+# Extra upstreams: any OpenAI- or Anthropic-compatible endpoint
+# providers:
+#   openrouter: {base_url: "https://openrouter.ai/api/v1", protocol: openai, label: "OpenRouter"}
+#   vllm: {base_url: "http://127.0.0.1:8000/v1", protocol: openai, label: "Local vLLM"}

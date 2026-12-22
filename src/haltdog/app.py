@@ -1,0 +1,115 @@
+"""Application factory: one process serves the proxy, the API, the dashboard and the demo."""
+
+from __future__ import annotations
+
+import logging
+from contextlib import asynccontextmanager
+from typing import Any
+
+import httpx
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+from . import __version__, brand
+from .config import ProviderConfig, Settings, load_settings
+from .core import Watchdog
+from .demo.fake_upstream import create_fake_app
+from .demo.runner import DemoController
+from .proxy.forward import Forwarder
+from .store import SqlRepository
+
+log = logging.getLogger("haltdog")
+
+RESERVED = {"api", "static", "healthz", "sessions", "agents", "rules", "providers", "alerts", "reports", "demo",
+            "connect", "plan", "settings", "audit", "favicon.ico", "docs", "openapi.json", "redoc"}
+
+DEMO_PROVIDERS = {
+    "demo-anthropic": ProviderConfig(base_url="http://demo-upstream", protocol="anthropic", label="Demo (Anthropic format)"),
+    "demo-openai": ProviderConfig(base_url="http://demo-upstream", protocol="openai", label="Demo (OpenAI format)"),
+}
+
+
+def create_app(settings: Settings | None = None, *, upstream_transport: httpx.AsyncBaseTransport | None = None,
+               alert_transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
+    settings = settings or load_settings()
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    for name in settings.providers:
+        if name in RESERVED:
+            raise ValueError(f"provider name '{name}' is reserved")
+
+    fake_app = create_fake_app(latency=(0.05, 0.25)) if settings.demo else None
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        repo = SqlRepository(settings.resolved_database_url)
+        alert_client = httpx.AsyncClient(transport=alert_transport) if alert_transport else None
+        wd = Watchdog(settings, repo, alert_client=alert_client)
+        await wd.start()
+        limits = httpx.Limits(max_connections=200, max_keepalive_connections=50)
+        upstream = httpx.AsyncClient(transport=upstream_transport, limits=limits, http2=False) \
+            if upstream_transport else httpx.AsyncClient(limits=limits)
+        extra: dict[str, httpx.AsyncClient] = {}
+        demo_upstream_client = None
+        if fake_app is not None:
+            demo_upstream_client = httpx.AsyncClient(transport=httpx.ASGITransport(app=fake_app),
+                                                     base_url="http://demo-upstream")
+            for name in DEMO_PROVIDERS:
+                extra[name] = demo_upstream_client
+        app.state.wd = wd
+        app.state.settings = settings
+        app.state.forwarder = Forwarder(wd, upstream, extra)
+        self_client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://haltdog.local")
+        if demo_upstream_client is not None:
+            async def after_kill(session_id: str) -> dict[str, Any]:
+                await wd.drain()
+                sigs = await repo.list_signals(session_id=session_id, limit=20)
+                acts = await repo.list_actions(session_id=session_id, limit=20)
+                act = next((a for a in acts if a["kind"] in ("pause", "block") and a["by"] == "rule"), None)
+                stop = next((s for s in sigs if act and s["rule_id"] == act["rule_id"]
+                             and s["disposition"] in ("paused", "blocked")), None)
+                return {
+                    "rule_id": stop and stop["rule_id"], "label": stop and stop["label"],
+                    "summary": stop and stop["summary"], "signal_id": stop and stop["id"],
+                    "kill_ms": act and act["latency_ms"], "saved_usd": act and act["saved_usd"],
+                }
+            app.state.demo = DemoController(wd.publish, self_client, demo_upstream_client, after_kill)
+        else:
+            app.state.demo = None
+        try:
+            yield
+        finally:
+            if app.state.demo and app.state.demo.running:
+                app.state.demo.task.cancel()
+            await self_client.aclose()
+            await upstream.aclose()
+            if demo_upstream_client:
+                await demo_upstream_client.aclose()
+            if alert_client:
+                await alert_client.aclose()
+            await wd.stop()
+
+    app = FastAPI(title=f"{brand.NAME}", version=__version__, lifespan=lifespan, docs_url="/api/docs",
+                  redoc_url=None, openapi_url="/api/openapi.json")
+
+    @app.get("/healthz")
+    async def healthz() -> dict[str, Any]:
+        return {"ok": True, "name": brand.NAME, "version": __version__}
+
+    from .api import router as api_router
+    from .dashboard.routes import mount_dashboard
+
+    app.include_router(api_router)
+    mount_dashboard(app)
+
+    @app.api_route("/{provider}/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+                   include_in_schema=False)
+    async def proxy(provider: str, path: str, request: Request):
+        cfg = settings.providers.get(provider)
+        if cfg is None and settings.demo:
+            cfg = DEMO_PROVIDERS.get(provider)
+        if cfg is None:
+            return JSONResponse({"error": {"message": f"Unknown provider '{provider}'. "
+                                           f"Use one of: {', '.join(settings.providers)}"}}, status_code=404)
+        return await request.app.state.forwarder.handle(request, provider, cfg, path)
+
+    return app

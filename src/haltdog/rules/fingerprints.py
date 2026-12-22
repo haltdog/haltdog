@@ -1,0 +1,168 @@
+"""Zero-token fingerprints. Hashes only; no raw content needs to be kept."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from typing import Any
+
+_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_ISO_TS = re.compile(r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?\b")
+_CLOCK = re.compile(r"\b\d{1,2}:\d{2}:\d{2}(\.\d+)?\b")
+_EPOCH = re.compile(r"\b1[5-9]\d{8}(\d{3})?\b")
+_UUID = re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")
+_HEX = re.compile(r"\b(0x)?[0-9a-fA-F]{16,}\b")
+_TMP = re.compile(r"(/tmp/|/var/folders/|\\Temp\\)[\w.\-/\\]+")
+_DURATION = re.compile(r"\b\d+(\.\d+)?\s?(ms|s|sec|secs|seconds|m|min|minutes)\b", re.I)
+_PID = re.compile(r"\b(pid|PID|process)\s*[:=]?\s*\d+\b")
+_ADDR = re.compile(r"\bat 0x[0-9a-fA-F]+\b")
+_WS = re.compile(r"\s+")
+
+
+def _h(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", "ignore")).hexdigest()[:16]
+
+
+def scrub(text: str) -> str:
+    text = _ANSI.sub("", text)
+    text = _ISO_TS.sub("<ts>", text)
+    text = _CLOCK.sub("<clock>", text)
+    text = _UUID.sub("<uuid>", text)
+    text = _TMP.sub("<tmp>", text)
+    text = _HEX.sub("<hex>", text)
+    text = _EPOCH.sub("<epoch>", text)
+    text = _DURATION.sub("<dur>", text)
+    text = _PID.sub("<pid>", text)
+    text = _ADDR.sub("at <addr>", text)
+    return _WS.sub(" ", text).strip()
+
+
+def _canon(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _canon(value[k]) for k in sorted(value)}
+    if isinstance(value, list):
+        return [_canon(v) for v in value]
+    if isinstance(value, str):
+        return scrub(value)
+    return value
+
+
+def action_fp(name: str, args: Any) -> str:
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except ValueError:
+            pass
+    return _h(name + "|" + json.dumps(_canon(args), sort_keys=True, ensure_ascii=False, default=str))
+
+
+def result_fp(text: str, is_error: bool = False) -> str:
+    clean = scrub(text)
+    if is_error:
+        # keep the error type and its first line; drop the noisy rest (stack frames, timings)
+        lines = [ln for ln in clean.split(" | ") if ln] or [clean]
+        m = re.search(r"([A-Za-z_][\w.]*(Error|Exception)|FAILED|failed|error)[^\n]{0,160}", clean)
+        clean = m.group(0) if m else lines[0][:200]
+    return _h(clean)
+
+
+def simhash(text: str, bits: int = 64) -> int:
+    tokens = re.findall(r"\w+", text.lower())
+    if not tokens:
+        return 0
+    shingles = [" ".join(tokens[i:i + 3]) for i in range(max(1, len(tokens) - 2))]
+    v = [0] * bits
+    for s in shingles:
+        h = int(hashlib.md5(s.encode()).hexdigest()[:16], 16)
+        for i in range(bits):
+            v[i] += 1 if (h >> i) & 1 else -1
+    out = 0
+    for i in range(bits):
+        if v[i] > 0:
+            out |= 1 << i
+    return out
+
+
+def hamming(a: int, b: int) -> int:
+    return bin(a ^ b).count("1")
+
+
+def similar(a: int, b: int, max_bits: int = 8) -> bool:
+    return hamming(a, b) <= max_bits
+
+
+_TEST_COUNTS = [
+    (re.compile(r"(\d+)\s+failed", re.I), "failed"),
+    (re.compile(r"(\d+)\s+passed", re.I), "passed"),
+    (re.compile(r"(\d+)\s+errors?\b", re.I), "errors"),
+    (re.compile(r"Tests?:\s+(\d+)\s+failed", re.I), "failed"),
+    (re.compile(r"exit (?:code|status)[:\s]+(\d+)", re.I), "exit"),
+]
+
+
+def verification_signature(text: str) -> dict[str, int] | None:
+    sig: dict[str, int] = {}
+    for rx, key in _TEST_COUNTS:
+        m = rx.search(text)
+        if m:
+            sig[key] = int(m.group(1))
+    return sig or None
+
+
+def verification_improved(prev: dict[str, int] | None, cur: dict[str, int] | None) -> bool:
+    if not prev or not cur:
+        return False
+    pf = prev.get("failed", 0) + prev.get("errors", 0)
+    cf = cur.get("failed", 0) + cur.get("errors", 0)
+    if cf < pf:
+        return True
+    if cur.get("passed", 0) > prev.get("passed", 0) and cf <= pf:
+        return True
+    return prev.get("exit", 0) != 0 and cur.get("exit", 1) == 0
+
+
+_MUTATING_NAME = re.compile(r"(write|edit|create|update|delete|remove|insert|patch|move|rename|apply|commit|push|send|post|put|upload|deploy|execute_sql|replace)", re.I)
+_MUTATING_CMD = re.compile(r"(>|>>|\bsed -i\b|\bmv\b|\bcp\b|\brm\b|\bgit (commit|push|merge|rebase|apply)\b|\bnpm (i|install)\b|\bpip install\b|\btouch\b|\bmkdir\b|\bcat <<)")
+_WAIT = re.compile(r"(^|_)(sleep|wait|poll|status|get_status|check_status|bashoutput|tail)($|_)", re.I)
+_WAIT_CMD = re.compile(r"^\s*(sleep\b|watch\b|while .*sleep)")
+_VERIFY = re.compile(r"\b(pytest|py\.test|unittest|npm (run )?test|yarn test|pnpm test|go test|cargo (test|build|check)|make( test| check| build)?|jest|vitest|mvn (test|verify)|gradle (test|build)|tsc\b|eslint|ruff|mypy|npm run build|dotnet test)\b")
+
+
+def command_of(name: str, args: Any) -> str:
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except ValueError:
+            return args
+    if isinstance(args, dict):
+        for key in ("command", "cmd", "script", "code", "sql", "query", "input"):
+            if isinstance(args.get(key), str):
+                return args[key]
+    return ""
+
+
+def is_mutating(name: str, args: Any) -> bool:
+    if _MUTATING_NAME.search(name or ""):
+        return True
+    cmd = command_of(name, args)
+    return bool(cmd and _MUTATING_CMD.search(cmd) and not _VERIFY.search(cmd))
+
+
+def is_wait(name: str, args: Any) -> bool:
+    if _WAIT.search(name or ""):
+        return True
+    cmd = command_of(name, args)
+    return bool(cmd and _WAIT_CMD.search(cmd))
+
+
+def is_verify(name: str, args: Any) -> bool:
+    if re.search(r"(^|_)(test|tests|build|lint|check)($|_)", name or "", re.I):
+        return True
+    cmd = command_of(name, args)
+    return bool(cmd and _VERIFY.search(cmd))
+
+
+def state_fp(name: str, args: Any) -> str:
+    """Target + new content: returning to an earlier hash means the agent is flip-flopping."""
+    return action_fp("state:" + (name or ""), args)

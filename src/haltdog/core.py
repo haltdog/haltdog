@@ -1,0 +1,702 @@
+"""The watchdog service: identifies who is calling, gates requests, evaluates rules,
+pauses or resumes, persists, and raises alerts.
+
+Hot path (``gate`` and ``evaluate``) is in-memory only. Persistence and alerts run as
+background tasks so they never add latency to the agent's traffic.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from typing import Any
+
+import httpx
+
+from . import brand, pricing
+from .alerts.channels import Alert, TelegramChannel, WebhookChannel
+from .config import Settings
+from .proxy.health import ProviderHealth
+from .proxy.protocols import RequestInfo, ResponseAccumulator, ToolCall
+from .rules.engine import CRITICAL, INFO, RULES, WARN, Guardrails, RuleEngine, SignalDraft, StepInput, guardrails_from
+from .rules.fingerprints import command_of
+from .rules.mask import mask
+from .store import Repository, day_of, new_id, now_ms
+
+log = logging.getLogger("haltdog")
+
+_SAFE_ID = re.compile(r"[^A-Za-z0-9_.:\-]")
+
+SETTING_KEYS = {
+    "mode", "fail_open", "record_level", "daily_budget_usd", "burst_cost_usd", "burst_tokens", "drift_steps",
+    "loop_repeat", "spend_per_minute_usd", "max_steps_per_session", "telegram_bot_token", "telegram_chat_id",
+    "webhook_url", "webhook_secret", "public_url", "offline", "retention_days", "global_pause",
+}
+
+
+def slug(text: str) -> str:
+    s = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+    return s[:60] or "agent"
+
+
+@dataclass
+class CallContext:
+    provider: str
+    protocol: str
+    request: RequestInfo
+    actor_id: str
+    actor_name: str
+    session_id: str
+    tool: str
+    billing: str
+    guard: Guardrails
+    t_start: float = field(default_factory=time.perf_counter)
+    wall_start: float = field(default_factory=time.time)
+    gate_ms: float = 0.0
+    blocked_by_guard: list[SignalDraft] = field(default_factory=list)
+
+
+@dataclass
+class Block:
+    message: str
+    code: str
+    rule_id: str | None = None
+
+
+@dataclass
+class PauseInfo:
+    reason: str
+    by: str
+    rule_id: str | None
+    since_ms: int
+    signal_id: str | None = None
+
+
+class Watchdog:
+    def __init__(self, settings: Settings, repo: Repository, *, alert_client: httpx.AsyncClient | None = None) -> None:
+        self.settings = settings
+        self.repo = repo
+        self.engine = RuleEngine()
+        self.health = ProviderHealth()
+        self.paused_sessions: dict[str, PauseInfo] = {}
+        self.paused_actors: dict[str, PauseInfo] = {}
+        self.global_pause: PauseInfo | None = None
+        self.actor_cfg: dict[str, dict[str, Any]] = {}
+        self.actor_names: dict[str, str] = {}
+        self.rule_configs: dict[str, dict[str, Any]] = {}
+        self.cost_today: dict[str, float] = {}
+        self.today = day_of(now_ms())
+        self.session_seq: dict[str, int] = {}
+        self.session_light: dict[str, str] = {}
+        self.session_actor: dict[str, str] = {}
+        self.known_sessions: set[str] = set()
+        self.known_actors: set[str] = set()
+        self.recent_pauses: dict[str, deque] = {}
+        self.pending_eval: dict[str, asyncio.Event] = {}
+        self._tasks: set[asyncio.Task] = set()
+        self._subscribers: set[asyncio.Queue] = set()
+        self._alert_times: deque = deque(maxlen=60)
+        self._alert_client = alert_client or httpx.AsyncClient()
+        self._owns_alert_client = alert_client is None
+        self._poller: asyncio.Task | None = None
+        self.stats = {"requests": 0, "gate_ms_total": 0.0, "rule_ms_max": 0.0, "fail_open": 0}
+
+    # ------------------------------------------------------------------ lifecycle
+    async def start(self) -> None:
+        await self.repo.init()
+        await self._apply_saved_settings()
+        self.rule_configs = await self.repo.get_rule_configs()
+        for a in await self.repo.list_actors():
+            self.actor_cfg[a["id"]] = a.get("config") or {}
+            self.actor_names[a["id"]] = a["name"]
+            self.known_actors.add(a["id"])
+            if a.get("paused"):
+                self.paused_actors[a["id"]] = PauseInfo(a.get("pause_reason") or "paused", "restore", None, now_ms())
+        for s in await self.repo.list_sessions(status="paused", limit=500):
+            self.paused_sessions[s["id"]] = PauseInfo((s.get("meta") or {}).get("pause_reason", "paused"),
+                                                      "restore", None, s["last_ms"])
+        for s in await self.repo.list_sessions(since_ms=now_ms() - 86_400_000, limit=1000):
+            self.session_light[s["id"]] = s["light"]
+            self.session_seq[s["id"]] = s["steps"]
+            self.session_actor[s["id"]] = s["actor_id"]
+            self.known_sessions.add(s["id"])
+        await self._load_today()
+        for st in await self.repo.steps_since(now_ms() - 900_000):
+            if st.get("provider") and not st.get("blocked"):
+                self.health.record(st["provider"], st.get("model"), st.get("status_code") or 0,
+                                   ttft_ms=st.get("ttft_ms"), latency_ms=st.get("latency_ms"),
+                                   tokens_per_s=st.get("tokens_per_s"), error_kind=st.get("error_kind"),
+                                   ts=st["created_ms"] / 1000)
+        self.restart_poller()
+
+    async def stop(self) -> None:
+        if self._poller:
+            self._poller.cancel()
+        await self.drain()
+        if self._owns_alert_client:
+            await self._alert_client.aclose()
+        await self.repo.close()
+
+    async def drain(self, timeout: float = 10.0) -> None:
+        """Wait for background persistence and alerts (tests, shutdown)."""
+        deadline = time.time() + timeout
+        while self._tasks and time.time() < deadline:
+            await asyncio.gather(*list(self._tasks), return_exceptions=True)
+
+    def spawn(self, coro: Any) -> asyncio.Task:
+        task = asyncio.create_task(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._task_done)
+        return task
+
+    def _task_done(self, task: asyncio.Task) -> None:
+        self._tasks.discard(task)
+        if not task.cancelled() and task.exception():
+            log.error("background task failed: %r", task.exception())
+
+    async def _load_today(self) -> None:
+        self.today = day_of(now_ms())
+        self.cost_today = {}
+        for a in self.known_actors:
+            m = await self.repo.meter_for(self.today, a)
+            self.cost_today[a] = float(m.get("cost_usd") or 0.0)
+
+    async def _apply_saved_settings(self) -> None:
+        saved = await self.repo.get_settings()
+        for key, value in saved.items():
+            if key == "global_pause":
+                if value:
+                    self.global_pause = PauseInfo(value.get("reason", "all agents paused"), value.get("by", "dashboard"),
+                                                  None, value.get("since_ms", now_ms()))
+                continue
+            if key in SETTING_KEYS and hasattr(self.settings, key) and value is not None:
+                setattr(self.settings, key, value)
+
+    async def update_settings(self, values: dict[str, Any], who: str = "dashboard") -> None:
+        clean = {k: v for k, v in values.items() if k in SETTING_KEYS and k != "global_pause"}
+        for k, v in clean.items():
+            setattr(self.settings, k, v)
+        await self.repo.set_settings(clean)
+        redacted = {k: ("•••" if "token" in k or "secret" in k else v) for k, v in clean.items()}
+        await self.repo.audit(who, "settings_changed", redacted)
+        if {"telegram_bot_token", "telegram_chat_id"} & clean.keys():
+            self.restart_poller()
+        self.publish({"type": "settings"})
+
+    # ------------------------------------------------------------------ live events
+    def subscribe(self) -> asyncio.Queue:
+        q: asyncio.Queue = asyncio.Queue(maxsize=200)
+        self._subscribers.add(q)
+        return q
+
+    def unsubscribe(self, q: asyncio.Queue) -> None:
+        self._subscribers.discard(q)
+
+    def publish(self, event: dict[str, Any]) -> None:
+        for q in list(self._subscribers):
+            try:
+                q.put_nowait(event)
+            except asyncio.QueueFull:
+                pass
+
+    # ------------------------------------------------------------------ identification
+    def identify(self, headers: Any, info: RequestInfo, provider: str) -> tuple[str, str, str, str, str]:
+        ua = headers.get("user-agent", "")
+        agent = headers.get(f"{brand.HEADER_PREFIX}agent")
+        tool, default = "api", f"{provider.capitalize()} agent"
+        if "claude-cli" in ua or "claude-code" in ua.lower() or headers.get("x-claude-code-session-id"):
+            tool, default = "claude-code", "Claude Code"
+        elif ua.startswith("OpenAI/"):
+            tool, default = "openai-sdk", "OpenAI SDK agent"
+        elif ua.lower().startswith("anthropic/"):
+            tool, default = "anthropic-sdk", "Anthropic SDK agent"
+        elif "genai" in ua.lower() or "google-api" in ua.lower():
+            tool, default = "gemini-sdk", "Gemini SDK agent"
+        name = (agent or default).strip()[:100]
+        actor_id = slug(name)
+        sid = (headers.get(f"{brand.HEADER_PREFIX}session") or headers.get("x-claude-code-session-id")
+               or headers.get("x-session-id"))
+        if sid:
+            sid = _SAFE_ID.sub("_", sid)[:80]
+        else:
+            sid = f"auto-{actor_id[:20]}-{info.conversation_key[:12]}"
+        auth = headers.get("authorization", "")
+        billing = "subscription" if "sk-ant-oat" in auth else ("local" if provider == "ollama" else "metered")
+        return actor_id, name, sid, tool, billing
+
+    def guardrails_for(self, actor_id: str) -> Guardrails:
+        return guardrails_from(self.settings, self.actor_cfg.get(actor_id), self.rule_configs, self.settings.mode)
+
+    def prepare(self, provider: str, protocol: str, info: RequestInfo, headers: Any) -> CallContext:
+        actor_id, name, sid, tool, billing = self.identify(headers, info, provider)
+        self.actor_names.setdefault(actor_id, name)
+        return CallContext(provider=provider, protocol=protocol, request=info, actor_id=actor_id, actor_name=name,
+                           session_id=sid, tool=tool, billing=billing, guard=self.guardrails_for(actor_id))
+
+    # ------------------------------------------------------------------ gate (before forwarding)
+    async def gate(self, ctx: CallContext) -> Block | None:
+        ev = self.pending_eval.get(ctx.session_id)
+        if ev is not None and not ev.is_set():
+            try:
+                await asyncio.wait_for(ev.wait(), timeout=self.settings.rule_timeout_ms / 1000)
+            except asyncio.TimeoutError:
+                pass
+        day = day_of(now_ms())
+        if day != self.today:
+            await self._load_today()
+        if self.global_pause:
+            return Block(f"{brand.NAME}: all agents are paused ({self.global_pause.reason}). "
+                         f"Resume from the dashboard or Telegram.", "all_paused")
+        p = self.paused_actors.get(ctx.actor_id)
+        if p:
+            return Block(f"{brand.NAME} paused agent '{ctx.actor_name}': {p.reason}. "
+                         f"Resume it from the dashboard or Telegram. Do not retry.", "agent_paused", p.rule_id)
+        p = self.paused_sessions.get(ctx.session_id)
+        if p:
+            return Block(f"{brand.NAME} stopped this task: {p.reason}. "
+                         f"Resume it from the dashboard or Telegram. Do not retry.", "task_paused", p.rule_id)
+        g = ctx.guard
+        if g.daily_budget_usd > 0 and self.cost_today.get(ctx.actor_id, 0.0) >= g.daily_budget_usd \
+                and "B01" not in g.disabled_rules and self._mode(g, "B01") == "enforce":
+            return Block(f"{brand.NAME}: agent '{ctx.actor_name}' reached its daily budget of "
+                         f"${g.daily_budget_usd:,.2f}.", "budget_exhausted", "B01")
+        return None
+
+    @staticmethod
+    def _mode(g: Guardrails, rule_id: str) -> str:
+        return g.rule_modes.get(rule_id) or g.mode
+
+    def mark_evaluating(self, session_id: str) -> None:
+        ev = self.pending_eval.get(session_id)
+        if ev is None or ev.is_set():
+            self.pending_eval[session_id] = asyncio.Event()
+
+    def done_evaluating(self, session_id: str) -> None:
+        ev = self.pending_eval.pop(session_id, None)
+        if ev:
+            ev.set()
+
+    # ------------------------------------------------------------------ tool-call guard (before delivery)
+    def guard_tool_calls(self, ctx: CallContext, calls: list[ToolCall]) -> Block | None:
+        t0 = time.perf_counter()
+        drafts = self.engine.check_tool_calls(calls, ctx.guard)
+        if not drafts:
+            return None
+        ctx.blocked_by_guard.extend(drafts)
+        enforce = [d for d in drafts if self._mode(ctx.guard, d.rule_id) == "enforce"]
+        kill_ms = (time.perf_counter() - t0) * 1000
+        if enforce:
+            d = enforce[0]
+            self.paused_sessions[ctx.session_id] = PauseInfo(f"blocked: {d.summary}", "rule", d.rule_id, now_ms())
+            self.session_light[ctx.session_id] = "red"
+            ctx.request_kill_ms = kill_ms  # type: ignore[attr-defined]
+            return Block(f"{brand.NAME} blocked a dangerous tool call before it ran: {d.summary}. "
+                         f"A human must approve it in the dashboard or Telegram.", "dangerous_tool_call", d.rule_id)
+        return None
+
+    # ------------------------------------------------------------------ evaluation (after the response)
+    def evaluate(self, ctx: CallContext, acc: ResponseAccumulator, *, status: int, latency_ms: float,
+                 ttft_ms: float | None, stream: bool, error_kind: str | None = None,
+                 blocked_stream: bool = False) -> None:
+        """Synchronous, in-memory. Decides pauses immediately; persistence happens in the background."""
+        t0 = time.perf_counter()
+        try:
+            self._evaluate(ctx, acc, status=status, latency_ms=latency_ms, ttft_ms=ttft_ms, stream=stream,
+                           error_kind=error_kind, t0=t0, blocked_stream=blocked_stream)
+        except Exception:  # fail open: never let a rule bug break traffic
+            self.stats["fail_open"] += 1
+            log.exception("rule evaluation failed; failing open")
+        finally:
+            self.done_evaluating(ctx.session_id)
+
+    def _evaluate(self, ctx: CallContext, acc: ResponseAccumulator, *, status: int, latency_ms: float,
+                  ttft_ms: float | None, stream: bool, error_kind: str | None, t0: float,
+                  blocked_stream: bool) -> None:
+        acc.finish(ctx.request)
+        u = acc.usage
+        model = acc.model or ctx.request.model
+        cost, estimated = pricing.cost_usd(model, input_tokens=u.input_tokens, output_tokens=u.output_tokens,
+                                           cache_read_tokens=u.cache_read_tokens,
+                                           cache_write_tokens=u.cache_write_tokens)
+        estimated = estimated or not u.reported
+        if status >= 400 and not u.reported:
+            cost = 0.0
+        tps = None
+        if stream and ttft_ms is not None and u.output_tokens and latency_ms > ttft_ms:
+            tps = round(u.output_tokens / ((latency_ms - ttft_ms) / 1000), 1)
+        self.health.record(ctx.provider, model, status, ttft_ms=ttft_ms, latency_ms=latency_ms,
+                           tokens_per_s=tps, error_kind=error_kind)
+
+        self.cost_today[ctx.actor_id] = self.cost_today.get(ctx.actor_id, 0.0) + cost
+        seq = self.session_seq.get(ctx.session_id, 0) + 1
+        self.session_seq[ctx.session_id] = seq
+        prior_light = self.session_light.get(ctx.session_id, "green")
+
+        drafts: list[SignalDraft] = list(ctx.blocked_by_guard)
+        progress = None
+        if status < 400:
+            step = StepInput(
+                session_id=ctx.session_id, actor_id=ctx.actor_id, request=ctx.request, tool_calls=acc.tool_calls,
+                output_text=acc.text, stop_reason=acc.stop_reason,
+                input_tokens=u.input_tokens + u.cache_read_tokens + u.cache_write_tokens,
+                output_tokens=u.output_tokens, cost_usd=cost, status_code=status,
+                actor_cost_today=self.cost_today.get(ctx.actor_id, 0.0),
+            )
+            more, progress = self.engine.evaluate(step, ctx.guard)
+            drafts.extend(more)
+        rule_ms = (time.perf_counter() - t0) * 1000
+        self.stats["rule_ms_max"] = max(self.stats["rule_ms_max"], rule_ms)
+        self.stats["requests"] += 1
+
+        decisions = []
+        st = self.engine.state(ctx.session_id)
+        light = prior_light
+        stopped_this_step = False
+        for d in drafts:
+            mode = self._mode(ctx.guard, d.rule_id)
+            already_blocked = d in ctx.blocked_by_guard
+            if d.severity == CRITICAL:
+                if already_blocked:
+                    disposition = "blocked" if mode == "enforce" else ("shadow" if mode == "shadow" else "alerted")
+                elif mode == "enforce":
+                    disposition = "paused"
+                elif mode == "shadow":
+                    disposition = "shadow"
+                else:
+                    disposition = "alerted"
+                if disposition == "shadow":
+                    light = "yellow" if light == "green" else light
+                else:
+                    light = "red"
+            elif d.severity == WARN:
+                disposition = "alerted"
+                light = "yellow" if light == "green" else light
+            else:
+                disposition = "logged"
+                if d.suspected and light == "green":
+                    light = "yellow"
+            saved = 0.0
+            if disposition in ("paused", "blocked") and stopped_this_step:
+                # a second reason on the same step is recorded, but it is not a second stop or a second alert
+                disposition = "also"
+            if disposition in ("paused", "blocked") and not stopped_this_step:
+                # one stop per step: the first critical signal (engine order puts loops before spend) is the reason
+                stopped_this_step = True
+                # a blocked dangerous action is about what was prevented, not money: no saved-dollars claim
+                saved = 0.0 if d.label == "policy_violation" else self._saved_estimate(ctx, st)
+                info = PauseInfo(d.summary, "rule", d.rule_id, now_ms())
+                if d.scope == "actor":
+                    self.paused_actors[ctx.actor_id] = info
+                elif not already_blocked or ctx.session_id not in self.paused_sessions:
+                    self.paused_sessions[ctx.session_id] = info
+                q = self.recent_pauses.setdefault(ctx.actor_id, deque(maxlen=10))
+                q.append(time.time())
+                if len([t for t in q if time.time() - t < 3600]) >= 3 and ctx.actor_id not in self.paused_actors:
+                    self.paused_actors[ctx.actor_id] = PauseInfo("stopped 3 times within an hour", "rule", d.rule_id,
+                                                                 now_ms())
+            decisions.append((d, disposition, saved))
+        self.session_light[ctx.session_id] = light
+
+        kill_ms = getattr(ctx, "request_kill_ms", None)
+        if kill_ms is None:
+            kill_ms = rule_ms
+        record = self._step_record(ctx, acc, model=model, seq=seq, status=status, cost=cost, estimated=estimated,
+                                   latency_ms=latency_ms, ttft_ms=ttft_ms, tps=tps, rule_ms=rule_ms,
+                                   stream=stream, error_kind=error_kind or acc.error, progress=progress,
+                                   blocked=blocked_stream)
+        self.spawn(self._persist(ctx, record, decisions, light, kill_ms))
+
+    def _saved_estimate(self, ctx: CallContext, st: Any) -> float:
+        rate = st.spend_rate_per_min(time.time())
+        estimate = rate * 30
+        if ctx.guard.daily_budget_usd > 0:
+            remaining = max(0.0, ctx.guard.daily_budget_usd - self.cost_today.get(ctx.actor_id, 0.0))
+            estimate = min(estimate, remaining)
+        return round(estimate, 2)
+
+    def _step_record(self, ctx: CallContext, acc: ResponseAccumulator, **kw: Any) -> dict[str, Any]:
+        level = int(self.settings.record_level)
+        u = acc.usage
+        tool_calls = []
+        for c in acc.tool_calls:
+            item: dict[str, Any] = {"name": c.name}
+            if level >= 1:
+                cmd = command_of(c.name, c.args_obj())
+                item["summary"] = mask(cmd or c.args, pii=True, limit=160)
+            if level >= 2:
+                item["args"] = mask(c.args, pii=False, limit=4000)
+            tool_calls.append(item)
+        evidence: dict[str, Any] = {}
+        if level >= 1:
+            evidence["results"] = [{"name": r.name, "error": r.is_error, "snippet": mask(r.text, limit=200)}
+                                   for r in ctx.request.tool_results][:5]
+            if acc.text:
+                evidence["reply"] = mask(acc.text, limit=300 if level == 1 else 4000)
+        return {
+            "id": new_id("st_"), "session_id": ctx.session_id, "seq": kw["seq"], "kind": "model_call",
+            "provider": ctx.provider, "model": kw["model"], "status_code": kw["status"], "blocked": kw["blocked"],
+            "stream": kw["stream"], "input_tokens": u.input_tokens, "output_tokens": u.output_tokens,
+            "cache_read_tokens": u.cache_read_tokens, "cache_write_tokens": u.cache_write_tokens,
+            "cost_usd": kw["cost"], "estimated": kw["estimated"], "latency_ms": round(kw["latency_ms"], 1),
+            "ttft_ms": round(kw["ttft_ms"], 1) if kw["ttft_ms"] is not None else None,
+            "tokens_per_s": kw["tps"], "rule_ms": round(kw["rule_ms"], 3), "stop_reason": acc.stop_reason,
+            "error_kind": kw["error_kind"], "progress": kw["progress"], "tool_calls": tool_calls,
+            "fingerprints": {"body": ctx.request.body_hash, "prefix": ctx.request.prefix_hash},
+            "evidence": evidence, "created_ms": now_ms(),
+        }
+
+    # ------------------------------------------------------------------ blocked requests
+    def record_block(self, ctx: CallContext, block: Block) -> None:
+        self.spawn(self._persist_block(ctx, block))
+
+    async def _persist_block(self, ctx: CallContext, block: Block) -> None:
+        await self._ensure_actor_session(ctx)
+        await self.repo.add_action({"session_id": ctx.session_id, "actor_id": ctx.actor_id, "kind": "reject",
+                                    "by": "gate", "reason": block.message[:500], "rule_id": block.rule_id,
+                                    "latency_ms": round(ctx.gate_ms, 3)})
+        await self.repo.meter_add(now_ms(), ctx.actor_id, blocked=1)
+        self.publish({"type": "block", "session_id": ctx.session_id, "agent": ctx.actor_name, "code": block.code})
+
+    # ------------------------------------------------------------------ persistence
+    async def _ensure_actor_session(self, ctx: CallContext) -> None:
+        if ctx.actor_id not in self.known_actors:
+            await self.repo.upsert_actor(ctx.actor_id, ctx.actor_name, tool=ctx.tool, billing=ctx.billing)
+            self.known_actors.add(ctx.actor_id)
+        if ctx.session_id not in self.known_sessions:
+            title = mask(ctx.request.first_user_text, limit=90) if self.settings.record_level >= 1 else None
+            await self.repo.upsert_session(ctx.session_id, ctx.actor_id, provider=ctx.provider,
+                                           model=ctx.request.model, title=title,
+                                           equiv_cost=ctx.billing == "subscription")
+            self.known_sessions.add(ctx.session_id)
+            self.session_actor[ctx.session_id] = ctx.actor_id
+
+    async def _persist(self, ctx: CallContext, record: dict[str, Any], decisions: list, light: str,
+                       kill_ms: float) -> None:
+        await self._ensure_actor_session(ctx)
+        await self.repo.add_step(record)
+        sess = await self.repo.get_session(ctx.session_id) or {}
+        saved_total = 0.0
+        stop_recorded = False
+        for d, disposition, saved in decisions:
+            is_stop = disposition in ("paused", "blocked") and not stop_recorded
+            if is_stop:
+                stop_recorded = True
+            sig_id = await self.repo.add_signal({
+                "session_id": ctx.session_id, "step_id": record["id"], "actor_id": ctx.actor_id, "label": d.label,
+                "rule_id": d.rule_id, "severity": d.severity, "source": "rule", "suspected": d.suspected,
+                "summary": d.summary, "evidence": d.evidence if self.settings.record_level >= 1 else None,
+                "disposition": disposition,
+            })
+            if disposition in ("paused", "blocked") and is_stop:
+                saved_total += saved
+                await self.repo.add_action({"session_id": ctx.session_id, "actor_id": ctx.actor_id,
+                                            "kind": "pause" if disposition == "paused" else "block", "by": "rule",
+                                            "reason": d.summary, "rule_id": d.rule_id, "saved_usd": saved,
+                                            "latency_ms": round(kill_ms, 3)})
+                if d.scope == "actor":
+                    await self.repo.update_actor(ctx.actor_id, paused=True, pause_reason=d.summary)
+                await self.repo.audit("rule", "paused" if disposition == "paused" else "blocked",
+                                      {"session": ctx.session_id, "rule": d.rule_id, "saved_usd": saved})
+                self.paused_sessions.get(ctx.session_id) and setattr(self.paused_sessions[ctx.session_id], "signal_id", sig_id)
+            elif disposition == "shadow":
+                await self.repo.add_action({"session_id": ctx.session_id, "actor_id": ctx.actor_id,
+                                            "kind": "shadow_block", "by": "rule", "reason": d.summary,
+                                            "rule_id": d.rule_id, "saved_usd": 0.0, "latency_ms": round(kill_ms, 3)})
+            if disposition in ("paused", "blocked", "shadow", "alerted"):
+                self.spawn(self.send_alert(Alert(
+                    kind=disposition, agent=ctx.actor_name, label=d.label, rule_id=d.rule_id,
+                    rule_name=RULES[d.rule_id]["name"], summary=d.summary, session_id=ctx.session_id,
+                    signal_id=sig_id, spent_usd=self.engine.state(ctx.session_id).total_cost, saved_usd=saved,
+                    kill_ms=kill_ms, dashboard_url=f"{self.settings.dashboard_url}/sessions/{ctx.session_id}",
+                ), signal_id=sig_id, session_id=ctx.session_id))
+            self.publish({"type": "signal", "session_id": ctx.session_id, "agent": ctx.actor_name,
+                          "label": d.label, "rule_id": d.rule_id, "severity": d.severity, "summary": d.summary,
+                          "disposition": disposition, "saved_usd": saved, "kill_ms": round(kill_ms, 3)})
+        paused = ctx.session_id in self.paused_sessions
+        await self.repo.update_session(
+            ctx.session_id,
+            last_ms=now_ms(), steps=(sess.get("steps") or 0) + 1,
+            input_tokens=(sess.get("input_tokens") or 0) + record["input_tokens"],
+            output_tokens=(sess.get("output_tokens") or 0) + record["output_tokens"],
+            cache_read_tokens=(sess.get("cache_read_tokens") or 0) + record["cache_read_tokens"],
+            cache_write_tokens=(sess.get("cache_write_tokens") or 0) + record["cache_write_tokens"],
+            cost_usd=(sess.get("cost_usd") or 0.0) + record["cost_usd"],
+            saved_usd=(sess.get("saved_usd") or 0.0) + saved_total,
+            light=light, status="paused" if paused else "active",
+            model=record["model"] or sess.get("model"),
+            meta={**(sess.get("meta") or {}),
+                  **({"pause_reason": self.paused_sessions[ctx.session_id].reason} if paused else {})},
+        )
+        await self.repo.meter_add(record["created_ms"], ctx.actor_id, requests=1,
+                                  input_tokens=record["input_tokens"] + record["cache_read_tokens"] + record["cache_write_tokens"],
+                                  output_tokens=record["output_tokens"], cost_usd=record["cost_usd"],
+                                  saved_usd=saved_total)
+        self.publish({"type": "step", "session_id": ctx.session_id, "agent": ctx.actor_name,
+                      "cost_usd": record["cost_usd"], "light": light, "status": record["status_code"]})
+
+    # ------------------------------------------------------------------ human actions
+    async def pause_session(self, session_id: str, by: str, reason: str = "paused by a human") -> None:
+        self.paused_sessions[session_id] = PauseInfo(reason, by, None, now_ms())
+        await self.repo.update_session(session_id, status="paused", light="red")
+        self.session_light[session_id] = "red"
+        await self.repo.add_action({"session_id": session_id, "actor_id": self.session_actor.get(session_id),
+                                    "kind": "pause", "by": by, "reason": reason})
+        await self.repo.audit(by, "session_paused", {"session": session_id})
+        self.publish({"type": "pause", "session_id": session_id})
+
+    async def resume_session(self, session_id: str, by: str, *, extend_steps: int = 10) -> None:
+        self.paused_sessions.pop(session_id, None)
+        self.engine.grant_grace(session_id, extend_steps)
+        await self.repo.update_session(session_id, status="active")
+        await self.repo.add_action({"session_id": session_id, "actor_id": self.session_actor.get(session_id),
+                                    "kind": "resume" if extend_steps <= 10 else "extend", "by": by,
+                                    "reason": f"resumed with {extend_steps} quiet steps"})
+        await self.repo.audit(by, "session_resumed", {"session": session_id, "grace_steps": extend_steps})
+        self.publish({"type": "resume", "session_id": session_id})
+
+    async def pause_actor(self, actor_id: str, by: str, reason: str = "paused by a human") -> None:
+        self.paused_actors[actor_id] = PauseInfo(reason, by, None, now_ms())
+        await self.repo.update_actor(actor_id, paused=True, pause_reason=reason)
+        await self.repo.add_action({"actor_id": actor_id, "kind": "pause", "by": by, "reason": reason})
+        await self.repo.audit(by, "agent_paused", {"agent": actor_id})
+        self.publish({"type": "pause", "actor_id": actor_id})
+
+    async def resume_actor(self, actor_id: str, by: str) -> None:
+        self.paused_actors.pop(actor_id, None)
+        await self.repo.update_actor(actor_id, paused=False, pause_reason=None)
+        await self.repo.add_action({"actor_id": actor_id, "kind": "resume", "by": by})
+        await self.repo.audit(by, "agent_resumed", {"agent": actor_id})
+        self.publish({"type": "resume", "actor_id": actor_id})
+
+    async def set_global_pause(self, on: bool, by: str) -> None:
+        if on:
+            self.global_pause = PauseInfo("panic button", by, None, now_ms())
+            await self.repo.set_settings({"global_pause": {"reason": "panic button", "by": by, "since_ms": now_ms()}})
+        else:
+            self.global_pause = None
+            await self.repo.set_settings({"global_pause": None})
+        await self.repo.audit(by, "global_pause" if on else "global_resume", {})
+        self.publish({"type": "global_pause", "on": on})
+
+    async def update_actor_config(self, actor_id: str, config: dict[str, Any], by: str = "dashboard") -> None:
+        self.actor_cfg[actor_id] = config
+        await self.repo.update_actor(actor_id, config=config)
+        await self.repo.audit(by, "agent_rules_changed", {"agent": actor_id, "config": config})
+
+    async def set_rule(self, rule_id: str, enabled: bool, mode: str, by: str = "dashboard") -> None:
+        await self.repo.set_rule_config(rule_id, enabled=enabled, mode=mode)
+        self.rule_configs = await self.repo.get_rule_configs()
+        await self.repo.audit(by, "rule_changed", {"rule": rule_id, "enabled": enabled, "mode": mode})
+
+    async def set_mode(self, mode: str, by: str = "dashboard") -> None:
+        await self.update_settings({"mode": mode}, who=by)
+
+    async def feedback(self, signal_id: str, value: str | None, by: str) -> None:
+        await self.repo.set_signal_feedback(signal_id, value)
+        await self.repo.audit(by, "signal_feedback", {"signal": signal_id, "feedback": value})
+
+    # ------------------------------------------------------------------ alerts
+    def channels(self) -> list[Any]:
+        out: list[Any] = []
+        s = self.settings
+        if s.telegram_bot_token and s.telegram_chat_id:
+            out.append(TelegramChannel(self._alert_client, s.telegram_bot_token, s.telegram_chat_id, s.telegram_api_base))
+        if s.webhook_url:
+            out.append(WebhookChannel(self._alert_client, s.webhook_url, s.webhook_secret))
+        return out
+
+    async def send_alert(self, alert: Alert, *, signal_id: str | None = None, session_id: str | None = None) -> list[tuple[str, bool, str]]:
+        now = time.time()
+        if alert.kind != "test":
+            recent = [t for t in self._alert_times if now - t < 60]
+            if len(recent) >= 20:
+                return []
+            self._alert_times.append(now)
+        results = []
+        for ch in self.channels():
+            name = "telegram" if isinstance(ch, TelegramChannel) else "webhook"
+            ok, detail = await ch.send(alert)
+            results.append((name, ok, detail))
+            await self.repo.add_alert_log(name, ok, f"{alert.kind}: {alert.summary} -> {detail}",
+                                          signal_id=signal_id, session_id=session_id)
+        return results
+
+    def restart_poller(self) -> None:
+        if self._poller:
+            self._poller.cancel()
+            self._poller = None
+        s = self.settings
+        if s.telegram_poll and s.telegram_bot_token and s.telegram_chat_id:
+            self._poller = asyncio.create_task(self._poll_telegram())
+
+    async def _poll_telegram(self) -> None:
+        ch = TelegramChannel(self._alert_client, self.settings.telegram_bot_token, self.settings.telegram_chat_id,
+                             self.settings.telegram_api_base)
+        offset = 0
+        while True:
+            try:
+                updates = await ch.get_updates(offset)
+                for upd in updates:
+                    offset = max(offset, upd["update_id"] + 1)
+                    await self.handle_telegram_update(ch, upd)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # network blips: back off and retry
+                log.warning("telegram poll failed: %s", exc)
+                await asyncio.sleep(5)
+
+    async def handle_telegram_update(self, ch: TelegramChannel, upd: dict[str, Any]) -> str | None:
+        cq = upd.get("callback_query")
+        if cq:
+            chat = str(((cq.get("message") or {}).get("chat") or {}).get("id", ""))
+            if chat != str(self.settings.telegram_chat_id):
+                return None  # only the configured chat can press buttons
+            data = cq.get("data", "")
+            parts = data.split(":")
+            reply = "Unknown action"
+            if len(parts) == 3 and parts[0] == "hd":
+                verb, sig_id = parts[1], parts[2]
+                sig = await self.repo.get_signal(sig_id)
+                if sig:
+                    sid = sig["session_id"]
+                    if verb == "r":
+                        await self.resume_session(sid, "telegram")
+                        if sig.get("actor_id") in self.paused_actors:
+                            await self.resume_actor(sig["actor_id"], "telegram")
+                        reply = "Resumed. Loop rules stay quiet for 10 steps."
+                    elif verb == "x":
+                        await self.resume_session(sid, "telegram", extend_steps=10)
+                        reply = "Resumed for 10 more steps."
+                    elif verb == "p":
+                        await self.pause_session(sid, "telegram")
+                        reply = "Paused."
+                    elif verb in ("ok", "no"):
+                        await self.feedback(sig_id, "correct" if verb == "ok" else "incorrect", "telegram")
+                        reply = "Thanks, feedback saved."
+            await ch.call("answerCallbackQuery", {"callback_query_id": cq.get("id"), "text": reply})
+            return reply
+        msg = upd.get("message") or {}
+        if str((msg.get("chat") or {}).get("id", "")) != str(self.settings.telegram_chat_id):
+            return None
+        text = (msg.get("text") or "").strip().lower()
+        if text in ("/stopall", "/panic"):
+            await self.set_global_pause(True, "telegram")
+            await ch.send_text("🛑 All agents paused. Send /resumeall to resume.")
+            return "paused all"
+        if text == "/resumeall":
+            await self.set_global_pause(False, "telegram")
+            await ch.send_text("▶️ All agents resumed.")
+            return "resumed all"
+        if text in ("/status", "/start"):
+            m = await self.repo.meter_for(day_of(now_ms()))
+            await ch.send_text(
+                f"<b>{brand.NAME} today</b>\nRequests: {m.get('requests', 0)}\n"
+                f"Spend: ${float(m.get('cost_usd') or 0):,.2f}\nBlocked: {m.get('blocked', 0)}\n"
+                f"Saved (est.): ${float(m.get('saved_usd') or 0):,.2f}\n"
+                f"Paused tasks: {len(self.paused_sessions)}\n\n/stopall pauses every agent.")
+            return "status"
+        return None

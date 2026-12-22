@@ -1,0 +1,97 @@
+/* Paddle Billing checkout (Paddle.js v2). Works without Paddle too: until a client token and
+   price IDs are set in config.js, buy buttons say so instead of failing. */
+(function () {
+  "use strict";
+  var cfg = window.HALTDOG || {};
+  var ready = false;
+
+  function toast(msg) {
+    var t = document.createElement("div");
+    t.className = "toast";
+    t.textContent = msg;
+    document.body.appendChild(t);
+    setTimeout(function () { t.remove(); }, 4200);
+  }
+
+  function initPaddle() {
+    if (!cfg.paddleClientToken || !window.Paddle) return false;
+    try {
+      if (cfg.paddleEnvironment !== "production") window.Paddle.Environment.set("sandbox");
+      window.Paddle.Initialize({ token: cfg.paddleClientToken });
+      return true;
+    } catch (e) {
+      console.error("Paddle init failed", e);
+      return false;
+    }
+  }
+
+  function loadPaddle() {
+    if (!cfg.paddleClientToken) return;
+    var s = document.createElement("script");
+    s.src = "https://cdn.paddle.com/paddle/v2/paddle.js";
+    s.async = true;
+    s.onload = function () { ready = initPaddle(); };
+    document.head.appendChild(s);
+  }
+
+  function buy(planKey) {
+    var priceId = (cfg.prices || {})[planKey];
+    if (!ready || !priceId) {
+      toast("Checkout opens soon. Email " + (cfg.supportEmail || "support@haltdog.com") + " to reserve a founder seat.");
+      return;
+    }
+    window.Paddle.Checkout.open({
+      items: [{ priceId: priceId, quantity: 1 }],
+      customData: { plan: planKey, source: "website" },
+      settings: {
+        displayMode: "overlay",
+        theme: "dark",
+        locale: "en",
+        allowLogout: true,
+        successUrl: new URL(cfg.successUrl || "/success", location.origin).toString(),
+      },
+    });
+  }
+
+  function seats() {
+    var total = cfg.founderSeatsTotal || 50;
+    var paint = function (taken) {
+      taken = Math.max(0, Math.min(total, taken | 0));
+      var left = total - taken;
+      document.querySelectorAll("[data-seats-left]").forEach(function (el) { el.textContent = String(left); });
+      document.querySelectorAll("[data-seats-bar]").forEach(function (el) { el.style.width = (100 * taken / total).toFixed(1) + "%"; });
+      if (left === 0) {
+        document.querySelectorAll("[data-buy^='founder']").forEach(function (b) { b.disabled = true; b.textContent = "Founder seats are gone"; });
+      }
+    };
+    paint(cfg.founderSeatsTaken || 0);
+    fetch("/api/founder-seats", { headers: { accept: "application/json" } })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) { if (d && typeof d.taken === "number") paint(d.taken); })
+      .catch(function () { /* static preview: keep the configured number */ });
+  }
+
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest("[data-buy]");
+    if (!b) return;
+    e.preventDefault();
+    buy(b.getAttribute("data-buy"));
+  });
+  document.addEventListener("click", function (e) {
+    var t = e.target.closest("[data-billing]");
+    if (!t) return;
+    var mode = t.getAttribute("data-billing");
+    document.querySelectorAll("[data-billing]").forEach(function (x) { x.classList.toggle("on", x === t); });
+    document.querySelectorAll("[data-show]").forEach(function (x) { x.hidden = x.getAttribute("data-show") !== mode; });
+  });
+  document.querySelectorAll("[data-support]").forEach(function (a) {
+    var m = cfg.supportEmail || "support@haltdog.com";
+    a.textContent = m;
+    a.href = "mailto:" + m;
+  });
+  document.querySelectorAll("[data-github]").forEach(function (a) {
+    if (cfg.githubUrl) { a.href = cfg.githubUrl; } else { a.hidden = true; }
+  });
+  loadPaddle();
+  seats();
+})();

@@ -1,0 +1,107 @@
+"""Command line: ``haltdog run`` starts everything; ``haltdog demo`` plays the demo in the terminal."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import logging
+import sys
+import tempfile
+from pathlib import Path
+
+from . import __version__, brand
+
+
+def _run(args: argparse.Namespace) -> None:
+    import uvicorn
+
+    from .app import create_app
+    from .config import load_settings
+
+    overrides = {}
+    if args.host:
+        overrides["host"] = args.host
+    if args.port:
+        overrides["port"] = args.port
+    if args.shadow:
+        overrides["mode"] = "shadow"
+    settings = load_settings(**overrides)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # one line per proxied request is noise
+    print(f"\n  {brand.NAME} {__version__}  ·  {brand.TAGLINE}")
+    print(f"  Dashboard:  http://{settings.host}:{settings.port}/")
+    print(f"  Proxy:      http://{settings.host}:{settings.port}/anthropic  ·  /openai/v1  ·  /gemini  ·  /deepseek")
+    print(f"  Data:       {settings.data_dir}  ({'Postgres' if settings.database_url.startswith('postgres') else 'SQLite'})")
+    print(f"  Mode:       {'Kill switch' if settings.mode == 'enforce' else 'Shadow (observe only)'}\n")
+    uvicorn.run(create_app(settings), host=settings.host, port=settings.port, log_level="warning",
+                proxy_headers=False, server_header=False)
+
+
+def _demo(args: argparse.Namespace) -> None:
+    """Play a scenario in the terminal; no server, no API key, nothing written outside a temp dir."""
+    import httpx
+
+    from .app import create_app
+    from .config import load_settings
+
+    red, green, dim, bold, reset = "\033[31m", "\033[32m", "\033[2m", "\033[1m", "\033[0m"
+    if not sys.stdout.isatty():
+        red = green = dim = bold = reset = ""
+
+    async def main() -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = load_settings(env={}, data_dir=Path(tmp), demo=True, telegram_poll=False)
+            app = create_app(settings)
+            async with app.router.lifespan_context(app):
+                demo = app.state.demo
+                done = asyncio.Event()
+                q = app.state.wd.subscribe()
+                demo.start(args.scenario, seconds=args.seconds, step_delay=0.4)
+                print(f"\n{bold}{brand.NAME} demo · {args.scenario}{reset}  {dim}(simulated agent, time-lapse ×60, no API key){reset}\n")
+                while not done.is_set():
+                    ev = await q.get()
+                    if ev.get("type") != "demo":
+                        continue
+                    side = ev.get("side")
+                    kind = ev.get("kind")
+                    if kind == "step":
+                        tag = f"{red}UNPROTECTED{reset}" if side == "left" else f"{green}WITH {brand.NAME.upper()}{reset}"
+                        print(f"  {tag:<28} step {ev['step']:>3}  ${ev['cost']:>8,.2f}  {dim}{ev.get('tool') or ev.get('text')}{reset}")
+                    elif kind in ("killed", "blocked") and side == "right":
+                        print(f"\n  {red}{bold}■ STOPPED by {brand.NAME}{reset}  {ev['text'][:140]}\n")
+                    elif kind == "danger_ran":
+                        print(f"\n  {red}{bold}💥 {ev['text']}{reset}\n")
+                    elif kind == "summary":
+                        left, right = ev["left"], ev["right"]
+                        print(f"\n{bold}Result{reset}")
+                        print(f"  Without {brand.NAME}: ${left['cost']:,.2f} in {left['sim_minutes']:.0f} simulated min "
+                              f"→ ${left['overnight']:,.0f} over an 8-hour night")
+                        print(f"  With {brand.NAME}:    ${right['cost']:,.2f}, stopped by {right.get('rule_id')} "
+                              f"in {right.get('kill_ms') or 0:.2f} ms · saved (est.) ${right.get('saved_usd') or 0:,.2f}\n")
+                        done.set()
+
+    asyncio.run(main())
+
+
+def main(argv: list[str] | None = None) -> None:
+    p = argparse.ArgumentParser(prog=brand.SLUG, description=f"{brand.NAME}: {brand.TAGLINE}")
+    p.add_argument("--version", action="version", version=f"{brand.NAME} {__version__}")
+    sub = p.add_subparsers(dest="cmd")
+    r = sub.add_parser("run", help="start proxy + dashboard")
+    r.add_argument("--host")
+    r.add_argument("--port", type=int)
+    r.add_argument("--shadow", action="store_true", help="observe only: record what would have been stopped")
+    d = sub.add_parser("demo", help="play the side-by-side demo in this terminal")
+    d.add_argument("scenario", nargs="?", default="loop", choices=["loop", "burn", "chatter", "danger", "healthy"])
+    d.add_argument("--seconds", type=float, default=20.0)
+    args = p.parse_args(argv)
+    if args.cmd == "demo":
+        _demo(args)
+    else:
+        if args.cmd is None:
+            args = p.parse_args(["run"] + (argv or sys.argv[1:]))
+        _run(args)
+
+
+if __name__ == "__main__":
+    main()

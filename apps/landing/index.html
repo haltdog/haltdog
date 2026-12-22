@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Haltdog · Sleep-safe kill switch for AI agents</title>
+<meta name="description" content="Haltdog stops runaway AI agents in milliseconds: infinite loops, token burns, agents chatting forever and dangerous commands like rm -rf. Self-hosted, private, one line to install.">
+<link rel="canonical" href="https://haltdog.com/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Haltdog · Sleep-safe kill switch for AI agents">
+<meta property="og:description" content="Stop infinite loops and token burns in 50 ms. Phone alert, one-tap resume. Your prompts never leave your machine.">
+<meta property="og:url" content="https://haltdog.com/">
+<meta property="og:image" content="https://haltdog.com/assets/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="stylesheet" href="/assets/site.css">
+</head>
+<body>
+<header class="nav"><div class="wrap">
+  <a class="brand" href="/"><span class="logo"><i></i><i></i></span>Haltdog</a>
+  <nav>
+    <a href="#how">How it works</a>
+    <a href="#features">Features</a>
+    <a href="#pricing">Pricing</a>
+    <a href="#faq">FAQ</a>
+    <a href="/terms">Terms</a>
+    <a class="btn sm primary" href="#pricing">Get Haltdog</a>
+  </nav>
+</div></header>
+
+<main>
+<section class="hero"><div class="wrap">
+  <span class="eyebrow">For anyone running AI agents overnight</span>
+  <h1>The sleep-safe <span>kill switch</span><br>for AI agents.</h1>
+  <p class="lead">Haltdog sits between your agents and the model API. When an agent gets stuck in a loop, burns tokens, chats with another agent forever or reaches for <code>rm -rf</code>, Haltdog stops it in milliseconds and pings your phone.</p>
+  <div class="ctas">
+    <a class="btn primary" href="#pricing">Become a founding member · US$19/mo</a>
+    <a class="btn" href="#install">Start free, self-hosted</a>
+  </div>
+  <div class="proof">
+    <div><b>&lt; 1 ms</b>median decision in our test suite</div>
+    <div><b>1 line</b>change your base URL</div>
+    <div><b>0 prompts</b>leave your machine</div>
+    <div><b>5 providers</b>Claude · OpenAI · Gemini · DeepSeek · Ollama</div>
+  </div>
+  <div class="shot"><img src="/assets/demo.png" width="1440" height="900" alt="Split screen: on the left a runaway agent burns $24.98 re-running the same failing test; on the right Haltdog stops it after $0.90 and sends a phone alert"></div>
+  <p class="caption">The same stuck agent, side by side. Left: nobody watching. Right: Haltdog stops it at the third identical retry and sends a Telegram alert with Resume and +10 steps buttons.</p>
+</div></section>
+
+<section id="problem"><div class="wrap">
+  <div class="center" style="max-width:760px;margin:0 auto 36px">
+    <span class="eyebrow">The 3 a.m. problem</span>
+    <h2>Agents don't get tired. Your credit card does.</h2>
+    <p class="muted">Autonomous coding and research agents fail in boring, expensive ways. Nobody is awake to notice.</p>
+  </div>
+  <div class="grid g4">
+    <div class="card pain"><h3>🔁 Stuck loops</h3><p>The same failing test, run again and again, each turn re-sending a 100k-token context.</p></div>
+    <div class="card pain"><h3>🔥 Token burns</h3><p>A whole log file pulled into every turn. Spend per minute climbs while the task goes nowhere.</p></div>
+    <div class="card pain"><h3>💬 Agent chatter</h3><p>Two agents thanking each other politely, forever, at frontier-model prices.</p></div>
+    <div class="card pain"><h3>💣 Dangerous actions</h3><p><code>rm -rf ~/</code>, <code>DROP TABLE</code>, force-push to main, secrets sent to a random host.</p></div>
+  </div>
+</div></section>
+
+<section id="how" style="background:var(--bg2)"><div class="wrap">
+  <div class="center" style="margin-bottom:36px"><span class="eyebrow">How it works</span><h2>Three minutes to set up. Then sleep.</h2></div>
+  <div class="grid g3 steps">
+    <div class="card"><span class="n">1</span><h3>Change one line</h3><p>Point your agent's base URL at Haltdog. Your API key still goes straight to the provider; Haltdog never stores it.</p><pre class="code">export ANTHROPIC_BASE_URL=\
+  http://127.0.0.1:8787/anthropic</pre></div>
+    <div class="card"><span class="n">2</span><h3>Haltdog watches every call</h3><p>Rules run locally on fingerprints of each step: repeated tool calls with the same result, spend per minute, context jumps, agent ping-pong and risky commands.</p></div>
+    <div class="card"><span class="n">3</span><h3>Stop, alert, resume</h3><p>A runaway task gets a clean, non-retryable stop. Your phone gets the reason, the cost and buttons to resume or grant 10 more steps.</p></div>
+  </div>
+</div></section>
+
+<section id="features"><div class="wrap">
+  <div class="center" style="margin-bottom:36px"><span class="eyebrow">Features</span><h2>Everything you need to leave agents running</h2></div>
+  <div class="grid g3">
+    <div class="card"><div class="ic">🛑</div><h3>Kill switch, not a dashboard</h3><p>Loops, burns and chatter are stopped automatically, with a typical decision time under a millisecond. One “Stop all agents” panic button.</p></div>
+    <div class="card"><div class="ic">💰</div><h3>Budgets that actually hold</h3><p>Daily budget per agent, spend-per-minute cap, “stop after wasting $X” and a hard step cap per task.</p></div>
+    <div class="card"><div class="ic">⛔</div><h3>Dangerous action blocking</h3><p>Destructive file, database and git commands and data exfiltration are blocked before the tool call reaches your agent.</p></div>
+    <div class="card"><div class="ic">👀</div><h3>Shadow mode first</h3><p>Run a week in watch-only mode to see what would have been stopped, then switch on the kill switch with one click.</p></div>
+    <div class="card"><div class="ic">📱</div><h3>Phone alerts with buttons</h3><p>Telegram alerts with Resume, +10 steps, Right call and False alarm. Signed webhooks for Slack, n8n or your own systems.</p></div>
+    <div class="card"><div class="ic">🔒</div><h3>Private by design</h3><p>Runs on your machine. No account, no telemetry. Rules use hashes, not text; alerts never include prompts or code.</p></div>
+    <div class="card"><div class="ic">🔌</div><h3>Works with your stack</h3><p>Claude Code, Anthropic, OpenAI (Chat and Responses), Gemini, DeepSeek and Ollama, streaming included. LangGraph, CrewAI and AutoGen via their SDKs.</p></div>
+    <div class="card"><div class="ic">🟢</div><h3>Fails open, never fails you</h3><p>If Haltdog itself has a problem, traffic passes through untouched, byte for byte. Your agents never break because of the watchdog.</p></div>
+    <div class="card"><div class="ic">🃏</div><h3>Report cards</h3><p>De-identified “caught in the act” cards and weekly summaries showing what was stopped and the estimated money saved.</p></div>
+  </div>
+  <div class="shot"><img src="/assets/dashboard.png" width="1440" height="900" loading="lazy" alt="Haltdog command center: red, yellow and green task lights, money saved today, runaway tasks stopped and a feed of incidents with Resume buttons"></div>
+  <p class="caption">The command center: which agents need you right now, what they cost today and what Haltdog stopped.</p>
+</div></section>
+
+<section id="install" style="background:var(--bg2)"><div class="wrap">
+  <div class="grid g2" style="align-items:center">
+    <div>
+      <span class="eyebrow">Free and self-hosted</span>
+      <h2>Run it on your own machine</h2>
+      <p>The core of Haltdog is free and open source under the Apache 2.0 license: the kill switch, every rule, alerts, the dashboard and the demo. Nothing safety-related is behind a paywall.</p>
+      <p class="muted">Public packages are rolling out now. Founding members get every build first. <a data-github href="#">Source code on GitHub</a></p>
+    </div>
+    <pre class="code"># Python 3.11+
+pipx install haltdog
+haltdog run          # dashboard: http://127.0.0.1:8787
+
+# or Docker, one container
+docker run -d --name haltdog \
+  -p 127.0.0.1:8787:8787 -v haltdog:/data \
+  ghcr.io/haltdog/haltdog:latest
+
+# watch the 30-second demo, no API key needed
+haltdog demo loop</pre>
+  </div>
+</div></section>
+
+<section id="pricing"><div class="wrap">
+  <div class="center" style="margin-bottom:28px"><span class="eyebrow">Pricing</span><h2>Simple pricing in US dollars</h2>
+    <p class="muted">The software is free. Paid plans add priority support, the founder channel and Haltdog Cloud as it ships.</p></div>
+  <div class="founder-bar"><b>Founding members:</b> the first 50 customers lock in Pro at US$19/month for as long as they stay subscribed. <span><span class="seats"><i data-seats-bar></i></span> <b data-seats-left>50</b> of 50 seats left</span></div>
+  <div class="plans">
+    <div class="plan">
+      <h3>Free</h3>
+      <div class="price">$0</div><div class="note">Self-hosted, forever</div>
+      <ul><li>Kill switch and every rule</li><li>Telegram and webhook alerts</li><li>Dashboard, demo and report cards</li><li>Unlimited local traffic</li><li>Community support on GitHub</li></ul>
+      <a class="btn block" href="#install">Install free</a>
+    </div>
+    <div class="plan hot">
+      <span class="tag">FOUNDING MEMBER · 50 SEATS</span>
+      <h3>Pro · Founder</h3>
+      <div class="toggle" role="tablist" aria-label="Billing"><button class="on" data-billing="monthly" type="button">Monthly</button><button data-billing="year" type="button">12 months</button></div>
+      <div data-show="monthly"><div class="price">$19<small>/month</small></div><div class="note">Founder price locked while you stay subscribed. Standard Pro price after the founder seats: US$39/month.</div></div>
+      <div data-show="year" hidden><div class="price">$49<small> for 12 months</small></div><div class="note">One payment, no automatic renewal. Before it ends you can continue at the founder price of US$19/month.</div></div>
+      <ul><li>Everything in Free</li><li>Priority email support, reply within 1 business day</li><li>Private founder channel with the team</li><li>Early access to every release</li><li>Haltdog Cloud (multi-machine dashboard and team alerts) included when it launches</li></ul>
+      <button class="btn primary block" data-show="monthly" data-buy="founderMonthly" type="button">Become a founder · $19/mo</button>
+      <button class="btn primary block" data-show="year" data-buy="founderFirstYear" type="button" hidden>Become a founder · $49 for 12 months</button>
+    </div>
+    <div class="plan">
+      <h3>Team</h3>
+      <div class="price">$59<small>/month</small></div><div class="note">2 to 15 people, flat price, not per seat</div>
+      <ul><li>Everything in Pro</li><li>Up to 15 machines</li><li>Roles: admin, member, read-only</li><li>Shared budgets across projects</li><li>Two-person approval for resumes</li></ul>
+      <a class="btn block" href="mailto:support@haltdog.com?subject=Haltdog%20Team%20waitlist">Join the waitlist</a>
+    </div>
+    <div class="plan">
+      <h3>Enterprise</h3>
+      <div class="price">Custom</div><div class="note">Annual agreement</div>
+      <ul><li>Private deployment</li><li>Single sign-on</li><li>Compliance report packs</li><li>Dedicated support and onboarding</li></ul>
+      <a class="btn block" href="mailto:support@haltdog.com?subject=Haltdog%20Enterprise">Talk to us</a>
+    </div>
+  </div>
+  <p class="fineprint">Prices in US dollars. Sales tax, VAT or GST is calculated at checkout. 14-day money-back guarantee, see the <a href="/refund">refund policy</a>. Our order process is conducted by our online reseller Paddle.com. Paddle.com is the Merchant of Record for all our orders.</p>
+</div></section>
+
+<section id="faq" style="background:var(--bg2)"><div class="wrap" style="max-width:840px">
+  <div class="center" style="margin-bottom:28px"><span class="eyebrow">FAQ</span><h2>Questions</h2></div>
+  <details><summary>Does Haltdog see my prompts or code?</summary><p>Haltdog runs on your own computer or server. Requests pass through it to your provider, and the rules work on fingerprints (hashes) of each step. By default it stores numbers and short masked snippets only, and you can turn snippets off completely. Nothing is sent to us: there is no account and no telemetry.</p></details>
+  <details><summary>Will it slow my agents down?</summary><p>The check before each request takes well under a millisecond in our tests. Streaming responses are passed through as they arrive; only a tool call is held until the end of its block so a dangerous command can be blocked before your agent runs it.</p></details>
+  <details><summary>What happens when Haltdog stops an agent?</summary><p>The next model call from that task gets a clear, non-retryable error that tells the agent it was paused, so it does not hammer the API. You get an alert with the reason, the spend and buttons to resume or grant 10 more steps.</p></details>
+  <details><summary>What if Haltdog itself breaks?</summary><p>It fails open: if Haltdog has an internal error, traffic goes straight through unchanged. Your agents never stop because of a bug in the watchdog.</p></details>
+  <details><summary>Does it work with a Claude Pro or Max subscription in Claude Code?</summary><p>Yes. Set <code>ANTHROPIC_BASE_URL</code> and use Claude Code as usual. Headers and credentials are forwarded untouched. Spend is shown as the equivalent API cost.</p></details>
+  <details><summary>How is “money saved” calculated?</summary><p>It is an estimate: the agent's spend per minute at the moment it was stopped, multiplied by 30 minutes, capped by the budget it had left. We label it as an estimate everywhere.</p></details>
+  <details><summary>Can I get a refund?</summary><p>Yes. If Haltdog Pro isn't right for you, ask within 14 days of your first payment for a full refund. See the <a href="/refund">refund policy</a>.</p></details>
+  <details><summary>Who makes Haltdog?</summary><p>Haltdog is made by LEAF GLOW PTY LTD, a company registered in New South Wales, Australia. Write to <a data-support href="mailto:support@haltdog.com">support@haltdog.com</a>.</p></details>
+</div></section>
+</main>
+
+<footer><div class="wrap cols">
+  <div class="company">
+    <a class="brand" href="/" style="margin-bottom:10px"><span class="logo"><i></i><i></i></span>Haltdog</a>
+    <div>© 2026 LEAF GLOW PTY LTD (ABN 97 704 908 878, ACN 704 908 878)<br>13 Epping Road, Double Bay NSW 2028, Australia<br>Support: <a data-support href="mailto:support@haltdog.com">support@haltdog.com</a></div>
+    <div style="margin-top:10px">Payments are processed by Paddle.com, our Merchant of Record.</div>
+  </div>
+  <div><a href="#pricing">Pricing</a><a href="/terms">Terms of Service</a><a href="/privacy">Privacy Policy</a><a href="/refund">Refund Policy</a></div>
+</div></footer>
+<script src="/assets/config.js"></script>
+<script src="/assets/checkout.js"></script>
+</body>
+</html>

@@ -1,0 +1,443 @@
+"""JSON API used by the dashboard (and by anyone scripting the watchdog)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+import httpx
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+from pydantic import BaseModel
+
+from . import __version__, brand, entitlements, pricing
+from .alerts.channels import Alert, TelegramChannel
+from .core import SETTING_KEYS, Watchdog
+from .report.card import incident_card_svg, summary_card_svg
+from .rules.engine import RULES
+from .store import day_of, now_ms
+
+router = APIRouter(prefix="/api/v1")
+
+
+def wd_of(request: Request) -> Watchdog:
+    return request.app.state.wd
+
+
+def _days(n: int) -> list[str]:
+    today = datetime.now(timezone.utc).date()
+    return [(today - timedelta(days=i)).isoformat() for i in range(n - 1, -1, -1)]
+
+
+async def overview_data(wd: Watchdog) -> dict[str, Any]:
+    repo = wd.repo
+    today = day_of(now_ms())
+    meter = await repo.meter_for(today)
+    since = now_ms() - 86_400_000
+    sessions = await repo.list_sessions(since_ms=since, limit=500)
+    signals = await repo.list_signals(since_ms=since, limit=300)
+    actions = await repo.list_actions(since_ms=since, limit=300)
+    lights = {"green": 0, "yellow": 0, "red": 0}
+    for s in sessions:
+        lights[s["light"]] = lights.get(s["light"], 0) + 1
+    agents = {}
+    for s in sessions:
+        a = agents.setdefault(s["actor_id"], {"actor_id": s["actor_id"], "name": wd.actor_names.get(s["actor_id"], s["actor_id"]),
+                                               "sessions": 0, "cost_usd": 0.0, "light": "green", "saved_usd": 0.0})
+        a["sessions"] += 1
+        a["cost_usd"] += s["cost_usd"]
+        a["saved_usd"] += s["saved_usd"]
+        order = {"green": 0, "yellow": 1, "red": 2}
+        if order[s["light"]] > order[a["light"]]:
+            a["light"] = s["light"]
+    for aid, a in agents.items():
+        a["paused"] = aid in wd.paused_actors
+        a["cost_usd"] = round(a["cost_usd"], 4)
+    stops = [a for a in actions if a["kind"] in ("pause", "block") and a["by"] == "rule"]
+    kill_ms = sorted(a["latency_ms"] for a in stops if a.get("latency_ms") is not None)
+    series = await repo.meter_range(_days(7))
+    label_counts: dict[str, int] = {}
+    for s in signals:
+        label_counts[s["label"]] = label_counts.get(s["label"], 0) + 1
+    incidents = []
+    for s in signals:
+        if s["severity"] == "info" and not s["suspected"]:
+            continue
+        incidents.append({**s, "agent": wd.actor_names.get(s.get("actor_id") or "", s.get("actor_id")),
+                          "rule_name": RULES.get(s["rule_id"], {}).get("name", s["rule_id"])})
+    return {
+        "name": brand.NAME,
+        "mode": wd.settings.mode,
+        "global_pause": wd.global_pause is not None,
+        "today": {
+            "requests": int(meter.get("requests") or 0),
+            "cost_usd": round(float(meter.get("cost_usd") or 0), 4),
+            "blocked": int(meter.get("blocked") or 0),
+            "stops": len(stops),
+            "saved_usd": round(float(meter.get("saved_usd") or 0), 2),
+            "tokens": int(meter.get("input_tokens") or 0) + int(meter.get("output_tokens") or 0),
+        },
+        "lights": lights,
+        "agents": sorted(agents.values(), key=lambda a: ({"red": 0, "yellow": 1, "green": 2}[a["light"]], -a["cost_usd"])),
+        "incidents": incidents[:30],
+        "labels": label_counts,
+        "paused_sessions": [{"session_id": k, "reason": v.reason, "by": v.by, "since_ms": v.since_ms,
+                             "agent": wd.actor_names.get(wd.session_actor.get(k, ""), "")}
+                            for k, v in wd.paused_sessions.items()],
+        "paused_agents": [{"actor_id": k, "name": wd.actor_names.get(k, k), "reason": v.reason} for k, v in wd.paused_actors.items()],
+        "providers": wd.health.snapshot(),
+        "kill_ms_median": kill_ms[len(kill_ms) // 2] if kill_ms else None,
+        "series": series,
+        "alerts_configured": bool(wd.channels()),
+        "proxy_overhead_ms": round(wd.stats["gate_ms_total"] / wd.stats["requests"], 2) if wd.stats["requests"] else None,
+        "rule_ms_max": round(wd.stats["rule_ms_max"], 3),
+        "fail_open_count": wd.stats["fail_open"],
+    }
+
+
+@router.get("/overview")
+async def overview(request: Request) -> dict[str, Any]:
+    return await overview_data(wd_of(request))
+
+
+@router.get("/sessions")
+async def sessions(request: Request, light: str | None = None, status: str | None = None, agent: str | None = None,
+                   limit: int = 100) -> list[dict[str, Any]]:
+    wd = wd_of(request)
+    rows = await wd.repo.list_sessions(light=light, status=status, actor_id=agent, limit=min(limit, 500))
+    for r in rows:
+        r["agent"] = wd.actor_names.get(r["actor_id"], r["actor_id"])
+        r["paused"] = r["id"] in wd.paused_sessions
+    return rows
+
+
+@router.get("/sessions/{session_id}")
+async def session_detail(session_id: str, request: Request) -> dict[str, Any]:
+    wd = wd_of(request)
+    s = await wd.repo.get_session(session_id)
+    if not s:
+        raise HTTPException(404, "session not found")
+    s["agent"] = wd.actor_names.get(s["actor_id"], s["actor_id"])
+    s["paused"] = session_id in wd.paused_sessions
+    s["pause"] = wd.paused_sessions[session_id].__dict__ if s["paused"] else None
+    sigs = await wd.repo.list_signals(session_id=session_id)
+    for g in sigs:
+        g["rule_name"] = RULES.get(g["rule_id"], {}).get("name", g["rule_id"])
+    return {"session": s, "steps": await wd.repo.list_steps(session_id), "signals": sigs,
+            "actions": await wd.repo.list_actions(session_id=session_id)}
+
+
+class ResumeBody(BaseModel):
+    steps: int = 10
+
+
+@router.post("/sessions/{session_id}/pause")
+async def pause_session(session_id: str, request: Request) -> dict[str, Any]:
+    await wd_of(request).pause_session(session_id, "dashboard")
+    return {"ok": True}
+
+
+@router.post("/sessions/{session_id}/resume")
+async def resume_session(session_id: str, request: Request, body: ResumeBody | None = None) -> dict[str, Any]:
+    await wd_of(request).resume_session(session_id, "dashboard", extend_steps=(body.steps if body else 10))
+    return {"ok": True}
+
+
+@router.get("/agents")
+async def agents(request: Request) -> list[dict[str, Any]]:
+    wd = wd_of(request)
+    rows = await wd.repo.list_actors()
+    today = day_of(now_ms())
+    for r in rows:
+        m = await wd.repo.meter_for(today, r["id"])
+        r["today"] = {k: m.get(k) for k in ("requests", "cost_usd", "blocked", "saved_usd")}
+        r["paused"] = r["id"] in wd.paused_actors
+        g = wd.guardrails_for(r["id"])
+        r["effective"] = {"mode": g.mode, "daily_budget_usd": g.daily_budget_usd, "burst_cost_usd": g.burst_cost_usd,
+                          "drift_steps": g.drift_steps, "loop_repeat": g.loop_repeat,
+                          "spend_per_minute_usd": g.spend_per_minute_usd, "max_steps_per_session": g.max_steps_per_session,
+                          "allowed_domains": sorted(g.allowed_domains)}
+    return rows
+
+
+class AgentConfig(BaseModel):
+    mode: str | None = None
+    daily_budget_usd: float | None = None
+    burst_cost_usd: float | None = None
+    drift_steps: int | None = None
+    loop_repeat: int | None = None
+    spend_per_minute_usd: float | None = None
+    max_steps_per_session: int | None = None
+    allowed_domains: list[str] | None = None
+    disabled_rules: list[str] | None = None
+
+
+@router.put("/agents/{actor_id}/config")
+async def agent_config(actor_id: str, body: AgentConfig, request: Request) -> dict[str, Any]:
+    cfg = {k: v for k, v in body.model_dump().items() if v not in (None, "", "inherit")}
+    if cfg.get("mode") and cfg["mode"] not in ("shadow", "enforce"):
+        raise HTTPException(400, "mode must be shadow or enforce")
+    await wd_of(request).update_actor_config(actor_id, cfg)
+    return {"ok": True, "config": cfg}
+
+
+@router.post("/agents/{actor_id}/pause")
+async def pause_agent(actor_id: str, request: Request) -> dict[str, Any]:
+    await wd_of(request).pause_actor(actor_id, "dashboard")
+    return {"ok": True}
+
+
+@router.post("/agents/{actor_id}/resume")
+async def resume_agent(actor_id: str, request: Request) -> dict[str, Any]:
+    await wd_of(request).resume_actor(actor_id, "dashboard")
+    return {"ok": True}
+
+
+@router.get("/rules")
+async def rules(request: Request) -> list[dict[str, Any]]:
+    wd = wd_of(request)
+    cfgs = wd.rule_configs
+    since = now_ms() - 7 * 86_400_000
+    sigs = await wd.repo.list_signals(since_ms=since, limit=5000)
+    out = []
+    for rid, meta in RULES.items():
+        c = cfgs.get(rid, {})
+        fired = [s for s in sigs if s["rule_id"] == rid]
+        out.append({"rule_id": rid, **meta, "enabled": c.get("enabled", True), "mode": c.get("mode", "inherit"),
+                    "fired_7d": len(fired),
+                    "false_alarms": sum(1 for s in fired if s.get("feedback") == "incorrect"),
+                    "confirmed": sum(1 for s in fired if s.get("feedback") == "correct")})
+    return out
+
+
+class RuleBody(BaseModel):
+    enabled: bool = True
+    mode: str = "inherit"
+
+
+@router.put("/rules/{rule_id}")
+async def set_rule(rule_id: str, body: RuleBody, request: Request) -> dict[str, Any]:
+    if rule_id not in RULES:
+        raise HTTPException(404, "unknown rule")
+    if body.mode not in ("inherit", "shadow", "alert", "enforce"):
+        raise HTTPException(400, "bad mode")
+    await wd_of(request).set_rule(rule_id, body.enabled, body.mode)
+    return {"ok": True}
+
+
+class ModeBody(BaseModel):
+    mode: str
+
+
+@router.post("/mode")
+async def set_mode(body: ModeBody, request: Request) -> dict[str, Any]:
+    if body.mode not in ("shadow", "enforce"):
+        raise HTTPException(400, "mode must be shadow or enforce")
+    await wd_of(request).set_mode(body.mode)
+    return {"ok": True, "mode": body.mode}
+
+
+class PanicBody(BaseModel):
+    on: bool
+
+
+@router.post("/panic")
+async def panic(body: PanicBody, request: Request) -> dict[str, Any]:
+    await wd_of(request).set_global_pause(body.on, "dashboard")
+    return {"ok": True, "on": body.on}
+
+
+@router.get("/providers")
+async def providers(request: Request) -> dict[str, Any]:
+    wd = wd_of(request)
+    configured = [{"name": n, "base_url": p.base_url, "protocol": p.protocol, "label": p.label}
+                  for n, p in wd.settings.providers.items()]
+    return {"health": wd.health.snapshot(), "configured": configured, "prices_as_of": pricing.PRICES_AS_OF}
+
+
+def _settings_view(wd: Watchdog) -> dict[str, Any]:
+    s = wd.settings
+    out = {k: getattr(s, k) for k in SETTING_KEYS if hasattr(s, k)}
+    out["telegram_bot_token"] = ("•••" + s.telegram_bot_token[-4:]) if s.telegram_bot_token else ""
+    out["webhook_secret"] = "•••" if s.webhook_secret else ""
+    out["database"] = "postgres" if s.resolved_database_url.startswith("postgresql") else "sqlite"
+    out["data_dir"] = str(s.data_dir)
+    out["version"] = __version__
+    out["plan"] = entitlements.current_plan()
+    return out
+
+
+@router.get("/settings")
+async def get_settings(request: Request) -> dict[str, Any]:
+    return _settings_view(wd_of(request))
+
+
+@router.put("/settings")
+async def put_settings(body: dict[str, Any], request: Request) -> dict[str, Any]:
+    wd = wd_of(request)
+    clean: dict[str, Any] = {}
+    for k, v in body.items():
+        if k not in SETTING_KEYS or k == "global_pause":
+            continue
+        if isinstance(v, str) and v.startswith("•••"):
+            continue  # unchanged masked secret
+        current = getattr(wd.settings, k, None)
+        if isinstance(current, bool):
+            v = v if isinstance(v, bool) else str(v).lower() in ("1", "true", "on", "yes")
+        elif isinstance(current, int) and not isinstance(current, bool):
+            v = int(v)
+        elif isinstance(current, float):
+            v = float(v)
+        clean[k] = v
+    if "mode" in clean and clean["mode"] not in ("shadow", "enforce"):
+        raise HTTPException(400, "mode must be shadow or enforce")
+    await wd.update_settings(clean)
+    return _settings_view(wd)
+
+
+@router.post("/alerts/test")
+async def test_alert(request: Request) -> dict[str, Any]:
+    wd = wd_of(request)
+    if not wd.channels():
+        raise HTTPException(400, "No alert channel configured yet")
+    results = await wd.send_alert(Alert(kind="test", agent="Demo agent", label="stuck_in_loop", rule_id="W03",
+                                        rule_name="Tool retry loop", summary="This is a test. Your phone is connected.",
+                                        session_id="test", signal_id=None, spent_usd=3.2, saved_usd=46.8, kill_ms=0.4,
+                                        dashboard_url=wd.settings.dashboard_url))
+    return {"results": [{"channel": c, "ok": ok, "detail": d} for c, ok, d in results]}
+
+
+class DetectBody(BaseModel):
+    token: str | None = None
+
+
+@router.post("/alerts/telegram/detect")
+async def telegram_detect(body: DetectBody, request: Request) -> dict[str, Any]:
+    """Find the chat that last messaged the bot, so nobody has to look up a chat id by hand."""
+    wd = wd_of(request)
+    token = (body.token or "").strip()
+    if not token or token.startswith("•••"):
+        token = wd.settings.telegram_bot_token
+    if not token:
+        raise HTTPException(400, "Paste the bot token from @BotFather first")
+    if token == wd.settings.telegram_bot_token and wd.settings.telegram_chat_id:
+        return {"chat_id": wd.settings.telegram_chat_id, "title": "already connected"}
+    tg = TelegramChannel(wd._alert_client, token, "", wd.settings.telegram_api_base)
+    try:
+        updates = await tg.get_updates(offset=0, timeout=0)
+    except (httpx.HTTPError, ValueError) as exc:
+        raise HTTPException(502, f"Could not reach Telegram ({type(exc).__name__})")
+    for upd in reversed(updates):
+        msg = upd.get("message") or (upd.get("callback_query") or {}).get("message") or {}
+        chat = msg.get("chat") or {}
+        if chat.get("id") is not None:
+            title = chat.get("title") or " ".join(x for x in (chat.get("first_name"), chat.get("last_name")) if x) \
+                or chat.get("username") or str(chat["id"])
+            return {"chat_id": str(chat["id"]), "title": title}
+    return {"chat_id": None, "title": None}
+
+
+@router.get("/alerts/log")
+async def alerts_log(request: Request) -> list[dict[str, Any]]:
+    return await wd_of(request).repo.list_alert_logs(100)
+
+
+class FeedbackBody(BaseModel):
+    value: str | None
+
+
+@router.post("/signals/{signal_id}/feedback")
+async def feedback(signal_id: str, body: FeedbackBody, request: Request) -> dict[str, Any]:
+    if body.value not in (None, "correct", "incorrect"):
+        raise HTTPException(400, "value must be correct, incorrect or null")
+    await wd_of(request).feedback(signal_id, body.value, "dashboard")
+    return {"ok": True}
+
+
+@router.get("/audit")
+async def audit(request: Request) -> dict[str, Any]:
+    repo = wd_of(request).repo
+    return {"valid": await repo.verify_audit_chain(), "entries": await repo.list_audit(200)}
+
+
+@router.get("/events")
+async def events(request: Request) -> StreamingResponse:
+    wd = wd_of(request)
+    q = wd.subscribe()
+
+    async def gen():
+        try:
+            yield b": connected\n\n"
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    ev = await asyncio.wait_for(q.get(), timeout=15)
+                    yield f"data: {json.dumps(ev, default=str)}\n\n".encode()
+                except asyncio.TimeoutError:
+                    yield b": keep-alive\n\n"
+        finally:
+            wd.unsubscribe(q)
+
+    return StreamingResponse(gen(), media_type="text/event-stream", headers={"cache-control": "no-cache"})
+
+
+class DemoBody(BaseModel):
+    scenario: str = "loop"
+    seconds: float = 30.0
+    step_delay: float = 0.5
+
+
+@router.post("/demo/start")
+async def demo_start(body: DemoBody, request: Request) -> dict[str, Any]:
+    demo = request.app.state.demo
+    if demo is None:
+        raise HTTPException(400, "Demo mode is off (HALTDOG_DEMO=0)")
+    run_id = demo.start(body.scenario, seconds=max(5.0, min(body.seconds, 120.0)), step_delay=max(0.05, body.step_delay))
+    return {"ok": True, "run_id": run_id}
+
+
+@router.get("/demo/last")
+async def demo_last(request: Request) -> dict[str, Any]:
+    demo = request.app.state.demo
+    return {"running": bool(demo and demo.running), "summary": demo.last if demo else {}, "log": demo.log if demo else []}
+
+
+@router.get("/reports/incident/{signal_id}.svg")
+async def incident_card(signal_id: str, request: Request, show_agent: bool = False) -> Response:
+    wd = wd_of(request)
+    sig = await wd.repo.get_signal(signal_id)
+    if not sig:
+        raise HTTPException(404, "signal not found")
+    sess = await wd.repo.get_session(sig["session_id"]) or {}
+    acts = await wd.repo.list_actions(session_id=sig["session_id"], limit=50)
+    stop = next((a for a in acts if a["kind"] in ("pause", "block") and a.get("rule_id") == sig["rule_id"]), None)
+    svg = incident_card_svg(sig, sess, stop, agent_name=wd.actor_names.get(sess.get("actor_id", ""), "") if show_agent else None,
+                            rule_name=RULES.get(sig["rule_id"], {}).get("name", sig["rule_id"]))
+    return Response(svg, media_type="image/svg+xml",
+                    headers={"content-disposition": f'inline; filename="{brand.SLUG}-incident-{signal_id}.svg"'})
+
+
+@router.get("/reports/summary.svg")
+async def summary_card(request: Request, days: int = 7) -> Response:
+    wd = wd_of(request)
+    rows = await wd.repo.meter_range(_days(max(1, min(days, 90))))
+    since = now_ms() - days * 86_400_000
+    sigs = await wd.repo.list_signals(since_ms=since, limit=5000)
+    svg = summary_card_svg(rows, sigs, days)
+    return Response(svg, media_type="image/svg+xml")
+
+
+@router.get("/export")
+async def export(request: Request, days: int = 7) -> JSONResponse:
+    """Masked export: numbers, signals and actions. Never prompt content."""
+    wd = wd_of(request)
+    since = now_ms() - days * 86_400_000
+    sigs = await wd.repo.list_signals(since_ms=since, limit=10000)
+    acts = await wd.repo.list_actions(since_ms=since, limit=10000)
+    data = {"exported_at": int(time.time()), "product": brand.NAME, "version": __version__, "days": days,
+            "meter": await wd.repo.meter_range(_days(days)), "signals": sigs, "actions": acts}
+    return JSONResponse(data, headers={"content-disposition": f'attachment; filename="{brand.SLUG}-export.json"'})

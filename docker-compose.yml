@@ -1,0 +1,20 @@
+# One command on any machine with Docker (the Acer test box included):
+#   docker compose up -d        then open http://127.0.0.1:8787
+services:
+  haltdog:
+    build: .
+    image: haltdog:0.1.0
+    container_name: haltdog
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8787:8787"   # only this machine can reach the dashboard and proxy
+    volumes:
+      - haltdog-data:/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # lets the container reach Ollama on the host
+    environment:
+      HALTDOG_MODE: enforce      # or "shadow" to watch without stopping anything
+      # HALTDOG_TELEGRAM_BOT_TOKEN: ""   # better: set these on the Alerts page
+      # HALTDOG_TELEGRAM_CHAT_ID: ""
+volumes:
+  haltdog-data:

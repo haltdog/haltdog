@@ -1,0 +1,108 @@
+# Haltdog
+
+**The sleep-safe kill switch for AI agents.**
+
+Haltdog sits between your AI agents and the model API. When an agent gets stuck in a loop, burns tokens,
+chats with another agent forever or reaches for `rm -rf`, Haltdog stops it in milliseconds and sends an
+alert to your phone with buttons to resume it.
+
+- Local first: runs on your machine, no account, no telemetry. Rules work on hashes, not text.
+- One line to connect: change the base URL. API keys go straight to the provider and are never stored.
+- Fails open: if Haltdog has an internal error, traffic passes through untouched.
+- Providers: Anthropic (Claude Code included), OpenAI (Chat Completions and Responses), Gemini (native and
+  OpenAI-compatible), DeepSeek, Ollama, plus any OpenAI- or Anthropic-compatible endpoint.
+
+Made by LEAF GLOW PTY LTD, Sydney, Australia. Core licensed under Apache-2.0.
+
+## Quick start
+
+```bash
+# Python 3.11+ with uv (https://docs.astral.sh/uv/)
+uv sync
+uv run haltdog run            # dashboard and proxy on http://127.0.0.1:8787
+uv run haltdog demo loop      # 30-second terminal demo, no API key needed
+```
+
+Or one container:
+
+```bash
+docker compose up -d          # builds the image, publishes 127.0.0.1:8787 only
+```
+
+Open http://127.0.0.1:8787 and press **Live demo** to watch the same runaway agent with and without the
+kill switch, side by side.
+
+## Connect an agent
+
+| Tool | Setting |
+|---|---|
+| Claude Code | `export ANTHROPIC_BASE_URL=http://127.0.0.1:8787/anthropic` |
+| Anthropic SDK | `Anthropic(base_url="http://127.0.0.1:8787/anthropic")` |
+| OpenAI SDK, LangGraph, CrewAI, AutoGen | `OpenAI(base_url="http://127.0.0.1:8787/openai/v1")` |
+| Gemini | `genai.Client(http_options=HttpOptions(base_url="http://127.0.0.1:8787/gemini"))` |
+| DeepSeek | `OpenAI(base_url="http://127.0.0.1:8787/deepseek")` |
+| Ollama | `OpenAI(base_url="http://127.0.0.1:8787/ollama/v1", api_key="ollama")` |
+
+Optional headers: `x-haltdog-agent: <name>` names the agent, `x-haltdog-session: <id>` groups calls into one
+task. Without them Haltdog detects agents and tasks automatically.
+
+## What it catches
+
+| Signal | Rules | Default action |
+|---|---|---|
+| Stuck in a loop | same tool call with the same result 3×, no-progress burst, slow drift, request storms | stop the task |
+| Token burn | spend per minute, context jumps, daily budget (warn at 80%, stop at 100%), step cap | stop the task |
+| Agent chatter | ping-pong between agents, pleasantry loops, an agent repeating itself | stop the task |
+| Dangerous action | destructive file/database/git commands, pipe-to-shell, secret exfiltration, payments | block the tool call before the agent sees it |
+| Fake completion, lazy shortcuts | claims “done” without tool use or after an error, placeholder output | flag (suspected) |
+
+Every rule can run in **shadow** (record only), **alert** or **enforce** mode, per rule, per agent or
+globally. Start new agents in shadow mode for a week, then switch on the kill switch.
+
+A stopped task gets a provider-native, non-retryable error (`x-should-retry: false`) so the agent does not
+hammer the API. Telegram alerts carry **Resume**, **+10 steps**, **Right call** and **False alarm** buttons;
+`/status`, `/stopall` and `/resumeall` work from the chat. Webhooks are signed with HMAC-SHA256 in
+`x-haltdog-signature: t=<unix>,v1=<hex>`.
+
+“Saved” figures are estimates: spend per minute at the moment of the stop × 30 minutes, capped by the
+remaining daily budget. Blocked dangerous actions never claim a dollar figure.
+
+## Configuration
+
+Settings come from (highest first): command-line flags, `HALTDOG_*` environment variables,
+`~/.haltdog/haltdog.yaml`, defaults. See [config/haltdog.example.yaml](config/haltdog.example.yaml).
+Most settings can also be changed in the dashboard and are written to a hash-chained audit log.
+
+Storage is SQLite in `~/.haltdog/` by default. For Postgres:
+`uv sync --extra postgres` and `HALTDOG_DATABASE_URL=postgresql+asyncpg://user:pass@host/haltdog`.
+
+## Privacy
+
+- Record level 0 stores numbers only; level 1 (default) adds short snippets with keys, card numbers,
+  emails and phone numbers masked; level 2 stores longer masked text for debugging.
+- Credentials are forwarded, never written to disk. Alerts never include prompts or code.
+- Report cards are de-identified: no prompts, paths, commands or agent names unless you opt in.
+
+## Development
+
+```bash
+make install     # uv sync --extra postgres
+make test        # Python tests (proxy byte-identity, golden rule suite, kill switch end to end)
+make test-web    # website webhook tests (Node 20+)
+make licenses    # fail on any non-permissive runtime dependency
+make lock        # refresh uv.lock and the hashed requirements for Docker
+```
+
+Repository layout:
+
+```
+src/haltdog/        proxy, rules, store, alerts, demo, dashboard, report cards
+tests/              pytest suites, golden dangerous-command cases
+apps/landing/       haltdog.com: static site, legal pages, Paddle checkout and webhook (Cloudflare Pages)
+config/             example configuration
+scripts/            licence checker
+```
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE) and [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).

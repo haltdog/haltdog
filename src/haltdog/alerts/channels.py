@@ -1,0 +1,173 @@
+"""Alert channels: Telegram (with Pause / Resume / +10 steps buttons) and a signed webhook.
+
+Telegram is called over its official HTTP API with httpx; no third-party bot library
+(python-telegram-bot is LGPL, which we keep out of the dependency tree).
+Alerts carry the agent name, the signal and the money; never prompt content.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import html
+import json
+import logging
+import time
+from dataclasses import dataclass
+from typing import Any
+
+import httpx
+
+from .. import brand
+
+log = logging.getLogger("haltdog.alerts")
+
+
+@dataclass
+class Alert:
+    kind: str  # paused | blocked | shadow | alerted | test | resumed
+    agent: str
+    label: str
+    rule_id: str
+    rule_name: str
+    summary: str
+    session_id: str
+    signal_id: str | None
+    spent_usd: float
+    saved_usd: float
+    kill_ms: float | None
+    dashboard_url: str
+
+    @property
+    def title(self) -> str:
+        return {
+            "paused": f"🛑 {brand.NAME} stopped an agent",
+            "blocked": f"⛔ {brand.NAME} blocked a dangerous action",
+            "shadow": "👀 Shadow mode: would have stopped an agent",
+            "alerted": "⚠️ Agent needs a look",
+            "test": f"✅ {brand.NAME} test alert",
+            "resumed": "▶️ Agent resumed",
+        }.get(self.kind, brand.NAME)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "event": f"signal.{self.kind}",
+            "agent": self.agent,
+            "signal": self.label,
+            "rule_id": self.rule_id,
+            "rule": self.rule_name,
+            "summary": self.summary,
+            "session_id": self.session_id,
+            "signal_id": self.signal_id,
+            "spent_usd": round(self.spent_usd, 4),
+            "saved_usd_estimate": round(self.saved_usd, 2),
+            "kill_ms": self.kill_ms,
+            "dashboard_url": self.dashboard_url,
+            "ts": int(time.time()),
+        }
+
+
+class TelegramChannel:
+    def __init__(self, client: httpx.AsyncClient, token: str, chat_id: str, api_base: str) -> None:
+        self.client = client
+        self.token = token
+        self.chat_id = str(chat_id)
+        self.api_base = api_base.rstrip("/")
+
+    def _url(self, method: str) -> str:
+        return f"{self.api_base}/bot{self.token}/{method}"
+
+    @staticmethod
+    def render(alert: Alert) -> tuple[str, dict[str, Any] | None]:
+        e = html.escape
+        lines = [f"<b>{e(alert.title)}</b>", "",
+                 f"Agent: <b>{e(alert.agent)}</b>",
+                 f"Signal: <code>{e(alert.label)}</code> · {e(alert.rule_name)}",
+                 e(alert.summary)]
+        money = f"Spent: ${alert.spent_usd:,.2f}"
+        if alert.saved_usd:
+            money += f" · Saved (est.): <b>${alert.saved_usd:,.2f}</b>"
+        lines.append(money)
+        if alert.kill_ms is not None and alert.kind in ("paused", "blocked"):
+            lines.append(f"Stopped in {alert.kill_ms:.1f} ms")
+        if alert.kind in ("paused", "blocked"):
+            lines.append("✅ It stays stopped until you resume it. You can go back to sleep.")
+        if alert.dashboard_url.startswith("https://"):
+            lines.append(f'<a href="{e(alert.dashboard_url)}">Open in dashboard</a>')
+        markup = None
+        if alert.signal_id and alert.kind in ("paused", "blocked", "alerted", "shadow"):
+            sid = alert.signal_id
+            row = []
+            if alert.kind in ("paused", "blocked"):
+                row.append({"text": "▶️ Resume", "callback_data": f"hd:r:{sid}"})
+                row.append({"text": "➕ 10 steps", "callback_data": f"hd:x:{sid}"})
+            else:
+                row.append({"text": "⏸ Pause now", "callback_data": f"hd:p:{sid}"})
+            feedback = [{"text": "👍 Right call", "callback_data": f"hd:ok:{sid}"},
+                        {"text": "👎 False alarm", "callback_data": f"hd:no:{sid}"}]
+            markup = {"inline_keyboard": [row, feedback]}
+        return "\n".join(lines), markup
+
+    async def send(self, alert: Alert) -> tuple[bool, str]:
+        text, markup = self.render(alert)
+        payload: dict[str, Any] = {"chat_id": self.chat_id, "text": text, "parse_mode": "HTML",
+                                   "disable_web_page_preview": True}
+        if markup:
+            payload["reply_markup"] = markup
+        return await self.call("sendMessage", payload)
+
+    async def send_text(self, text: str) -> tuple[bool, str]:
+        return await self.call("sendMessage", {"chat_id": self.chat_id, "text": text, "parse_mode": "HTML"})
+
+    async def call(self, method: str, payload: dict[str, Any], timeout: float = 10.0) -> tuple[bool, str]:
+        try:
+            r = await self.client.post(self._url(method), json=payload, timeout=timeout)
+            ok = r.status_code == 200 and r.json().get("ok", False)
+            return ok, "ok" if ok else f"HTTP {r.status_code}: {r.text[:200]}"
+        except (httpx.HTTPError, ValueError) as exc:
+            return False, f"{type(exc).__name__}: {exc}"
+
+    async def get_updates(self, offset: int, timeout: int = 25) -> list[dict[str, Any]]:
+        r = await self.client.post(self._url("getUpdates"),
+                                   json={"offset": offset, "timeout": timeout,
+                                         "allowed_updates": ["callback_query", "message"]},
+                                   timeout=timeout + 10)
+        data = r.json()
+        return data.get("result", []) if data.get("ok") else []
+
+
+def sign_webhook(secret: str, body: bytes, ts: int | None = None) -> str:
+    ts = ts or int(time.time())
+    mac = hmac.new(secret.encode(), f"{ts}.".encode() + body, hashlib.sha256).hexdigest()
+    return f"t={ts},v1={mac}"
+
+
+def verify_webhook(secret: str, body: bytes, header: str, tolerance_s: int = 300) -> bool:
+    try:
+        parts = dict(p.split("=", 1) for p in header.split(","))
+        ts = int(parts["t"])
+    except (ValueError, KeyError):
+        return False
+    if abs(time.time() - ts) > tolerance_s:
+        return False
+    expected = sign_webhook(secret, body, ts).split("v1=")[1]
+    return hmac.compare_digest(expected, parts.get("v1", ""))
+
+
+class WebhookChannel:
+    def __init__(self, client: httpx.AsyncClient, url: str, secret: str = "") -> None:
+        self.client = client
+        self.url = url
+        self.secret = secret
+
+    async def send(self, alert: Alert) -> tuple[bool, str]:
+        body = json.dumps(alert.as_dict(), separators=(",", ":")).encode()
+        headers = {"content-type": "application/json", "user-agent": f"{brand.NAME}-webhook/1"}
+        if self.secret:
+            headers["x-haltdog-signature"] = sign_webhook(self.secret, body)
+        try:
+            r = await self.client.post(self.url, content=body, headers=headers, timeout=10)
+            ok = 200 <= r.status_code < 300
+            return ok, "ok" if ok else f"HTTP {r.status_code}"
+        except httpx.HTTPError as exc:
+            return False, f"{type(exc).__name__}: {exc}"

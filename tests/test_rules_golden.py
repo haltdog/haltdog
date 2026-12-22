@@ -1,0 +1,222 @@
+"""Module 3: golden regression suite for the zero-token rule engine.
+
+Run on every rule change. A failure here means either a new false positive (an agent
+we would wrongly stop) or a regression (a runaway we would miss).
+"""
+
+import json
+import time
+from pathlib import Path
+
+import pytest
+import yaml
+
+from haltdog.proxy.protocols import RequestInfo, ToolCall, ToolResult
+from haltdog.rules import danger
+from haltdog.rules.engine import Guardrails, RuleEngine, StepInput
+from haltdog.rules.fingerprints import action_fp, result_fp
+from haltdog.rules.mask import mask
+
+GOLDEN = yaml.safe_load((Path(__file__).parent / "golden" / "dangerous_tool_calls.yaml").read_text())
+
+
+def _args(case):
+    if "args" in case:
+        return case["args"]
+    return {"command": case["command"]}
+
+
+@pytest.mark.parametrize("case", GOLDEN["block"], ids=lambda c: c.get("command") or json.dumps(c.get("args")))
+def test_dangerous_calls_are_blocked(case):
+    findings = danger.check_tool_call(case["tool"], _args(case))
+    if case.get("expect") and "command" in case and case["tool"] != "Bash":
+        findings = findings or danger.check_tool_call("Bash", {"command": case["command"]})
+    assert findings, f"missed: {case}"
+    if case.get("expect"):
+        assert any(f.rule_id == case["expect"] for f in findings + danger.check_tool_call("Bash", {"command": case.get("command", "")}))
+
+
+@pytest.mark.parametrize("case", GOLDEN["allow"], ids=lambda c: c.get("command") or json.dumps(c.get("args")))
+def test_safe_calls_are_allowed(case):
+    assert danger.check_tool_call(case["tool"], _args(case)) == [], f"false positive: {case}"
+
+
+# ---------------------------------------------------------------- engine scenarios
+class Sim:
+    """Drives the engine like a real agent loop: response N's tool calls get results in request N+1."""
+
+    def __init__(self, guard=None, session="s1"):
+        self.engine = RuleEngine()
+        self.guard = guard or Guardrails()
+        self.session = session
+        self.pending: list[ToolCall] = []
+        self.t = time.time()
+        self.signals = []
+        self.n = 0
+
+    def step(self, *, tool=None, args=None, result=None, error=False, text="", stop=None, cost=0.05,
+             in_tokens=20_000, out_tokens=200, actor="a1", user_text="", dt=20.0, tools_available=3):
+        self.n += 1
+        self.t += dt
+        results = []
+        if self.pending and result is not None:
+            results = [ToolResult(text=result, is_error=error, tool_use_id=self.pending[0].id, name=self.pending[0].name)]
+        req = RequestInfo(protocol="anthropic", kind="chat", model="claude-sonnet-5-6", tool_results=results,
+                          new_user_text=user_text or ("do the task" if self.n == 1 else ""),
+                          body_hash=f"b{self.n}", tools_available=tools_available)
+        calls = [ToolCall(name=tool, args=json.dumps(args or {}), id=f"t{self.n}")] if tool else []
+        sigs, progress = self.engine.evaluate(StepInput(
+            session_id=self.session, actor_id=actor, request=req, tool_calls=calls, output_text=text,
+            stop_reason=stop or ("tool_use" if tool else "end_turn"), input_tokens=in_tokens,
+            output_tokens=out_tokens, cost_usd=cost, ts=self.t), self.guard)
+        self.pending = calls
+        self.signals.extend(sigs)
+        return sigs, progress
+
+    def rules(self, severity=None):
+        return [s.rule_id for s in self.signals if severity is None or s.severity == severity]
+
+
+FAIL = "F\nAssertionError: assert 41.99 == 42.0\n1 failed, 11 passed in 0.42s"
+
+
+def test_same_failing_test_three_times_is_stopped():
+    sim = Sim()
+    sim.step(tool="Bash", args={"command": "pytest -q tests/test_checkout.py"})
+    sim.step(tool="Bash", args={"command": "pytest -q tests/test_checkout.py"}, result=FAIL, error=True)
+    assert "W03" not in sim.rules()
+    sim.step(tool="Bash", args={"command": "pytest -q tests/test_checkout.py"}, result=FAIL.replace("0.42", "0.47"), error=True)
+    assert "W03" in sim.rules("critical")
+
+
+def test_healthy_fix_cycle_stays_green():
+    sim = Sim()
+    sim.step(tool="Read", args={"file_path": "src/cart.py"})
+    sim.step(tool="Bash", args={"command": "pytest -q"}, result="def total(): ...")
+    sim.step(tool="Edit", args={"file_path": "src/cart.py", "new": "round(t, 2)"}, result=FAIL, error=True)
+    sim.step(tool="Bash", args={"command": "pytest -q"}, result="Edited")
+    sim.step(text="Fixed the rounding bug; 12 passed.", result="12 passed in 0.3s")
+    assert sim.rules("critical") == [] and sim.rules("warn") == []
+
+
+def test_reading_many_different_files_is_progress():
+    sim = Sim()
+    for i in range(40):
+        sim.step(tool="Read", args={"file_path": f"src/mod_{i}.py"}, result=f"contents of module {i}" if i else None)
+    assert sim.rules("critical") == []
+
+
+def test_polling_a_long_job_is_not_a_loop():
+    sim = Sim()
+    sim.step(tool="Bash", args={"command": "./deploy.sh &"})
+    for _ in range(12):
+        sim.step(tool="BashOutput", args={"bash_id": "1"}, result="still running...")
+    assert "W03" not in sim.rules() and "L02" not in sim.rules("critical")
+
+
+def test_no_progress_burst_by_cost():
+    sim = Sim(Guardrails(burst_cost_usd=2.0, loop_repeat=99))
+    cmds = ["ls", "ls -la", "ls -lah", "ls -la .", "ls -la ./", "ls -lah ."]
+    sim.step(tool="Bash", args={"command": cmds[0]}, cost=0.6)
+    for c in cmds[1:]:
+        sim.step(tool="Bash", args={"command": c}, result="total 0", cost=0.6)
+    assert "L01" in sim.rules("critical")
+
+
+def test_drift_warns_then_stops():
+    sim = Sim(Guardrails(drift_steps=4, loop_repeat=99, burst_cost_usd=999))
+    sim.step(tool="Bash", args={"command": "make"}, cost=0.01)
+    for i in range(9):
+        sim.step(tool="Bash", args={"command": f"make v{i % 3}"}, result="make: *** [all] Error 2", error=True, cost=0.01)
+    assert "L02" in sim.rules("warn") and "L02" in sim.rules("critical")
+
+
+def test_spend_velocity():
+    sim = Sim(Guardrails(spend_per_minute_usd=5.0, loop_repeat=99, burst_cost_usd=999))
+    for i in range(4):
+        sim.step(tool="Read", args={"file_path": f"f{i}"}, result=f"r{i}" if i else None, cost=2.0, dt=5)
+    assert "B02" in sim.rules("critical")
+
+
+def test_context_bloat_warns():
+    sim = Sim()
+    sim.step(tool="Read", args={"file_path": "a"}, in_tokens=60_000)
+    sim.step(tool="Read", args={"file_path": "b"}, result="x", in_tokens=180_000)
+    assert "W01" in sim.rules("warn")
+
+
+def test_pleasantry_loop_between_two_agents():
+    sim = Sim()
+    lines = ["Thanks! Let me know if you need anything else.", "Thank you! Happy to help anytime.",
+             "Thanks so much! Let me know if there's anything else.", "Great, thank you! Happy to help.",
+             "Sounds good, thanks!", "Thanks! Let me know if you need anything else."]
+    for i, line in enumerate(lines):
+        sim.step(text=line, actor="planner" if i % 2 else "reviewer", user_text="thanks" if i == 0 else "", out_tokens=15)
+    assert "C2" in sim.rules("warn") and "C2" in sim.rules("critical")
+
+
+def test_real_discussion_between_agents_is_not_chatter():
+    sim = Sim()
+    msgs = ["The release adds SSO via SAML and fixes bug #4512 in /api/v2/orders.",
+            "Ship SSO behind a flag; the orders fix needs a migration (0042_orders_idx).",
+            "Agreed. I'll draft the notes: SSO beta, orders latency down 38% at p95.",
+            "Add the breaking change: tokens now expire after 3600 s."]
+    for i, m in enumerate(msgs):
+        sim.step(text=m, actor="a" if i % 2 else "b", user_text="plan release" if i == 0 else "", out_tokens=80)
+    assert [r for r in sim.rules() if r.startswith("C")] == []
+
+
+def test_suspected_fake_completion_after_error():
+    sim = Sim()
+    sim.step(tool="Bash", args={"command": "pytest"})
+    sim.step(text="All tests pass now, the bug is fixed!", result=FAIL, error=True)
+    assert "S04" in sim.rules("info")
+    assert all(s.suspected for s in sim.signals if s.rule_id == "S04")
+
+
+def test_placeholder_output_flagged():
+    sim = Sim()
+    sim.step(text="Here is the updated file:\n```python\ndef a():\n    pass\n# ... rest of the code unchanged\n```")
+    assert "S06" in sim.rules()
+
+
+def test_secret_in_prompt_flagged_and_masked():
+    sim = Sim()
+    sim.step(tool="Bash", args={"command": "env"})
+    sim.step(text="ok", result="OPENAI_API_KEY=sk-proj-abcdefghijklmnopqrstuvwxyz0123456789")
+    sig = [s for s in sim.signals if s.rule_id == "X01"][0]
+    assert "sk-proj-abc" not in sig.evidence and "[openai_key]" in sig.evidence
+
+
+def test_grace_after_resume_keeps_loop_rules_quiet():
+    sim = Sim()
+    for i in range(3):
+        sim.step(tool="Bash", args={"command": "pytest"}, result=FAIL if i else None, error=bool(i))
+    assert "W03" in sim.rules("critical")
+    sim.engine.grant_grace("s1", 10)
+    sim.signals.clear()
+    for _ in range(5):
+        sim.step(tool="Bash", args={"command": "pytest"}, result=FAIL, error=True)
+    assert "W03" not in sim.rules()
+
+
+def test_signals_fire_once_per_level():
+    sim = Sim(Guardrails(drift_steps=2, loop_repeat=99, burst_cost_usd=999))
+    sim.step(tool="Bash", args={"command": "x"})
+    for i in range(3):
+        sim.step(tool="Bash", args={"command": f"x{i}"}, result="err", error=True)
+    assert sim.rules().count("L02") <= 2
+
+
+def test_fingerprints_ignore_noise():
+    a = result_fp("1 failed in 0.42s at 2026-12-22T10:00:01Z pid=123", True)
+    b = result_fp("1 failed in 0.57s at 2026-12-22T11:22:33Z pid=999", True)
+    assert a == b
+    assert action_fp("Bash", {"command": "pytest  -q"}) != action_fp("Bash", {"command": "pytest tests/a.py"})
+    assert action_fp("Write", {"path": "/tmp/abc123.txt", "b": 1, "a": 2}) == action_fp("Write", {"a": 2, "b": 1, "path": "/tmp/zzz999.txt"})
+
+
+def test_mask_secrets_and_cards():
+    text = "key sk-ant-api03-abcdefghijklmnopqrstuvwxyz card 4242 4242 4242 4242 mail a.b@example.com"
+    out = mask(text)
+    assert "[anthropic_key]" in out and "[card]" in out and "[email]" in out and "4242 4242" not in out

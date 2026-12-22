@@ -1,0 +1,10 @@
+{
+  "name": "haltdog-landing",
+  "private": true,
+  "type": "module",
+  "description": "haltdog.com: static site plus Cloudflare Pages Functions for Paddle",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "deploy": "npx wrangler pages deploy . --project-name haltdog"
+  }
+}
