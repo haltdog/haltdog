@@ -47,3 +47,25 @@ def test_env_lines_point_agents_at_haltdog_or_clear_them():
         assert env_lines(url, "powershell", fail_open=True)[0] == f'$env:ANTHROPIC_BASE_URL = "{url}/anthropic"'
     finally:
         s.close()
+
+
+def test_project_from_haltdog_json_or_git_origin(tmp_path):
+    from haltdog.__main__ import project_here
+
+    repo = tmp_path / "work"
+    (repo / ".git").mkdir(parents=True)
+    (repo / ".git" / "config").write_text('[remote "origin"]\n\turl = git@github.com:acme/shop-bot.git\n')
+    (repo / "src").mkdir()
+    assert project_here(repo / "src") == {"project": "shop-bot"}
+    (repo / ".haltdog.json").write_text('{"project": "Shop bot\\"; rm -rf ~", "agent": "Night coder"}')
+    assert project_here(repo / "src") == {"project": "Shop bot rm -rf", "agent": "Night coder"}
+
+
+def test_project_header_for_claude_code_keeps_the_users_own_headers():
+    lines = env_lines("http://127.0.0.1:8787", "sh", fail_open=False, project={"project": "shop-bot"},
+                      existing_headers="X-Team: it's\nx-haltdog-project: old")
+    assert lines[0] == "export ANTHROPIC_CUSTOM_HEADERS='X-Team: it'\\''s\nx-haltdog-project: shop-bot'"
+    down = _closed_url()
+    assert env_lines(down, "sh", fail_open=True, project={"project": "p"})[0] == "unset ANTHROPIC_CUSTOM_HEADERS"
+    ps = env_lines("http://127.0.0.1:8787", "powershell", fail_open=False, project={"project": "a", "agent": "b"})
+    assert ps[0] == '$env:ANTHROPIC_CUSTOM_HEADERS = "x-haltdog-project: a`nx-haltdog-agent: b"'

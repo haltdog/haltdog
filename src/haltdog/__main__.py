@@ -7,6 +7,7 @@ import argparse
 import asyncio
 import logging
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -104,13 +105,66 @@ def _never_crash_on_output() -> None:
 ENV_ROUTES = {"ANTHROPIC_BASE_URL": "/anthropic", "OPENAI_BASE_URL": "/openai/v1"}
 
 
-def env_lines(base: str, shell: str, *, fail_open: bool) -> list[str]:
-    """Shell lines that point agents at Haltdog, or (fail-open, proxy down) clear them so agents go direct."""
+_NAME_OK = re.compile(r"[^A-Za-z0-9 _.@/+-]")
+
+
+def project_here(start: Path | None = None) -> dict[str, str]:
+    """Project (and optional agent name) for the current folder: ``.haltdog.json`` in it or a parent
+    folder (``{"project": "...", "agent": "..."}``), else the repository name of its git ``origin``."""
+    import configparser
+    import json
+
+    here = (start or Path.cwd()).resolve()
+    for folder in (here, *here.parents):
+        f = folder / ".haltdog.json"
+        if f.is_file():
+            try:
+                data = json.loads(f.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                data = {}
+            out = {k: _NAME_OK.sub("", str(data[k]))[:64].strip() for k in ("project", "agent") if data.get(k)}
+            return {k: v for k, v in out.items() if v}
+        git = folder / ".git" / "config"
+        if git.is_file():
+            cp = configparser.ConfigParser(strict=False, interpolation=None)
+            try:
+                cp.read(git, encoding="utf-8")
+                url = cp.get('remote "origin"', "url", fallback="")
+            except (OSError, configparser.Error):
+                url = ""
+            name = re.split(r"[/:]", url.rstrip("/"))[-1].removesuffix(".git") if url else folder.name
+            name = _NAME_OK.sub("", name)[:64].strip()
+            return {"project": name} if name else {}
+    return {}
+
+
+def _header_lines(existing: str, ours: dict[str, str]) -> str:
+    keep = [ln for ln in existing.splitlines() if ln.strip() and not ln.lower().startswith(brand.HEADER_PREFIX)]
+    return "\n".join(keep + [f"{brand.HEADER_PREFIX}{k}: {v}" for k, v in ours.items()])
+
+
+def env_lines(base: str, shell: str, *, fail_open: bool, project: dict[str, str] | None = None,
+              existing_headers: str = "") -> list[str]:
+    """Shell lines that point agents at Haltdog, or (fail-open, proxy down) clear them so agents go direct.
+    ``project`` adds Claude Code's ANTHROPIC_CUSTOM_HEADERS so its calls carry the project (and agent) name."""
     from .failopen import proxy_up
 
     base = base.rstrip("/").replace("//0.0.0.0:", "//127.0.0.1:").replace("//[::]:", "//127.0.0.1:")
     up = not fail_open or proxy_up(base)
     out = []
+    if project or brand.HEADER_PREFIX in existing_headers.lower():
+        headers = _header_lines(existing_headers, project if up and project else {})
+        if shell == "cmd":
+            headers = headers.splitlines()[-1] if headers else ""  # cmd cannot hold a newline
+        if shell == "powershell":
+            ps = headers.replace("`", "``").replace('"', '`"').replace("$", "`$").replace("\n", "`n")
+            out.append(f'$env:ANTHROPIC_CUSTOM_HEADERS = "{ps}"' if headers
+                       else "Remove-Item Env:ANTHROPIC_CUSTOM_HEADERS -ErrorAction SilentlyContinue")
+        elif shell == "cmd":
+            out.append(f'set "ANTHROPIC_CUSTOM_HEADERS={headers}"')
+        else:
+            sh = headers.replace("'", "'\\''")
+            out.append(f"export ANTHROPIC_CUSTOM_HEADERS='{sh}'" if headers else "unset ANTHROPIC_CUSTOM_HEADERS")
     for var, route in ENV_ROUTES.items():
         if shell == "powershell":
             out.append(f'$env:{var} = "{base}{route}"' if up else f"Remove-Item Env:{var} -ErrorAction SilentlyContinue")
@@ -127,7 +181,11 @@ def _env(args: argparse.Namespace) -> None:
     from .config import load_settings
 
     shell = args.shell or ("powershell" if os.name == "nt" else "sh")
-    print("\n".join(env_lines(args.url or load_settings().dashboard_url, shell, fail_open=args.fail_open)))
+    project = {} if args.no_project else project_here()
+    if args.project:
+        project["project"] = _NAME_OK.sub("", args.project)[:64].strip()
+    print("\n".join(env_lines(args.url or load_settings().dashboard_url, shell, fail_open=args.fail_open,
+                              project=project, existing_headers=os.environ.get("ANTHROPIC_CUSTOM_HEADERS", ""))))
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -151,6 +209,8 @@ def main(argv: list[str] | None = None) -> None:
                    help="if Haltdog is not answering (150 ms), clear them instead so agents go direct")
     e.add_argument("--shell", choices=["sh", "powershell", "cmd"])
     e.add_argument("--url", help="Haltdog's address (default: from settings)")
+    e.add_argument("--project", help="project name for Claude Code's calls (default: .haltdog.json or git origin)")
+    e.add_argument("--no-project", action="store_true", help="do not add the project header")
     args = p.parse_args(argv)
     if args.cmd == "env":
         _env(args)

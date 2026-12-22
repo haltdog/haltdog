@@ -16,6 +16,8 @@
 - **`haltdog env`** prints the variables that point agents at Haltdog (sh, PowerShell, cmd). With
   `--fail-open`, or `haltdog.failopen.pick_base_url()` in code, agents go straight to the provider when
   Haltdog is not running (checked in 150 ms), the second fail-open layer. Opt-in: nothing is watched then.
+- Automatic project for Claude Code: `haltdog env` adds `x-haltdog-project` (and `x-haltdog-agent`) through
+  `ANTHROPIC_CUSTOM_HEADERS`, from a `.haltdog.json` in the folder or a parent, or the git `origin` name.
 - Masking of Australian, Hong Kong and UK personal data before anything is stored: TFN and Medicare numbers
   (check digits verified), IBAN (mod-97), UK National Insurance numbers, and BSB, sort code and account
   numbers next to their label.

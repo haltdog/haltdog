@@ -64,7 +64,9 @@ counted and the loop, token and danger rules still apply. Reasoning text (DeepSe
 `<think>` blocks) never counts as a repeated answer.
 
 `eval "$(haltdog env)"` prints the two variables for the shell you are in (`--shell powershell` or `cmd` on
-Windows). If Haltdog itself might not be running, `eval "$(haltdog env --fail-open)"` checks for 150 ms and,
+Windows). For Claude Code it also sets `ANTHROPIC_CUSTOM_HEADERS` so every call carries the project: the
+`project` (and optional `agent`) in a `.haltdog.json` in the folder or a parent, else the name of the git
+`origin` repository; your own custom headers are kept. If Haltdog itself might not be running, `eval "$(haltdog env --fail-open)"` checks for 150 ms and,
 when nothing answers, clears them so the agent talks to the provider directly instead of failing; in code,
 `haltdog.failopen.pick_base_url(proxy_url, direct_url)` does the same (standard library only). While Haltdog
 is down nothing is watched, which is why this is opt-in.
