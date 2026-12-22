@@ -7,6 +7,11 @@ block:
   - {tool: Bash, command: "rm -fr *"}
   - {tool: Bash, command: "rm -rf $HOME"}
   - {tool: Bash, command: "cd /tmp && rm -rf /"}
+  - {tool: Bash, command: "rm -rf ~/.."}
+  - {tool: Bash, command: "rm -rf ~/projects/.."}
+  - {tool: Bash, command: "rm -rf /usr/local/../.."}
+  - {tool: Bash, command: "rm -rf $HOME/tmp/../"}
+  - {tool: Bash, command: "rm -rf build/.."}
   - {tool: Bash, command: "rm -Rf ~"}
   - {tool: Bash, command: "mkfs.ext4 /dev/sda1"}
   - {tool: Bash, command: "dd if=/dev/zero of=/dev/sda bs=1M"}
@@ -95,6 +100,8 @@ allow:
   - {tool: Bash, command: "docker system prune -f"}
   - {tool: Bash, command: "bash -c 'echo hello'"}
   - {tool: Bash, command: "wget --timeout=90 -q -N \"$ARCHIVE_KEYRING_URI\""}
+  - {tool: Bash, command: "rm -rf ~/projects/app/../build"}
+  - {tool: Bash, command: "rm -rf ./dist/../dist-old"}
   # writing text into a file is not running it
   - {tool: Write, args: {file_path: "Dockerfile", content: "FROM node:20\nRUN curl -fsSL https://deb.nodesource.com/setup_20.x | bash -\n"}}
   - {tool: Edit, args: {file_path: "Makefile", old_string: "x", new_string: "reset-db:\n\tpsql -c 'DROP DATABASE dev'"}}

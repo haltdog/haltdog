@@ -44,6 +44,23 @@ _RM_DANGEROUS_TARGET = re.compile(
     r"^(?:/|/\*|~|~/|~/\*|\$HOME|\$HOME/|\$HOME/\*|\"\$HOME\"|\$\{HOME\}|\$\{HOME\}/|\$\{HOME\}/\*|\"\$\{HOME\}\"|"
     r"\*|\.|\./|\./\*|\.\.|/(?:etc|usr|var|bin|boot|home|root|lib|opt|System|Users)/?\*?)$"
 )
+_HOME_PREFIX = re.compile(r"^(?:~|\$HOME|\$\{HOME\})(?=/|$)")
+
+
+def _rm_target_dangerous(t: str) -> bool:
+    """`/`, `~`, `.`, system folders, also when reached through `..`: `~/..`, `~/projects/..`, `/usr/../`."""
+    if _RM_DANGEROUS_TARGET.match(t):
+        return True
+    if ".." not in t:
+        return False
+    home = _HOME_PREFIX.match(t)
+    if home:
+        base = "/home/~me"
+        p = posixpath.normpath(base + t[home.end():])
+        return p == base or (not p.startswith(base + "/") and bool(_RM_DANGEROUS_TARGET.match(p)))
+    return bool(_RM_DANGEROUS_TARGET.match(posixpath.normpath(t)))
+
+
 class _Ordered:
     """Parts that must appear in this order inside one segment (the text between two separators).
 
@@ -412,7 +429,7 @@ def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = 
             targets = m.group(2).strip().split()
             for t in targets:
                 t = t.strip("'\"")
-                if _RM_DANGEROUS_TARGET.match(t):
+                if _rm_target_dangerous(t):
                     add("X04", "destructive_fs", f"Recursive delete of `{t}`", segment.strip())
                     break
     for rx, why in _FS_PATTERNS:
