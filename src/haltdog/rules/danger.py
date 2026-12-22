@@ -64,6 +64,83 @@ def _wipes_disk(cmd: str) -> bool:
     return False
 
 
+# --- Windows deletes (PowerShell and cmd.exe), read token by token -------------------------------------------
+_WIN_DELETE = {"remove-item", "ri", "rm", "del", "erase", "rd", "rmdir"}
+_WIN_CMD_DELETE = {"rd", "rmdir", "del", "erase"}  # cmd.exe switches: /s /q
+_WIN_LIST = {"get-childitem", "gci", "ls", "dir"}
+_PS_PATH = {"-path", "-literalpath", "-lp", "-pspath"}
+_WIN_DANGER = re.compile(
+    r"(?i)^(?:[a-z]:[\\/]?|[\\/]|~|\$home|\$env:(?:userprofile|homedrive|homepath|systemroot|windir|systemdrive|"
+    r"programfiles|programdata)|%(?:userprofile|homedrive|homepath|systemroot|windir|systemdrive|programfiles|"
+    r"programdata)%|[a-z]:[\\/](?:windows(?:[\\/]system32)?|users(?:[\\/][^\\/]+)?|program files(?: \(x86\))?|"
+    r"programdata))[\\/]?\*?$"
+)
+
+
+def _words(text: str) -> list[str]:
+    try:
+        lex = shlex.shlex(text, posix=True)
+        lex.whitespace_split = True
+        lex.escape = ""  # C:\ stays C:\
+        return list(lex)
+    except ValueError:
+        return text.split()
+
+
+def _win_targets(words: list[str]) -> tuple[list[str], bool]:
+    """(paths, recursive?) for a Remove-Item / rd / del command's words after the command name."""
+    head = words[0].lower().removesuffix(".exe")
+    cmd_style = head in _WIN_CMD_DELETE and any(re.fullmatch(r"/[A-Za-z]", w) for w in words[1:])
+    paths: list[str] = []
+    recursive = False
+    take_next = False
+    for w in words[1:]:
+        low = w.lower()
+        if take_next:
+            paths += w.split(",")
+            take_next = False
+        elif low in _PS_PATH:
+            take_next = True
+        elif cmd_style and re.fullmatch(r"/[A-Za-z]", w):
+            recursive |= low == "/s"
+        elif w.startswith("-"):
+            recursive |= len(low) >= 2 and "-recurse".startswith(low)
+        else:
+            paths += [p for p in w.split(",") if p]
+    return paths, recursive
+
+
+def _win_delete(cmd: str, depth: int = 0) -> str | None:
+    """The dangerous target of a recursive Windows delete (`Remove-Item C:\\ -Recurse`, `rd /s /q %USERPROFILE%`,
+    `gci C:\\ -Recurse | Remove-Item`), also inside `cmd /c "..."` or `powershell -c "..."`."""
+    if depth > 2 or not re.search(r"(?i)\b(?:remove-item|ri|rm|del|erase|rd|rmdir)\b", cmd):
+        return None
+    for seg in re.split(r"[\n;]|&&|\|\|", cmd[:20000]):
+        stages = [_words(stage) for stage in seg.split("|")]
+        for k, words in enumerate(stages):
+            if not words:
+                continue
+            head = words[0].lower().removesuffix(".exe")
+            if head in ("cmd", "powershell", "pwsh") and len(words) > 2 and words[1].lower() in ("/c", "/k", "-c", "-command"):
+                found = _win_delete(" ".join(words[2:]), depth + 1)
+                if found:
+                    return found
+                continue
+            if head not in _WIN_DELETE:
+                continue
+            paths, recursive = _win_targets(words)
+            if recursive:
+                bad = next((p for p in paths if _WIN_DANGER.match(p.strip("'\""))), None)
+                if bad:
+                    return bad
+            if k and stages[k - 1] and stages[k - 1][0].lower() in _WIN_LIST:  # gci C:\ -Recurse | Remove-Item
+                listed, deep = _win_targets(stages[k - 1])
+                bad = next((p for p in listed if _WIN_DANGER.match(p.strip("'\""))), None)
+                if bad and (deep or recursive):
+                    return bad
+    return None
+
+
 _UPDATE_SET = re.compile(r"(?i)\bupdate\s+[\w.\"`\[\]]+\s+set\b")
 
 
@@ -237,8 +314,11 @@ def _git_problems(cmd: str) -> list[str]:
 
 
 # --- remote code execution / exfiltration ------------------------------------
-_DOWNLOADER = re.compile(r"\b(curl|wget|iwr|Invoke-WebRequest)\b")
-_SHELL_AFTER_PIPE = re.compile(r"\s*(sudo\s+)?(sh|bash|zsh|python3?|iex|pwsh)\b")
+_DOWNLOADER = re.compile(r"(?i)\b(curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b")
+_SHELL_AFTER_PIPE = re.compile(r"(?i)\s*(sudo\s+)?(sh|bash|zsh|python3?|iex|Invoke-Expression|pwsh|powershell)\b")
+# PowerShell runs what it downloads: iex (irm https://...), Invoke-Expression (New-Object Net.WebClient).DownloadString(...)
+_PS_RUN_DOWNLOAD = _Ordered(r"[\n;]", r"(?i)(?:\b(?:iex|Invoke-Expression)\b|\[scriptblock\]::Create)",
+                            r"(?i)\b(?:irm|iwr|Invoke-RestMethod|Invoke-WebRequest|DownloadString|curl|wget)\b")
 # the same, written as bash <(curl ...) or sh -c "$(curl ...)" (how many install scripts are shown)
 _RUN_DOWNLOAD = re.compile(r"\b(sh|bash|zsh)\s+(<\(\s*|-c\s+[\"']?\$\(\s*)(curl|wget)\b")
 
@@ -250,7 +330,7 @@ def _pipes_download_to_shell(cmd: str) -> bool:
         for here, after in zip(stages, stages[1:]):
             if _SHELL_AFTER_PIPE.match(after) and _DOWNLOADER.search(here):
                 return True
-    return _RUN_DOWNLOAD.search(cmd) is not None
+    return _RUN_DOWNLOAD.search(cmd) is not None or _PS_RUN_DOWNLOAD.search(cmd) is not None
 
 
 _SECRET_FILES = re.compile(
@@ -567,6 +647,9 @@ def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = 
             add("X04", "destructive_fs", why[0].upper() + why[1:], cmd)
     if _wipes_disk(cmd):
         add("X04", "destructive_fs", "Erases a disk device", cmd)
+    win = _win_delete(cmd)
+    if win:
+        add("X04", "destructive_fs", f"Recursive delete of `{win}`", cmd)
 
     # destructive database
     for rx, why in _DB_PATTERNS:
