@@ -371,8 +371,16 @@ class Forwarder:
         guard_on = True
         status = resp.status_code
         try:
-            async for chunk in _iter_raw(resp):
-                for raw in framer.feed(chunk):
+            chunks = _iter_raw(resp)
+            ended = False
+            while not ended:
+                try:
+                    frames = framer.feed(await anext(chunks))
+                except StopAsyncIteration:
+                    ended = True
+                    rest = framer.flush()  # a last event with no blank line after it: clients still act on it
+                    frames = [rest] if rest else []
+                for raw in frames:
                     try:
                         event, data = parse_block(raw)
                         before = len(acc.tool_calls)
@@ -425,6 +433,8 @@ class Forwarder:
                         guard_on = False  # fail open for the rest of this stream
                         self.wd.stats["fail_open"] += 1
                         log.exception("stream guard failed; passing the rest through")
+                        if hold.held and hold.held[-1] is not raw:
+                            hold.held.append(raw)  # the event that failed still goes to the client, after the held ones
                         if hold.held and danger.looks_destructive(b"".join(hold.held).decode("utf-8", "replace")):
                             blocked = True
                             yield sse_error_event(ctx.protocol, ctx.request.kind,
@@ -439,7 +449,6 @@ class Forwarder:
                             hold.active = False
                             continue
                     yield raw
-            rest = framer.flush()
             if hold.held and guard_on and status < 400:
                 # the stream ended inside a tool call (no closing event): check what arrived before passing it on
                 acc.finish()
@@ -455,8 +464,6 @@ class Forwarder:
                     return
             for held in hold.held:
                 yield held
-            if rest:
-                yield rest
         finally:
             latency = (time.perf_counter() - t_start) * 1000
             self.wd.mark_evaluating(ctx.session_id)

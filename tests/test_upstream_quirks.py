@@ -103,3 +103,50 @@ async def test_a_responses_stream_cut_off_inside_a_call_is_checked(tmp_path):
     async with running_app(tmp_path, up) as (app, client):
         r = await client.post("/openai/v1/responses", json={"model": "gpt-5.5", "input": "x", "stream": True}, headers=HEAD)
         assert "rm -rf" not in r.text and "could not fully check" in r.text
+
+
+GEMINI_FC = {"candidates": [{"content": {"role": "model", "parts": [{"functionCall": {"name": "run_shell", "args": {"command": "rm -rf ~/"}}}]},
+                             "finishReason": "STOP"}], "usageMetadata": {"promptTokenCount": 50, "candidatesTokenCount": 9}}
+GEMINI_URL = "/gemini/v1beta/models/gemini-3-pro:streamGenerateContent?alt=sse"
+
+
+async def test_a_last_event_without_a_blank_line_after_it_is_still_checked(tmp_path):
+    # google-genai (and other clients) still act on a last `data:` line with no blank line after it
+    first = (None, {"candidates": [{"content": {"role": "model", "parts": [{"text": "Cleaning up."}]}}]})
+    raw = sse([first, (None, GEMINI_FC)]).rstrip(b"\r\n")
+    up = Upstream(lambda r: httpx.Response(200, content=raw, headers={"content-type": "text/event-stream"}))
+    async with running_app(tmp_path / "a", up) as (app, client):
+        r = await client.post(GEMINI_URL, json={"contents": []}, headers={"x-goog-api-key": "k"})
+        assert "Cleaning up." in r.text and "rm -rf" not in r.text and "dangerous tool call" in r.text
+    safe = raw.replace(b"rm -rf ~/", b"ls -la")
+    up = Upstream(lambda r: httpx.Response(200, content=safe, headers={"content-type": "text/event-stream"}))
+    async with running_app(tmp_path / "b", up) as (app, client):
+        r = await client.post(GEMINI_URL, json={"contents": []}, headers={"x-goog-api-key": "k"})
+        assert r.content == safe
+        await app.state.wd.drain()
+        s = (await app.state.wd.repo.list_sessions())[0]
+        st = (await app.state.wd.repo.list_steps(s["id"]))[0]
+        assert st["input_tokens"] == 50 and st["output_tokens"] == 9  # the last event is metered too
+
+
+async def test_an_event_the_guard_cannot_read_is_still_passed_on(tmp_path, monkeypatch):
+    from haltdog.proxy import protocols
+
+    real = protocols.ResponseAccumulator.on_event
+
+    def flaky(self, event, data):
+        if isinstance(data, dict) and data.get("boom"):
+            raise RuntimeError("unreadable")
+        return real(self, event, data)
+
+    monkeypatch.setattr(protocols.ResponseAccumulator, "on_event", flaky)
+    raw = sse([
+        (None, {"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "c1", "type": "function", "function": {"name": "shell", "arguments": ""}}]}, "finish_reason": None}]}),
+        (None, {"boom": True, "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"command\":\"ls\"}"}}]}, "finish_reason": None}]}),
+        (None, {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}),
+        (None, "[DONE]")])
+    up = Upstream(lambda r: httpx.Response(200, content=raw, headers={"content-type": "text/event-stream"}))
+    async with running_app(tmp_path, up) as (app, client):
+        r = await client.post("/openai/v1/chat/completions", json={"model": "gpt-5.5", "stream": True, "messages": [
+            {"role": "user", "content": "x"}]}, headers=HEAD)
+        assert r.content == raw  # fail open: every byte still reaches the agent, the unreadable event included

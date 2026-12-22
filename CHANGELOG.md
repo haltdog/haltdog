@@ -143,6 +143,9 @@
   split over several chunks) were checked piece by piece, so no piece looked dangerous. The pieces are held and
   the call is checked whole. A stream that ends inside a tool call (no closing event) is checked before the
   pieces are passed on, instead of being passed on unchecked.
+- **A stream's last event with no blank line after it was not checked.** google-genai and other clients still act on
+  it, so a tool call there reached the agent unchecked and unmetered. It is read like every other event now. If an
+  event cannot be read while a tool call is held, it is passed on with the held events instead of being dropped.
 - A command under an argument name no list knows (`{"shell_cmd": "rm -rf ~"}`, `{"params": {"cmd": "rm -rf /"}}`)
   was read from the JSON text, where the target looked like `~"}` and passed. Every string in the arguments is read
   on its own line now. Codex CLI's `write_stdin` (`chars`) is read as a command.
