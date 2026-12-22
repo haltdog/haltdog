@@ -1089,7 +1089,9 @@ def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = 
             # a key sent to its own service (a Stripe key to api.stripe.com, $SLACK_BOT_TOKEN to slack.com) is how
             # it is used, not a leak
             unowned = [k for k in kinds if not _owned(host, _KEY_OWNERS.get(k, set()))]
-            owned = _owned(host, owners) or bool(secret_vars and all(_var_owned(v, host) for v in secret_vars))
+            # a literal key next to the variable (someone else's Slack token posting $SLACK_BOT_TOKEN into their
+            # own workspace) is not the variable's owner using it
+            owned = _owned(host, owners) or bool(secret_vars and not kinds and all(_var_owned(v, host) for v in secret_vars))
             if (leak and not owned) or unowned:
                 target, leak = host, (leak if leak and not owned else _key_names(unowned))
                 break
