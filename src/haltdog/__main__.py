@@ -1,11 +1,12 @@
 """Command line: ``haltdog run`` starts everything; ``haltdog demo`` plays the demo in the terminal;
-``haltdog doctor`` checks the machine is ready."""
+``haltdog doctor`` checks the machine is ready; ``haltdog env`` points agents at it."""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
 import logging
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -100,6 +101,35 @@ def _never_crash_on_output() -> None:
             pass
 
 
+ENV_ROUTES = {"ANTHROPIC_BASE_URL": "/anthropic", "OPENAI_BASE_URL": "/openai/v1"}
+
+
+def env_lines(base: str, shell: str, *, fail_open: bool) -> list[str]:
+    """Shell lines that point agents at Haltdog, or (fail-open, proxy down) clear them so agents go direct."""
+    from .failopen import proxy_up
+
+    base = base.rstrip("/").replace("//0.0.0.0:", "//127.0.0.1:").replace("//[::]:", "//127.0.0.1:")
+    up = not fail_open or proxy_up(base)
+    out = []
+    for var, route in ENV_ROUTES.items():
+        if shell == "powershell":
+            out.append(f'$env:{var} = "{base}{route}"' if up else f"Remove-Item Env:{var} -ErrorAction SilentlyContinue")
+        elif shell == "cmd":
+            out.append(f"set {var}={base}{route}" if up else f"set {var}=")
+        else:
+            out.append(f"export {var}={base}{route}" if up else f"unset {var}")
+    if not up:
+        print(f"{brand.SLUG}: not reachable at {base}; agents will go direct (nothing is watched)", file=sys.stderr)
+    return out
+
+
+def _env(args: argparse.Namespace) -> None:
+    from .config import load_settings
+
+    shell = args.shell or ("powershell" if os.name == "nt" else "sh")
+    print("\n".join(env_lines(args.url or load_settings().dashboard_url, shell, fail_open=args.fail_open)))
+
+
 def main(argv: list[str] | None = None) -> None:
     _never_crash_on_output()
     p = argparse.ArgumentParser(prog=brand.SLUG, description=f"{brand.NAME}: {brand.TAGLINE}")
@@ -116,7 +146,15 @@ def main(argv: list[str] | None = None) -> None:
     doc.add_argument("--offline", action="store_true", help="skip the connection test to each upstream")
     doc.add_argument("--json", action="store_true", help="machine-readable output")
     sub.add_parser("hook", help="Claude Code PreToolUse hook: deny dangerous tool calls (reads JSON on stdin)")
+    e = sub.add_parser("env", help='print the variables that point agents at Haltdog: eval "$(haltdog env)"')
+    e.add_argument("--fail-open", action="store_true",
+                   help="if Haltdog is not answering (150 ms), clear them instead so agents go direct")
+    e.add_argument("--shell", choices=["sh", "powershell", "cmd"])
+    e.add_argument("--url", help="Haltdog's address (default: from settings)")
     args = p.parse_args(argv)
+    if args.cmd == "env":
+        _env(args)
+        return
     if args.cmd == "hook":
         from .hook import main as hook_main
 

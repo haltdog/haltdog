@@ -63,6 +63,12 @@ Local models (Ollama, or any provider you mark `local: true`) cost $0 in the das
 counted and the loop, token and danger rules still apply. Reasoning text (DeepSeek `reasoning_content`,
 `<think>` blocks) never counts as a repeated answer.
 
+`eval "$(haltdog env)"` prints the two variables for the shell you are in (`--shell powershell` or `cmd` on
+Windows). If Haltdog itself might not be running, `eval "$(haltdog env --fail-open)"` checks for 150 ms and,
+when nothing answers, clears them so the agent talks to the provider directly instead of failing; in code,
+`haltdog.failopen.pick_base_url(proxy_url, direct_url)` does the same (standard library only). While Haltdog
+is down nothing is watched, which is why this is opt-in.
+
 Optional headers: `x-haltdog-agent: <name>` names the agent, `x-haltdog-session: <id>` groups calls into one
 task, `x-haltdog-project: <name>` shows the project in alerts. Without them Haltdog detects agents and tasks automatically.
 

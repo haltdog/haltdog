@@ -13,6 +13,9 @@
 - **OpenTelemetry export** (opt-in with `OTEL_EXPORTER_OTLP_ENDPOINT`): one GenAI semantic-convention span per
   model call over OTLP/HTTP JSON, no extra dependencies, never prompt or reply text.
 - `x-haltdog-project` header; the project shows in alerts and webhooks.
+- **`haltdog env`** prints the variables that point agents at Haltdog (sh, PowerShell, cmd). With
+  `--fail-open`, or `haltdog.failopen.pick_base_url()` in code, agents go straight to the provider when
+  Haltdog is not running (checked in 150 ms), the second fail-open layer. Opt-in: nothing is watched then.
 - Masking of Australian, Hong Kong and UK personal data before anything is stored: TFN and Medicare numbers
   (check digits verified), IBAN (mod-97), UK National Insurance numbers, and BSB, sort code and account
   numbers next to their label.
