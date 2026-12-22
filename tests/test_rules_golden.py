@@ -334,7 +334,9 @@ PERSONAL_IDS = ["Prepare the return for Jo, TFN 123 456 782.", "Patient Medicare
 NOT_PERSONAL_IDS = ["Order 123456782 shipped yesterday.", "Invoice INV-2026-0042 for $1,250.00 is overdue.",
                     "Call the client on 0412 345 678 or email jo@example.com.", "Build 7f3a9c2e passed 31 tests.",
                     "The ABN 97 704 908 878 is on the invoice.", "Unix time 1734567890123 in the log.",
-                    "Supplier ABN 51 123 456 782, ACN 123 456 782.", "Acme Pty Ltd 12 123 456 782 (ABN)."]
+                    "Supplier ABN 51 123 456 782, ACN 123 456 782.", "Acme Pty Ltd 12 123 456 782 (ABN).",
+                    "Your account 12345678 is now active.", "Ship part HP123456C and A1234563 today.",
+                    "Tracking 5012345678901234 is out for delivery."]
 
 
 def _compliance_guard():

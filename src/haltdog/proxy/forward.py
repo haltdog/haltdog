@@ -223,6 +223,11 @@ class Forwarder:
         except Exception:
             self.wd.stats["fail_open"] += 1
             log.exception("watchdog pre-check failed; forwarding anyway (fail-open)")
+            # The personal-ID guard is fail-closed: it still runs (it needs no database) before anything is sent.
+            strict = self.wd.personal_data_check(ctx) if ctx is not None else None
+            if strict:
+                self.wd.record_block(ctx, strict)
+                return stopped_response(ctx, strict, body, query)
             if not self.wd.settings.fail_open:
                 return JSONResponse(block_payload(protocol, kind, f"{brand.NAME} is unavailable and fail-open is off.",
                                                   "watchdog_unavailable"), status_code=503,

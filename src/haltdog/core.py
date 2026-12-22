@@ -511,9 +511,17 @@ class Watchdog:
             return Block(f"{brand.NAME}: agent '{ctx.actor_name}' reached its daily budget of "
                          f"${g.daily_budget_usd:,.2f}. It stays stopped until midnight UTC, or until a person raises "
                          f"the budget at {url}{tg}. Do not retry.", "budget_exhausted", "B01")
-        if "X09" not in g.disabled_rules and self._mode(g, "X09") == "enforce":
-            return self._personal_data_gate(ctx)
-        return None
+        return self.personal_data_check(ctx)
+
+    def personal_data_check(self, ctx: CallContext) -> Block | None:
+        """X09 when it is on in Protect for this agent; never raises."""
+        try:
+            g = ctx.guard
+            if "X09" in g.disabled_rules or self._mode(g, "X09") != "enforce":
+                return None
+        except Exception:
+            return None
+        return self._personal_data_gate(ctx)
 
     _ID_SCAN_LIMIT = 5_000_000  # characters of new content per call; a bigger call is refused, not half-checked
 

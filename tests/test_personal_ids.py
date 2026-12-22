@@ -115,3 +115,18 @@ async def test_a_call_that_cannot_be_checked_is_refused(tmp_path, monkeypatch):
         app.state.wd._ID_SCAN_LIMIT = 5_000_000
         r = await client.post("/anthropic/v1/messages", headers=_hdr("f-3"), json=_ask("hello"))
         assert r.status_code == 200
+
+
+async def test_still_refused_when_the_rest_of_the_gate_fails(tmp_path, monkeypatch):
+    up = Upstream(lambda r: httpx.Response(200, json=anthropic_json([{"type": "text", "text": "ok"}])))
+    async with running_app(tmp_path, up, mode="enforce") as (app, client):
+        await _turn_on(client)
+        wd = app.state.wd
+
+        async def broken_gate(ctx):
+            raise RuntimeError("database down")
+        monkeypatch.setattr(wd, "gate", broken_gate)
+        r = await client.post("/anthropic/v1/messages", headers=_hdr("g-1"), json=_ask("TFN 123 456 782 please"))
+        assert r.status_code == 403 and r.headers["x-haltdog-blocked"] == "personal_data" and up.requests == []
+        r = await client.post("/anthropic/v1/messages", headers=_hdr("g-2"), json=_ask("hello"))
+        assert r.status_code == 200 and len(up.requests) == 1  # the rest stays fail-open

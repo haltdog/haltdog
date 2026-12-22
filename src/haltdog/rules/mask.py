@@ -106,6 +106,9 @@ def find_secrets(text: str) -> list[str]:
 _HKID = re.compile(r"(?<![A-Za-z0-9])([A-Z]{1,2})(\d{6}) ?\(?([0-9A])\)?(?![A-Za-z0-9])")
 _TFN_LABEL = re.compile(r"(?i)\b(tfn|tax file)")
 _MEDICARE_LABEL = re.compile(r"(?i)\bmedicare")
+_NINO_LABEL = re.compile(r"(?i)\b(nino|ni (number|no)|national insurance)")
+_HKID_LABEL = re.compile(r"(?i)(\bhkid|identity card|\bID card|身份證|身份证)")
+_BANK_CONTEXT = re.compile(r"(?i)(\bbsb\b|sort[ -]?code|\bbank|\biban\b|\bswift\b|\bbic\b|routing)")
 _COMPANY_LABEL = re.compile(r"(?i)\b(acn|abn|arbn|arsn|company (number|no))\b")
 _ABN_HEAD = re.compile(r"\d\d ?$")
 
@@ -130,8 +133,24 @@ def _labelled(text: str, m: re.Match[str], label: re.Pattern[str]) -> bool:
     return bool(re.search(r"[ -]", m.group(0))) or bool(label.search(text, max(0, m.start() - 40), m.start()))
 
 
-def _card_like(digits: str) -> bool:
-    return 13 <= len(digits) <= 19 and digits[0] in "23456" and _luhn_ok(digits)
+def _card_like(d: str) -> bool:
+    """A payment card number: a real issuer prefix with that issuer's length, and the Luhn check. The
+    prefix and length rule out most order numbers and ids that pass Luhn by chance (one in ten)."""
+    n = len(d)
+    if not 13 <= n <= 19 or not _luhn_ok(d):
+        return False
+    two, three, four = int(d[:2]), int(d[:3]), int(d[:4])
+    if d[0] == "4":
+        return n in (13, 16, 19)  # Visa
+    if 51 <= two <= 55 or 2221 <= four <= 2720:
+        return n == 16  # Mastercard
+    if two in (34, 37):
+        return n == 15  # American Express
+    if four == 6011 or two in (62, 65) or 644 <= three <= 649 or 3528 <= four <= 3589:
+        return 16 <= n <= 19  # Discover, UnionPay, JCB
+    if two in (36, 38) or 300 <= three <= 305:
+        return n == 14  # Diners Club
+    return False
 
 
 def find_personal_ids(text: str, limit: int = _MAX_SCAN) -> list[str]:
@@ -158,12 +177,15 @@ def find_personal_ids(text: str, limit: int = _MAX_SCAN) -> list[str]:
     if seen(_CARD, lambda m: _card_like(_digits(m.group(0)))
             and not any(a <= m.start() < b for a, b in ibans)):
         found.append("card number")
-    if _NINO.search(text):
+    if seen(_NINO, lambda m: _labelled(text, m, _NINO_LABEL)):  # spaced, or labelled: not a part number
         found.append("UK National Insurance number")
-    if seen(_HKID, _hkid_ok):
+    if seen(_HKID, lambda m: _hkid_ok(m) and ("(" in m.group(0) or bool(
+            _HKID_LABEL.search(text, max(0, m.start() - 40), m.start())))):
         found.append("HKID number")
-    if any(rx.search(text) for _, rx in _BANK_LABELLED):
-        found.append("bank account details")
+    banks = dict(_BANK_LABELLED)
+    if banks["bsb"].search(text) or banks["sort_code"].search(text) or seen(
+            banks["account_number"], lambda m: bool(_BANK_CONTEXT.search(text, max(0, m.start() - 80), m.end() + 80))):
+        found.append("bank account details")  # a customer's account number in a shop is not a bank account
     return found
 
 

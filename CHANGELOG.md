@@ -23,8 +23,10 @@
   In Protect, a call whose new content (the latest message or tool results) holds a tax file number,
   Medicare number, card number, IBAN, HKID, UK NI number or labelled BSB/sort code/account number is refused
   before it is sent, with a non-retryable error that names the kind of number but never the number. It is
-  fail-closed: a call that cannot be checked is refused too. Numbers count only with a valid check digit,
-  and a bare 9 or 10 digit number only next to its label, so order numbers pass. Refusals go in the task's
+  fail-closed: a call that cannot be checked is refused too, even when the rest of Haltdog's checks fail open.
+  Numbers count only with a valid check digit (cards also need a real issuer prefix and length), a bare 9 or
+  10 digit number, an NI number or an HKID without brackets only next to its label, and an account number
+  only near a BSB, sort code or bank; so order numbers, part numbers, ACNs and shop account numbers pass. Refusals go in the task's
   history and the audit log; in Watch only it is recorded and alerted, and the call goes through.
 - **Guarded tools** (patch #16/#19, rule **X08**): name the tools that always need a person (`guarded_tools`,
   shell-style wildcards, in Settings, per agent, `haltdog.yaml` or `HALTDOG_GUARDED_TOOLS=a,b*`). Any call to one
