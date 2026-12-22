@@ -518,10 +518,11 @@ _KEY_USE = re.compile(r"(?:(?:^|[;&|(\n]\s*)(?:source|\.)\s+|(?<!\S)--(?:env-fil
 _TOKEN_CMDS: list[tuple[re.Pattern[str], set[str]]] = [
     (re.compile(r"\bgh\s+auth\s+token\b"), {"github.com", "githubusercontent.com"}),
     (re.compile(r"\bgcloud\s+auth\s+(?:application-default\s+)?print-(?:access|identity)-token\b"),
-     {"googleapis.com", "run.app", "cloudfunctions.net"}),
+     {"googleapis.com"}),
     (re.compile(r"\baws\s+(?:configure\s+(?:export-credentials|get\s+aws_secret_access_key)|ecr\s+get-login-password)\b"),
      {"amazonaws.com"}),
-    (re.compile(r"\baz\s+account\s+get-access-token\b"), {"azure.com", "azure.net", "microsoft.com", "windows.net"}),
+    (re.compile(r"\baz\s+account\s+get-access-token\b"), {"management.azure.com", "login.microsoftonline.com",
+                                                              "graph.microsoft.com"}),
     (re.compile(r"\bheroku\s+auth:token\b"), {"heroku.com"}),
     (re.compile(r"\bnpm\s+config\s+get\s+\S*_authToken\b"), {"npmjs.org", "npmjs.com"}),
     (re.compile(r"\bsecurity\s+find-(?:generic|internet)-password\b|\bop\s+(?:read|item\s+get)\b|"
@@ -598,36 +599,35 @@ def _env_secrets(cmd: str) -> list[str]:
     return sorted({name for name in names if any(word.endswith(_SECRET_WORD) for word in name.split("_"))})
 
 
+_AZURE_API = {"management.azure.com", "login.microsoftonline.com", "graph.microsoft.com"}
 # Which service a secret variable is for, by a word of its name: $STRIPE_SECRET_KEY sent to api.stripe.com, or
 # $SLACK_BOT_TOKEN to slack.com, is how the key is used. Exact domains only, so stripe.evil.example is not Stripe's.
 _VAR_OWNERS: dict[str, set[str]] = {
-    "ANTHROPIC": {"anthropic.com"}, "CLAUDE": {"anthropic.com"}, "OPENAI": {"openai.com", "openai.azure.com"},
-    "AZURE": {"azure.com", "azure.net", "windows.net", "microsoft.com"}, "GEMINI": {"googleapis.com"},
-    "GOOGLE": {"googleapis.com"}, "GCP": {"googleapis.com"}, "FIREBASE": {"googleapis.com", "firebaseio.com"},
-    "AWS": {"amazonaws.com"}, "GITHUB": {"github.com", "githubusercontent.com"}, "GH": {"github.com"},
+    "ANTHROPIC": {"anthropic.com"}, "CLAUDE": {"anthropic.com"}, "OPENAI": {"openai.com"},
+    "AZURE": _AZURE_API, "GEMINI": {"googleapis.com"},
+    "GOOGLE": {"googleapis.com"}, "GCP": {"googleapis.com"}, "FIREBASE": {"googleapis.com"},
+    "GITHUB": {"github.com", "githubusercontent.com"}, "GH": {"github.com"},
     "GITLAB": {"gitlab.com"}, "STRIPE": {"stripe.com"}, "PADDLE": {"paddle.com"}, "SLACK": {"slack.com"},
     "TELEGRAM": {"telegram.org"}, "TG": {"telegram.org"}, "DISCORD": {"discord.com"}, "VERCEL": {"vercel.com"},
     "NETLIFY": {"netlify.com"}, "CLOUDFLARE": {"cloudflare.com"}, "CF": {"cloudflare.com"},
-    "SUPABASE": {"supabase.co", "supabase.com"}, "HF": {"huggingface.co"}, "HUGGINGFACE": {"huggingface.co"},
+    "HF": {"huggingface.co"}, "HUGGINGFACE": {"huggingface.co"},
     "OPENROUTER": {"openrouter.ai"}, "DEEPSEEK": {"deepseek.com"}, "GROQ": {"groq.com"}, "MISTRAL": {"mistral.ai"},
     "TOGETHER": {"together.xyz", "together.ai"}, "FIREWORKS": {"fireworks.ai"}, "XAI": {"x.ai"}, "GROK": {"x.ai"},
     "PERPLEXITY": {"perplexity.ai"}, "PPLX": {"perplexity.ai"}, "COHERE": {"cohere.com", "cohere.ai"},
     "REPLICATE": {"replicate.com"}, "ELEVENLABS": {"elevenlabs.io"}, "PINECONE": {"pinecone.io"},
     "SENTRY": {"sentry.io"}, "DD": {"datadoghq.com", "datadoghq.eu"}, "DATADOG": {"datadoghq.com", "datadoghq.eu"},
-    "JIRA": {"atlassian.net"}, "CONFLUENCE": {"atlassian.net"}, "ATLASSIAN": {"atlassian.net", "atlassian.com"},
     "LINEAR": {"linear.app"}, "NOTION": {"notion.com", "notion.so"}, "AIRTABLE": {"airtable.com"},
     "SENDGRID": {"sendgrid.com"}, "TWILIO": {"twilio.com"}, "RESEND": {"resend.com"}, "MAILGUN": {"mailgun.net"},
-    "POSTMARK": {"postmarkapp.com"}, "SHOPIFY": {"myshopify.com", "shopify.com"}, "HEROKU": {"heroku.com"},
-    "RENDER": {"render.com"}, "RAILWAY": {"railway.app"}, "FLY": {"fly.io"}, "DIGITALOCEAN": {"digitalocean.com"},
+    "POSTMARK": {"postmarkapp.com"}, "HEROKU": {"heroku.com"},
+    "RENDER": {"render.com"}, "RAILWAY": {"backboard.railway.app"}, "FLY": {"fly.io"}, "DIGITALOCEAN": {"digitalocean.com"},
     "DO": {"digitalocean.com"}, "NPM": {"npmjs.org", "npmjs.com"}, "PYPI": {"pypi.org"},
     "DOCKER": {"docker.io", "docker.com"}, "DOCKERHUB": {"docker.io", "docker.com"}, "POSTHOG": {"posthog.com"},
-    "NEON": {"neon.tech"}, "UPSTASH": {"upstash.io"}, "ALGOLIA": {"algolia.net", "algolia.com"},
-    "CLERK": {"clerk.com"}, "AUTH0": {"auth0.com"}, "MONGODB": {"mongodb.com"}, "ATLAS": {"mongodb.com"},
+    "CLERK": {"clerk.com"}, "MONGODB": {"mongodb.com"}, "ATLAS": {"mongodb.com"},
 }
 
 
 def _var_owned(name: str, host: str) -> bool:
-    return any(_domain_allowed(host, _VAR_OWNERS.get(word, set())) for word in name.split("_"))
+    return any(_owned(host, _VAR_OWNERS.get(word, set())) for word in name.split("_"))
 
 
 # --- money movement ----------------------------------------------------------
@@ -723,6 +723,14 @@ def _domain_allowed(host: str, allowed: set[str]) -> bool:
     return any(host == d or host.endswith("." + d) for d in allowed)
 
 
+# endpoints anyone can create under a provider's domain: an API Gateway URL is not AWS's own service
+_TENANT_ENDPOINT = re.compile(r"(?i)\.execute-api\.|\.lambda-url\.")
+
+
+def _owned(host: str, owners: set[str]) -> bool:
+    return bool(owners) and not _TENANT_ENDPOINT.search(host) and _domain_allowed(host, owners)
+
+
 # Tools that only write text into a file. A Dockerfile with `curl ... | bash`, a Makefile target that drops the
 # dev database or a doc that warns against `rm -rf /` is text, not a command being run; blocking the edit
 # stopped coding agents for nothing. Running the file later goes through the shell tool and is checked there.
@@ -808,7 +816,7 @@ def scripts_run(cmd: str) -> list[tuple[str, bool]]:
 # OpenAI's Codex CLI edits files with `apply_patch`, sent through its shell tool: ["apply_patch", "*** Begin Patch..."]
 # or bash -lc "apply_patch <<'EOF' ... EOF". That is a file edit, not a command; anything after the patch makes it a
 # command again.
-_PATCH_HEREDOC = re.compile(r"\A\s*apply_?patch\s+<<-?\s*(['\"]?)(\w+)\1[ \t]*\n(.*)\n\2[ \t]*\n?\s*\Z", re.S)
+_PATCH_HEREDOC = re.compile(r"\A\s*apply_?patch\s+<<-?\s*(['\"])(\w+)\1[ \t]*\n(.*)\n\2[ \t]*\n?\s*\Z", re.S)
 _PATCH_FILE = re.compile(r"^\*\*\* (Add|Update|Delete) File: (.+?)\s*$")
 
 
@@ -834,7 +842,9 @@ def codex_patch(args: Any) -> str | None:
         elif len(argv) == 1:
             script = argv[0]
         m = _PATCH_HEREDOC.match(script) if script and len(script) <= 4 * SCRIPT_TEXT_LIMIT else None
-        patch = m.group(3) if m else None
+        # the heredoc ends at the first line that is its delimiter: anything after that is a command
+        if m and not re.search(r"^\s*" + re.escape(m.group(2)) + r"\s*$", m.group(3), re.M):
+            patch = m.group(3)
     return patch if patch is not None and patch.lstrip().startswith("*** Begin Patch") else None
 
 
@@ -1049,8 +1059,8 @@ def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = 
                 continue
             # a key sent to its own service (a Stripe key to api.stripe.com, $SLACK_BOT_TOKEN to slack.com) is how
             # it is used, not a leak
-            unowned = [k for k in kinds if not _domain_allowed(host, _KEY_OWNERS.get(k, set()))]
-            owned = _domain_allowed(host, owners) or bool(secret_vars and all(_var_owned(v, host) for v in secret_vars))
+            unowned = [k for k in kinds if not _owned(host, _KEY_OWNERS.get(k, set()))]
+            owned = _owned(host, owners) or bool(secret_vars and all(_var_owned(v, host) for v in secret_vars))
             if (leak and not owned) or unowned:
                 target, leak = host, (leak if leak and not owned else _key_names(unowned))
                 break

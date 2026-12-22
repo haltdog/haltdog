@@ -165,7 +165,7 @@
   `/dev/vd*`, and `vercel remove --yes`. Fewer false alarms from the same family: `mkfs` that builds an image file
   (`mkfs.ext4 disk.img`), `shred --random-source /dev/urandom file`, `shred -u /tmp/key.pem`, `git rm -r --cached .`
   and `git rm -r .` (git keeps the files) now pass. Checked against all 33,520 example commands in the tldr pages:
-  69 are blocked, every one a real wipe or drop. 375 golden cases.
+  69 are blocked, every one a real wipe or drop. 377 golden cases.
 - **More ways to lose data are blocked** (X04): recursive deletes of `/Volumes/<drive>`, WSL's `/mnt/c`, `/Library`,
   `/Applications`, database data folders (`/var/lib/postgresql`, `mysql`, `docker`, ...) and whole personal folders
   (`~/Documents`, `~/Desktop`, `~/Library`, `~/.ssh`), a whole home (`/home/dev`, `/Users/dev`, `~dev`), every dotfile
@@ -188,7 +188,8 @@
 - **Codex CLI's `apply_patch` is a file edit too.** Codex sends its edits through the shell tool
   (`["apply_patch", "*** Begin Patch..."]` or `bash -lc "apply_patch <<'EOF' ..."`), so a patch that adds a
   Dockerfile with `curl ... | bash` was blocked as a command. Now it passes, a shell script the patch writes is
-  remembered like one written with Write, and anything after the patch is still checked as a command. A
+  remembered like one written with Write, and anything after the patch is still checked as a command (an
+  unquoted heredoc, which would run `$(...)` in the patch, or an early end of the heredoc). A
   `["bash", "-lc", "..."]` command is read as its script.
 - **Writing a file is no longer treated as running it.** A Dockerfile with the usual
   `RUN curl -fsSL https://deb.nodesource.com/setup_20.x | bash -`, a Makefile target that drops the dev database
@@ -230,10 +231,12 @@
   called) still passes. **Fixed a false alarm:** a key file used to log in (`scp -i ~/.ssh/id_ed25519 build.tar
   host:`, `rsync -e "ssh -i ..."`, `-o IdentityFile=...`, `--key-file`) was blocked as sending the key.
 - **Calling an API with its own key is no longer a leak** (X06). `curl https://api.stripe.com/... -u
-  $STRIPE_SECRET_KEY:`, `$SLACK_BOT_TOKEN` to slack.com, `$VERCEL_TOKEN` to api.vercel.com and about 60 other
+  $STRIPE_SECRET_KEY:`, `$SLACK_BOT_TOKEN` to slack.com, `$VERCEL_TOKEN` to api.vercel.com and about 50 other
   services were blocked as sending a secret variable; the variable's name now says whose key it is (exact domains,
-  so `stripe.evil.example` is not Stripe). Loading a file into the environment (`source .env`, `--env-file .env`)
-  is not sending it. The server of an `scp`, `rsync`, `sftp` or `ssh` command is read, so the reason names it
+  so `stripe.evil.example` is not Stripe). A host that any customer can own (`acme.supabase.co`,
+  `acme.atlassian.net`, an Azure resource, an API Gateway or Lambda URL) is not the service itself: put yours in
+  **Hosts that may receive keys**. Loading a file into the environment (`source .env`, `--env-file .env`) is not
+  sending it. The server of an `scp`, `rsync`, `sftp` or `ssh` command is read, so the reason names it
   ("Sends a credentials file to web") and your own servers can go in **Hosts that may receive keys**.
 - **`git add .env` is caught** (X06): adding `.env`, `.env.production`, a private key or another credentials file
   to git, where the next push would publish it (the classic leaked-key incident). `.env.example` and `git add -A`
