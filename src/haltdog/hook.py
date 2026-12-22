@@ -64,7 +64,7 @@ def decide(event: dict[str, Any], guarded: Iterable[str] = (),
 def _script_findings(name: str, args: Any, cwd: Any) -> list[danger.Finding]:
     """A command that runs a shell script (``bash teardown.sh``, ``./teardown.sh``) is checked against the
     script's lines, read from disk: running a file runs what is in it."""
-    if danger.is_file_edit(name):
+    if danger.is_file_edit(name) or danger.codex_patch(args) is not None:
         return []
     from .rules.fingerprints import command_of
 

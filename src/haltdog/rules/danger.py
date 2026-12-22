@@ -799,6 +799,73 @@ def scripts_run(cmd: str) -> list[tuple[str, bool]]:
     return out[:8]
 
 
+# OpenAI's Codex CLI edits files with `apply_patch`, sent through its shell tool: ["apply_patch", "*** Begin Patch..."]
+# or bash -lc "apply_patch <<'EOF' ... EOF". That is a file edit, not a command; anything after the patch makes it a
+# command again.
+_PATCH_HEREDOC = re.compile(r"\A\s*apply_?patch\s+<<-?\s*(['\"]?)(\w+)\1[ \t]*\n(.*)\n\2[ \t]*\n?\s*\Z", re.S)
+_PATCH_FILE = re.compile(r"^\*\*\* (Add|Update|Delete) File: (.+?)\s*$")
+
+
+def codex_patch(args: Any) -> str | None:
+    """The patch text when a shell tool call is Codex CLI's apply_patch, else None."""
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except ValueError:
+            return None
+    argv = args.get("command") if isinstance(args, dict) else None
+    if isinstance(argv, str):
+        argv = [argv]
+    if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv):
+        return None
+    patch = None
+    if len(argv) == 2 and argv[0] in ("apply_patch", "applypatch"):
+        patch = argv[1]
+    else:
+        script = None
+        if len(argv) == 3 and argv[0].rsplit("/", 1)[-1] in ("bash", "sh", "zsh") and argv[1] in ("-c", "-lc"):
+            script = argv[2]
+        elif len(argv) == 1:
+            script = argv[0]
+        m = _PATCH_HEREDOC.match(script) if script and len(script) <= 4 * SCRIPT_TEXT_LIMIT else None
+        patch = m.group(3) if m else None
+    return patch if patch is not None and patch.lstrip().startswith("*** Begin Patch") else None
+
+
+def _patch_scripts(patch: str) -> list[tuple[str, str, str, bool]]:
+    """Shell scripts a patch writes: (path, added lines, removed lines, whole file?)."""
+    files: list[tuple[str, list[str], list[str], str]] = []
+    for line in patch[:4 * SCRIPT_TEXT_LIMIT].splitlines():
+        m = _PATCH_FILE.match(line)
+        if m:
+            files.append((m.group(2), [], [], m.group(1)))
+        elif line.startswith("*** ") or not files:
+            continue
+        elif line.startswith("+"):
+            files[-1][1].append(line[1:])
+        elif line.startswith("-"):
+            files[-1][2].append(line[1:])
+    out = []
+    for path, new, old, kind in files:
+        text = "\n".join(new)
+        whole = kind != "Update"
+        if is_shell_script(path, text if whole else ""):
+            out.append((path, text, "\n".join(old), whole))
+    return out
+
+
+def scripts_written(name: str, args: Any) -> list[tuple[str, str, str, bool]]:
+    """Every shell script a file edit writes, Codex patches included (one patch can write several files)."""
+    patch = codex_patch(args)
+    if patch is None and is_file_edit(name) and isinstance(args, dict):
+        given = next((args[k] for k in ("input", "patch") if isinstance(args.get(k), str)), "")
+        patch = given if given.lstrip().startswith("*** Begin Patch") else None
+    if patch is not None:
+        return _patch_scripts(patch)
+    one = script_written(name, args)
+    return [one] if one else []
+
+
 def script_written(name: str, args: Any) -> tuple[str, str, str, bool] | None:
     """For a file edit that writes a shell script: (path, new text, replaced text, whole file?), else None.
 
@@ -879,7 +946,7 @@ def ran_script(run: str, rule_id: str, why: str) -> Finding:
 
 
 def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = None) -> list[Finding]:
-    if is_file_edit(name):
+    if is_file_edit(name) or codex_patch(args) is not None:
         return []
     allowed = DEFAULT_ALLOWED_DOMAINS | (allowed_domains or set())
     flat = _flat(args)

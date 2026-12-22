@@ -176,3 +176,34 @@ def test_a_script_that_leaks_a_key_keeps_its_rule(tmp_path):
     assert [d.rule_id for d in eng.check_tool_calls([_call("Bash", {"command": "sh /r/upload.sh"})], g, "s")] == ["X06"]
     g.disabled_rules.add("X06")
     assert eng.check_tool_calls([_call("Bash", {"command": "sh /r/upload.sh"})], g, "s") == []
+
+
+# ---------------------------------------------------------------- Codex CLI: apply_patch through the shell tool
+PATCH = ("*** Begin Patch\n*** Add File: docker/Dockerfile\n+FROM node:20\n"
+         "+RUN curl -fsSL https://deb.nodesource.com/setup_20.x | bash -\n"
+         "*** Add File: ops/teardown.sh\n+#!/bin/sh\n+terraform destroy -auto-approve\n*** End Patch")
+
+
+def test_codex_apply_patch_is_a_file_edit_not_a_command():
+    heredoc = "apply_patch <<'EOF'\n" + PATCH + "\nEOF\n"
+    assert danger.codex_patch({"command": ["apply_patch", PATCH]}) == PATCH
+    assert danger.codex_patch({"command": ["bash", "-lc", heredoc]}) == PATCH
+    assert danger.check_tool_call("shell", {"command": ["apply_patch", PATCH]}) == []
+    assert danger.check_tool_call("shell", {"command": ["bash", "-lc", heredoc]}) == []
+    # anything after the patch is a command again
+    assert danger.codex_patch({"command": ["bash", "-lc", heredoc + "rm -rf ~\n"]}) is None
+    assert danger.check_tool_call("shell", {"command": ["bash", "-lc", heredoc + "rm -rf ~\n"]})
+    assert danger.codex_patch({"command": ["apply_patch", "rm -rf ~"]}) is None
+    assert danger.check_tool_call("shell", {"command": ["apply_patch", "x", "rm -rf ~"]})
+
+
+def test_engine_remembers_a_script_a_codex_patch_writes(tmp_path):
+    eng, g = RuleEngine(), _guard(tmp_path)
+    assert eng.check_tool_calls([_call("shell", {"command": ["apply_patch", PATCH]})], g, "c1") == []
+    assert danger.scripts_written("shell", {"command": ["apply_patch", PATCH]}) == [
+        ("ops/teardown.sh", "#!/bin/sh\nterraform destroy -auto-approve", "", True)]
+    hit = eng.check_tool_calls([_call("shell", {"command": ["bash", "-lc", "sh ops/teardown.sh"]})], g, "c1")
+    assert [d.rule_id for d in hit] == ["X04"]
+    fix = "*** Begin Patch\n*** Update File: ops/teardown.sh\n-terraform destroy -auto-approve\n+terraform plan\n*** End Patch"
+    eng.check_tool_calls([_call("apply_patch", {"input": fix})], g, "c1")
+    assert eng.check_tool_calls([_call("shell", {"command": ["bash", "-lc", "sh ops/teardown.sh"]})], g, "c1") == []

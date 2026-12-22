@@ -155,6 +155,9 @@ _EDIT_NAME = re.compile(r"(^|_)(write|edit|multiedit|create_file|str_replace\w*|
 _EDIT_CMD = re.compile(r"(\bsed -i\b|\bcat <<|\btee\b|\bapply_patch\b|\bpatch -p|>\s*[\w./-]+\.(py|js|ts|tsx|jsx|go|rs|java|kt|rb|php|cs|c|cc|cpp|h|swift|sql)\b)")
 
 
+_SHELL_ARGV = ("bash", "sh", "zsh", "dash", "pwsh", "powershell", "cmd")
+
+
 def command_of(name: str, args: Any) -> str:
     if isinstance(args, str):
         try:
@@ -169,6 +172,10 @@ def command_of(name: str, args: Any) -> str:
         for key in ("command", "cmd", "argv", "args"):
             value = args.get(key)
             if isinstance(value, list) and value and all(isinstance(v, str) for v in value):
+                # ["bash", "-lc", "cd app && ./x.sh"] (Codex CLI's shell tool) runs its last item as a script
+                if len(value) == 3 and value[0].rsplit("/", 1)[-1].lower().removesuffix(".exe") in _SHELL_ARGV \
+                        and value[1].lower() in ("-c", "-lc", "-ic", "-command", "/c"):
+                    return value[2]
                 return " ".join(value)
         value = args.get("commands")  # several commands, one after another
         if isinstance(value, list) and value and all(isinstance(v, str) for v in value):

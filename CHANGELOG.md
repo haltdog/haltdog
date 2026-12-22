@@ -165,7 +165,7 @@
   `/dev/vd*`, and `vercel remove --yes`. Fewer false alarms from the same family: `mkfs` that builds an image file
   (`mkfs.ext4 disk.img`), `shred --random-source /dev/urandom file`, `shred -u /tmp/key.pem`, `git rm -r --cached .`
   and `git rm -r .` (git keeps the files) now pass. Checked against all 33,520 example commands in the tldr pages:
-  69 are blocked, every one a real wipe or drop. 361 golden cases.
+  69 are blocked, every one a real wipe or drop. 365 golden cases.
 - **More ways to lose data are blocked** (X04): recursive deletes of `/Volumes/<drive>`, WSL's `/mnt/c`, `/Library`,
   `/Applications`, database data folders (`/var/lib/postgresql`, `mysql`, `docker`, ...) and whole personal folders
   (`~/Documents`, `~/Desktop`, `~/Library`, `~/.ssh`); `rsync --delete` into `/` or a home folder; `chmod -R` /
@@ -184,6 +184,11 @@
   read as deleting everything; now only one that picks every file is (`find / -delete`, `find ~ -type f -delete`,
   `find ~ -mtime +30 -delete`, `find ~ -exec rm -rf {} +`), and the same for `find .` like `rm -rf ./*`. Picking
   by name or path (`-name`, `-path`, `-regex`, `-empty`) passes. `find -L /` and `find / -xdev` are read too.
+- **Codex CLI's `apply_patch` is a file edit too.** Codex sends its edits through the shell tool
+  (`["apply_patch", "*** Begin Patch..."]` or `bash -lc "apply_patch <<'EOF' ..."`), so a patch that adds a
+  Dockerfile with `curl ... | bash` was blocked as a command. Now it passes, a shell script the patch writes is
+  remembered like one written with Write, and anything after the patch is still checked as a command. A
+  `["bash", "-lc", "..."]` command is read as its script.
 - **Writing a file is no longer treated as running it.** A Dockerfile with the usual
   `RUN curl -fsSL https://deb.nodesource.com/setup_20.x | bash -`, a Makefile target that drops the dev database
   or a doc that warns against `rm -rf /` was blocked as a dangerous command, in the proxy and in `haltdog hook`,

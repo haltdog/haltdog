@@ -320,9 +320,8 @@ class RuleEngine:
     @staticmethod
     def _script_findings(st: SessionState, name: str, args: Any) -> list[danger.Finding]:
         """Remember shell scripts the agent writes with a dangerous line; flag a later command that runs one."""
-        written = danger.script_written(name, args)
-        if written:
-            path, text, replaced, whole = written
+        written = danger.scripts_written(name, args)
+        for path, text, replaced, whole in written:
             bad = danger.check_script(text)
             if bad:
                 st.scripts.pop(path, None)
@@ -331,7 +330,8 @@ class RuleEngine:
                     st.scripts.pop(next(iter(st.scripts)))
             elif whole or (replaced and danger.check_script(replaced)):
                 st.scripts.pop(path, None)  # rewritten, or the dangerous line was edited out
-            return []
+        if written or danger.is_file_edit(name) or danger.codex_patch(args) is not None:
+            return []  # an edit runs nothing
         if not st.scripts:
             return []
         out = []
