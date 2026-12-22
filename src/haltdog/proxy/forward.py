@@ -102,7 +102,10 @@ def _with_stream_usage(body: bytes) -> bytes | None:
     if not isinstance(opts, dict) or "include_usage" in opts:
         return None  # the client chose; respect it either way
     data["stream_options"] = {**opts, "include_usage": True}
-    return json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    try:
+        return json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    except UnicodeEncodeError:  # half an emoji escaped in the body: keep it escaped, as the client sent it
+        return json.dumps(data, separators=(",", ":")).encode("ascii")
 
 
 def _is_usage_only_chunk(data: Any) -> bool:

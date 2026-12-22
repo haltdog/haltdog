@@ -71,3 +71,13 @@ async def test_half_an_emoji_is_still_recorded(tmp_path):
         await app.state.wd.drain()
         s = await app.state.wd.repo.get_session("half-emoji")
         assert s is not None and s["steps"] == 1 and "hi ? there" in (s["title"] or "")
+
+
+def test_stream_usage_patch_keeps_half_an_emoji_escaped():
+    from haltdog.proxy.forward import _with_stream_usage
+
+    raw = b'{"model": "gpt-5", "stream": true, "messages": [{"role": "user", "content": "hi \\ud800 \xc3\xa4"}]}'
+    out = _with_stream_usage(raw)
+    assert out is not None and b"\\ud800" in out
+    data = json.loads(out)
+    assert data["stream_options"] == {"include_usage": True} and data["messages"] == json.loads(raw)["messages"]
