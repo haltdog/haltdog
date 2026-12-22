@@ -203,10 +203,10 @@ class Watchdog:
         midnight = int(datetime.strptime(self.today, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp() * 1000)
         project_of = {s["id"]: (s.get("meta") or {}).get("project")
                       for s in await self.repo.list_sessions(since_ms=midnight, limit=5000)}
-        for st in await self.repo.steps_since(midnight):
-            name = project_of.get(st["session_id"])
+        for sid, cost in (await self.repo.cost_by_session_since(midnight)).items():
+            name = project_of.get(sid)
             if name:
-                self.cost_today_project[name] = self.cost_today_project.get(name, 0.0) + float(st.get("cost_usd") or 0.0)
+                self.cost_today_project[name] = self.cost_today_project.get(name, 0.0) + cost
 
     async def _apply_saved_settings(self) -> None:
         saved = await self.repo.get_settings()

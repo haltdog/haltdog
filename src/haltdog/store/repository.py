@@ -118,6 +118,9 @@ class Repository(ABC):
     async def add_saved(self, session_id: str, actor_id: str, ms: int, saved_usd: float) -> None: ...
 
     @abstractmethod
+    async def cost_by_session_since(self, since_ms: int) -> dict[str, float]: ...
+
+    @abstractmethod
     async def meter_add(self, ms: int, actor_id: str, *, requests: int = 0, input_tokens: int = 0,
                         output_tokens: int = 0, cost_usd: float = 0.0, blocked: int = 0,
                         saved_usd: float = 0.0) -> None: ...
@@ -273,6 +276,11 @@ class SqlRepository(Repository):
 
     async def list_steps(self, session_id: str) -> list[dict[str, Any]]:
         return await self._fetchall(select(steps).where(steps.c.session_id == session_id).order_by(steps.c.seq))
+
+    async def cost_by_session_since(self, since_ms: int) -> dict[str, float]:
+        stmt = (select(steps.c.session_id, func.sum(steps.c.cost_usd).label("cost"))
+                .where(steps.c.created_ms >= since_ms).group_by(steps.c.session_id))
+        return {r["session_id"]: float(r["cost"] or 0.0) for r in await self._fetchall(stmt)}
 
     async def steps_since(self, since_ms: int) -> list[dict[str, Any]]:
         return await self._fetchall(select(steps).where(steps.c.created_ms >= since_ms).order_by(steps.c.created_ms))
