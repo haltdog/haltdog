@@ -537,8 +537,8 @@
       <p class="hint" style="margin-bottom:14px">Blank limits follow global settings.</p>
       ${row("daily_budget_usd", "Daily budget per agent (US$)")}${row("burst_cost_usd", "Stop after wasting (US$)")}${row("spend_per_minute_usd", "Max spend per minute (US$)")}
       ${row("loop_repeat", "Identical calls in a row", "1")}${row("drift_steps", "Steps without progress", "1")}${row("max_steps_per_session", "Max model calls per task", "1")}
-      <label class="f" for="f-dom" style="margin-top:18px">Allowed outbound domains</label><input id="f-dom" type="text" name="allowed_domains" value="${esc((c.allowed_domains || []).join(", "))}" placeholder="example.org, example.com">
-      <p class="hint">Sending secrets to other domains is blocked.</p>
+      <label class="f" for="f-dom" style="margin-top:18px">Hosts that may receive keys</label><input id="f-dom" type="text" name="allowed_domains" value="${esc((c.allowed_domains || []).join(", "))}" placeholder="api.mycorp.com">
+      <p class="hint">For this agent, on top of the hosts in Settings. A key or credentials file sent anywhere else is stopped.</p>
       <label class="f" for="f-guard" style="margin-top:18px">Tools that always need a person</label><input id="f-guard" type="text" name="guarded_tools" value="${esc((c.guarded_tools || []).join(", "))}" placeholder="${esc((e.guarded_tools || []).join(", ") || "deploy_prod, send_email")}">
       <p class="hint">Added to the ones in Settings. * as a wildcard.</p>
       <div class="f" style="margin-top:18px">Extra checks for this agent</div>
