@@ -209,9 +209,11 @@ def _agent_env(settings, env: dict[str, str]) -> list[Check]:
         if through:
             out.append(Check(label, OK, f"{var} goes through {brand.NAME}"))
         else:
-            out.append(Check(label, WARN, f"{var}={val} bypasses {brand.NAME}", f"export {var}={base}{path}"))
+            hint = f"export {var}={base}{path}" + ("   (or: eval \"$(haltdog env)\")" if var != "OPENAI_API_BASE" else "")
+            out.append(Check(label, WARN, f"{var}={val} bypasses {brand.NAME}", hint))
     if not out:
-        out.append(Check("Agents", INFO, f"no agent base URL set in this shell; see the Connect page at {base}/connect"))
+        out.append(Check("Agents", INFO, f"no agent base URL set in this shell: eval \"$(haltdog env)\", or see "
+                                         f"{base}/connect"))
     return out
 
 
