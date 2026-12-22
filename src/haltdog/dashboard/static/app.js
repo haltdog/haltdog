@@ -477,18 +477,29 @@
   };
 
   // ---------------- agents
+  let agentQuery = "";
+  const drawAgentFilter = () => {
+    const q = agentQuery.trim().toLowerCase();
+    let shown = 0;
+    $$(".agents .card.agent").forEach((c) => { const hit = !q || c.dataset.find.includes(q); c.hidden = !hit; shown += hit ? 1 : 0; });
+    const none = $("#agent-none");
+    if (none) none.hidden = shown > 0;
+  };
   PAGES.agents = async () => {
     const [rows, projects] = await Promise.all([api("/agents"), api("/projects").catch(() => [])]);
     if (!rows.length) {
       root.innerHTML = pageHead("No agents yet.", "Agents appear after their first request.") + `<div class="card"><div class="empty">${icon("users", "ic-big")}<h2>No agents yet</h2><p>Name each agent with the <code>x-haltdog-agent</code> header so it gets its own limits.</p><div class="row"><a class="btn primary" href="/connect">Connect an agent</a><a class="btn" href="/demo">Try the demo</a></div></div></div>`;
       return;
     }
+    const many = rows.length > 6;
     root.innerHTML = pageHead(`${cap(word(rows.length))} agent${rows.length === 1 ? "" : "s"} connected.`, "Each agent can have its own spending and step limits.", `<a class="btn primary" href="/connect">Connect an agent</a>`) +
+      (many ? `<div class="row" style="margin-bottom:18px"><input type="search" id="agent-q" placeholder="Find an agent" aria-label="Find an agent by name or ID" value="${esc(agentQuery)}" style="max-width:420px;flex:1 1 260px"></div>
+       <div class="card" id="agent-none" hidden><div class="empty">${icon("users", "ic-big")}<h2>No agents match</h2><p>Try part of the name or the ID.</p></div></div>` : "") +
       `<div class="agents">${rows.map((a, i) => {
         const used = +a.today.cost_usd || 0, b = a.effective.daily_budget_usd || 0, pct = b ? Math.min(100, 100 * used / b) : 0;
         const fresh = a.last_seen_ms && Date.now() - a.last_seen_ms < 3600e3;
         const tool = [TOOLS[a.tool] || cap(String(a.tool || "API")), a.billing === "subscription" ? "Subscription" : ""].filter(Boolean).join(" · ");
-        return `<div class="card agent"><div class="head">${avatar(a.name, i)}<div><b>${esc(a.name)}</b><small>${esc(tool)}</small></div></div>
+        return `<div class="card agent" data-find="${esc((a.name + " " + a.id).toLowerCase())}"><div class="head">${avatar(a.name, i)}<div><b>${esc(a.name)}</b><small>${esc(tool)}</small></div></div>
           <div class="line">${a.paused ? status("red", "Paused") : fresh ? status("green", "Connected") : status("grey", "Idle")}${a.effective.mode === "enforce" ? pill("", "Protect") : pill("orange", "Watch only")}</div>
           <div class="line"><span class="spend">${money(used)} today</span><span class="muted">${b ? "of " + money(b) : "no budget"}</span></div>
           <div class="meter" role="progressbar" aria-label="Daily budget used" aria-valuenow="${pct.toFixed(0)}" aria-valuemin="0" aria-valuemax="100"><i class="${pct >= 100 ? "red" : pct >= 80 ? "orange" : ""}" style="width:${pct.toFixed(1)}%"></i></div>
@@ -512,6 +523,7 @@
     $$("[data-apause]").forEach((b) => b.onclick = async () => { await api(`/agents/${encodeURIComponent(b.dataset.apause)}/pause`, { body: {} }); toast("Agent paused."); render(true); });
     $$("[data-aresume]").forEach((b) => b.onclick = async () => { await api(`/agents/${encodeURIComponent(b.dataset.aresume)}/resume`, { body: {} }); toast("Agent resumed."); render(true); });
     $$("[data-edit]").forEach((b) => b.onclick = () => editAgent(rows.find((a) => a.id === b.dataset.edit)));
+    if (many) { drawAgentFilter(); $("#agent-q").addEventListener("input", (e) => { agentQuery = e.target.value; drawAgentFilter(); }); }
   };
   function editAgent(a) {
     const c = a.config || {}, e = a.effective;
@@ -910,8 +922,16 @@
 
   // ------------------------------------------------------------------ boot
   async function render(quiet) {
+    // A live update redraws the page; whoever is typing in a box on it keeps their place.
+    const a = document.activeElement;
+    const keep = quiet && a && a.id && root.contains(a) ? { id: a.id, s: a.selectionStart, e: a.selectionEnd } : null;
     try { await (PAGES[view] || (() => { }))(); }
     catch (e) { if (!quiet) root.innerHTML = `<div class="card"><div class="empty">${icon("info", "ic-big")}<h2>Something went wrong</h2><p>${esc(e.message)}</p></div></div>`; }
+    const el = keep && document.getElementById(keep.id);
+    if (el && el !== document.activeElement) {
+      el.focus({ preventScroll: true });
+      try { if (keep.s != null) el.setSelectionRange(keep.s, keep.e); } catch (_) { }
+    }
   }
   api("/settings").then(setCur, () => {}).finally(() => render().then(refreshTop));
   showApprovals();

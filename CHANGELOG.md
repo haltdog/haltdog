@@ -29,6 +29,7 @@
   only near a BSB, sort code or bank; so order numbers, part numbers, ACNs and shop account numbers pass.
   Refusals go in the task's history and the audit log, and Telegram or the webhook (`signal.refused`) tells you
   once per task per 10 minutes. In Watch only it is recorded and alerted, and the call goes through.
+- **Find an agent**: with more than six agents the Agents page has a search box (name or ID).
 - **Opt-in rules per agent**: X09 (personal IDs) and X07 (unapproved promises) can be switched on for one agent
   in its sheet on the Agents page (`enabled_rules` in the API), for example only the bookkeeping agent, while
   they stay off for the rest. Switching a rule off for an agent (`disabled_rules`) still wins.
@@ -140,6 +141,8 @@
 - A call whose text held half of an emoji (a lone `\ud83d` JSON escape, which models sometimes produce) was
   not recorded at all, because no database accepts such text. The half is now stored as “?”; what is sent
   and returned is never changed (when Haltdog adds `include_usage` to an OpenAI stream, the half stays escaped).
+- Typing in the Tasks search box lost the cursor whenever a live update redrew the page (a busy agent sends
+  several a second). Any box on a page keeps its focus and caret through live updates now.
 - The Agents page asked the database once per agent; with 400 agents each refresh took about half a second.
   It is one query now (about 20 ms), and so is the start-up read of today's spend per agent.
 - Pausing, resuming or setting rules for an agent name that has never connected answered “ok” but changed
