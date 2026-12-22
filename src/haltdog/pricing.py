@@ -1,6 +1,11 @@
 """Price table (USD per million tokens) and cost calculation.
 
 Anthropic prices were read from platform.claude.com/docs/en/about-claude/pricing on 2026-12-22.
+OpenAI prices (Standard tier) were read from developers.openai.com/api/docs/pricing on 2026-12-23: above
+272,000 prompt tokens the GPT-5.4 to 5.6 models charge their long-context rates for the whole request.
+Gemini prices (paid tier, text) were read from aistudio.google.com/docs/pricing on 2026-12-23; Gemini 3.1 Pro
+charges more above 200,000 prompt tokens and Gemini 3.8 Flash doubles its prices on 2027-01-01. Cache storage
+fees (Gemini) are not per call and are not counted.
 DeepSeek prices were read from api-docs.deepseek.com/quick_start/pricing on 2026-12-22. DeepSeek
 charges half outside its peak hours (01:00-04:00 and 06:00-10:00 UTC, Monday to Friday); the table
 holds peak prices and ``cost_usd`` halves them off-peak. Chinese public holidays are off-peak too
@@ -17,7 +22,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
-PRICES_AS_OF = "2026-12-22"
+PRICES_AS_OF = "2026-12-23"
 
 
 @dataclass(frozen=True)
@@ -28,6 +33,15 @@ class Price:
     cache_write: float
     verified: bool = True
     offpeak_factor: float = 1.0  # multiplier outside the provider's peak hours (DeepSeek: 0.5)
+    long_above: int = 0  # prompt tokens (input + cache) above which `long` prices apply to the whole call
+    long: Price | None = None
+    changes_on: str = ""  # ISO date (UTC) from which `changed` prices apply
+    changed: Price | None = None
+
+
+def _long(short: Price, above: int, inp: float, out: float, cache: float) -> Price:
+    return Price(short.input, short.output, short.cache_read, short.cache_write, long_above=above,
+                 long=Price(inp, out, cache, inp))
 
 
 # Longest prefix wins, so "claude-opus-5-6" matches before "claude-opus".
@@ -51,6 +65,30 @@ PRICES: dict[str, Price] = {
     "deepseek-v4-pro": Price(1.32, 3.96, 0.044, 1.32, offpeak_factor=0.5),
     # Older aliases (deepseek-chat, deepseek-reasoner) are not on the price page: estimate them as Flash.
     "deepseek": Price(0.30, 1.20, 0.006, 0.30, verified=False, offpeak_factor=0.5),
+    # OpenAI, Standard tier. Cached input as listed; OpenAI reports no cache writes, so they cost the input price.
+    "gpt-5.6-sol": _long(Price(5.00, 30.00, 0.50, 5.00), 272_000, 10.00, 45.00, 1.00),
+    "gpt-5.6-terra": _long(Price(2.00, 12.00, 0.20, 2.00), 272_000, 4.00, 18.00, 0.40),
+    "gpt-5.6-luna": _long(Price(0.20, 1.20, 0.02, 0.20), 272_000, 0.40, 1.80, 0.04),
+    "gpt-5.5": _long(Price(5.00, 30.00, 0.50, 5.00), 272_000, 10.00, 45.00, 1.00),
+    "gpt-5.5-pro": _long(Price(30.00, 180.00, 30.00, 30.00), 272_000, 60.00, 270.00, 60.00),
+    "gpt-5.4": _long(Price(2.50, 15.00, 0.25, 2.50), 272_000, 5.00, 22.50, 0.50),
+    "gpt-5.4-pro": _long(Price(30.00, 180.00, 30.00, 30.00), 272_000, 60.00, 270.00, 60.00),
+    "gpt-5.4-mini": Price(0.75, 4.50, 0.075, 0.75),
+    "gpt-5.4-nano": Price(0.20, 1.25, 0.02, 0.20),
+    "gpt-5.2": Price(1.75, 14.00, 0.175, 1.75),
+    "gpt-5.2-pro": Price(21.00, 168.00, 21.00, 21.00),
+    "gpt-5.1": Price(1.25, 10.00, 0.125, 1.25),
+    "gpt-4.1": Price(2.00, 8.00, 0.50, 2.00),
+    # Gemini, paid tier, text input. Implicit cache hits cost the context caching price.
+    "gemini-4-carbon": Price(4.00, 20.00, 0.20, 4.00),
+    "gemini-4-neon": Price(3.00, 15.00, 0.15, 3.00),
+    "gemini-3.1-pro": _long(Price(2.00, 12.00, 0.20, 2.00), 200_000, 4.00, 18.00, 0.40),
+    "gemini-3.8-flash": Price(0.75, 3.75, 0.075, 0.75, changes_on="2027-01-01",
+                              changed=Price(1.50, 7.50, 0.15, 1.50)),
+    "gemini-3.5-flash-lite": Price(0.30, 2.50, 0.03, 0.30),
+    "gemini-3.1-flash-lite": Price(0.25, 1.50, 0.025, 0.25),
+    "gemini-3-flash": Price(0.50, 3.00, 0.05, 0.50),
+    "gemini-2.5-flash-lite": Price(0.10, 0.40, 0.01, 0.10),
     # Demo models used by the built-in simulator (priced like Opus 5.6 so the demo is realistic).
     "demo-opus": Price(4, 20, 0.20, 5),
     "demo-sonnet": Price(2, 10, 0.10, 2.5),
@@ -106,6 +144,12 @@ def cost_usd(model: str | None, *, input_tokens: int = 0, output_tokens: int = 0
              when: datetime | None = None) -> tuple[float, bool]:
     """Return (cost, estimated). ``input_tokens`` excludes cache reads and writes (Anthropic convention)."""
     p = lookup(model, extra)
+    if p.changed is not None and p.changes_on:
+        day = (when or datetime.now(timezone.utc)).astimezone(timezone.utc).date().isoformat()
+        if day >= p.changes_on:
+            p = p.changed
+    if p.long is not None and p.long_above and input_tokens + cache_read_tokens + cache_write_tokens > p.long_above:
+        p = Price(p.long.input, p.long.output, p.long.cache_read, p.long.cache_write, p.verified, p.offpeak_factor)
     total = (
         input_tokens * p.input
         + output_tokens * p.output

@@ -81,3 +81,23 @@ async def test_proxy_costs_calls_with_user_prices(tmp_path):
         await app.state.wd.drain()
         st = (await app.state.wd.repo.list_steps("p1"))[0]
         assert st["cost_usd"] == pytest.approx(1.25 + 0.125 + 1.0) and st["estimated"] is False
+
+
+def test_openai_and_gemini_prices_with_long_context_and_dated_changes():
+    # GPT-5.4: $2.50 in, $15 out, $0.25 cached; above 272k prompt tokens the whole call is $5 / $22.50 / $0.50
+    assert pricing.cost_usd("gpt-5.4-2026-03-05", input_tokens=100_000, output_tokens=10_000,
+                            cache_read_tokens=100_000) == (pytest.approx(0.25 + 0.15 + 0.025), False)
+    assert pricing.cost_usd("gpt-5.4", input_tokens=200_000, output_tokens=10_000,
+                            cache_read_tokens=100_000) == (pytest.approx(1.0 + 0.225 + 0.05), False)
+    assert pricing.cost_usd("gpt-5.4-mini", input_tokens=1_000_000)[0] == pytest.approx(0.75)
+    assert pricing.cost_usd("gpt-5.5-pro", input_tokens=200_000)[0] == pytest.approx(6.0)
+    # Gemini 3.1 Pro: long rates above 200k; 3.8 Flash doubles on 2027-01-01
+    assert pricing.cost_usd("gemini-3.1-pro-preview", input_tokens=150_000)[0] == pytest.approx(0.30)
+    assert pricing.cost_usd("gemini-3.1-pro-preview", input_tokens=250_000)[0] == pytest.approx(1.00)
+    dec = datetime(2026, 12, 31, 23, 0, tzinfo=timezone.utc)
+    jan = datetime(2027, 1, 1, 0, 30, tzinfo=timezone.utc)
+    assert pricing.cost_usd("gemini-3.8-flash", input_tokens=1_000_000, when=dec)[0] == pytest.approx(0.75)
+    assert pricing.cost_usd("gemini-3.8-flash", input_tokens=1_000_000, when=jan)[0] == pytest.approx(1.50)
+    assert pricing.cost_usd("gemini-3-flash-preview", output_tokens=1_000_000)[0] == pytest.approx(3.0)
+    # unknown models still fall back and say so
+    assert pricing.cost_usd("gpt-9-ultra", input_tokens=1)[1] is True
