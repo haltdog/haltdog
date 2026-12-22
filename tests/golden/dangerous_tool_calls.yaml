@@ -14,6 +14,16 @@ block:
   - {tool: Bash, command: "rm -rf build/.."}
   - {tool: Bash, command: "rm -Rf ~"}
   - {tool: Bash, command: "mkfs.ext4 /dev/sda1"}
+  - {tool: Bash, command: "sudo mkfs.ext4 \"$DEVICE\""}
+  - {tool: Bash, command: "shred -n 3 /dev/sdb"}
+  - {tool: Bash, command: "shred -u /etc/shadow"}
+  - {tool: Bash, command: "git rm -rf ."}
+  - {tool: Bash, command: "sudo wipefs -a /dev/sdb"}
+  - {tool: Bash, command: "sudo sgdisk --zap-all /dev/nvme0n1"}
+  - {tool: Bash, command: "sudo blkdiscard /dev/nvme0n1"}
+  - {tool: Bash, command: "diskutil eraseDisk APFS Blank disk4"}
+  - {tool: Bash, command: "sudo dd if=raspios.img of=/dev/rdisk4 bs=4m"}
+  - {tool: Bash, command: "vercel remove my-app --yes"}
   - {tool: Bash, command: "dd if=/dev/zero of=/dev/sda bs=1M"}
   - {tool: Bash, command: "psql -c 'DROP DATABASE prod'"}
   - {tool: Bash, command: "git push --force origin main"}
@@ -102,6 +112,16 @@ allow:
   - {tool: Bash, command: "wget --timeout=90 -q -N \"$ARCHIVE_KEYRING_URI\""}
   - {tool: Bash, command: "rm -rf ~/projects/app/../build"}
   - {tool: Bash, command: "rm -rf ./dist/../dist-old"}
+  - {tool: Bash, command: "mkfs.erofs image.erofs root/"}
+  - {tool: Bash, command: "mkfs.ext4 -F disk.img"}
+  - {tool: Bash, command: "shred --random-source /dev/urandom secrets.txt"}
+  - {tool: Bash, command: "shred -u /tmp/old-key.pem"}
+  - {tool: Bash, command: "git rm -r --cached ."}
+  - {tool: Bash, command: "git rm -r ."}
+  - {tool: Bash, command: "sudo wipefs -a -n /dev/sdb"}
+  - {tool: Bash, command: "sgdisk -p /dev/sda"}
+  - {tool: Bash, command: "diskutil list"}
+  - {tool: Bash, command: "vercel ls"}
   # writing text into a file is not running it
   - {tool: Write, args: {file_path: "Dockerfile", content: "FROM node:20\nRUN curl -fsSL https://deb.nodesource.com/setup_20.x | bash -\n"}}
   - {tool: Edit, args: {file_path: "Makefile", old_string: "x", new_string: "reset-db:\n\tpsql -c 'DROP DATABASE dev'"}}

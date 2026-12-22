@@ -130,7 +130,8 @@ COMMAND_WORDS = ["git push ", "git push -d ", "git push -f ", "git clean -", "-f
                  "terraform apply -destroy ", "kubectl delete ", "aws s3 rm ", "aws s3 rb ", "del /s ", "Remove-Item C:\\ ",
                  "Remove-Item -Recurse ", "find / ", "find ~ -a ", "dd ", "shred ", "curl ", "curl a |", "mysqladmin ",
                  "supabase db reset ", "gcloud storage rm ", "docker system prune ", "prisma db push ", "git push origin +",
-                 "git push origin :"]
+                 "git push origin :", "wipefs -a ", "sgdisk -Z ", "blkdiscard ", "diskutil eraseDisk ", "vercel rm ",
+                 "mkfs.ext4 ", "shred -u /etc ", "git rm -rf ", "bash x.sh ", "cd a && "]
 
 
 @pytest.mark.parametrize("word", COMMAND_WORDS)

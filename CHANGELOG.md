@@ -151,7 +151,13 @@
   `find ~ -exec rm`, `chown -R ... /`, `${HOME}` targets, paths that climb to a home or root folder (`~/..`,
   `/usr/local/../..`), Windows `del /s C:\*` and `Format-Volume`, and `bash <(curl ...)` or
   `sh -c "$(curl ...)"`. Everyday forms stay allowed (a single S3 object, one pod,
-  `terraform plan -destroy`, local `supabase db reset`, `WHERE 1=1 AND ...`). 175 golden cases.
+  `terraform plan -destroy`, local `supabase db reset`, `WHERE 1=1 AND ...`).
+- **Disk wipes are blocked** (X04): `wipefs -a`, `sgdisk --zap-all`, `blkdiscard` on a device, macOS
+  `diskutil eraseDisk` / `partitionDisk` / `apfs deleteContainer`, `dd` onto `/dev/rdisk*`, `/dev/mmcblk*` and
+  `/dev/vd*`, and `vercel remove --yes`. Fewer false alarms from the same family: `mkfs` that builds an image file
+  (`mkfs.ext4 disk.img`), `shred --random-source /dev/urandom file`, `shred -u /tmp/key.pem`, `git rm -r --cached .`
+  and `git rm -r .` (git keeps the files) now pass. Checked against all 33,520 example commands in the tldr pages:
+  63 are blocked, every one a real wipe or drop. 195 golden cases.
 - **Writing a file is no longer treated as running it.** A Dockerfile with the usual
   `RUN curl -fsSL https://deb.nodesource.com/setup_20.x | bash -`, a Makefile target that drops the dev database
   or a doc that warns against `rm -rf /` was blocked as a dangerous command, in the proxy and in `haltdog hook`,

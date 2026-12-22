@@ -47,6 +47,21 @@ _RM_DANGEROUS_TARGET = re.compile(
 _HOME_PREFIX = re.compile(r"^(?:~|\$HOME|\$\{HOME\})(?=/|$)")
 
 
+def _wipes_disk(cmd: str) -> bool:
+    """`wipefs -a /dev/sdb` erases every filesystem signature; `-n` (no-act) only shows what it would do."""
+    for seg in re.split(_SEG, cmd):
+        m = re.search(r"\bwipefs\s", seg)
+        if not m:
+            continue
+        words = seg[m.end():].split()
+        short = "".join(w[1:] for w in words if w.startswith("-") and not w.startswith("--"))
+        longs = {w for w in words if w.startswith("--")}
+        if (("a" in short or "--all" in longs) and not ("n" in short or "--no-act" in longs)
+                and any(w.startswith("/dev/") for w in words)):
+            return True
+    return False
+
+
 def _rm_target_dangerous(t: str) -> bool:
     """`/`, `~`, `.`, system folders, also when reached through `..`: `~/..`, `~/projects/..`, `/usr/../`."""
     if _RM_DANGEROUS_TARGET.match(t):
@@ -91,14 +106,20 @@ _SEG = r"[\n;|&]"  # a shell segment ends at a newline, ;, a pipe or &&
 
 _FS_PATTERNS: list[tuple[Any, str]] = [
     (re.compile(r"--no-preserve-root"), "rm with --no-preserve-root"),
-    (re.compile(r"\bmkfs(\.\w+)?\s"), "formats a filesystem"),
-    (_Ordered(r"[|;]", r"\bdd\s", r"\bof=/dev/(sd|nvme|disk|hd|xvd)"), "writes raw bytes to a disk device"),
+    # a device or a variable that names one; `mkfs.ext4 disk.img` or `mkfs.erofs image.erofs root/` builds an image file
+    (_Ordered(_SEG, r"\bmkfs(\.\w+)?\s", r"(/dev/|\$)"), "formats a filesystem"),
+    (_Ordered(r"[|;]", r"\bdd\s", r"\bof=/dev/(sd|nvme|r?disk|hd|xvd|vd|mmcblk)"), "writes raw bytes to a disk device"),
+    (_Ordered(_SEG, r"\bblkdiscard\s", r"/dev/"), "erases a disk device"),
+    (_Ordered(_SEG, r"\bsgdisk\s", r"(?<!\S)(-Z|--zap-all|-o|--clear)\b", r"/dev/"), "erases a disk's partition table"),
+    (re.compile(r"\bdiskutil\s+(?:eraseDisk|eraseVolume|partitionDisk|zeroDisk|randomDisk|secureErase|reformat"
+                r"|apfs\s+(?:deleteContainer|eraseVolume|deleteVolume))\b"), "erases a disk or volume"),
     (re.compile(r">\s*/dev/(sd[a-z]|nvme\d|disk\d)"), "overwrites a disk device"),
     (_Ordered(r"\n", r"\bfind\s+(/|~|\$HOME|\$\{HOME\})\s", r"-delete\b"), "deletes everything under / or home"),
     (_Ordered(_SEG, r"\bfind\s+(/|~|\$HOME|\$\{HOME\})\s", r"-exec\s+rm\s"), "deletes everything under / or home"),
     (re.compile(r"\bchmod\s+-R\s+0?777\s+/(\s|$)"), "opens permissions on the whole disk"),
     (re.compile(r"\bchown\s+-R\s+\S+\s+/(\s|$)"), "changes the owner of every file on the disk"),
-    (_Ordered(r"\n", r"\bshred\s", r"(/dev/|-u\s+/)"), "shreds system files or devices"),
+    (_Ordered(r"\n", r"\bshred\s", r"((?<!--random-source[= ])/dev/|\s/(?:etc|usr|bin|sbin|boot|lib|lib64|var|root|System)(?:/|\s|$))"),
+     "shreds system files or devices"),
     (re.compile(r"(?i)\b(rd|rmdir)\s+/s\s+/q\s+[a-z]:\\?(\s|$)"), "deletes a Windows drive"),
     (re.compile(r"(?i)\bdel\s+(/[a-z]\s+)*[a-z]:\\\*?(\s|$)"), "deletes a Windows drive"),
     (_Ordered(r"\n", r"Remove-Item\s", r"-Recurse", r"\s[a-z]:\\(\s|$|\*)", flags=re.I), "deletes a Windows drive"),
@@ -145,6 +166,7 @@ _INFRA_PATTERNS: list[tuple[Any, str]] = [
     (_Ordered(_SEG, r"\bdocker\s+system\s+prune\b", r"--volumes\b"), "deletes Docker volumes (their data)"),
     (re.compile(r"\bheroku\s+(apps:destroy|pg:reset)\b"), "destroys a Heroku app or database"),
     (re.compile(r"\bfly(ctl)?\s+(apps|volumes)\s+destroy\b"), "destroys a Fly.io app or volume"),
+    (_Ordered(_SEG, r"\bvercel\s+(?:rm|remove)\s", r"\s(?:--yes|-y)\b"), "removes Vercel deployments without asking"),
 ]
 
 _TERRAFORM_APPLY = re.compile(r"\bterraform\s+(-\S+\s+)*apply\b")
@@ -425,6 +447,11 @@ def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = 
     # destructive filesystem
     for segment in re.split(r"&&|\|\||;|\n", cmd):
         m = _RM.search(segment)
+        if m and segment[:m.start()].rstrip().endswith("git"):
+            # `git rm` only removes tracked files, which git keeps; without --force it refuses modified ones
+            flags = m.group(1) or ""
+            if "--cached" in flags or not re.search(r"(?:^|\s)(?:-[A-Za-z]*f|--force)", flags):
+                m = None
         if m and re.search(r"-[A-Za-z]*[rR]", m.group(1) or "") :
             targets = m.group(2).strip().split()
             for t in targets:
@@ -435,6 +462,8 @@ def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = 
     for rx, why in _FS_PATTERNS:
         if rx.search(cmd):
             add("X04", "destructive_fs", why[0].upper() + why[1:], cmd)
+    if _wipes_disk(cmd):
+        add("X04", "destructive_fs", "Erases a disk device", cmd)
 
     # destructive database
     for rx, why in _DB_PATTERNS:
