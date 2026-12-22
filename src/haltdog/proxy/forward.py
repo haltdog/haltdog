@@ -444,7 +444,10 @@ class Forwarder:
                             hold.held.clear()
                             hold.active = False
                             continue
-                        if ctx.protocol == "gemini" and isinstance(data, dict) and guard_on and status < 400:
+                        if isinstance(data, dict) and guard_on and status < 400:
+                            # a call completed by an event no hold expected: Gemini sends each call whole; some
+                            # Responses-compatible servers skip output_item.added or send calls only in
+                            # response.completed (the OpenAI Agents SDK runs those)
                             calls = acc.tool_calls[before:]
                             if calls:
                                 block = self.wd.guard_tool_calls(ctx, calls)

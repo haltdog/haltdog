@@ -278,3 +278,26 @@ async def test_a_pause_holds_when_the_rest_of_the_gate_fails(tmp_path, monkeypat
         monkeypatch.setattr(wd, "prepare", broken_prepare)
         r = await client.post("/anthropic/v1/messages", headers={**hdr, "x-haltdog-session": "pz-3"}, json=anthropic_body())
         assert r.status_code == 403 and "all agents are paused" in r.text and len(up.requests) == calls + 1
+
+
+@pytest.mark.parametrize("shape", ["completed_only", "done_without_added"])
+async def test_a_responses_call_outside_the_usual_events_is_checked(tmp_path, shape):
+    # Some Responses-compatible servers skip output_item.added, or send the calls only in response.completed
+    # (the OpenAI Agents SDK runs the calls it finds there)
+    item = {"type": "function_call", "id": "fc_1", "call_id": "c1", "name": "shell", "arguments": "{\"command\": \"rm -rf ~/\"}", "status": "completed"}
+    final = {"type": "response.completed", "response": {"id": "r1", "status": "completed", "model": "gpt-5.5", "output": [item],
+                                                         "usage": {"input_tokens": 5, "output_tokens": 5}}}
+    events = [("response.created", {"type": "response.created", "response": {"id": "r1", "status": "in_progress"}})]
+    if shape == "done_without_added":
+        events.append(("response.output_item.done", {"type": "response.output_item.done", "output_index": 0, "item": item}))
+    events.append(("response.completed", final))
+    raw = sse(events)
+    up = Upstream(lambda r: httpx.Response(200, content=raw, headers={"content-type": "text/event-stream"}))
+    async with running_app(tmp_path / "a", up) as (app, client):
+        r = await client.post("/openai/v1/responses", json={"model": "gpt-5.5", "input": "x", "stream": True}, headers=HEAD)
+        assert "rm -rf" not in r.text and "dangerous tool call" in r.text
+    safe = raw.replace(b"rm -rf ~/", b"ls -la")
+    up = Upstream(lambda r: httpx.Response(200, content=safe, headers={"content-type": "text/event-stream"}))
+    async with running_app(tmp_path / "b", up) as (app, client):
+        r = await client.post("/openai/v1/responses", json={"model": "gpt-5.5", "input": "x", "stream": True}, headers=HEAD)
+        assert r.content == safe

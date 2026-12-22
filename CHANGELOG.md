@@ -157,6 +157,9 @@
   agents (Claude Code, Gemini CLI) parse it and drop the unknown field. Such arguments, answers, stream events,
   Ollama lines and Claude Code hook events are now read by their strings and checked. A request nested that deep
   skipped the whole gate, so a stopped agent whose history held one such call kept going; it meets the gate now.
+- **A Responses call outside the usual events** (an `output_item.done` with no `output_item.added` before it, or a
+  call only in `response.completed`, which the OpenAI Agents SDK runs) reached the agent unchecked. Any call an
+  unheld event completes is checked before that event is passed on.
 - **A pause holds when the gate fails.** When the pre-check failed (a database error, say), Haltdog failed open and
   forwarded the call even for a stopped task, agent, project or the all-agents pause. Pauses are checked again
   before failing open.
