@@ -118,6 +118,10 @@
   settings or approve a held call. Agents' proxy traffic is not affected.
 
 ### Fixed
+- Settings and agent limits are checked: a non-number was a 500 error, and a negative, zero or NaN value was
+  saved, which could switch a rule off without a word (a NaN budget) or stop every call (identical calls in a
+  row = 0). Each number now has a range and a bad one is refused with a reason; alert and dashboard addresses
+  must be http(s). The dashboard shows why any action failed instead of doing nothing.
 - Your own model prices: `pricing:` in `haltdog.yaml` was documented but never read, so OpenAI, Gemini and other
   models stayed on the fallback price, marked estimated. It now works (model-name prefix -> `input`, `output`,
   optional `cache_read`, `cache_write`, `offpeak_factor`), also as `HALTDOG_PRICING` JSON; see the example config.

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import re
 import time
 from datetime import datetime, timedelta, timezone
@@ -244,12 +245,55 @@ class AgentConfig(BaseModel):
 
 CUSTOMER_REPLY_MAX = 1000
 
+# Allowed ranges for the numbers a person can set, in Settings and per agent. A value outside them
+# would quietly switch a rule off (a negative or NaN budget) or make it fire on every call (loop_repeat
+# 0, a step cap of 0), so it is refused with a 400 instead. (low, high, integer?)
+LIMITS: dict[str, tuple[float, float, bool, str]] = {
+    "daily_budget_usd": (0, 1_000_000, False, "Daily budget (US$)"),  # 0 = no daily budget
+    "project_daily_budget_usd": (0, 1_000_000, False, "Project daily budget (US$)"),
+    "burst_cost_usd": (0.01, 1_000_000, False, "Stop after wasting (US$)"),
+    "spend_per_minute_usd": (0.01, 1_000_000, False, "Max spend per minute (US$)"),
+    "burst_tokens": (1_000, 10_000_000_000, True, "Stop after wasting (tokens)"),
+    "drift_steps": (2, 100_000, True, "Steps without progress"),
+    "loop_repeat": (2, 1_000, True, "Identical calls in a row"),
+    "max_steps_per_session": (1, 10_000_000, True, "Max model calls per task"),
+    "record_level": (0, 2, True, "Record level"),
+    "retention_days": (0, 3650, True, "Keep finished tasks (days)"),  # 0 = keep everything
+    "approval_wait_s": (0, 300, True, "Ask me before dangerous actions (seconds)"),  # 0 = off
+    "aud_per_usd": (0.1, 10, False, "A$ per US$"),
+}
+
+
+def _number(key: str, value: Any) -> float | int:
+    """A guard-rail number from a form or JSON, checked against LIMITS; HTTP 400 when it is not one."""
+    low, high, whole, label = LIMITS[key]
+    try:
+        if isinstance(value, bool):
+            raise ValueError
+        num = float(value)
+        if not math.isfinite(num) or (whole and num != int(num)):
+            raise ValueError
+    except (TypeError, ValueError):
+        raise HTTPException(400, f"{label} ({key}) must be a {'whole ' if whole else ''}number") from None
+    if not low <= num <= high:
+        raise HTTPException(400, f"{label} ({key}) must be between {low:,g} and {high:,g}")
+    return int(num) if whole else num
+
+
+def _url(key: str, value: Any) -> str:
+    text = str(value or "").strip()
+    if text and (not re.match(r"^https?://[^\s/?#]+", text, re.I) or len(text) > 2000):
+        raise HTTPException(400, f"{key} must be an http:// or https:// address")
+    return text
+
 
 @router.put("/agents/{actor_id}/config")
 async def agent_config(actor_id: str, body: AgentConfig, request: Request) -> dict[str, Any]:
     cfg = {k: v for k, v in body.model_dump().items() if v not in (None, "", "inherit")}
     if cfg.get("mode") and cfg["mode"] not in ("shadow", "enforce"):
         raise HTTPException(400, "mode must be shadow or enforce")
+    for k in [k for k in cfg if k in LIMITS]:
+        cfg[k] = _number(k, cfg[k])
     if "customer_reply" in cfg:
         cfg["customer_reply"] = cfg["customer_reply"].strip()
         if len(cfg["customer_reply"]) > CUSTOMER_REPLY_MAX:
@@ -379,27 +423,23 @@ async def put_settings(body: dict[str, Any], request: Request) -> dict[str, Any]
         current = getattr(wd.settings, k, None)
         if isinstance(current, bool):
             v = v if isinstance(v, bool) else str(v).lower() in ("1", "true", "on", "yes")
-        elif isinstance(current, int) and not isinstance(current, bool):
-            v = int(v)
-        elif isinstance(current, float):
-            v = float(v)
+        elif k in LIMITS:
+            v = _number(k, v)
+        elif k in ("public_url", "webhook_url"):
+            v = _url(k, v)
+        elif isinstance(current, str):
+            v = "" if v is None else str(v).strip()
         clean[k] = v
     if "mode" in clean and clean["mode"] not in ("shadow", "enforce"):
         raise HTTPException(400, "mode must be shadow or enforce")
     if "currency" in clean and clean["currency"] not in ("USD", "AUD"):
         raise HTTPException(400, "currency must be USD or AUD")
-    if "aud_per_usd" in clean and not 0.1 <= clean["aud_per_usd"] <= 10:
-        raise HTTPException(400, "aud_per_usd must be between 0.1 and 10")
-    if "retention_days" in clean and not 0 <= clean["retention_days"] <= 3650:
-        raise HTTPException(400, "retention_days must be between 0 (keep everything) and 3650")
-    if "approval_wait_s" in clean and not 0 <= clean["approval_wait_s"] <= 300:
-        raise HTTPException(400, "approval_wait_s must be between 0 (off) and 300")
     if "guarded_tools" in clean:
         clean["guarded_tools"] = _tool_patterns(clean["guarded_tools"])
     if "project_budgets" in clean:
         try:
-            clean["project_budgets"] = {str(k)[:100]: float(v) for k, v in dict(clean["project_budgets"]).items()
-                                        if float(v) >= 0}
+            clean["project_budgets"] = {str(k)[:100]: _number("project_daily_budget_usd", v)
+                                        for k, v in dict(clean["project_budgets"]).items()}
         except (TypeError, ValueError):
             raise HTTPException(400, "project_budgets must map project names to dollar amounts") from None
     await wd.update_settings(clean)
@@ -439,9 +479,8 @@ async def resume_project(name: str, request: Request) -> dict[str, Any]:
 
 @router.put("/projects/{name:path}")
 async def set_project_budget(name: str, body: ProjectBudget, request: Request) -> dict[str, Any]:
-    if body.daily_budget_usd is not None and body.daily_budget_usd < 0:
-        raise HTTPException(400, "daily_budget_usd must be 0 or more")
-    await wd_of(request).set_project_budget(name, body.daily_budget_usd, "dashboard")
+    usd = None if body.daily_budget_usd is None else _number("project_daily_budget_usd", body.daily_budget_usd)
+    await wd_of(request).set_project_budget(name, usd, "dashboard")
     return {"ok": True}
 
 

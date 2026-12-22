@@ -47,6 +47,11 @@
     $("#toasts").appendChild(t);
     setTimeout(() => t.remove(), 2800);
   }
+  // An action that fails says why (a refused value, a lost connection) instead of doing nothing.
+  window.addEventListener("unhandledrejection", (e) => {
+    const msg = (e.reason && e.reason.message) || String(e.reason || "");
+    if (msg) toast(/failed to fetch|networkerror|load failed/i.test(msg) ? "Haltdog is not reachable. Is it still running?" : msg);
+  });
   function confirmBox({ title, body, ok, danger = true }) {
     return new Promise((resolve) => {
       const d = document.createElement("dialog");
