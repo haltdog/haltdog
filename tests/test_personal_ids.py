@@ -164,3 +164,20 @@ async def test_the_person_is_told_once_per_task(tmp_path):
         text = msgs[0]["text"]
         assert "Refused a call that contained a tax file number" in text and "Project: <b>tax-2026</b>" in text
         assert "Nothing was sent" in text and "123" not in text
+
+
+def test_scanning_only_around_numbers_finds_the_same_as_a_full_scan():
+    import random
+
+    from haltdog.rules.mask import _scan_ids
+
+    rnd = random.Random(7)
+    ids = ["TFN 123 456 782", "Medicare 2123 45670 1", "card 4111 1111 1111 1111", "IBAN GB82 WEST 1234 5698 7654 32",
+           "NI number AB 12 34 56 C", "HKID A123456(3)", "BSB 062-000", "sort code 12-34-56", "bank: account 12345678",
+           "order 123456782", "ABN 51 123 456 782", "account 12345678", "HP123456C", "NL91 ABNA 0417 1643 00"]
+    filler = ["The quick brown fox", "def handler(event):", "return x + 1", "invoice total $1,250.00", "see line 42",
+              "2026-12-23", "commit 7f3a9c2e", "Lorem ipsum dolor sit amet", "\n", "    ", "-", " 12 ", "34"]
+    for _ in range(400):
+        parts = [rnd.choice(ids) if rnd.random() < 0.02 else rnd.choice(filler) for _ in range(rnd.randint(1, 300))]
+        text = rnd.choice([" ", "", "\n"]).join(parts)
+        assert find_personal_ids(text) == _scan_ids(text), text[:300]

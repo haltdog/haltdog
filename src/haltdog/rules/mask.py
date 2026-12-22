@@ -153,6 +153,14 @@ def _card_like(d: str) -> bool:
     return False
 
 
+# Every identifier X09 looks for holds six digits close together (spaces or dashes between them), or starts
+# like an IBAN. Only the text around such spots is scanned in full: most prompts and code have few of them.
+_ID_CANDIDATE = re.compile(r"\d[ -]?\d[ -]?\d[ -]?\d[ -]?\d[ -]?\d|[A-Z]{2}\d{2} ?[A-Z0-9]{4}")
+_ID_MARGIN = 160  # covers the longest identifier (an IBAN) and the label or bank words looked for around it
+ID_KINDS = ("tax file number", "Medicare number", "IBAN", "card number", "UK National Insurance number",
+            "HKID number", "bank account details")
+
+
 def find_personal_ids(text: str, limit: int = _MAX_SCAN) -> list[str]:
     """Kinds of government, health, bank or card identifiers in ``text`` (for the X09 guard).
 
@@ -161,6 +169,24 @@ def find_personal_ids(text: str, limit: int = _MAX_SCAN) -> list[str]:
     numbers do not count; agents send those all day.
     """
     text = (text or "")[:limit]
+    spans: list[list[int]] = []
+    for m in _ID_CANDIDATE.finditer(text):
+        a, b = max(0, m.start() - _ID_MARGIN), min(len(text), m.end() + _ID_MARGIN)
+        if spans and a <= spans[-1][1]:
+            spans[-1][1] = max(spans[-1][1], b)
+        else:
+            spans.append([a, b])
+    if not spans:
+        return []
+    if sum(b - a for a, b in spans) > len(text) // 2:
+        return _scan_ids(text)
+    seen: set[str] = set()
+    for a, b in spans:
+        seen.update(_scan_ids(text[a:b]))
+    return [k for k in ID_KINDS if k in seen]
+
+
+def _scan_ids(text: str) -> list[str]:
     found: list[str] = []
 
     def seen(rx: re.Pattern[str], ok) -> bool:  # type: ignore[no-untyped-def]
