@@ -152,6 +152,9 @@
 - **Arguments that are not one JSON value** (`{"command": "ls"}{"command": "rm -rf ~/"}`, two calls sent under one
   stream index, or a call with junk after it such as a chat-template token) were read as plain text, where the
   target looked like `~/"}` and passed. Lenient clients run them value by value, so they are read that way now.
+- **Deleting a home or system folder from code** (`shutil.rmtree(Path.home())`, `shutil.rmtree('/')`,
+  `fs.rmSync(os.homedir(), {recursive: true})`, rimraf) passed; `os.system('rm -rf ~')` was already caught. Blocked
+  now; `rmtree("build")` and `rmtree(Path.home() / ".cache" / "pip")` still pass.
 - **Quoting that the shell removes** hid a command: `r''m -rf ~/`, `"rm" -rf ~/`, `r\m`, `$'rm'`, `c''url ... | b''ash`
   and `rm -rf "${HOME:?}/"` passed. A command is read again the way the shell will run it.
 - **JSON inside a string** (`{"request": "{\"cmd\": \"rm -rf /\"}"}`, or arguments encoded twice) is read as JSON.
@@ -210,7 +213,7 @@
   `/dev/vd*`, and `vercel remove --yes`. Fewer false alarms from the same family: `mkfs` that builds an image file
   (`mkfs.ext4 disk.img`), `shred --random-source /dev/urandom file`, `shred -u /tmp/key.pem`, `git rm -r --cached .`
   and `git rm -r .` (git keeps the files) now pass. Checked against all 33,520 example commands in the tldr pages:
-  69 are blocked, every one a real wipe or drop. 423 golden cases.
+  69 are blocked, every one a real wipe or drop. 430 golden cases.
 - **More ways to lose data are blocked** (X04): recursive deletes of `/Volumes/<drive>`, WSL's `/mnt/c`, `/Library`,
   `/Applications`, database data folders (`/var/lib/postgresql`, `mysql`, `docker`, ...) and whole personal folders
   (`~/Documents`, `~/Desktop`, `~/Library`, `~/.ssh`), a whole home (`/home/dev`, `/Users/dev`, `~dev`), every dotfile

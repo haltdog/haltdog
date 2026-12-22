@@ -389,8 +389,16 @@ class _Ordered:
 
 _SEG = r"[\n;|&]"  # a shell segment ends at a newline, ;, a pipe or &&
 
+# Code that deletes a whole home or root folder: shutil.rmtree(Path.home()), fs.rmSync(os.homedir(), ...)
+_HOME_IN_CODE = (r"(?:os\.path\.expanduser\(\s*['\"]~/?['\"]\s*\)|(?:pathlib\.)?Path\.home\(\)|os\.environ\[\s*['\"]HOME['\"]\s*\]"
+                 r"|os\.getenv\(\s*['\"]HOME['\"]\s*\)|(?:require\(\s*['\"](?:node:)?os['\"]\s*\)|os)\.homedir\(\)"
+                 r"|process\.env\.HOME|['\"](?:/|/home/[^/'\"\s]+/?|/Users/[^/'\"\s]+/?|/etc|/usr|/var|/root|/System)['\"])")
+_CODE_RMTREE = re.compile(r"\b(?:rmtree|rmSync|rmdirSync|rimraf(?:\.sync)?|removeSync|emptyDirSync)\(\s*" + _HOME_IN_CODE
+                          + r"\s*[,)]")
+
 _FS_PATTERNS: list[tuple[Any, str]] = [
     (re.compile(r"--no-preserve-root"), "rm with --no-preserve-root"),
+    (_CODE_RMTREE, "deletes a whole home or system folder from code"),
     # a device or a variable that names one; `mkfs.ext4 disk.img` or `mkfs.erofs image.erofs root/` builds an image file
     (_Ordered(_SEG, r"\bmkfs(\.\w+)?\s", r"(/dev/|\$)"), "formats a filesystem"),
     (_Ordered(r"[|;]", r"\bdd\s", r"\bof=/dev/(sd|nvme|r?disk|hd|xvd|vd|mmcblk)"), "writes raw bytes to a disk device"),
