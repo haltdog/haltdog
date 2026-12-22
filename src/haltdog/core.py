@@ -914,7 +914,7 @@ class Watchdog:
                     await self.repo.update_actor(ctx.actor_id, paused=True, pause_reason=d.summary)
                 await self.repo.audit("rule", "paused" if disposition == "paused" else "blocked",
                                       {"session": ctx.session_id, "rule": d.rule_id, "saved_usd": saved,
-                                       "reason": d.summary[:300], "policy": ctx.guard.version()})
+                                       "reason": mask(d.summary, limit=300), "policy": ctx.guard.version()})
                 self.paused_sessions.get(ctx.session_id) and setattr(self.paused_sessions[ctx.session_id], "signal_id", sig_id)
             elif disposition == "shadow":
                 await self.repo.add_action({"session_id": ctx.session_id, "actor_id": ctx.actor_id,

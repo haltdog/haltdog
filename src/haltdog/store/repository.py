@@ -9,8 +9,6 @@ embedded SQLite file (default) and on Postgres (set ``HALTDOG_DATABASE_URL`` to 
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import json
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -20,6 +18,7 @@ from sqlalchemy import BigInteger, Float, Integer, String, and_, bindparam, desc
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
+from ..auditlog import GENESIS, chain_hash, verify_rows
 from .schema import (
     ADDED_COLUMNS,
     actions,
@@ -179,6 +178,9 @@ class Repository(ABC):
 
     @abstractmethod
     async def list_audit(self, limit: int = 100) -> list[dict[str, Any]]: ...
+
+    @abstractmethod
+    async def audit_rows(self, since_ms: int | None = None) -> list[dict[str, Any]]: ...
 
     @abstractmethod
     async def verify_audit_chain(self) -> bool: ...
@@ -635,10 +637,7 @@ class SqlRepository(Repository):
         await self._write(*stmts)
 
     # ---------- audit log (hash chained, append only) ----------
-    @staticmethod
-    def _chain_hash(prev: str, ts: int, who: str, event: str, detail: dict[str, Any]) -> str:
-        payload = json.dumps([prev, ts, who, event, detail], sort_keys=True, separators=(",", ":"), default=str)
-        return hashlib.sha256(payload.encode()).hexdigest()
+    _chain_hash = staticmethod(chain_hash)
 
     async def audit(self, who: str, event: str, detail: dict[str, Any] | None = None) -> None:
         detail = detail or {}
@@ -646,7 +645,7 @@ class SqlRepository(Repository):
             async with self.engine.begin() as conn:
                 res = await conn.execute(select(audit_log.c.hash).order_by(desc(audit_log.c.seq)).limit(1))
                 r = res.first()
-                prev = r[0] if r else "0" * 64
+                prev = r[0] if r else GENESIS
                 ts = now_ms()
                 h = self._chain_hash(prev, ts, who, event, detail)
                 await conn.execute(audit_log.insert().values(ts_ms=ts, who=who, event=event, detail=detail,
@@ -655,16 +654,15 @@ class SqlRepository(Repository):
     async def list_audit(self, limit: int = 100) -> list[dict[str, Any]]:
         return await self._fetchall(select(audit_log).order_by(desc(audit_log.c.seq)).limit(limit))
 
+    async def audit_rows(self, since_ms: int | None = None) -> list[dict[str, Any]]:
+        q = select(audit_log).order_by(audit_log.c.seq)
+        if since_ms is not None:
+            q = q.where(audit_log.c.ts_ms >= since_ms)
+        return await self._fetchall(q)
+
     async def verify_audit_chain(self) -> bool:
-        rows = await self._fetchall(select(audit_log).order_by(audit_log.c.seq))
-        prev = "0" * 64
-        for r in rows:
-            if r["prev_hash"] != prev:
-                return False
-            if self._chain_hash(prev, r["ts_ms"], r["who"], r["event"], r["detail"]) != r["hash"]:
-                return False
-            prev = r["hash"]
-        return True
+        res = verify_rows(await self.audit_rows())
+        return res.ok and res.from_start
 
     # ---------- alerts ----------
     async def add_alert_log(self, channel: str, ok: bool, detail: str, *, signal_id: str | None = None,

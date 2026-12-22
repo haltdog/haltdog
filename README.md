@@ -137,7 +137,7 @@ and any other OTLP collector. Off unless you set it.
 
 Settings come from (highest first): command-line flags, `HALTDOG_*` environment variables,
 `~/.haltdog/haltdog.yaml`, defaults. See [config/haltdog.example.yaml](config/haltdog.example.yaml).
-Most settings can also be changed in the dashboard and are written to a hash-chained audit log.
+Most settings can also be changed in the dashboard and are written to a hash-chained audit log. Download it as CSV from Settings > Audit log; anyone can check that file offline with `haltdog audit verify FILE`.
 
 Storage is SQLite in `~/.haltdog/` by default. For Postgres:
 `uv sync --extra postgres` and `HALTDOG_DATABASE_URL=postgresql+asyncpg://user:pass@host/haltdog`.

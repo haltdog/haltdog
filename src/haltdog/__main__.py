@@ -202,6 +202,11 @@ def main(argv: list[str] | None = None) -> None:
     doc.add_argument("--offline", action="store_true", help="skip the connection test to each upstream")
     doc.add_argument("--json", action="store_true", help="machine-readable output")
     sub.add_parser("hook", help="Claude Code PreToolUse hook: deny dangerous tool calls (reads JSON on stdin)")
+    au = sub.add_parser("audit", help="check an exported audit log file offline")
+    au_sub = au.add_subparsers(dest="audit_cmd", required=True)
+    av = au_sub.add_parser("verify", help="recompute the SHA-256 hash chain of an audit export (CSV or JSON)")
+    av.add_argument("file")
+    av.add_argument("--json", action="store_true", help="machine-readable output")
     e = sub.add_parser("env", help='print the variables that point agents at Haltdog: eval "$(haltdog env)"')
     e.add_argument("--fail-open", action="store_true",
                    help="if Haltdog is not answering (150 ms), clear them instead so agents go direct")
@@ -217,6 +222,10 @@ def main(argv: list[str] | None = None) -> None:
         from .hook import main as hook_main
 
         sys.exit(hook_main())
+    if args.cmd == "audit":
+        from .auditlog import main as audit_main
+
+        sys.exit(audit_main(args))
     if args.cmd == "doctor":
         from .doctor import main as doctor_main
 

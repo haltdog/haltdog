@@ -13,7 +13,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
-from . import __version__, brand, entitlements, pricing
+from . import __version__, auditlog, brand, entitlements, pricing
 from .alerts.channels import Alert, TelegramChannel
 from .core import SETTING_KEYS, Watchdog
 from .report.card import SIZES as CARD_SIZES
@@ -480,6 +480,26 @@ async def feedback(signal_id: str, body: FeedbackBody, request: Request) -> dict
 async def audit(request: Request) -> dict[str, Any]:
     repo = wd_of(request).repo
     return {"valid": await repo.verify_audit_chain(), "entries": await repo.list_audit(200)}
+
+
+@router.get("/audit/export")
+async def audit_export(request: Request, format: str = "csv", days: int = 0) -> Response:
+    """The audit log with every record's SHA-256 chain hash, for an auditor. days=0 is the whole log;
+    check a file offline with `haltdog audit verify FILE`. Records hold no prompt text."""
+    if format not in ("csv", "json"):
+        raise HTTPException(400, "format must be csv or json")
+    if not 0 <= days <= 3650:
+        raise HTTPException(400, "days must be between 0 and 3650")
+    rows = await wd_of(request).repo.audit_rows(now_ms() - days * 86_400_000 if days else None)
+    check = auditlog.verify_rows(rows)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d")
+    headers = {"content-disposition": f'attachment; filename="{brand.SLUG}-audit-{stamp}.{format}"',
+               brand.HEADER_PREFIX + "chain": "intact" if check.ok else f"broken-at-{check.bad_seq}"}
+    if format == "csv":
+        return Response(auditlog.to_csv(rows), media_type="text/csv; charset=utf-8", headers=headers)
+    data = {"exported_at": int(time.time()), "product": brand.NAME, "version": __version__,
+            "days": days, "chain": check.as_dict(), "entries": rows}
+    return JSONResponse(data, headers=headers)
 
 
 @router.get("/events")
