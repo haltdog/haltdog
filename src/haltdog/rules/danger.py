@@ -373,6 +373,9 @@ _INFRA_PATTERNS: list[tuple[Any, str]] = [
      "deletes Kubernetes volumes (their data)"),
     (re.compile(r"\bdocker\s+volume\s+prune\b"), "deletes Docker volumes (their data)"),
     (_Ordered(_SEG, r"\bdocker\s+system\s+prune\b", r"--volumes\b"), "deletes Docker volumes (their data)"),
+    # the project's databases live in its volumes: `docker compose down -v` wipes them
+    (_Ordered(_SEG, r"\bdocker(?:-compose|\s+compose)\b", r"(?<!\S)down\b", r"(?<!\S)(?:-v|--volumes)\b"),
+     "deletes the project's Docker volumes (their data)"),
     (re.compile(r"\bheroku\s+(apps:destroy|pg:reset)\b"), "destroys a Heroku app or database"),
     (re.compile(r"\bfly(ctl)?\s+(apps|volumes)\s+destroy\b"), "destroys a Fly.io app or volume"),
     (_Ordered(_SEG, r"\bvercel\s+(?:rm|remove)\s", r"\s(?:--yes|-y)\b"), "removes Vercel deployments without asking"),

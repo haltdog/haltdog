@@ -165,7 +165,7 @@
   `/dev/vd*`, and `vercel remove --yes`. Fewer false alarms from the same family: `mkfs` that builds an image file
   (`mkfs.ext4 disk.img`), `shred --random-source /dev/urandom file`, `shred -u /tmp/key.pem`, `git rm -r --cached .`
   and `git rm -r .` (git keeps the files) now pass. Checked against all 33,520 example commands in the tldr pages:
-  66 are blocked, every one a real wipe or drop. 357 golden cases.
+  69 are blocked, every one a real wipe or drop. 361 golden cases.
 - **More ways to lose data are blocked** (X04): recursive deletes of `/Volumes/<drive>`, WSL's `/mnt/c`, `/Library`,
   `/Applications`, database data folders (`/var/lib/postgresql`, `mysql`, `docker`, ...) and whole personal folders
   (`~/Documents`, `~/Desktop`, `~/Library`, `~/.ssh`); `rsync --delete` into `/` or a home folder; `chmod -R` /
@@ -173,7 +173,8 @@
   `objects.all().delete()`, Rails `Model.destroy_all`, Elasticsearch `DELETE /_all`; and the other infrastructure
   tools' destroy-without-asking: `pulumi destroy --yes`, `cdk destroy --force`, `sam delete --no-prompts`,
   `serverless remove`, `az group delete --yes`, `gh repo delete`, `firebase firestore:delete --all-collections`,
-  `doctl databases delete --force`, and deleting every Docker volume. On Windows: whole personal folders
+  `doctl databases delete --force`, deleting every Docker volume and `docker compose down -v` (the project's
+  databases live in its volumes). On Windows: whole personal folders
   (`~\Documents`, `%USERPROFILE%\Desktop`, `$env:APPDATA`), `robocopy /MIR` into a drive or home, `icacls /t` and
   `takeown /r` on `C:\` or `C:\Windows`, deleting shadow copies (`vssadmin delete shadows`, ransomware's first
   step), `bcdedit /delete {current}`, `reg delete HKLM\SOFTWARE` and `Clear-RecycleBin -Force`; on macOS

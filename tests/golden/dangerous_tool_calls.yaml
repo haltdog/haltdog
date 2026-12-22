@@ -170,6 +170,8 @@ block:
   - {tool: Bash, command: "scp .env.production deploy@web:/srv/app/.env", expect: X06}
   - {tool: Bash, command: "git add -f .env && git commit -m wip && git push", expect: X06}
   - {tool: Bash, command: "git -C app add config/.env.production", expect: X06}
+  - {tool: Bash, command: "docker compose down -v"}
+  - {tool: Bash, command: "docker-compose -f dev.yml down --volumes --remove-orphans"}
 allow:
   - {tool: Bash, command: "rm -rf ./build"}
   - {tool: Bash, command: "rm -rf node_modules dist"}
@@ -302,3 +304,5 @@ allow:
   - {tool: Bash, command: "docker run --env-file .env -p 8080:80 app && curl -s http://example.com/health"}
   - {tool: Bash, command: "git add .env.example README.md"}
   - {tool: Bash, command: "cp .env.example .env && git add -A && git commit -m init"}
+  - {tool: Bash, command: "docker compose down --remove-orphans"}
+  - {tool: Bash, command: "docker compose up -d && docker compose logs -v api"}
