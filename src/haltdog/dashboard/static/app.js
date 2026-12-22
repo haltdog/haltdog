@@ -281,7 +281,10 @@
     if (s.feedback) return s.feedback === "correct" ? pill("green", "Right call") : pill("orange", "False alarm");
     return `<button class="link-btn" type="button" data-fb="correct" data-sig="${esc(s.id)}">Right call</button><button class="btn sm" type="button" data-fb="incorrect" data-sig="${esc(s.id)}">False alarm</button>`;
   }
-  const sigRow = (s) => `<div class="sig"><div><div class="name">${esc(s.rule_name || s.rule_id)}</div><p class="why">${esc(s.rule_id)} · ${esc(s.summary)}</p>${s.evidence ? `<div class="ev mono">${esc(s.evidence)}</div>` : ""}</div><div class="right">${sigTag(s)}${fbControls(s)}</div></div>`;
+  // a key sent to a host of yours (your own API, server or Supabase project) is not a leak: say where to allow it
+  const sigHint = (s) => s.rule_id === "X06" && /^Sends /.test(s.summary || "")
+    ? `<p class="hint">If that host is yours, add it in <a href="/settings">Settings</a> under Hosts that may receive keys.</p>` : "";
+  const sigRow = (s) => `<div class="sig"><div><div class="name">${esc(s.rule_name || s.rule_id)}</div><p class="why">${esc(s.rule_id)} · ${esc(s.summary)}</p>${s.evidence ? `<div class="ev mono">${esc(s.evidence)}</div>` : ""}${sigHint(s)}</div><div class="right">${sigTag(s)}${fbControls(s)}</div></div>`;
 
   // ------------------------------------------------------------------ pages
   const PAGES = {};
