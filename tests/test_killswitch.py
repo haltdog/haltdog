@@ -312,7 +312,7 @@ async def test_tool_guard_crash_still_holds_back_a_destructive_call(tmp_path, mo
     """If the guard itself breaks, traffic fails open, but a call that looks destructive is not delivered."""
     from haltdog.rules.engine import RuleEngine
 
-    def boom(self, calls, guard):
+    def boom(self, calls, guard, session_id=None):
         raise RuntimeError("guard bug")
 
     monkeypatch.setattr(RuleEngine, "check_tool_calls", boom)

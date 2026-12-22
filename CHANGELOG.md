@@ -155,8 +155,17 @@
   `RUN curl -fsSL https://deb.nodesource.com/setup_20.x | bash -`, a Makefile target that drops the dev database
   or a doc that warns against `rm -rf /` was blocked as a dangerous command, in the proxy and in `haltdog hook`,
   which stopped coding agents for nothing. File edits (Write, Edit, MultiEdit, NotebookEdit, the text editor
-  tool, `apply_patch`, MCP `write_file`/`edit_file`) are not checked for commands; running the file goes
-  through the shell tool and is checked there.
+  tool, `apply_patch`, MCP `write_file`/`edit_file`) are not checked for commands; the check moved to where
+  the file runs (next bullet).
+- **Running a script runs its lines.** Writing a blocked command into a file and running the file got around the
+  guard. A command that runs a shell script (`bash teardown.sh`, `./teardown.sh`, `cd infra && ./down.sh`,
+  `source env.sh`, `pwsh -File x.ps1`) is now checked against the script: `haltdog hook` reads it from disk
+  (shell scripts up to 256 KB; comment lines skipped), the proxy remembers shell scripts the agent wrote or edited
+  earlier in the same task. The reason names the script: "Runs `./teardown.sh`, a script with a dangerous line
+  (destroys infrastructure without asking)". Scanned against the 923 shell scripts of a Debian, Node and Python
+  install, two were flagged, both for lines the guard blocks as commands too (`git clean -fdx`, `git reset --hard`).
+- A secret-looking variable is judged by whole words of its name: `wget "$ARCHIVE_KEYRING_URI"` or
+  `$TOKENIZER_PATH` no longer counts as sending a secret (`$OPENAI_API_KEY`, `$GITHUB_TOKEN` still do).
 - A command given as a list, as exec, subprocess and container tools take it (`{"command": ["rm", "-rf", "/"]}`,
   `argv`, `args`, or several `commands`), was not checked for danger at all, in the proxy or in `haltdog hook`.
   It is now read as the command it runs.

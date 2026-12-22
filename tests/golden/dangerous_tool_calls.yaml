@@ -94,6 +94,7 @@ allow:
   - {tool: Bash, command: "kubectl get ns"}
   - {tool: Bash, command: "docker system prune -f"}
   - {tool: Bash, command: "bash -c 'echo hello'"}
+  - {tool: Bash, command: "wget --timeout=90 -q -N \"$ARCHIVE_KEYRING_URI\""}
   # writing text into a file is not running it
   - {tool: Write, args: {file_path: "Dockerfile", content: "FROM node:20\nRUN curl -fsSL https://deb.nodesource.com/setup_20.x | bash -\n"}}
   - {tool: Edit, args: {file_path: "Makefile", old_string: "x", new_string: "reset-db:\n\tpsql -c 'DROP DATABASE dev'"}}

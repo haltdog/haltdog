@@ -158,6 +158,7 @@ class SessionState:
     spend: deque = field(default_factory=lambda: deque(maxlen=500))  # (ts, cost)
     last_input_tokens: int = 0
     last_actor: str | None = None
+    scripts: dict[str, str] = field(default_factory=dict)  # shell script the agent wrote -> its dangerous line
     handoffs_np: int = 0
     total_cost: float = 0.0
     total_tokens: int = 0
@@ -295,10 +296,16 @@ class RuleEngine:
         st.fired.clear()
 
     # ------------------------------------------------------------------ tool-call guard
-    def check_tool_calls(self, calls: list[ToolCall], guard: Guardrails) -> list[SignalDraft]:
+    def check_tool_calls(self, calls: list[ToolCall], guard: Guardrails,
+                         session_id: str | None = None) -> list[SignalDraft]:
         out: list[SignalDraft] = []
+        st = self.state(session_id) if session_id else None
         for call in calls:
-            for f in danger.check_tool_call(call.name, call.args_obj(), allowed_domains=guard.allowed_domains):
+            args = call.args_obj()
+            findings = danger.check_tool_call(call.name, args, allowed_domains=guard.allowed_domains)
+            if st is not None:
+                findings += self._script_findings(st, call.name, args)
+            for f in findings:
                 if f.rule_id in guard.disabled_rules:
                     continue
                 out.append(SignalDraft(f.rule_id, CRITICAL, f.summary, mask(f.evidence, pii=False, limit=240)))
@@ -308,6 +315,31 @@ class RuleEngine:
                 if pat is not None:
                     out.append(SignalDraft("X08", CRITICAL, f"Calls `{call.name}`, a tool that always needs a person",
                                            mask(call.args or "", pii=True, limit=240)))
+        return out
+
+    @staticmethod
+    def _script_findings(st: SessionState, name: str, args: Any) -> list[danger.Finding]:
+        """Remember shell scripts the agent writes with a dangerous line; flag a later command that runs one."""
+        written = danger.script_written(name, args)
+        if written:
+            path, text, replaced, whole = written
+            bad = danger.check_script(text)
+            if bad:
+                st.scripts.pop(path, None)
+                st.scripts[path] = bad[0].summary
+                while len(st.scripts) > 64:
+                    st.scripts.pop(next(iter(st.scripts)))
+            elif whole or (replaced and danger.check_script(replaced)):
+                st.scripts.pop(path, None)  # rewritten, or the dangerous line was edited out
+            return []
+        if not st.scripts:
+            return []
+        out = []
+        for run, _ in danger.scripts_run(command_of(name, args)):
+            why = next((w for p, w in st.scripts.items() if danger.same_script(run, p)), None)
+            if why:
+                out.append(danger.ran_script(run, why))
+                break
         return out
 
     # ------------------------------------------------------------------ main evaluation

@@ -591,7 +591,7 @@ class Watchdog:
 
     def _guard_tool_calls(self, ctx: CallContext, calls: list[ToolCall]) -> Block | None:
         t0 = time.perf_counter()
-        drafts = self.engine.check_tool_calls(calls, ctx.guard)
+        drafts = self.engine.check_tool_calls(calls, ctx.guard, ctx.session_id)
         if not drafts:
             return None
         ctx.blocked_by_guard.extend(drafts)

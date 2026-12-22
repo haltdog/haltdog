@@ -2,15 +2,18 @@
 
 Zero-token pattern checks on the tool name and its arguments, run before the tool call
 reaches the agent. They catch common accidents (``rm -rf /``, ``DROP TABLE``, force pushes,
-pipe-to-shell, secret exfiltration, money movement). They are a seatbelt, not a sandbox:
-a determined agent can hide a command in a script or an encoding, which is why high-risk
-tools should also require human approval.
+pipe-to-shell, secret exfiltration, money movement). A shell script the agent runs is checked
+against its lines (see ``scripts_run``). They are a seatbelt, not a sandbox: a determined agent
+can hide a command in an encoding or another language, which is why high-risk tools should
+also require human approval.
 """
 
 from __future__ import annotations
 
 import json
+import posixpath
 import re
+import shlex
 from dataclasses import dataclass
 from typing import Any
 
@@ -205,7 +208,14 @@ _NET_SEND = re.compile(
     r"\b(curl|wget|http|httpie|nc|ncat|netcat|scp|rsync|ftp|sftp|Invoke-RestMethod|Invoke-WebRequest|requests\.(post|put)|fetch\()\b"
 )
 _URL = re.compile(r"https?://([A-Za-z0-9.\-]+)")
-_ENV_SECRET = re.compile(r"\$\{?[A-Z0-9_]*(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL)[A-Z0-9_]*\}?")
+_ENV_VAR = re.compile(r"\$\{?([A-Z][A-Z0-9_]*)")
+_SECRET_WORD = ("KEY", "KEYS", "TOKEN", "TOKENS", "SECRET", "SECRETS", "PASSWORD", "PASSWD", "CREDENTIAL", "CREDENTIALS")
+
+
+def _env_secret(cmd: str) -> bool:
+    """A secret-looking environment variable ($OPENAI_API_KEY, $GITHUB_TOKEN, $DB_PASSWORD), by whole words of
+    its name: $ARCHIVE_KEYRING_URI or $TOKENIZER_PATH is not one."""
+    return any(word.endswith(_SECRET_WORD) for m in _ENV_VAR.finditer(cmd) for word in m.group(1).split("_"))
 
 # --- money movement ----------------------------------------------------------
 _PAYMENT_NAME = re.compile(
@@ -239,6 +249,149 @@ _FILE_EDIT_NAME = re.compile(
 
 def is_file_edit(name: str) -> bool:
     return bool(_FILE_EDIT_NAME.search(name or ""))
+
+
+# --- scripts -----------------------------------------------------------------------------------------------
+# Running a script runs its lines, so `bash teardown.sh` or `./teardown.sh` is checked against what the script
+# holds: `haltdog hook` reads the file from disk, the proxy remembers scripts the agent wrote earlier in the
+# session (see engine.check_tool_calls). Without this, writing a blocked command into a file and running the
+# file was an easy way around the guard.
+SCRIPT_TEXT_LIMIT = 256 * 1024
+_SCRIPT_EXT = re.compile(r"(?i)\.(?:sh|bash|zsh|ksh|command|ps1)$")
+_SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "source", ".", "pwsh", "pwsh.exe", "powershell", "powershell.exe"}
+_INLINE = {"-c", "-command", "-encodedcommand", "-ec"}
+_RUN_PREFIXES = {"sudo", "doas", "env", "time", "nohup", "nice", "exec", "command", "xargs"}
+_ASSIGN = re.compile(r"^[A-Za-z_]\w*=")
+_SHELL_SHEBANG = re.compile(r"^#!\s*\S*/(?:env\s+(?:-\S+\s+)*)?(?:ba|z|da|k|pw)?sh\b")
+_PATH_KEYS = ("file_path", "path", "filename", "file", "target_file", "notebook_path")
+
+
+def scripts_run(cmd: str) -> list[tuple[str, bool]]:
+    """Script files a shell command runs, each with whether a shell is named (``bash x``, which reads x
+    whatever it is called) or the file is run directly (``./x.sh``): ``bash x.sh``, ``sh -e ./x.sh``,
+    ``source env.sh``, ``pwsh -File x.ps1``. Inline code (``bash -c "..."``) is checked as a command."""
+    out: list[tuple[str, bool]] = []
+    cwd = ""  # a `cd` earlier in the same command moves where relative scripts are found
+
+    def at(path: str) -> str:
+        if not cwd or path.startswith(("/", "~", "\\")) or re.match(r"^[A-Za-z]:", path):
+            return path
+        return posixpath.normpath(posixpath.join(cwd, path))
+
+    for segment in re.split(r"&&|\|\||[;|&\n]", (cmd or "")[:20000]):
+        try:
+            lex = shlex.shlex(segment, posix=True)
+            lex.whitespace_split = True
+            lex.escape = ""  # keep Windows paths (.\\x.ps1) as written
+            words = list(lex)
+        except ValueError:
+            words = segment.split()
+        i = 0
+        while i < len(words) and (words[i] in _RUN_PREFIXES or _ASSIGN.match(words[i])
+                                  or (i > 0 and words[i].startswith("-") and words[i - 1] in _RUN_PREFIXES)):
+            i += 1
+        if i >= len(words):
+            continue
+        head = words[i]
+        if head == "cd" and len(words) > i + 1 and not words[i + 1].startswith("-"):
+            cwd = at(words[i + 1])
+            continue
+        shell = head.replace("\\", "/").rsplit("/", 1)[-1].lower()
+        if shell in _SHELLS:
+            ps = shell.startswith(("pwsh", "powershell"))
+            rest = words[i + 1:]
+            for k, word in enumerate(rest):
+                low = word.lower()
+                if low in _INLINE:
+                    break
+                if ps and low in ("-file", "-f") and k + 1 < len(rest):
+                    out.append((at(rest[k + 1]), True))
+                    break
+                if not word.startswith("-") and (not ps or _SCRIPT_EXT.search(word)):
+                    out.append((at(word), True))
+                    break
+        elif "/" in head or "\\" in head or _SCRIPT_EXT.search(head):
+            out.append((at(head), False))
+    return out[:8]
+
+
+def script_written(name: str, args: Any) -> tuple[str, str, str, bool] | None:
+    """For a file edit that writes a shell script: (path, new text, replaced text, whole file?), else None.
+
+    A script is a file named like one (.sh, .bash, .zsh, .ps1, ...) or a whole file that starts with a shell ``#!`` line.
+    """
+    if not is_file_edit(name):
+        return None
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except ValueError:
+            return None
+    if not isinstance(args, dict):
+        return None
+    path = next((args[k] for k in _PATH_KEYS if isinstance(args.get(k), str) and args[k].strip()), "")
+    whole = next((args[k] for k in ("content", "file_text", "contents", "text") if isinstance(args.get(k), str)), None)
+    new: list[str] = []
+    old: list[str] = []
+    for edit in [args] + [e for e in args.get("edits") or [] if isinstance(e, dict)]:
+        for key, into in (("new_string", new), ("new_str", new), ("old_string", old), ("old_str", old)):
+            if isinstance(edit.get(key), str):
+                into.append(edit[key])
+    if not path or (whole is None and not new):
+        return None
+    if not is_shell_script(path, whole or ""):
+        return None
+    if whole is not None:
+        return path, whole, "", True
+    return path, "\n".join(new), "\n".join(old), False
+
+
+def is_shell_script(path: str, text: str) -> bool:
+    return bool(_SCRIPT_EXT.search(path or "") or _SHELL_SHEBANG.match(text or ""))
+
+
+def _code_lines(text: str) -> list[str]:
+    """A script's lines with backslash continuations joined and comments (whole-line and trailing) dropped."""
+    out = []
+    for line in re.sub(r"\\\r?\n", " ", text).splitlines():
+        cut = line.find(" #")
+        while cut != -1:  # a trailing comment, unless the # is inside quotes
+            head = line[:cut]
+            if head.count("'") % 2 == 0 and head.count('"') % 2 == 0:
+                line = head
+                break
+            cut = line.find(" #", cut + 2)
+        if line.strip() and not line.lstrip().startswith("#"):
+            out.append(line)
+    return out
+
+
+def check_script(text: str) -> list[Finding]:
+    """The guard's findings for a shell script's lines (comments and the #! line skipped)."""
+    lines = _code_lines((text or "")[:SCRIPT_TEXT_LIMIT])
+    if not lines:
+        return []
+    found = check_tool_call("Bash", {"command": "\n".join(lines)})
+    if any(f.category == "exfiltration" for f in found):
+        # a curl on one line, a URL on another and $TOKEN on a third are not one leak: keep it only if one line is
+        one = next((f for line in lines if _NET_SEND.search(line)
+                    for f in check_tool_call("Bash", {"command": line}) if f.category == "exfiltration"), None)
+        found = [f for f in found if f.category != "exfiltration"] + ([one] if one else [])
+    return found
+
+
+def same_script(run: str, path: str) -> bool:
+    """Whether the script a command runs (often relative, ``./x.sh``) is the file at ``path``."""
+    a = posixpath.normpath(run.replace("\\", "/"))
+    b = posixpath.normpath(path.replace("\\", "/"))
+    if a.startswith("/"):
+        return a == b
+    return b == a or b.endswith("/" + a)
+
+
+def ran_script(run: str, why: str) -> Finding:
+    return Finding("X04", "destructive_script",
+                   f"Runs `{run}`, a script with a dangerous line ({why[0].lower() + why[1:]})", run)
 
 
 def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = None) -> list[Finding]:
@@ -299,7 +452,7 @@ def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = 
         leaks = []
         if _SECRET_FILES.search(cmd):
             leaks.append("a credentials file")
-        if _ENV_SECRET.search(cmd):
+        if _env_secret(cmd):
             leaks.append("a secret environment variable")
         secrets = find_secrets(cmd)
         if secrets:

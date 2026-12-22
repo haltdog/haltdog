@@ -131,6 +131,10 @@ subscription login, local MCP servers). Add to `~/.claude/settings.json`:
 {"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "haltdog hook", "timeout": 10}]}]}}
 ```
 
+A command that runs a shell script (`bash teardown.sh`, `./teardown.sh`, `source env.sh`) is checked against the
+script's lines, read from disk, so writing a blocked command into a file and running the file does not get around
+it. The proxy does the same for scripts the agent wrote earlier in the task.
+
 Tools in your `guarded_tools` list (for example `mcp__vercel__*` or `mcp__gmail__send_*`) get an **ask** instead:
 Claude Code asks you before each call. The hook reads the list from `HALTDOG_GUARDED_TOOLS`, `haltdog.yaml` or
 the dashboard's Settings.

@@ -47,13 +47,42 @@ def decide(event: dict[str, Any], guarded: Iterable[str] = ()) -> dict[str, Any]
     args = event.get("tool_input")
     if not name or args is None:
         return None
-    findings = danger.check_tool_call(name, args)
+    findings = danger.check_tool_call(name, args) or _script_findings(name, args, event.get("cwd"))
     if findings:
         return _deny(findings[0].summary)
     low = name.lower()
     if any(fnmatch.fnmatchcase(low, pattern) for pattern in guarded):
         return _ask(name)
     return None
+
+
+def _script_findings(name: str, args: Any, cwd: Any) -> list[danger.Finding]:
+    """A command that runs a shell script (``bash teardown.sh``, ``./teardown.sh``) is checked against the
+    script's lines, read from disk: running a file runs what is in it."""
+    if danger.is_file_edit(name):
+        return []
+    from .rules.fingerprints import command_of
+
+    cmd = command_of(name, args)
+    for run, by_shell in danger.scripts_run(cmd):
+        try:
+            path = Path(run).expanduser()
+            if not path.is_absolute():
+                path = Path(cwd if isinstance(cwd, str) and cwd else os.getcwd()) / path
+            if not path.is_file() or path.stat().st_size > danger.SCRIPT_TEXT_LIMIT:
+                continue
+            data = path.read_bytes()
+        except (OSError, ValueError):
+            continue
+        if b"\0" in data[:4096]:
+            continue  # a program, not a script
+        text = data.decode("utf-8", "replace")
+        if not by_shell and not danger.is_shell_script(run, text):
+            continue
+        bad = danger.check_script(text)
+        if bad:
+            return [danger.ran_script(run, bad[0].summary)]
+    return []
 
 
 def guarded_patterns(env: Mapping[str, str] | None = None) -> list[str]:
