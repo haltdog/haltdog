@@ -26,7 +26,7 @@ from .proxy.protocols import RequestInfo, ResponseAccumulator, ToolCall
 from .rules import danger
 from .rules.engine import CRITICAL, RULES, WARN, Guardrails, RuleEngine, SignalDraft, StepInput, guardrails_from
 from .rules.fingerprints import command_of
-from .rules.mask import mask
+from .rules.mask import find_personal_ids, mask
 from .store import Repository, StepWrite, day_of, new_id, now_ms
 
 log = logging.getLogger("haltdog")
@@ -505,7 +505,32 @@ class Watchdog:
             return Block(f"{brand.NAME}: agent '{ctx.actor_name}' reached its daily budget of "
                          f"${g.daily_budget_usd:,.2f}. It stays stopped until midnight UTC, or until a person raises "
                          f"the budget at {url}{tg}. Do not retry.", "budget_exhausted", "B01")
+        if "X09" not in g.disabled_rules and self._mode(g, "X09") == "enforce":
+            return self._personal_data_gate(ctx)
         return None
+
+    _ID_SCAN_LIMIT = 5_000_000  # characters of new content per call; a bigger call is refused, not half-checked
+
+    def _personal_data_gate(self, ctx: CallContext) -> Block | None:
+        """X09 in Protect: refuse a call that would send a personal identifier, before it leaves.
+
+        Fail-closed, unlike the rest of the gate: a call that cannot be checked is refused too."""
+        req = ctx.request
+        try:
+            outgoing = req.new_user_text + "\n" + "\n".join(r.text for r in req.tool_results)
+            if len(outgoing) > self._ID_SCAN_LIMIT:
+                found = "more new text than it can check in one call"
+            else:
+                ids = find_personal_ids(outgoing, limit=self._ID_SCAN_LIMIT)
+                found = f"a {', '.join(ids)}" if ids else ""
+        except Exception:
+            log.exception("personal data check failed; refusing the call (fail-closed)")
+            found = "data it could not check"
+        if not found:
+            return None
+        self.stats["personal_data_blocked"] = self.stats.get("personal_data_blocked", 0) + 1
+        return Block(f"{brand.NAME} kept this request from the model: it contains {found}. Nothing was sent. "
+                     f"Remove or mask it, then send again. Do not retry the same request.", "personal_data", "X09")
 
     def dashboard_link(self) -> str:
         """The dashboard address as a person can open it (a server bound to every interface is reached locally)."""
@@ -833,6 +858,10 @@ class Watchdog:
                                     "by": "gate", "reason": reason, "rule_id": block.rule_id,
                                     "latency_ms": round(ctx.gate_ms, 3)})
         await self.repo.meter_add(now_ms(), ctx.actor_id, blocked=1)
+        if block.rule_id == "X09":  # a compliance refusal belongs in the tamper-evident log
+            await self.repo.audit("rule", "refused", {"session": ctx.session_id, "rule": "X09",
+                                                      "reason": mask(block.message, limit=300),
+                                                      "policy": ctx.guard.version()})
         self.publish({"type": "block", "session_id": ctx.session_id, "agent": ctx.actor_name, "code": block.code})
 
     # ------------------------------------------------------------------ persistence

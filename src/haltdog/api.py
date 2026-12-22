@@ -282,12 +282,15 @@ async def rules(request: Request) -> list[dict[str, Any]]:
     cfgs = wd.rule_configs
     since = now_ms() - 7 * 86_400_000
     sigs = await wd.repo.list_signals(since_ms=since, limit=5000)
+    # calls refused at the gate before they were sent (X09) are not signals; count them too
+    refused = [a["rule_id"] for a in await wd.repo.list_actions(since_ms=since, limit=5000)
+               if a["kind"] == "reject" and a.get("rule_id") == "X09"]
     out = []
     for rid, meta in RULES.items():
         c = cfgs.get(rid, {})
         fired = [s for s in sigs if s["rule_id"] == rid]
         out.append({"rule_id": rid, **meta, "enabled": c.get("enabled", rid not in DEFAULT_OFF), "mode": c.get("mode", "inherit"),
-                    "fired_7d": len(fired),
+                    "fired_7d": len(fired) + refused.count(rid),
                     "false_alarms": sum(1 for s in fired if s.get("feedback") == "incorrect"),
                     "confirmed": sum(1 for s in fired if s.get("feedback") == "correct")})
     return out

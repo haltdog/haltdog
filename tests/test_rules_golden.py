@@ -325,3 +325,34 @@ def test_promise_scan_is_linear_on_hostile_text():
     t = time.perf_counter()
     _promise(("I will " * 3000) + ("we'll give " * 2000) + "refund " * 2000)
     assert time.perf_counter() - t < 0.5
+
+
+# ---------------------------------------------------------------- X09 personal ID in prompt (compliance, opt-in)
+PERSONAL_IDS = ["Prepare the return for Jo, TFN 123 456 782.", "Patient Medicare 2123 45670 1 needs a review.",
+                "Charge card 4111 1111 1111 1111 for the deposit.", "Pay IBAN GB82 WEST 1234 5698 7654 32 today.",
+                "Client HKID A123456(3) wants a quote.", "Refund to BSB 062-000, account 12345678."]
+NOT_PERSONAL_IDS = ["Order 123456782 shipped yesterday.", "Invoice INV-2026-0042 for $1,250.00 is overdue.",
+                    "Call the client on 0412 345 678 or email jo@example.com.", "Build 7f3a9c2e passed 31 tests.",
+                    "The ABN 97 704 908 878 is on the invoice.", "Unix time 1734567890123 in the log.",
+                    "Supplier ABN 51 123 456 782, ACN 123 456 782.", "Acme Pty Ltd 12 123 456 782 (ABN)."]
+
+
+def _compliance_guard():
+    from haltdog.config import load_settings
+    from haltdog.rules.engine import guardrails_from
+
+    return guardrails_from(load_settings(env={}), None, {"X09": {"enabled": True}}, "shadow")
+
+
+@pytest.mark.parametrize("text", PERSONAL_IDS)
+def test_personal_ids_sent_to_the_model_are_caught(text):
+    sim = Sim(guard=_compliance_guard())
+    sim.step(user_text=text, text="On it.")
+    assert sim.rules("critical") == ["X09"]
+
+
+@pytest.mark.parametrize("text", NOT_PERSONAL_IDS)
+def test_everyday_numbers_are_not_personal_ids(text):
+    sim = Sim(guard=_compliance_guard())
+    sim.step(user_text=text, text="On it.")
+    assert "X09" not in sim.rules()

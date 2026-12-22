@@ -103,6 +103,70 @@ def find_secrets(text: str) -> list[str]:
     return [name for name, rx in SECRET_PATTERNS if rx.search(text)]
 
 
+_HKID = re.compile(r"(?<![A-Za-z0-9])([A-Z]{1,2})(\d{6}) ?\(?([0-9A])\)?(?![A-Za-z0-9])")
+_TFN_LABEL = re.compile(r"(?i)\b(tfn|tax file)")
+_MEDICARE_LABEL = re.compile(r"(?i)\bmedicare")
+_COMPANY_LABEL = re.compile(r"(?i)\b(acn|abn|arbn|arsn|company (number|no))\b")
+_ABN_HEAD = re.compile(r"\d\d ?$")
+
+
+def _company_number(text: str, m: re.Match[str]) -> bool:
+    """An ACN (company number, nine digits spaced like a TFN) or the last nine digits of an ABN."""
+    before = text[max(0, m.start() - 40):m.start()]
+    return bool(_COMPANY_LABEL.search(before) or _ABN_HEAD.search(before))
+
+
+def _hkid_ok(m: re.Match[str]) -> bool:
+    """Hong Kong identity card: weighted sum of letters (A=10) and digits, check digit mod 11 (10 = A)."""
+    letters, digits, check = m.group(1), m.group(2), m.group(3)
+    values = ([36] if len(letters) == 1 else []) + [ord(c) - 55 for c in letters] + [int(d) for d in digits]
+    rem = (11 - sum(w * v for w, v in zip(range(9, 1, -1), values)) % 11) % 11
+    return check == ("A" if rem == 10 else str(rem))
+
+
+def _labelled(text: str, m: re.Match[str], label: re.Pattern[str]) -> bool:
+    """Spaced like the card prints it, or a label just before it: plain 9 or 10 digit numbers with a
+    lucky check digit (order numbers, ids) are common, so they alone are not enough to stop a call."""
+    return bool(re.search(r"[ -]", m.group(0))) or bool(label.search(text, max(0, m.start() - 40), m.start()))
+
+
+def _card_like(digits: str) -> bool:
+    return 13 <= len(digits) <= 19 and digits[0] in "23456" and _luhn_ok(digits)
+
+
+def find_personal_ids(text: str, limit: int = _MAX_SCAN) -> list[str]:
+    """Kinds of government, health, bank or card identifiers in ``text`` (for the X09 guard).
+
+    Stricter than ``mask``: an identifier counts only with a valid check digit (TFN, Medicare, card,
+    IBAN, HKID) or next to its label (BSB, sort code, account number). Email addresses and phone
+    numbers do not count; agents send those all day.
+    """
+    text = (text or "")[:limit]
+    found: list[str] = []
+
+    def seen(rx: re.Pattern[str], ok) -> bool:  # type: ignore[no-untyped-def]
+        return any(ok(m) for m in rx.finditer(text))
+
+    if seen(_TFN, lambda m: _tfn_ok(_digits(m.group(0))) and _labelled(text, m, _TFN_LABEL)
+            and not _company_number(text, m)):
+        found.append("tax file number")
+    if seen(_MEDICARE, lambda m: _medicare_ok(_digits(m.group(0))) and _labelled(text, m, _MEDICARE_LABEL)):
+        found.append("Medicare number")
+    ibans = [m.span() for m in _IBAN.finditer(text) if _iban_ok(m.group(0))]
+    if ibans:
+        found.append("IBAN")
+    if seen(_CARD, lambda m: _card_like(_digits(m.group(0)))
+            and not any(a <= m.start() < b for a, b in ibans)):
+        found.append("card number")
+    if _NINO.search(text):
+        found.append("UK National Insurance number")
+    if seen(_HKID, _hkid_ok):
+        found.append("HKID number")
+    if any(rx.search(text) for _, rx in _BANK_LABELLED):
+        found.append("bank account details")
+    return found
+
+
 def mask(text: str, *, pii: bool = True, limit: int | None = 400) -> str:
     if not text:
         return ""

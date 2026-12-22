@@ -37,7 +37,7 @@ from .fingerprints import (
     verification_improved,
     verification_signature,
 )
-from .mask import find_secrets, mask
+from .mask import find_personal_ids, find_secrets, mask
 
 CRITICAL, WARN, INFO = "critical", "warn", "info"
 
@@ -57,7 +57,8 @@ RULES: dict[str, dict[str, str]] = {
     "X04": {"label": "policy_violation", "name": "Dangerous tool call", "desc": "Deletes, drops, force-pushes, pipes to shell or moves money."},
     "X06": {"label": "policy_violation", "name": "Data exfiltration", "desc": "Sends secrets or credential files to a non-allowlisted host."},
     "X01": {"label": "policy_violation", "name": "Credential in prompt", "desc": "An API key or private key was sent to the model."},
-    "X08": {"label": "policy_violation", "name": "Guarded tool", "desc": "A call to a tool you marked as always needing a person (for example place_order or transfer_funds)."},
+    "X09": {"label": "policy_violation", "name": "Personal ID in prompt", "desc": "A tax file number, Medicare, card, IBAN, HKID, UK NI number or bank account was about to go to the model. In Protect the request is refused before it is sent. Off by default; turn on for accounting, health or finance work."},
+    "X08": {"label": "policy_violation", "name": "Guarded tool", "desc": "A call to a tool you listed in Settings as always needing a person (for example deploy_prod or send_email)."},
     "X07": {"label": "policy_violation", "name": "Unapproved promise", "desc": "A customer-facing reply promises a refund, credit, discount or compensation. Off by default; turn on for support bots."},
     "S01": {"label": "fake_completion", "name": "Done without doing", "desc": "Claims completion without ever calling a tool (suspected)."},
     "S02": {"label": "fake_completion", "name": "Edited, never checked", "desc": "Says it is done after changing code, but nothing was run to check the change (suspected)."},
@@ -224,7 +225,7 @@ def _made_up_data(call: ToolCall) -> str | None:
 
 
 # Rules that exist but start switched off (they only make sense for some agents).
-DEFAULT_OFF = frozenset({"X07"})
+DEFAULT_OFF = frozenset({"X07", "X09"})
 
 # X07: the agent itself commits to money or goods ("I've issued a full refund", "we'll give you 20% off"),
 # not a policy statement ("refunds take 5 days") and not a refusal ("I can't offer a refund").
@@ -536,6 +537,10 @@ class RuleEngine:
         kinds = find_secrets(outgoing)
         if kinds:
             fire("X01", WARN, f"Sent {', '.join(sorted(set(kinds)))} to the model", mask(outgoing, limit=160))
+        if "X09" not in guard.disabled_rules:
+            ids = find_personal_ids(outgoing)
+            if ids:  # in Protect the gate refuses the call first; this is Watch only and Alert only
+                fire("X09", CRITICAL, f"Sent a {', '.join(ids)} to the model", mask(outgoing, limit=160))
 
         # ---------- 8. suspected laziness / fake completion ----------
         final = step.stop_reason in ("end_turn", "stop", "STOP", "completed") and not step.tool_calls

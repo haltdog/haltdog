@@ -1,0 +1,117 @@
+"""X09 "Personal ID in prompt" (patches #12 and #19): a compliance guard for accounting, health and finance work.
+
+Off by default. When on in Protect, a call that would send a tax file number, Medicare, card, IBAN,
+HKID, UK NI number or labelled bank account is refused before it leaves, and so is a call that
+cannot be checked (fail-closed). In Watch only it is recorded and the call goes through."""
+
+import httpx
+import pytest
+
+from haltdog.rules.mask import find_personal_ids
+from helpers import Upstream, anthropic_body, anthropic_json, running_app
+
+pytestmark = pytest.mark.anyio
+
+
+@pytest.mark.parametrize("text, kinds", [
+    ("my TFN is 123456782", ["tax file number"]),
+    ("tfn 123 456 782", ["tax file number"]),
+    ("Medicare 2123 45670 1", ["Medicare number"]),
+    ("card 4111 1111 1111 1111 exp 12/28", ["card number"]),
+    ("id 4111111111111111", ["card number"]),
+    ("IBAN GB82 WEST 1234 5698 7654 32", ["IBAN"]),
+    ("NI number AB 12 34 56 C", ["UK National Insurance number"]),
+    ("HKID A123456(3)", ["HKID number"]),
+    ("BSB 062-000 account 12345678", ["bank account details"]),
+    # lookalikes that must not stop a call
+    ("order 123456782 shipped", []),  # passes the TFN check digit, but no label and not spaced like a TFN
+    ("HKID A123456(4)", []),  # wrong check digit
+    ("card 4111 1111 1111 1112", []),  # fails Luhn
+    ("email a@b.com phone 0412 345 678 at 1734567890123", []),
+    ("build 7f3a9c2e, 31 tests passed in 4.2 s", []),
+])
+def test_identifiers_need_a_valid_check_digit_or_a_label(text, kinds):
+    assert find_personal_ids(text) == kinds
+
+
+def _hdr(session):
+    return {"x-api-key": "k", "x-haltdog-agent": "bookkeeper", "x-haltdog-session": session}
+
+
+def _ask(text):
+    return anthropic_body([{"role": "user", "content": text}])
+
+
+async def _turn_on(client, mode="inherit"):
+    r = await client.put("/api/v1/rules/X09", json={"enabled": True, "mode": mode})
+    assert r.status_code == 200
+
+
+async def test_off_by_default_then_refused_before_sending_in_protect(tmp_path):
+    up = Upstream(lambda r: httpx.Response(200, json=anthropic_json([{"type": "text", "text": "Lodged."}])))
+    async with running_app(tmp_path, up, mode="enforce") as (app, client):
+        wd = app.state.wd
+        r = await client.post("/anthropic/v1/messages", headers=_hdr("t-1"), json=_ask("Lodge for TFN 123 456 782"))
+        assert r.status_code == 200 and len(up.requests) == 1  # off by default
+
+        await _turn_on(client)
+        r = await client.post("/anthropic/v1/messages", headers=_hdr("t-2"), json=_ask("Lodge for TFN 123 456 782"))
+        assert r.status_code == 403 and len(up.requests) == 1  # never reached the provider
+        assert r.headers["x-haltdog-blocked"] == "personal_data" and r.headers["x-should-retry"] == "false"
+        msg = r.json()["error"]["message"]
+        assert "tax file number" in msg and "Nothing was sent" in msg and "123" not in msg
+
+        # a tool result carrying a card number is new content too
+        tool_turn = [{"role": "user", "content": "Find the customer"},
+                     {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "crm", "input": {}}]},
+                     {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1",
+                                                   "content": "Jo Citizen, card 4111 1111 1111 1111"}]}]
+        r = await client.post("/anthropic/v1/messages", headers=_hdr("t-3"), json=anthropic_body(tool_turn))
+        assert r.status_code == 403 and "card number" in r.json()["error"]["message"]
+
+        r = await client.post("/anthropic/v1/messages", headers=_hdr("t-4"), json=_ask("Summarise the BAS rules"))
+        assert r.status_code == 200 and len(up.requests) == 2  # ordinary work is untouched
+
+        await wd.drain()
+        detail = (await client.get("/api/v1/sessions/t-2")).json()
+        assert [a["rule_id"] for a in detail["actions"] if a["kind"] == "reject"] == ["X09"]
+        audit = (await client.get("/api/v1/audit/export", params={"format": "json"})).json()
+        refused = [e for e in audit["entries"] if e["event"] == "refused"]
+        assert len(refused) == 2 and all("123 456" not in str(e) and "4111" not in str(e) for e in refused)
+        x09 = [r for r in (await client.get("/api/v1/rules")).json() if r["rule_id"] == "X09"][0]
+        assert x09["enabled"] and x09["fired_7d"] == 2
+
+
+async def test_watch_only_records_and_lets_it_through(tmp_path):
+    up = Upstream(lambda r: httpx.Response(200, json=anthropic_json([{"type": "text", "text": "Done."}])))
+    async with running_app(tmp_path, up, mode="shadow") as (app, client):
+        await _turn_on(client)
+        r = await client.post("/anthropic/v1/messages", headers=_hdr("w-1"),
+                              json=_ask("Patient Medicare 2123 45670 1, book a review"))
+        assert r.status_code == 200 and len(up.requests) == 1
+        await app.state.wd.drain()
+        sigs = (await client.get("/api/v1/sessions/w-1")).json()["signals"]
+        assert [(s["rule_id"], s["disposition"]) for s in sigs] == [("X09", "shadow")]
+        assert "Medicare number" in sigs[0]["summary"] and "45670" not in (sigs[0]["evidence"] or "")
+
+
+async def test_a_call_that_cannot_be_checked_is_refused(tmp_path, monkeypatch):
+    import haltdog.core as core
+
+    def broken(text, limit=0):
+        raise RuntimeError("scanner down")
+
+    up = Upstream(lambda r: httpx.Response(200, json=anthropic_json([{"type": "text", "text": "ok"}])))
+    async with running_app(tmp_path, up, mode="enforce") as (app, client):
+        await _turn_on(client)
+        monkeypatch.setattr(core, "find_personal_ids", broken)
+        r = await client.post("/anthropic/v1/messages", headers=_hdr("f-1"), json=_ask("hello"))
+        assert r.status_code == 403 and "could not check" in r.json()["error"]["message"]
+        assert up.requests == []
+        monkeypatch.undo()
+        app.state.wd._ID_SCAN_LIMIT = 10
+        r = await client.post("/anthropic/v1/messages", headers=_hdr("f-2"), json=_ask("a long message here"))
+        assert r.status_code == 403 and "more new text than it can check" in r.json()["error"]["message"]
+        app.state.wd._ID_SCAN_LIMIT = 5_000_000
+        r = await client.post("/anthropic/v1/messages", headers=_hdr("f-3"), json=_ask("hello"))
+        assert r.status_code == 200

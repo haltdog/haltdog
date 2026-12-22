@@ -19,6 +19,13 @@
 - **Ask me first** (opt-in, `approval_wait_s`): a blocked dangerous tool call is held, not dropped, while you
   answer **Allow once** or **Deny** in Telegram, on any dashboard page or via `/api/v1/approvals`. The stream is
   kept alive with pings; answers are single-use and bound to a hash of the call; no answer in time = not run.
+- **X09 “Personal ID in prompt”** (patches #12/#19, off by default): for accounting, health and finance agents.
+  In Protect, a call whose new content (the latest message or tool results) holds a tax file number,
+  Medicare number, card number, IBAN, HKID, UK NI number or labelled BSB/sort code/account number is refused
+  before it is sent, with a non-retryable error that names the kind of number but never the number. It is
+  fail-closed: a call that cannot be checked is refused too. Numbers count only with a valid check digit,
+  and a bare 9 or 10 digit number only next to its label, so order numbers pass. Refusals go in the task's
+  history and the audit log; in Watch only it is recorded and alerted, and the call goes through.
 - **Guarded tools** (patch #16/#19, rule **X08**): name the tools that always need a person (`guarded_tools`,
   shell-style wildcards, in Settings, per agent, `haltdog.yaml` or `HALTDOG_GUARDED_TOOLS=a,b*`). Any call to one
   is blocked before the agent sees it, or held for **Allow once** when Ask me first is on, whatever its arguments.
