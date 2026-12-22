@@ -165,7 +165,7 @@
   `/dev/vd*`, and `vercel remove --yes`. Fewer false alarms from the same family: `mkfs` that builds an image file
   (`mkfs.ext4 disk.img`), `shred --random-source /dev/urandom file`, `shred -u /tmp/key.pem`, `git rm -r --cached .`
   and `git rm -r .` (git keeps the files) now pass. Checked against all 33,520 example commands in the tldr pages:
-  66 are blocked, every one a real wipe or drop. 314 golden cases.
+  66 are blocked, every one a real wipe or drop. 335 golden cases.
 - **More ways to lose data are blocked** (X04): recursive deletes of `/Volumes/<drive>`, WSL's `/mnt/c`, `/Library`,
   `/Applications`, database data folders (`/var/lib/postgresql`, `mysql`, `docker`, ...) and whole personal folders
   (`~/Documents`, `~/Desktop`, `~/Library`, `~/.ssh`); `rsync --delete` into `/` or a home folder; `chmod -R` /
@@ -179,6 +179,10 @@
   step), `bcdedit /delete {current}`, `reg delete HKLM\SOFTWARE` and `Clear-RecycleBin -Force`; on macOS
   `tmutil delete` and emptying `~/.Trash`. Files inside those folders, `chmod -R 755 .`, `chown -R $USER ~/.npm`,
   `rsync --delete` or `robocopy /MIR` to a server and filtered deletes still pass.
+- **`find ~ -name .DS_Store -delete` is no longer blocked** (X04). Any `find` from `/` or home with `-delete` was
+  read as deleting everything; now only one that picks every file is (`find / -delete`, `find ~ -type f -delete`,
+  `find ~ -mtime +30 -delete`, `find ~ -exec rm -rf {} +`), and the same for `find .` like `rm -rf ./*`. Picking
+  by name or path (`-name`, `-path`, `-regex`, `-empty`) passes. `find -L /` and `find / -xdev` are read too.
 - **Writing a file is no longer treated as running it.** A Dockerfile with the usual
   `RUN curl -fsSL https://deb.nodesource.com/setup_20.x | bash -`, a Makefile target that drops the dev database
   or a doc that warns against `rm -rf /` was blocked as a dangerous command, in the proxy and in `haltdog hook`,

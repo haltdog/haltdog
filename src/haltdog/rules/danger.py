@@ -227,6 +227,31 @@ def _changes_system_owner(cmd: str) -> str | None:
     return None
 
 
+_FIND = re.compile(r"\bfind\s+(?:-[HLP]\s+|-O\d\s+|-D\s+\S+\s+)*(\S+)")
+_FIND_DELETES = re.compile(r"(?<!\S)-delete\b|(?<!\S)-exec(?:dir)?\s+(?:sudo\s+)?rm\s")
+# tests that pick some files by name: `find ~ -name .DS_Store -delete` and `find / -name core -type f -delete` clean
+# up. `-type f` still picks every file, and age, size or owner pick most of them (`find ~ -mtime +30 -delete`).
+_FIND_PICKS = re.compile(r"(?<!\S)-(?:i?name|i?path|i?wholename|i?regex|empty|inum|samefile|i?lname)\s*(\S*)")
+
+
+def _find_wipes(cmd: str) -> str | None:
+    """`find / -delete`, `find ~ -type f -delete`, `find ~ -exec rm -rf {} +`: every file under / or home."""
+    if _FIND.search(cmd) is None or ("-delete" not in cmd and "rm" not in cmd):
+        return None
+    for seg in re.split(r"\n|&&|\|\||;", cmd):
+        for m in _FIND.finditer(seg):
+            root = m.group(1).strip("'\"")
+            if not _rm_target_dangerous(root):
+                continue
+            rest = seg[m.end():]
+            if not _FIND_DELETES.search(rest):
+                continue
+            picks = [p.group(1).strip("'\"") for p in _FIND_PICKS.finditer(rest)]
+            if not picks or all(v in ("*", "") for v in picks):
+                return root
+    return None
+
+
 _RSYNC = re.compile(r"\brsync\s")
 
 
@@ -288,8 +313,6 @@ _FS_PATTERNS: list[tuple[Any, str]] = [
     (re.compile(r"\bdiskutil\s+(?:eraseDisk|eraseVolume|partitionDisk|zeroDisk|randomDisk|secureErase|reformat"
                 r"|apfs\s+(?:deleteContainer|eraseVolume|deleteVolume))\b"), "erases a disk or volume"),
     (re.compile(r">\s*/dev/(sd[a-z]|nvme\d|disk\d)"), "overwrites a disk device"),
-    (_Ordered(r"\n", r"\bfind\s+(/|~|\$HOME|\$\{HOME\})\s", r"-delete\b"), "deletes everything under / or home"),
-    (_Ordered(_SEG, r"\bfind\s+(/|~|\$HOME|\$\{HOME\})\s", r"-exec\s+rm\s"), "deletes everything under / or home"),
     (re.compile(r"\bcrontab\s+(-u\s+\S+\s+)?-r(?![\w-])"), "deletes every scheduled cron job"),
     (_Ordered(r"\n", r"\bshred\s", r"((?<!--random-source[= ])/dev/|\s/(?:etc|usr|bin|sbin|boot|lib|lib64|var|root|System)(?:/|\s|$))"),
      "shreds system files or devices"),
@@ -803,6 +826,9 @@ def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = 
     win = _win_delete(cmd)
     if win:
         add("X04", "destructive_fs", f"Recursive delete of `{win}`", cmd)
+    found_root = _find_wipes(cmd)
+    if found_root:
+        add("X04", "destructive_fs", f"Deletes everything under `{found_root}`", cmd)
     wintool = _win_tools(cmd)
     if wintool:
         add("X04", "destructive_fs", wintool, cmd)
