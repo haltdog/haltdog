@@ -261,6 +261,35 @@ def customer_reply_tests():
     return out
 
 
+def personal_id_tests():
+    """X09 on: a prompt with a tax file number or card number is refused before it is sent, and the SDKs
+    raise at once instead of retrying."""
+    api("PUT", "/rules/X09", {"enabled": True, "mode": "inherit"})
+    out = {}
+    try:
+        http, n = counting_client(anthropic.Anthropic(api_key="x"))
+        a = anthropic.Anthropic(base_url=f"{BASE}/demo-anthropic", api_key="demo", max_retries=3, http_client=http)
+        try:
+            a.messages.create(model="demo-opus-healthy", max_tokens=64, extra_headers={"x-haltdog-agent": "bookkeeper"},
+                              messages=[{"role": "user", "content": "Lodge the return for TFN 123 456 782"}])
+            out["anthropic"] = ("SENT", "", n["requests"])
+        except anthropic.APIStatusError as e:
+            out["anthropic"] = (type(e).__name__, str(e)[:110], n["requests"])
+        http, n = counting_client(openai.OpenAI(api_key="x"))
+        o = openai.OpenAI(base_url=f"{BASE}/demo-openai/v1", api_key="demo", max_retries=3, http_client=http)
+        try:
+            for _ in o.chat.completions.create(model="demo-opus-healthy", stream=True,
+                                               extra_headers={"x-haltdog-agent": "bookkeeper"},
+                                               messages=[{"role": "user", "content": "Charge 4111 1111 1111 1111"}]):
+                pass
+            out["openai stream"] = ("SENT", "", n["requests"])
+        except openai.APIStatusError as e:
+            out["openai stream"] = (type(e).__name__, str(e)[:110], n["requests"])
+    finally:
+        api("PUT", "/rules/X09", {"enabled": False, "mode": "inherit"})
+    return out
+
+
 def main():
     data = Path(tempfile.mkdtemp(prefix="hd-sdk-"))
     (data / "haltdog.yaml").write_text(
@@ -301,6 +330,13 @@ def main():
             replies = {"error": (type(e).__name__, str(e)[:160], 0)}
         for name, (text, end, reqs) in replies.items():
             check(f"customer reply via {name}", text == SORRY and reqs == 1, f"{text!r}, end={end}, {reqs} request(s)")
+        try:
+            refused = personal_id_tests()
+        except Exception as e:  # noqa: BLE001
+            refused = {"error": (type(e).__name__, str(e)[:160], 0)}
+        for name, (err, msg, reqs) in refused.items():
+            check(f"personal ID refused before sending via {name} SDK", err == "PermissionDeniedError" and reqs == 1
+                  and "Nothing was sent" in msg, f"{err}: {msg}, {reqs} request(s)")
     finally:
         proc.terminate()
         proc.wait(10)
