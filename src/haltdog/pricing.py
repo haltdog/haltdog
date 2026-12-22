@@ -6,7 +6,8 @@ charges half outside its peak hours (01:00-04:00 and 06:00-10:00 UTC, Monday to 
 holds peak prices and ``cost_usd`` halves them off-peak. Chinese public holidays are off-peak too
 but are not tracked, so a holiday call is costed at the higher peak price, never under.
 Other providers change prices often: add or correct them in ``haltdog.yaml`` under ``pricing:``
-(same keys as below). A model with no known price is costed with ``FALLBACK`` and flagged as
+(model-name prefix -> ``input``, ``output``, optional ``cache_read``, ``cache_write``, ``offpeak_factor``,
+US$ per million tokens), or in the ``HALTDOG_PRICING`` variable as JSON. A model with no known price is costed with ``FALLBACK`` and flagged as
 estimated, so the dashboard never shows a guessed number as exact.
 """
 
@@ -84,6 +85,20 @@ def lookup(model: str | None, extra: dict[str, Any] | None = None) -> Price:
                 if family in prefix:
                     return price
     return FALLBACK
+
+
+def prices_from(overrides: dict[str, Any] | None) -> dict[str, Price]:
+    """Settings.pricing (model prefix -> input/output/cache prices) as Price entries for ``extra``."""
+    out: dict[str, Price] = {}
+    for prefix, v in (overrides or {}).items():
+        d = v if isinstance(v, dict) else v.model_dump()
+        inp = float(d["input"])
+        out[prefix.lower()] = Price(
+            input=inp, output=float(d["output"]),
+            cache_read=inp if d.get("cache_read") is None else float(d["cache_read"]),
+            cache_write=inp if d.get("cache_write") is None else float(d["cache_write"]),
+            offpeak_factor=float(d.get("offpeak_factor") or 1.0))
+    return out
 
 
 def cost_usd(model: str | None, *, input_tokens: int = 0, output_tokens: int = 0, cache_read_tokens: int = 0,

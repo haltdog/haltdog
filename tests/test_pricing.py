@@ -2,6 +2,9 @@
 
 from datetime import datetime, timezone
 
+import httpx
+import pytest
+
 from haltdog import pricing
 
 TUE_PEAK = datetime(2026, 12, 22, 2, 30, tzinfo=timezone.utc)      # Tuesday 02:30 UTC
@@ -40,3 +43,41 @@ def test_anthropic_prices_ignore_time_of_day():
     a, _ = pricing.cost_usd("claude-sonnet-5-6", input_tokens=1_000_000, when=TUE_PEAK)
     b, _ = pricing.cost_usd("claude-sonnet-5-6", input_tokens=1_000_000, when=TUE_OFF)
     assert a == b == 2.0
+
+
+def test_user_prices_from_settings_are_used(tmp_path, monkeypatch):
+    """haltdog.yaml `pricing:` (and HALTDOG_PRICING) add or correct prices; such models are not estimated."""
+    from haltdog import pricing
+    from haltdog.config import load_settings
+
+    (tmp_path / "haltdog.yaml").write_text("pricing:\n  gpt-5: {input: 1.25, output: 10, cache_read: 0.125}\n")
+    s = load_settings(env={"HALTDOG_DATA_DIR": str(tmp_path)})
+    extra = pricing.prices_from(s.pricing)
+    cost, est = pricing.cost_usd("gpt-5-mini-2026", input_tokens=1_000_000, output_tokens=100_000,
+                                 cache_read_tokens=1_000_000, extra=extra)
+    assert (cost, est) == (pytest.approx(1.25 + 1.0 + 0.125), False)
+    assert pricing.cost_usd("gpt-5", input_tokens=1_000_000)[1] is True  # without them: fallback, estimated
+    # cache prices default to the input price; the environment wins over the file
+    s = load_settings(env={"HALTDOG_DATA_DIR": str(tmp_path), "HALTDOG_PRICING": '{"Kimi-K3": {"input": 0.6, "output": 2.5}}'})
+    extra = pricing.prices_from(s.pricing)
+    assert set(extra) == {"kimi-k3"} and extra["kimi-k3"].cache_read == 0.6 and extra["kimi-k3"].cache_write == 0.6
+    with pytest.raises(Exception):
+        load_settings(env={"HALTDOG_DATA_DIR": str(tmp_path), "HALTDOG_PRICING": '{"x": {"input": -1, "output": 1}}'})
+
+
+@pytest.mark.anyio
+async def test_proxy_costs_calls_with_user_prices(tmp_path):
+    from helpers import Upstream, running_app
+
+    body = {"id": "c1", "object": "chat.completion", "model": "gpt-5", "choices": [
+        {"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 2_000_000, "completion_tokens": 100_000,
+                  "prompt_tokens_details": {"cached_tokens": 1_000_000}}}
+    up = Upstream(lambda r: httpx.Response(200, json=body))
+    async with running_app(tmp_path, up, pricing={"gpt-5": {"input": 1.25, "output": 10, "cache_read": 0.125}}) as (app, client):
+        r = await client.post("/openai/v1/chat/completions", headers={"authorization": "Bearer k", "x-haltdog-session": "p1"},
+                              json={"model": "gpt-5", "messages": [{"role": "user", "content": "hi"}]})
+        assert r.status_code == 200
+        await app.state.wd.drain()
+        st = (await app.state.wd.repo.list_steps("p1"))[0]
+        assert st["cost_usd"] == pytest.approx(1.25 + 0.125 + 1.0) and st["estimated"] is False

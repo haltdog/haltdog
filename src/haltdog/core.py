@@ -139,6 +139,7 @@ class Watchdog:
         self.known_sessions: set[str] = set()
         self.session_last: dict[str, float] = {}  # last call per task (time.time()), for forget_idle
         self.tips_cache: dict[int, tuple[float, dict[str, Any]]] = {}  # days -> (time.time(), savings tips)
+        self.price_extra = pricing.prices_from(settings.pricing)  # the user's own model prices (haltdog.yaml)
         self.known_actors: set[str] = set()
         self.recent_pauses: dict[str, deque] = {}
         self.pending_eval: dict[str, asyncio.Event] = {}
@@ -651,7 +652,7 @@ class Watchdog:
         model = acc.model or ctx.request.model
         cost, estimated = pricing.cost_usd(model, input_tokens=u.input_tokens, output_tokens=u.output_tokens,
                                            cache_read_tokens=u.cache_read_tokens,
-                                           cache_write_tokens=u.cache_write_tokens)
+                                           cache_write_tokens=u.cache_write_tokens, extra=self.price_extra)
         estimated = estimated or not u.reported
         if status >= 400 and not u.reported:
             cost = 0.0

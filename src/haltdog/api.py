@@ -604,7 +604,7 @@ async def tips(request: Request, days: int = 7) -> dict[str, Any]:
         return hit[1]
     rows = await wd.repo.step_costs_since(now_ms() - days * 86_400_000)
     stopped = sum(float(d.get("saved_usd") or 0) for d in await wd.repo.meter_range(_days(days)))
-    data = savings_tips(rows, days=days, stopped_usd=stopped)
+    data = savings_tips(rows, days=days, stopped_usd=stopped, extra_prices=wd.price_extra)
     data["as_of_ms"] = now_ms()
     cache[days] = (time.time(), data)
     return data

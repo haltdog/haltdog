@@ -101,6 +101,10 @@
   settings or approve a held call. Agents' proxy traffic is not affected.
 
 ### Fixed
+- Your own model prices: `pricing:` in `haltdog.yaml` was documented but never read, so OpenAI, Gemini and other
+  models stayed on the fallback price, marked estimated. It now works (model-name prefix -> `input`, `output`,
+  optional `cache_read`, `cache_write`, `offpeak_factor`), also as `HALTDOG_PRICING` JSON; see the example config.
+  `HALTDOG_PROJECT_BUDGETS` is read as JSON too.
 - An OpenAI Responses API reply (non-streaming) was recorded as an error, because every such reply carries
   `"error": null`; the same for any OpenAI or Gemini body with an empty error field. OpenTelemetry spans of
   those calls were marked failed.

@@ -26,3 +26,10 @@ public_url: ""             # https URL of the dashboard if you expose it, for li
 # providers:
 #   openrouter: {base_url: "https://openrouter.ai/api/v1", protocol: openai, label: "OpenRouter"}
 #   vllm: {base_url: "http://127.0.0.1:8000/v1", protocol: openai, label: "Local vLLM", local: true}  # local: costs $0
+
+# Your own model prices, US$ per million tokens, matched by model-name prefix (longest wins). Built-in prices cover
+# Claude and DeepSeek; other models are costed at a fallback and marked "estimated" until you add them here.
+# cache_read / cache_write default to the input price.
+# pricing:
+#   gpt-5: {input: 1.25, output: 10, cache_read: 0.125}
+#   gemini-3-flash: {input: 0.30, output: 2.50, cache_read: 0.03}

@@ -9,6 +9,7 @@ Order of precedence (highest first):
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 from typing import Any, Literal
@@ -41,6 +42,16 @@ DEFAULT_PROVIDERS: dict[str, ProviderConfig] = {
     "deepseek": ProviderConfig(base_url="https://api.deepseek.com", protocol="openai", label="DeepSeek"),
     "ollama": ProviderConfig(base_url="http://127.0.0.1:11434", protocol="openai", label="Ollama (local)", local=True),
 }
+
+
+class PriceOverride(BaseModel):
+    """US$ per million tokens. Cache prices default to the input price (no cache discount assumed)."""
+
+    input: float = Field(ge=0)
+    output: float = Field(ge=0)
+    cache_read: float | None = Field(default=None, ge=0)
+    cache_write: float | None = Field(default=None, ge=0)
+    offpeak_factor: float = Field(default=1.0, gt=0, le=1)
 
 
 class Settings(BaseModel):
@@ -94,6 +105,9 @@ class Settings(BaseModel):
     public_url: str = ""  # used in alert links, e.g. http://127.0.0.1:8787
 
     providers: dict[str, ProviderConfig] = Field(default_factory=lambda: dict(DEFAULT_PROVIDERS))
+    # Model prices that add to or correct the built-in table, matched by model-name prefix like it (longest wins):
+    #   pricing: {"gpt-5": {"input": 1.25, "output": 10, "cache_read": 0.125}}
+    pricing: dict[str, PriceOverride] = Field(default_factory=dict)
 
     # Demo mode: mount the fake upstream under /demo and seed nothing else
     demo: bool = True
@@ -130,6 +144,8 @@ _ENV_CASTS: dict[str, Any] = {
     "loop_repeat": int,
     "spend_per_minute_usd": float,
     "max_steps_per_session": int,
+    "pricing": json.loads,  # HALTDOG_PRICING='{"gpt-5": {"input": 1.25, "output": 10}}'
+    "project_budgets": json.loads,
 }
 
 
