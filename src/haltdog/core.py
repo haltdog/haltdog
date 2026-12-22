@@ -23,8 +23,8 @@ from .alerts.channels import Alert, TelegramChannel, WebhookChannel
 from .config import Settings
 from .proxy.health import ProviderHealth
 from .proxy.protocols import RequestInfo, ResponseAccumulator, ToolCall
-from .rules.engine import CRITICAL, INFO, RULES, WARN, Guardrails, RuleEngine, SignalDraft, StepInput, guardrails_from
 from .rules import danger
+from .rules.engine import CRITICAL, RULES, WARN, Guardrails, RuleEngine, SignalDraft, StepInput, guardrails_from
 from .rules.fingerprints import command_of
 from .rules.mask import mask
 from .store import Repository, day_of, new_id, now_ms
