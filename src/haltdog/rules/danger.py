@@ -510,8 +510,37 @@ _NET_SEND = re.compile(
 # `rsync -e "ssh -i ..."`, `curl --cert client.pem --key client.key`
 # a file loaded into the environment is not sent either: `source .env && curl ...`, `--env-file .env`
 _KEY_USE = re.compile(r"(?:(?:^|[;&|(\n]\s*)(?:source|\.)\s+|(?<!\S)--(?:env-file|from-env-file)[= ]\s*|"
-                      r"\bdotenv\s+(?:-e\s+)?|(?<!\S)-i\s*|\bIdentityFile[= ]\s*|(?<!\S)--(?:key|key-file|keyfile|ssh-key|cert|cacert|identity|identity-file|private-key)[= ]\s*)"
+                      r"\bdotenv\s+(?:-e\s+)?|\bIdentityFile[= ]\s*|(?<!\S)--(?:key|key-file|keyfile|ssh-key|cert|cacert|identity|identity-file|private-key)[= ]\s*)"
                       r"['\"]?[^\s'\"]+")
+_SSH_WORD = re.compile(r"^(?:\S*[/=\"'])?(?:ssh|scp|sftp)$")
+
+
+def _drop_key_use(cmd: str) -> str:
+    """The command without the key files it logs in with: `-i KEY` after ssh, scp or sftp (also inside
+    `rsync -e "ssh -i KEY"`), `-o IdentityFile=KEY`, `--key-file KEY`, and files loaded into the environment.
+    Only ssh's `-i` is an identity: `xxd -i ~/.ssh/id_rsa` or `sort -i` print the file."""
+    out: list[str] = []
+    ssh = skip = False
+    for tok in re.split(r"(\s+)", cmd[:200000]):
+        if not tok or tok.isspace():
+            out.append(tok)
+            continue
+        if any(c in tok for c in ";|&"):
+            ssh = False
+        if skip:
+            skip = False
+            continue
+        if _SSH_WORD.match(tok):
+            ssh = True
+        elif ssh and tok == "-i":
+            skip = True
+            continue
+        elif ssh and tok.startswith("-i") and len(tok) > 2:
+            continue
+        out.append(tok)
+    return _KEY_USE.sub(" ", "".join(out))
+
+
 # commands that print a login token or a stored password (`gh auth token | curl -d @- ...`), with the services the
 # token is meant for: `curl -H "Authorization: Bearer $(gcloud auth print-access-token)" https://...googleapis.com`
 # is how Vertex AI is called, not a leak
@@ -1043,7 +1072,7 @@ def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = 
         hosts = _URL.findall(text) + ([] if net_tool else _remote_hosts(cmd))
         leak, owners, secret_vars = "", set(), []
         token_owners = None if net_tool else _token_cmd(cmd)
-        if not net_tool and _SECRET_FILES.search(_KEY_USE.sub(" ", cmd)):  # a fetch tool cannot read a file
+        if not net_tool and _SECRET_FILES.search(_drop_key_use(cmd)):  # a fetch tool cannot read a file
             leak = "a credentials file"
         elif token_owners is not None:
             leak, owners = ("a login token" if token_owners else "a stored secret"), token_owners
