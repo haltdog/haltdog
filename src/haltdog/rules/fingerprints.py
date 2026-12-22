@@ -165,7 +165,7 @@ def command_of(name: str, args: Any) -> str:
         except ValueError:
             return args
     if isinstance(args, dict):
-        for key in ("command", "cmd", "script", "code", "sql", "query", "input"):
+        for key in ("command", "cmd", "script", "code", "sql", "query", "input", "CommandLine", "commandLine"):
             if isinstance(args.get(key), str):
                 return args[key]
         # argv-style tools (exec, subprocess, container runners): ["rm", "-rf", "/"] is the command rm -rf /
