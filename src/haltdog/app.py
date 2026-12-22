@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -30,9 +31,34 @@ DEMO_PROVIDERS = {
 }
 
 
+class RedactSecretsInLogs(logging.Filter):
+    """Keys in URLs (Gemini's ?key=, tokens) never reach a log line, whatever level the host app logs at."""
+
+    _QUERY_SECRET = re.compile(r"([?&](?:key|api_key|apikey|access_token|token)=)[^&\s\"']+", re.I)
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            msg = record.getMessage()
+        except Exception:  # noqa: BLE001 - never break logging
+            return True
+        clean = self._QUERY_SECRET.sub(r"\1•••", msg)
+        if clean != msg:
+            record.msg, record.args = clean, ()
+        return True
+
+
+def _redact_logs() -> None:
+    f = RedactSecretsInLogs()
+    for name in ("httpx", "httpcore", "uvicorn.access", "uvicorn.error", "haltdog"):
+        lg = logging.getLogger(name)
+        if not any(isinstance(x, RedactSecretsInLogs) for x in lg.filters):
+            lg.addFilter(f)
+
+
 def create_app(settings: Settings | None = None, *, upstream_transport: httpx.AsyncBaseTransport | None = None,
                alert_transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
     settings = settings or load_settings()
+    _redact_logs()
     settings.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)  # holds prompts and audit data: owner only
     for name in settings.providers:
         if name in RESERVED:

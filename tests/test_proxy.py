@@ -91,7 +91,8 @@ async def test_gemini_native_stream_and_key_in_query(tmp_path):
         r = await client.post("/gemini/v1beta/models/gemini-3-pro:streamGenerateContent?alt=sse&key=AIzaTEST",
                               json={"contents": [{"role": "user", "parts": [{"text": "hi"}]}]})
         assert r.content == chunks
-        assert "key=AIzaTEST" in str(up.requests[0].url)
+        assert "key=" not in str(up.requests[0].url) and "alt=sse" in str(up.requests[0].url)
+        assert up.requests[0].headers["x-goog-api-key"] == "AIzaTEST"  # moved out of the URL
         await app.state.wd.drain()
         s = (await app.state.wd.repo.list_sessions())[0]
         st = (await app.state.wd.repo.list_steps(s["id"]))[0]

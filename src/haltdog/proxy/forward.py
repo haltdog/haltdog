@@ -19,6 +19,7 @@ import logging
 import time
 import zlib
 from typing import Any, AsyncIterator
+from urllib.parse import unquote
 
 import httpx
 from fastapi import Request
@@ -56,6 +57,18 @@ def _request_headers(request: Request) -> dict[str, str]:
         out[k] = v
     out["accept-encoding"] = "identity"
     return out
+
+
+def _move_query_key(query: str, headers: dict[str, str]) -> str:
+    keep = []
+    for part in query.split("&"):
+        name, _, value = part.partition("=")
+        if name == "key" and value:
+            if not any(k.lower() == "x-goog-api-key" for k in headers):
+                headers["x-goog-api-key"] = unquote(value)
+            continue
+        keep.append(part)
+    return "&".join(keep)
 
 
 async def _iter_raw(resp: httpx.Response) -> AsyncIterator[bytes]:
@@ -185,10 +198,15 @@ class Forwarder:
             ctx = None
 
         url = provider.base_url.rstrip("/") + "/" + path.lstrip("/")
+        headers = _request_headers(request)
+        if query and provider.protocol == "gemini":
+            # A Gemini key in the query string would sit in every URL logged along the way; send it as the
+            # x-goog-api-key header instead, which Google accepts the same.
+            query = _move_query_key(query, headers)
         if query:
             url += "?" + query
         client = self.extra_clients.get(provider_name, self.client)
-        upstream_req = client.build_request(request.method, url, headers=_request_headers(request), content=body,
+        upstream_req = client.build_request(request.method, url, headers=headers, content=body,
                                             timeout=httpx.Timeout(self.wd.settings.upstream_timeout_s, connect=15.0))
         try:
             resp = await client.send(upstream_req, stream=True)

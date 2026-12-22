@@ -45,6 +45,9 @@
 - Reasoning text (DeepSeek `reasoning_content`, Ollama `thinking`, `<think>` blocks) no longer counts as a
   repeated answer.
 - The data folder is created owner-only (0700).
+- A Gemini key sent as `?key=` is forwarded as the `x-goog-api-key` header, so it is in no upstream URL, and
+  keys in URLs are masked in every log line Haltdog's loggers write, at any log level. A test sends keys in
+  headers, the query string and the prompt, then checks the whole data folder and the logs for them.
 
 ### Fixed
 - `haltdog demo` crashed on Windows consoles that are not UTF-8 (cp1252).
