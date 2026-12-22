@@ -20,7 +20,7 @@ import httpx
 
 from . import brand, pricing
 from .alerts.channels import Alert, TelegramChannel, WebhookChannel
-from .config import Settings
+from .config import LIMITS, Settings, check_limit
 from .proxy.health import ProviderHealth
 from .proxy.protocols import RequestInfo, ResponseAccumulator, ToolCall
 from .rules import danger
@@ -326,6 +326,12 @@ class Watchdog:
                                                   None, value.get("since_ms", now_ms()))
                 continue
             if key in SETTING_KEYS and hasattr(self.settings, key) and value is not None:
+                if key in LIMITS:
+                    try:
+                        value = check_limit(key, value)
+                    except ValueError as exc:  # saved by an older version that did not check; keep the default
+                        log.warning("ignoring the saved setting: %s", exc)
+                        continue
                 setattr(self.settings, key, value)
 
     async def update_settings(self, values: dict[str, Any], who: str = "dashboard") -> None:

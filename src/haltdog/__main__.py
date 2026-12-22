@@ -28,7 +28,10 @@ def _run(args: argparse.Namespace) -> None:
         overrides["port"] = args.port
     if args.shadow:
         overrides["mode"] = "shadow"
-    settings = load_settings(**overrides)
+    try:
+        settings = load_settings(**overrides)
+    except ValueError as exc:
+        sys.exit(f"{brand.NAME}: check haltdog.yaml and HALTDOG_* settings: {exc}")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)  # one line per proxied request is noise
     print(f"\n  {brand.NAME} {__version__}  ·  {brand.TAGLINE}")

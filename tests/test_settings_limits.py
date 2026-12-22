@@ -52,3 +52,24 @@ async def test_agent_and_project_limits(tmp_path):
         assert r.status_code == 200 and r.json()["config"] == {"loop_repeat": 5, "daily_budget_usd": 0.0}
         assert (await client.put("/api/v1/projects/acme", json={"daily_budget_usd": -2})).status_code == 400
         assert (await client.put("/api/v1/projects/acme", json={"daily_budget_usd": 7})).status_code == 200
+
+
+def test_config_file_and_environment_are_checked_too(tmp_path):
+    from haltdog.config import load_settings
+
+    assert load_settings(env={"HALTDOG_LOOP_REPEAT": "5"}, data_dir=tmp_path).loop_repeat == 5
+    for env in ({"HALTDOG_LOOP_REPEAT": "0"}, {"HALTDOG_DAILY_BUDGET_USD": "nan"},
+                {"HALTDOG_PROJECT_BUDGETS": '{"acme": -1}'}):
+        with pytest.raises(ValueError, match="must be"):
+            load_settings(env=env, data_dir=tmp_path)
+    (tmp_path / "haltdog.yaml").write_text("max_steps_per_session: 0\n")
+    with pytest.raises(ValueError, match="Max model calls per task"):
+        load_settings(env={"HALTDOG_DATA_DIR": str(tmp_path)})
+
+
+async def test_a_bad_value_saved_by_an_older_version_is_ignored(tmp_path):
+    async with running_app(tmp_path) as (app, client):
+        await app.state.wd.repo.set_settings({"loop_repeat": 0, "daily_budget_usd": 9})
+    async with running_app(tmp_path) as (app, client):
+        s = app.state.wd.settings
+        assert s.loop_repeat == 3 and s.daily_budget_usd == 9  # the bad one keeps its default, the good one loads

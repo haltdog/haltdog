@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import math
 import re
 import time
 from datetime import datetime, timedelta, timezone
@@ -17,6 +16,7 @@ from pydantic import BaseModel
 
 from . import __version__, auditlog, brand, entitlements, pricing
 from .alerts.channels import Alert, TelegramChannel
+from .config import LIMITS, check_limit
 from .core import SETTING_KEYS, Watchdog
 from .report.card import SIZES as CARD_SIZES
 from .report.card import incident_card_svg, summary_card_svg
@@ -245,39 +245,12 @@ class AgentConfig(BaseModel):
 
 CUSTOMER_REPLY_MAX = 1000
 
-# Allowed ranges for the numbers a person can set, in Settings and per agent. A value outside them
-# would quietly switch a rule off (a negative or NaN budget) or make it fire on every call (loop_repeat
-# 0, a step cap of 0), so it is refused with a 400 instead. (low, high, integer?)
-LIMITS: dict[str, tuple[float, float, bool, str]] = {
-    "daily_budget_usd": (0, 1_000_000, False, "Daily budget (US$)"),  # 0 = no daily budget
-    "project_daily_budget_usd": (0, 1_000_000, False, "Project daily budget (US$)"),
-    "burst_cost_usd": (0.01, 1_000_000, False, "Stop after wasting (US$)"),
-    "spend_per_minute_usd": (0.01, 1_000_000, False, "Max spend per minute (US$)"),
-    "burst_tokens": (1_000, 10_000_000_000, True, "Stop after wasting (tokens)"),
-    "drift_steps": (2, 100_000, True, "Steps without progress"),
-    "loop_repeat": (2, 1_000, True, "Identical calls in a row"),
-    "max_steps_per_session": (1, 10_000_000, True, "Max model calls per task"),
-    "record_level": (0, 2, True, "Record level"),
-    "retention_days": (0, 3650, True, "Keep finished tasks (days)"),  # 0 = keep everything
-    "approval_wait_s": (0, 300, True, "Ask me before dangerous actions (seconds)"),  # 0 = off
-    "aud_per_usd": (0.1, 10, False, "A$ per US$"),
-}
-
-
 def _number(key: str, value: Any) -> float | int:
-    """A guard-rail number from a form or JSON, checked against LIMITS; HTTP 400 when it is not one."""
-    low, high, whole, label = LIMITS[key]
+    """A guard-rail number from a form or JSON, checked against config.LIMITS; HTTP 400 when it is not one."""
     try:
-        if isinstance(value, bool):
-            raise ValueError
-        num = float(value)
-        if not math.isfinite(num) or (whole and num != int(num)):
-            raise ValueError
-    except (TypeError, ValueError):
-        raise HTTPException(400, f"{label} ({key}) must be a {'whole ' if whole else ''}number") from None
-    if not low <= num <= high:
-        raise HTTPException(400, f"{label} ({key}) must be between {low:,g} and {high:,g}")
-    return int(num) if whole else num
+        return check_limit(key, value)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
 
 
 def _url(key: str, value: Any) -> str:
