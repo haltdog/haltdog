@@ -28,3 +28,14 @@ def test_ai_and_cloud_provider_keys_are_masked():
                         "sendgrid_key": SENDGRID, "digitalocean_token": DO}.items():
         assert mask(f"key {token} end") == f"key [{name}] end"
     assert find_secrets("gsk_short r8_x xai-grok pplx-api SG.x.y dop_v1_x") == []
+
+
+
+def test_login_billing_and_webhook_secrets_are_masked():
+    tokens = {"google_oauth": "GOC" + "SPX-" + "Ab1Cd2Ef3Gh4Ij5Kl6Mn7Op8Qr9",
+              "paddle_key": "pdl_" + "sdbx_" + "apikey_" + "01gtgztp8f_Rx7Kq2Lm9Np4Vw6Yz8Ab3Cd5",
+              "stripe_webhook_secret": "wh" + "sec_" + "Kq7Lm2Np9Rx4Vw6Yz8Ab3Cd5Ef1Gh0",
+              "slack_webhook": "https://hooks" + ".slack.com/services/" + "T0" + "4KQ7LM2NP/B0" + "6RX4VW6YZ/" + "Ab3Cd5Ef1Gh0Ij2Kl4Mn6Op8"}
+    for name, token in tokens.items():
+        assert mask(f"set {token} now") == f"set [{name}] now"
+    assert find_secrets("https://hooks.slack.com/services/ ya29. GOCSPX- whsec_ pdl_live_apikey_") == []

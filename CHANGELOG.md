@@ -188,7 +188,8 @@
   passed, and the tokens were stored unmasked. They are keys now: masked everywhere, blocked when sent to another
   host (X06), and allowed when sent to their own service (gitlab.com, huggingface.co, npmjs.org, pypi.org).
   Groq (`gsk_`), Replicate (`r8_`), xAI (`xai-`), Perplexity (`pplx-`), SendGrid (`SG.`) and DigitalOcean
-  (`dop_v1_`) keys are treated the same way.
+  (`dop_v1_`) keys, Google OAuth client secrets and access tokens (`GOCSPX-`, `ya29.`), Paddle API keys,
+  Stripe webhook secrets (`whsec_`) and Slack and Discord webhook addresses are treated the same way.
 
 ### Fixed
 - Settings and agent limits are checked: a non-number was a 500 error, and a negative, zero or NaN value was
