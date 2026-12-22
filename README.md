@@ -159,8 +159,10 @@ Each agent can have its own limits, mode and rules on the Agents page, or with
 The body replaces that agent's settings; an agent that has never connected is a 404.
 
 `allowed_domains` (Settings > Hosts that may receive keys, `haltdog.yaml` or `HALTDOG_ALLOWED_DOMAINS=api.mycorp.com`)
-lists your own APIs: keys and credential files may be sent there by every agent and through the hook. A key sent to
-its own service (a Stripe key to api.stripe.com) never needs an entry.
+lists your own APIs and servers: keys and credential files may be sent there (by `curl`, `scp`, `ssh` and the rest)
+by every agent and through the hook. A key sent to its own service (a Stripe key to api.stripe.com, `$GITHUB_TOKEN`
+to api.github.com) never needs an entry. A host anyone can sign up for (`yourproject.supabase.co`, an Azure resource,
+an API Gateway or Lambda URL) is not that service itself, so list yours.
 
 Storage is SQLite in `~/.haltdog/` by default. For Postgres:
 `uv sync --extra postgres` and `HALTDOG_DATABASE_URL=postgresql+asyncpg://user:pass@host/haltdog`.
