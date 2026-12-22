@@ -473,6 +473,11 @@ class ResponseAccumulator:
 
     # ---------- JSON bodies ----------
     def on_body(self, data: Any) -> None:
+        if self.protocol == "gemini" and isinstance(data, list):
+            # streamGenerateContent without alt=sse answers with a JSON array of the chunks
+            for chunk in _dicts(data):
+                self.on_body(chunk)
+            return
         if not isinstance(data, dict):
             return
         # "error": null is part of every OpenAI Responses object; only a real error counts

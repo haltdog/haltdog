@@ -130,6 +130,9 @@
   `type: "custom"`) reached the agent without any check, because only function calls were read. They are tool
   calls now: held while they stream, checked, and blocked like any other (`rm -rf ~/` in `shell_call` is X04).
   Codex CLI's `apply_patch` custom tool is a file edit.
+- **Gemini's JSON-array stream was not guarded.** `streamGenerateContent` without `alt=sse` answers with a JSON
+  array of chunks; its tool calls passed unchecked and its tokens were not counted. The array is read chunk by
+  chunk now.
 
 ### Fixed
 - Settings and agent limits are checked: a non-number was a 500 error, and a negative, zero or NaN value was
