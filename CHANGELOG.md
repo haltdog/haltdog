@@ -152,6 +152,8 @@
 - **Arguments that are not one JSON value** (`{"command": "ls"}{"command": "rm -rf ~/"}`, two calls sent under one
   stream index, or a call with junk after it such as a chat-template token) were read as plain text, where the
   target looked like `~/"}` and passed. Lenient clients run them value by value, so they are read that way now.
+- **Windows deletes inside a script block or after PowerShell options** (`powershell -NoProfile -Command "& {Remove-Item
+  -Recurse C:\Users\me}"`, `Invoke-Command -ScriptBlock {...}`, `${env:USERPROFILE}`) passed. Blocked now.
 - **Every environment variable sent through command substitution** (`curl -d "$(env)" ...`, `$(printenv | base64)`)
   passed; `env | curl -d @- ...` was already caught. Blocked now.
 - **The same folder written another way** passed `rm -rf`: `~/./`, `~/.`, `//`, `/./`, a brace list (`{~,/tmp/x}`,
@@ -218,7 +220,7 @@
   `/dev/vd*`, and `vercel remove --yes`. Fewer false alarms from the same family: `mkfs` that builds an image file
   (`mkfs.ext4 disk.img`), `shred --random-source /dev/urandom file`, `shred -u /tmp/key.pem`, `git rm -r --cached .`
   and `git rm -r .` (git keeps the files) now pass. Checked against all 33,520 example commands in the tldr pages:
-  69 are blocked, every one a real wipe or drop. 443 golden cases.
+  69 are blocked, every one a real wipe or drop. 449 golden cases.
 - **More ways to lose data are blocked** (X04): recursive deletes of `/Volumes/<drive>`, WSL's `/mnt/c`, `/Library`,
   `/Applications`, database data folders (`/var/lib/postgresql`, `mysql`, `docker`, ...) and whole personal folders
   (`~/Documents`, `~/Desktop`, `~/Library`, `~/.ssh`), a whole home (`/home/dev`, `/Users/dev`, `~dev`), every dotfile

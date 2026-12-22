@@ -153,8 +153,8 @@ _WIN_LIST = {"get-childitem", "gci", "ls", "dir"}
 _PS_PATH = {"-path", "-literalpath", "-lp", "-pspath"}
 _WIN_HOME = r"(?:~|\$home|\$env:userprofile|%userprofile%|[a-z]:[\\/]users[\\/][^\\/]+)"
 _WIN_DANGER = re.compile(
-    r"(?i)^(?:[a-z]:[\\/]?|[\\/]|~|\$home|\$env:(?:userprofile|homedrive|homepath|systemroot|windir|systemdrive|"
-    r"programfiles|programdata|appdata|localappdata)|%(?:userprofile|homedrive|homepath|systemroot|windir|systemdrive|"
+    r"(?i)^(?:[a-z]:[\\/]?|[\\/]|~|\$home|\$\{?env:(?:userprofile|homedrive|homepath|systemroot|windir|systemdrive|"
+    r"programfiles|programdata|appdata|localappdata)\}?|%(?:userprofile|homedrive|homepath|systemroot|windir|systemdrive|"
     r"programfiles|programdata|appdata|localappdata)%|[a-z]:[\\/](?:windows(?:[\\/]system32)?|users(?:[\\/][^\\/]+)?|"
     r"program files(?: \(x86\))?|programdata)"
     # a whole personal folder (`~\Documents`, `%USERPROFILE%\Desktop`, `C:\Users\me\.ssh`); files inside are fine
@@ -232,22 +232,33 @@ def _win_targets(words: list[str]) -> tuple[list[str], bool]:
 _WIN_DELETE_WORD = re.compile(r"(?i)\b(?:remove-item|ri|rm|del|erase|rd|rmdir)\b")
 
 
+def _unblock(words: list[str]) -> list[str]:
+    """Words without PowerShell script-block braces and a leading call operator: `& {Remove-Item ... C:\\Users\\me}`."""
+    words = [w for w in (x if x.startswith("${") else x.strip("{}") for x in words) if w and w != '"']
+    while words and words[0] in ("&", "."):
+        words = words[1:]
+    return words
+
+
 def _win_delete(cmd: str, depth: int = 0) -> str | None:
     """The dangerous target of a recursive Windows delete (`Remove-Item C:\\ -Recurse`, `rd /s /q %USERPROFILE%`,
     `gci C:\\ -Recurse | Remove-Item`), also inside `cmd /c "..."` or `powershell -c "..."`."""
     if depth > 2 or not _WIN_DELETE_WORD.search(cmd):
         return None
     fast = len(cmd) > 20000
-    for seg in re.split(r"[\n;]|&&|\|\|", cmd):  # all of it: padding must not push a wipe out of sight
+    for seg in re.split(r"[\n;]|(?<!\$)\{|&&|\|\|", cmd):  # all of it (padding must not push a wipe out of sight);
+        # a script block `{...}` holds commands of its own
         if not _WIN_DELETE_WORD.search(seg):
             continue
-        stages = [_words(stage, fast) for stage in seg.split("|")]
+        stages = [_unblock(_words(stage, fast)) for stage in seg.split("|")]
         for k, words in enumerate(stages):
             if not words:
                 continue
             head = words[0].lower().removesuffix(".exe")
-            if head in ("cmd", "powershell", "pwsh") and len(words) > 2 and words[1].lower() in ("/c", "/k", "-c", "-command"):
-                found = _win_delete(" ".join(words[2:]), depth + 1)
+            run = next((i for i, w in enumerate(words[1:6], 1) if w.lower() in ("/c", "/k", "-c", "-command")), 0) \
+                if head in ("cmd", "powershell", "pwsh") else 0  # after -NoProfile, -ExecutionPolicy Bypass...
+            if run and len(words) > run + 1:
+                found = _win_delete(" ".join(words[run + 1:]), depth + 1)
                 if found:
                     return found
                 continue
@@ -257,12 +268,12 @@ def _win_delete(cmd: str, depth: int = 0) -> str | None:
             if recursive:
                 bad = next((p for p in paths if _WIN_DANGER.match(p.strip("'\""))), None)
                 if bad:
-                    return bad
+                    return bad.strip("'\"{}")
             if k and stages[k - 1] and stages[k - 1][0].lower() in _WIN_LIST:  # gci C:\ -Recurse | Remove-Item
                 listed, deep = _win_targets(stages[k - 1])
                 bad = next((p for p in listed if _WIN_DANGER.match(p.strip("'\""))), None)
                 if bad and (deep or recursive):
-                    return bad
+                    return bad.strip("'\"{}")
     return None
 
 
