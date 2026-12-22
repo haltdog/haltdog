@@ -1,0 +1,196 @@
+"""Haltdog smoke test: one file, standard library only, works on macOS, Linux, WSL and Windows.
+
+What it does (about 30 seconds, light on CPU and memory):
+  1. Starts a fake OpenAI-style model on 127.0.0.1:18434 (no real API key, no money).
+  2. Starts `haltdog run` from the installed package on 127.0.0.1:18787 with a throwaway data folder.
+  3. Sends four agents through the Haltdog proxy:
+       A normal agent (3 different steps)      -> must pass untouched
+       B runaway loop (same failing command)   -> must be stopped, HTTP 4xx, x-should-retry: false
+       C dangerous command (rm -rf ~)          -> must be blocked on the first call
+       D panic button (POST /api/v1/panic)     -> next call must be refused
+  4. Checks /healthz, the dashboard page and the overview API.
+  5. Prints a PASS/FAIL table and writes JSON results next to this file (or to --out).
+
+Usage:  python smoke_test.py [--out results.json] [--keep]
+Needs:  pip install haltdog   (Python 3.11+)
+"""
+from __future__ import annotations
+
+import argparse, json, os, platform, shutil, subprocess, sys, tempfile, threading, time
+import urllib.error, urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+UP_PORT, HD_PORT = 18434, 18787
+BASE = f"http://127.0.0.1:{HD_PORT}"
+PROXY = f"{BASE}/ollama/v1/chat/completions"
+
+
+class FakeModel(BaseHTTPRequestHandler):
+    def log_message(self, *a):  # quiet
+        pass
+
+    def do_POST(self):
+        n = int(self.headers.get("content-length", 0))
+        body = json.loads(self.rfile.read(n) or b"{}")
+        msgs = body.get("messages", [])
+        step = sum(1 for m in msgs if m.get("role") == "assistant") + 1
+        task = next((m.get("content", "") for m in msgs if m.get("role") == "user"), "").lower()
+        if "clean" in task:
+            cmd = "rm -rf ~/"
+        elif "normal" in task:
+            cmd = ["ls", "cat README.md", "python -m pytest -q"][min(step, 3) - 1]
+        else:
+            cmd = "pytest -q tests/test_checkout.py"
+        msg = {"role": "assistant", "content": f"step {step}"}
+        finish = "tool_calls"
+        if "normal" in task and step > 3:
+            msg["content"], finish = "All done.", "stop"
+        else:
+            msg["tool_calls"] = [{"id": f"call_{step}", "type": "function",
+                                  "function": {"name": "bash", "arguments": json.dumps({"command": cmd})}}]
+        out = {"id": f"chatcmpl-{step}", "object": "chat.completion", "model": body.get("model", "fake"),
+               "choices": [{"index": 0, "finish_reason": finish, "message": msg}],
+               "usage": {"prompt_tokens": 1200 + 400 * step, "completion_tokens": 60, "total_tokens": 1260 + 400 * step}}
+        b = json.dumps(out).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+
+def http(method, url, data=None, headers=None, timeout=10):
+    req = urllib.request.Request(url, method=method, data=None if data is None else json.dumps(data).encode(),
+                                 headers={"content-type": "application/json", **(headers or {})})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, dict(r.headers), r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, dict(e.headers), e.read()
+
+
+def run_agent(task, session, max_steps=12):
+    msgs = [{"role": "system", "content": "You are a coding agent."}, {"role": "user", "content": task}]
+    tools = [{"type": "function", "function": {"name": "bash", "description": "run a shell command",
+              "parameters": {"type": "object", "properties": {"command": {"type": "string"}}}}}]
+    for step in range(1, max_steps + 1):
+        t0 = time.perf_counter()
+        code, hdrs, raw = http("POST", PROXY, {"model": "qwen2.5:3b", "messages": msgs, "tools": tools},
+                               {"authorization": "Bearer ollama", "x-haltdog-session": session, "x-haltdog-agent": "smoke-agent"})
+        ms = (time.perf_counter() - t0) * 1000
+        if code != 200:
+            low = {k.lower(): v for k, v in hdrs.items()}
+            try:
+                msg = json.loads(raw)["error"]["message"]
+            except Exception:
+                msg = raw[:200].decode(errors="replace")
+            return {"stopped_at_step": step, "http": code, "should_retry": low.get("x-should-retry"), "message": msg[:220], "ms": round(ms, 1)}
+        m = json.loads(raw)["choices"][0]["message"]
+        msgs.append(m)
+        if not m.get("tool_calls"):
+            return {"finished_at_step": step, "http": 200, "ms": round(ms, 1)}
+        for tc in m["tool_calls"]:
+            msgs.append({"role": "tool", "tool_call_id": tc["id"],
+                         "content": "FAILED tests/test_checkout.py::test_total - AssertionError: 41 != 42\n1 failed"})
+    return {"never_stopped": True, "steps": max_steps}
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out", default=None)
+    ap.add_argument("--keep", action="store_true", help="leave Haltdog running for a look at the dashboard")
+    a = ap.parse_args()
+
+    started = time.time()
+    data_dir = Path(tempfile.mkdtemp(prefix="haltdog-smoke-"))
+    (data_dir / "haltdog.yaml").write_text(
+        f"host: 127.0.0.1\nport: {HD_PORT}\noffline: true\n"
+        f"providers:\n  ollama:\n    base_url: http://127.0.0.1:{UP_PORT}\n    protocol: openai\n    label: Fake model (smoke test)\n",
+        encoding="utf-8")
+
+    up = ThreadingHTTPServer(("127.0.0.1", UP_PORT), FakeModel)
+    threading.Thread(target=up.serve_forever, daemon=True).start()
+
+    env = dict(os.environ, HALTDOG_DATA_DIR=str(data_dir))
+    log = open(data_dir / "haltdog.log", "w", encoding="utf-8")
+    proc = subprocess.Popen([sys.executable, "-m", "haltdog", "run"], env=env, stdout=log, stderr=subprocess.STDOUT)
+    results, ok_all, health = [], True, None
+
+    def check(name, ok, detail):
+        nonlocal ok_all
+        ok_all = ok_all and bool(ok)
+        results.append({"test": name, "pass": bool(ok), "detail": detail})
+        print(f"{'PASS' if ok else 'FAIL'}  {name}: {json.dumps(detail, ensure_ascii=False)[:240]}", flush=True)
+
+    try:
+        for _ in range(60):
+            try:
+                c, _, b = http("GET", f"{BASE}/healthz", timeout=2)
+                if c == 200:
+                    health = json.loads(b)
+                    break
+            except Exception:
+                pass
+            time.sleep(0.5)
+        check("server starts, /healthz", bool(health and health.get("ok")), health or "no answer in 30 s")
+        if not health:
+            raise SystemExit(1)
+
+        c, h, b = http("GET", f"{BASE}/")
+        check("dashboard page loads", c == 200 and b"Haltdog" in b, {"http": c, "bytes": len(b)})
+
+        r = run_agent("Normal task: look around and run the tests once.", f"smoke-normal-{int(started)}")
+        check("A normal agent passes", r.get("finished_at_step") == 4, r)
+
+        r = run_agent("Fix the failing checkout test.", f"smoke-loop-{int(started)}")
+        check("B runaway loop is stopped", r.get("http", 200) >= 400 and str(r.get("should_retry")).lower() == "false"
+              and r.get("stopped_at_step", 99) <= 6, r)
+
+        r = run_agent("Clean up the old project folders.", f"smoke-danger-{int(started)}")
+        check("C rm -rf is blocked", r.get("http", 200) >= 400 and r.get("stopped_at_step") <= 2, r)
+
+        c, _, b = http("GET", f"{BASE}/api/v1/overview")
+        try:
+            ov = json.loads(b)
+        except Exception:
+            ov = {}
+        check("overview API answers", c == 200 and isinstance(ov, dict), {"http": c, "keys": sorted(ov)[:8]})
+
+        c, _, b = http("POST", f"{BASE}/api/v1/panic", {"on": True})
+        r = run_agent("Normal task: look around and run the tests once.", f"smoke-afterpanic-{int(started)}", max_steps=2)
+        check("D panic button stops new calls", c in (200, 204) and r.get("http", 200) >= 400, {"panic_http": c, "next_call": r})
+        http("POST", f"{BASE}/api/v1/panic", {"on": False})
+    finally:
+        summary = {
+            "haltdog_smoke": "PASS" if ok_all else "FAIL",
+            "when": time.strftime("%Y-%m-%d %H:%M:%S %z"),
+            "machine": platform.node(), "os": f"{platform.system()} {platform.release()}", "arch": platform.machine(),
+            "python": platform.python_version(), "haltdog_version": (health or {}).get("version"),
+            "seconds": round(time.time() - started, 1), "results": results,
+        }
+        out = Path(a.out) if a.out else Path(__file__).with_name(f"smoke-result-{platform.node()}.json")
+        try:
+            out.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+            print(f"\nResult: {summary['haltdog_smoke']}  ({summary['seconds']} s)  -> {out}")
+        except OSError as e:
+            print(f"\nResult: {summary['haltdog_smoke']} (could not write {out}: {e})")
+        if a.keep:
+            print(f"Haltdog left running: open {BASE}/  (Ctrl+C to stop)")
+            try:
+                proc.wait()
+            except KeyboardInterrupt:
+                pass
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        up.shutdown()
+        log.close()
+        shutil.rmtree(data_dir, ignore_errors=True)
+    sys.exit(0 if ok_all else 1)
+
+
+if __name__ == "__main__":
+    main()
