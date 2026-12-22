@@ -81,9 +81,19 @@ sessions = Table(
     Column("equiv_cost", Boolean, nullable=False, default=False),  # True when billed by subscription
     Column("saved_usd", Float, nullable=False, default=0.0),
     Column("meta", JSON, nullable=False, default=dict),
+    # Blast-radius tree org -> client -> project -> agent (patch #9/#20). project comes from x-haltdog-project;
+    # client_id and org_id are reserved for teams and are empty for now. Added in 0.1.1: see ADDED_COLUMNS.
+    Column("project", String(100), nullable=True),
+    Column("client_id", String(100), nullable=True),
+    Column("org_id", String(64), nullable=True),
 )
 Index("ix_sessions_last", sessions.c.last_ms)
 Index("ix_sessions_actor", sessions.c.actor_id)
+Index("ix_sessions_project", sessions.c.project)
+
+# Columns added after a release. create_all() makes new databases whole but never changes an existing table,
+# so SqlRepository.init() adds these to databases made by an older version (nullable, so no data is touched).
+ADDED_COLUMNS: dict[str, tuple[str, ...]] = {"sessions": ("project", "client_id", "org_id")}
 
 steps = Table(
     "steps",

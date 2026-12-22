@@ -71,6 +71,13 @@
   keys in URLs are masked in every log line Haltdog's loggers write, at any log level. A test sends keys in
   headers, the query string and the prompt, then checks the whole data folder and the logs for them.
 
+- Tasks store their project in an indexed column (plus empty `client_id` and `org_id`, reserved for the
+  org → client → project → agent tree). Project totals after a restart and the Projects table are one SQL
+  query each instead of a scan of recent tasks (which stopped at 5,000 tasks). `GET /api/v1/sessions?project=`.
+- Upgrades: a database made by 0.1.0 gets the new columns and index on start, nothing else is touched.
+  Checked by starting 0.1.1 on data written by 0.1.0 from PyPI (settings, tasks, stops, audit chain all kept),
+  and on PostgreSQL 17.
+
 ### Security
 - The dashboard and its API refuse requests from other web sites (Origin check on every change) and host names
   that only DNS rebinding would send, so a web page in your browser cannot read tasks, pause agents, change

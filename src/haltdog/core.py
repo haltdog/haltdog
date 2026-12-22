@@ -299,12 +299,7 @@ class Watchdog:
             self.cost_today[a] = float(m.get("cost_usd") or 0.0)
         self.cost_today_project = {}
         midnight = int(datetime.strptime(self.today, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp() * 1000)
-        project_of = {s["id"]: (s.get("meta") or {}).get("project")
-                      for s in await self.repo.list_sessions(since_ms=midnight, limit=5000)}
-        for sid, cost in (await self.repo.cost_by_session_since(midnight)).items():
-            name = project_of.get(sid)
-            if name:
-                self.cost_today_project[name] = self.cost_today_project.get(name, 0.0) + cost
+        self.cost_today_project = await self.repo.cost_by_project_since(midnight)
 
     async def _apply_saved_settings(self) -> None:
         saved = await self.repo.get_settings()
@@ -806,7 +801,7 @@ class Watchdog:
             await self.repo.upsert_session(ctx.session_id, ctx.actor_id, provider=ctx.provider,
                                            model=ctx.request.model, title=title,
                                            equiv_cost=ctx.billing == "subscription",
-                                           meta={"project": ctx.project} if ctx.project else {})
+                                           meta={"project": ctx.project} if ctx.project else {}, project=ctx.project)
             self.known_sessions.add(ctx.session_id)
             self.session_actor[ctx.session_id] = ctx.actor_id
 
@@ -822,7 +817,7 @@ class Watchdog:
             title = mask(ctx.request.first_user_text, limit=90) if self.settings.record_level >= 1 else None
             item.session = {"session_id": ctx.session_id, "actor_id": ctx.actor_id, "provider": ctx.provider,
                             "model": ctx.request.model, "title": title, "equiv_cost": ctx.billing == "subscription",
-                            "meta": {"project": ctx.project} if ctx.project else {}}
+                            "meta": {"project": ctx.project} if ctx.project else {}, "project": ctx.project}
             self.known_sessions.add(ctx.session_id)
             self.session_actor[ctx.session_id] = ctx.actor_id
         events: list[dict[str, Any]] = []

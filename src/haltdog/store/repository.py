@@ -16,11 +16,12 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Iterable
 
-from sqlalchemy import BigInteger, Float, Integer, String, and_, bindparam, desc, func, select, update
+from sqlalchemy import BigInteger, Float, Integer, String, and_, bindparam, desc, func, inspect, select, update
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from .schema import (
+    ADDED_COLUMNS,
     actions,
     actors,
     alerts_log,
@@ -94,7 +95,15 @@ class Repository(ABC):
     @abstractmethod
     async def list_sessions(self, *, light: str | None = None, actor_id: str | None = None,
                             status: str | None = None, since_ms: int | None = None,
-                            limit: int = 100) -> list[dict[str, Any]]: ...
+                            limit: int = 100, project: str | None = None) -> list[dict[str, Any]]: ...
+
+    @abstractmethod
+    async def projects_since(self, since_ms: int) -> list[str]:
+        """Names of the projects with a task active since since_ms."""
+
+    @abstractmethod
+    async def cost_by_project_since(self, since_ms: int) -> dict[str, float]:
+        """Spend per project from the calls made since since_ms."""
 
     # steps / signals / actions
     @abstractmethod
@@ -212,6 +221,26 @@ class SqlRepository(Repository):
                 await conn.exec_driver_sql("PRAGMA journal_mode=WAL")
                 await conn.exec_driver_sql("PRAGMA synchronous=NORMAL")
             await conn.run_sync(metadata.create_all)
+            await conn.run_sync(self._add_missing_columns)
+
+    def _add_missing_columns(self, sync_conn: Any) -> None:
+        """Bring a database made by an older version up to date: add new nullable columns and their indexes."""
+        insp = inspect(sync_conn)
+        for table_name, names in ADDED_COLUMNS.items():
+            table = metadata.tables[table_name]
+            have = {c["name"] for c in insp.get_columns(table_name)}
+            added = [n for n in names if n not in have]
+            for name in added:
+                col = table.c[name]
+                sync_conn.exec_driver_sql(f'ALTER TABLE {table_name} ADD COLUMN {name} '
+                                          f'{col.type.compile(dialect=sync_conn.dialect)}')
+            if added:
+                for idx in table.indexes:
+                    idx.create(sync_conn, checkfirst=True)
+            if table_name == "sessions" and "project" in added:  # 0.1.1 kept the project in meta first
+                expr = "meta->>'project'" if self._is_pg else "json_extract(meta, '$.project')"
+                sync_conn.exec_driver_sql(f"UPDATE sessions SET project = {expr} "
+                                          f"WHERE project IS NULL AND {expr} IS NOT NULL")
 
     async def close(self) -> None:
         await self.engine.dispose()
@@ -305,8 +334,10 @@ class SqlRepository(Repository):
 
     async def list_sessions(self, *, light: str | None = None, actor_id: str | None = None,
                             status: str | None = None, since_ms: int | None = None,
-                            limit: int = 100) -> list[dict[str, Any]]:
+                            limit: int = 100, project: str | None = None) -> list[dict[str, Any]]:
         conds = []
+        if project:
+            conds.append(sessions.c.project == project)
         if light:
             conds.append(sessions.c.light == light)
         if actor_id:
@@ -330,6 +361,18 @@ class SqlRepository(Repository):
 
     async def list_steps(self, session_id: str) -> list[dict[str, Any]]:
         return await self._fetchall(select(steps).where(steps.c.session_id == session_id).order_by(steps.c.seq))
+
+    async def projects_since(self, since_ms: int) -> list[str]:
+        stmt = (select(sessions.c.project).where(sessions.c.last_ms >= since_ms, sessions.c.project.isnot(None))
+                .distinct())
+        return [r["project"] for r in await self._fetchall(stmt)]
+
+    async def cost_by_project_since(self, since_ms: int) -> dict[str, float]:
+        stmt = (select(sessions.c.project, func.sum(steps.c.cost_usd).label("cost"))
+                .select_from(steps.join(sessions, steps.c.session_id == sessions.c.id))
+                .where(steps.c.created_ms >= since_ms, sessions.c.project.isnot(None))
+                .group_by(sessions.c.project))
+        return {r["project"]: float(r["cost"] or 0.0) for r in await self._fetchall(stmt)}
 
     async def cost_by_session_since(self, since_ms: int) -> dict[str, float]:
         stmt = (select(steps.c.session_id, func.sum(steps.c.cost_usd).label("cost"))

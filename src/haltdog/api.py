@@ -146,9 +146,10 @@ async def overview(request: Request) -> dict[str, Any]:
 
 @router.get("/sessions")
 async def sessions(request: Request, light: str | None = None, status: str | None = None, agent: str | None = None,
-                   limit: int = 100) -> list[dict[str, Any]]:
+                   project: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
     wd = wd_of(request)
-    rows = await wd.repo.list_sessions(light=light, status=status, actor_id=agent, limit=min(limit, 500))
+    rows = await wd.repo.list_sessions(light=light, status=status, actor_id=agent, project=project,
+                                       limit=min(limit, 500))
     for r in rows:
         r["agent"] = wd.actor_names.get(r["actor_id"], r["actor_id"])
         r["paused"] = r["id"] in wd.paused_sessions
@@ -366,10 +367,7 @@ async def list_projects(request: Request) -> list[dict[str, Any]]:
     """Projects seen in the last 7 days (x-haltdog-project), with today's spend, budget and pause state."""
     wd = wd_of(request)
     names = set(wd.cost_today_project) | set(wd.paused_projects) | set(wd.settings.project_budgets or {})
-    for s in await wd.repo.list_sessions(since_ms=now_ms() - 7 * 86_400_000, limit=2000):
-        p = (s.get("meta") or {}).get("project")
-        if p:
-            names.add(p)
+    names |= set(await wd.repo.projects_since(now_ms() - 7 * 86_400_000))
     out = []
     for n in sorted(names, key=str.lower):
         p = wd.paused_projects.get(n)
