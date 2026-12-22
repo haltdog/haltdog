@@ -426,9 +426,13 @@
     const stopAct = d.actions.find((a) => (a.kind === "pause" || a.kind === "block") && a.by === "rule");
     const manual = d.actions.find((a) => a.kind === "pause" && a.by !== "rule");
     const paused = s.paused || s.status === "paused";
-    const happened = leadSig ? leadSig.summary : "No problems found. This task looks healthy.";
+    // calls refused before they were sent (a paused agent or project, a spent budget, a personal ID) are not signals
+    const refused = d.actions.filter((a) => a.kind === "reject" && a.by === "gate");
+    const firstSentence = (t) => { const i = (t || "").indexOf(". "); return i > 0 ? t.slice(0, i + 1) : (t || ""); };
+    const happened = leadSig ? leadSig.summary : refused.length ? firstSentence(refused[0].reason) : "No problems found. This task looks healthy.";
+    const refusedDid = refused.length ? `${window.HD.brand} refused ${plural(refused.length, "call")} before ${refused.length > 1 ? "they were" : "it was"} sent${refused.some((a) => a.rule_id === "X09") ? "; nothing reached the model, and the agent was told to remove or mask the number" : ""}.` : "";
     const did = stopAct ? `${window.HD.brand} ${stopAct.kind === "block" ? "blocked the request" : "stopped the next retry"} in ${ms(stopAct.latency_ms)}. ${paused ? "The task is paused." : "The task was resumed afterwards."}`
-      : manual ? `The task was paused by ${manual.by === "dashboard" ? "you" : esc(manual.by)}.` : d.signals.some((g) => g.disposition === "shadow") ? "Watch only: it recorded that it would have stopped this task." : "Nothing. It watched every call.";
+      : manual ? `The task was paused by ${manual.by === "dashboard" ? "you" : esc(manual.by)}.` : refusedDid ? refusedDid : d.signals.some((g) => g.disposition === "shadow") ? "Watch only: it recorded that it would have stopped this task." : "Nothing. It watched every call.";
     const can = paused ? "Check the last result before you resume. Loop checks wait for 10 steps." : s.status === "active" ? "Nothing needed. You can pause this task at any time." : "Nothing needed. The task has finished.";
     const sigByStep = {};
     d.signals.forEach((g) => { (sigByStep[g.step_id] = sigByStep[g.step_id] || []).push(g); });
@@ -889,7 +893,9 @@
   };
   function summarizeDetail(d) {
     if (!d || typeof d !== "object") return String(d ?? "");
-    if (d.mode) return d.mode === "enforce" ? "Protect" : d.mode === "shadow" ? "Watch only" : d.mode;
+    const modeName = (m) => ({ enforce: "Protect", shadow: "Watch only", alert: "Alert only", inherit: "follows global" })[m] || m;
+    if (d.rule && "enabled" in d) return `${d.rule}: ${d.enabled === false ? "off" : "on"}${d.mode ? ", " + modeName(d.mode) : ""}`;
+    if (d.mode) return modeName(d.mode);
     return Object.entries(d).slice(0, 3).map(([k, v]) => `${k}: ${typeof v === "object" ? JSON.stringify(v) : v}`).join(", ");
   }
 
