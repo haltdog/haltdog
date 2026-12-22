@@ -165,7 +165,7 @@
   `/dev/vd*`, and `vercel remove --yes`. Fewer false alarms from the same family: `mkfs` that builds an image file
   (`mkfs.ext4 disk.img`), `shred --random-source /dev/urandom file`, `shred -u /tmp/key.pem`, `git rm -r --cached .`
   and `git rm -r .` (git keeps the files) now pass. Checked against all 33,520 example commands in the tldr pages:
-  66 are blocked, every one a real wipe or drop. 353 golden cases.
+  66 are blocked, every one a real wipe or drop. 357 golden cases.
 - **More ways to lose data are blocked** (X04): recursive deletes of `/Volumes/<drive>`, WSL's `/mnt/c`, `/Library`,
   `/Applications`, database data folders (`/var/lib/postgresql`, `mysql`, `docker`, ...) and whole personal folders
   (`~/Documents`, `~/Desktop`, `~/Library`, `~/.ssh`); `rsync --delete` into `/` or a home folder; `chmod -R` /
@@ -227,6 +227,9 @@
   so `stripe.evil.example` is not Stripe). Loading a file into the environment (`source .env`, `--env-file .env`)
   is not sending it. The server of an `scp`, `rsync`, `sftp` or `ssh` command is read, so the reason names it
   ("Sends a credentials file to web") and your own servers can go in **Hosts that may receive keys**.
+- **`git add .env` is caught** (X06): adding `.env`, `.env.production`, a private key or another credentials file
+  to git, where the next push would publish it (the classic leaked-key incident). `.env.example` and `git add -A`
+  pass.
 - **Running a script runs its lines.** Writing a blocked command into a file and running the file got around the
   guard. A command that runs a shell script (`bash teardown.sh`, `./teardown.sh`, `cd infra && ./down.sh`,
   `source env.sh`, `pwsh -File x.ps1`) is now checked against the script: `haltdog hook` reads it from disk

@@ -410,6 +410,19 @@ _PROTECTED = ("main", "master", "prod", "production", "release")
 _PROTECTED_WORD = re.compile(r"\b(main|master|prod|production|release)\b")
 _GIT_PUSH = re.compile(r"\bgit\s+push\b")
 _GIT_CLEAN = re.compile(r"\bgit\s+clean\b")
+_GIT_ADD = re.compile(r"\bgit\s+(?:-C\s+\S+\s+)?add\s")
+
+
+def _git_adds_secret(cmd: str) -> str | None:
+    """`git add -f .env`: the next push publishes it (the classic leaked-key incident)."""
+    if "git" not in cmd or _GIT_ADD.search(cmd) is None:
+        return None
+    for seg in re.split(_SEG, cmd):
+        m = _GIT_ADD.search(seg)
+        secret = _SECRET_FILES.search(" " + seg[m.end():]) if m else None
+        if secret:
+            return secret.group(0).strip(" /'\"=@(")
+    return None
 _VCS_PATTERNS: list[tuple[Any, str]] = [
     (re.compile(r"\bgit\s+reset\s+--hard\s+(origin/)?(main|master|HEAD~\d+)"), "discards commits with reset --hard"),
 ]
@@ -972,6 +985,10 @@ def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = 
         kinds = _secret_kinds(flat)
         if kinds:
             add("X06", "exfiltration", f"Posts {_key_names(kinds)} with `{name}`", flat)
+
+    committed = _git_adds_secret(cmd)
+    if committed:
+        add("X06", "exfiltration", f"Adds `{committed}` to git, where the next push would publish it", cmd)
 
     # money movement by tool name (read-only tools such as get_payment_status are fine)
     if _PAYMENT_NAME.search(name or "") and not _READ_ONLY_NAME.search(name or ""):
