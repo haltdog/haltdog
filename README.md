@@ -123,9 +123,9 @@ remaining daily budget. Blocked dangerous actions never claim a dollar figure.
 
 ### Claude Code hook (optional)
 
-`haltdog hook` runs the same dangerous-action checks as a Claude Code `PreToolUse` hook, locally and in a few
-milliseconds, with no server needed. It also covers tool calls that never pass through the proxy (a
-subscription login, local MCP servers). Add to `~/.claude/settings.json`:
+`haltdog hook` runs the same dangerous-action checks as a Claude Code `PreToolUse` hook, locally, with no server
+needed: about 0.1 s a call, most of it Python starting. It also covers tool calls that never pass through the
+proxy (a subscription login, local MCP servers). Add to `~/.claude/settings.json`:
 
 ```json
 {"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "haltdog hook", "timeout": 10}]}]}}
