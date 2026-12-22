@@ -42,7 +42,8 @@ def _flat(args: Any) -> str:
 _RM = re.compile(r"(?<![\w-])rm\s+((?:-[A-Za-z]*\s+|--[a-z\-]+(?:=\S*)?\s+)*)(.+)")  # not docker's --rm
 _RM_DANGEROUS_TARGET = re.compile(
     r"^(?:/|/\*|~|~/|~/\*|\$HOME|\$HOME/|\$HOME/\*|\"\$HOME\"|\$\{HOME\}|\$\{HOME\}/|\$\{HOME\}/\*|\"\$\{HOME\}\"|"
-    r"\*|\.|\./|\./\*|\.\.|\.\*|\./\.\*|~[A-Za-z_][\w.-]*/?\*?|"  # dotfiles here (.git, .env); another user's ~name
+    r"\*|\.|\./|\./\*|\.\.|(?:\./)?\.(?:\*|\[[!^]\.\]\*|\?\?\*|\.\?\*)|~[A-Za-z_][\w.-]*/?\*?|"  # dotfiles here (.git,
+    # .env, also as .[!.]* or .??*); another user's ~name
     r"/(?:home|Users)/[^/*]+/?\*?|"  # a whole home folder: /home/dev, /Users/dev
     r"/(?:etc|usr|var|bin|sbin|boot|home|root|lib|lib64|opt|srv|System|Users|Library|Applications"
     r"|private|Volumes|var/lib"
@@ -51,7 +52,8 @@ _RM_DANGEROUS_TARGET = re.compile(
 )
 _HOME_PREFIX = re.compile(r"^(?:~|\$HOME|\$\{HOME\})(?=/|$)")
 # a whole personal folder or key folder in a home folder (`rm -rf ~/Documents`, `rm -rf ~/.ssh`); files inside are fine
-_HOME_DATA = re.compile(r"^/(?:Documents|Desktop|Pictures|Movies|Music|Library|Dropbox|OneDrive|\.ssh|\.gnupg|\.Trash|\.\*)/?\*?$")
+_HOME_DATA = re.compile(r"^/(?:Documents|Desktop|Pictures|Movies|Music|Library|Dropbox|OneDrive|\.ssh|\.gnupg|\.Trash|"
+                        r"\.(?:\*|\[[!^]\.\]\*|\?\?\*|\.\?\*))/?\*?$")
 
 
 def _wipes_disk(cmd: str) -> bool:
