@@ -44,7 +44,8 @@
   users with your text as a normal assistant message (JSON or stream, in the Anthropic, OpenAI Chat Completions
   and Responses, Gemini and Ollama formats) instead of an error, so the chat ends politely. Nothing goes upstream,
   the stop is recorded as before and the response carries `x-haltdog-blocked`. Checked with the official
-  anthropic, openai, google-genai and ollama SDKs. Agents page > Edit rules.
+  anthropic, openai, google-genai and ollama SDKs. Agents page > Edit rules. The stop alert quotes the reply
+  ("Its users get your reply meanwhile"), and webhooks carry `customer_reply: true`.
 - **Audit export for auditors**: Settings > Audit log > Download CSV (or `/api/v1/audit/export?format=csv|json`,
   optional `days`). Every record keeps its time, who, event, detail and SHA-256 chain hashes, and
   **`haltdog audit verify FILE`** recomputes the chain offline: it names the first record that was edited,

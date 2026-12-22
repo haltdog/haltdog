@@ -32,6 +32,15 @@ def test_stop_alert_says_it_is_safe_to_sleep():
     assert _buttons(markup) == ["r", "x", "k", "no"]
 
 
+def test_stop_alert_quotes_the_customer_reply():
+    text, _ = TelegramChannel.render(_alert(customer_reply="A colleague will <b>reply</b> soon."))
+    assert "💬 Its users get your reply meanwhile: “A colleague will &lt;b&gt;reply&lt;/b&gt; soon.”" in text
+    text, _ = TelegramChannel.render(_alert(customer_reply="x" * 300))
+    assert "x" * 139 + "…”" in text
+    assert "Its users get" not in TelegramChannel.render(_alert(kind="shadow", customer_reply="hi"))[0]
+    assert "Its users get" not in TelegramChannel.render(_alert())[0]
+
+
 def test_budget_stop_offers_five_dollars_more():
     _, markup = TelegramChannel.render(_alert(rule_id="B01", label="token_burn_spike", rule_name="Daily budget"))
     assert _buttons(markup) == ["r", "b", "k", "no"]

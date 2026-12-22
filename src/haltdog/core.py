@@ -930,6 +930,7 @@ class Watchdog:
                     signal_id=sig_id, spent_usd=self.engine.state(ctx.session_id).total_cost, saved_usd=saved,
                     kill_ms=kill_ms, dashboard_url=f"{self.settings.dashboard_url}/sessions/{ctx.session_id}",
                     project=ctx.project or (sess.get("meta") or {}).get("project"),
+                    customer_reply=ctx.guard.customer_reply if disposition in ("paused", "blocked") else "",
                 ), signal_id=sig_id, session_id=ctx.session_id))
             self.publish(self._signal_event(ctx, d, disposition, saved, kill_ms))
         if saved_total:

@@ -42,6 +42,7 @@ class Alert:
     expires_s: int | None = None
     currency: str = "USD"  # how the person reads money (display only; webhooks always carry US$)
     aud_per_usd: float = 1.0
+    customer_reply: str = ""  # what the agent's users are told while it is stopped (support bots)
 
     def money(self, usd: float) -> str:
         if self.currency == "AUD":
@@ -81,6 +82,7 @@ class Alert:
             "project": self.project,
             "approval_id": self.approval_id,
             "expires_s": self.expires_s,
+            "customer_reply": bool(self.customer_reply),  # its users get the agent's customer reply meanwhile
             "ts": int(time.time()),
         }
 
@@ -124,6 +126,9 @@ class TelegramChannel:
         if stopped:
             lines.append("")
             lines.append("✅ Already stopped. It stays stopped until you resume it, so you can go back to sleep.")
+            if alert.customer_reply:
+                quote = alert.customer_reply if len(alert.customer_reply) <= 140 else alert.customer_reply[:139] + "…"
+                lines.append(f"💬 Its users get your reply meanwhile: “{e(quote)}”")
             lines.append("Next: Resume if it was doing real work, or leave it.")
         if alert.dashboard_url.startswith("https://"):
             lines.append(f'<a href="{e(alert.dashboard_url)}">Open in dashboard</a>')
