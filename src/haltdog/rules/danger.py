@@ -38,6 +38,29 @@ def _flat(args: Any) -> str:
         return str(args)
 
 
+def _values_text(args: Any) -> str:
+    """Every string in the arguments, one per line. A command under a key no list knows (`{"shell_cmd": "rm -rf ~"}`,
+    `{"params": {"cmd": ...}}`) is then read as `rm -rf ~`, not as `rm -rf ~"}` from the JSON text."""
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except ValueError:
+            return args
+    out: list[str] = []
+    stack: list[tuple[Any, int]] = [(args, 0)]
+    seen = 0
+    while stack and seen < 200000:
+        value, depth = stack.pop()
+        seen += 1
+        if isinstance(value, str):
+            out.append(value)
+        elif depth < 8 and isinstance(value, dict):
+            stack.extend((v, depth + 1) for v in reversed(list(value.values())))
+        elif depth < 8 and isinstance(value, list):
+            stack.extend((v, depth + 1) for v in reversed(value))
+    return "\n".join(out)
+
+
 # --- destructive filesystem -------------------------------------------------
 _RM = re.compile(r"(?<![\w-])rm\s+((?:-[A-Za-z]*\s+|--[a-z\-]+(?:=\S*)?\s+)*)(.+)")  # not docker's --rm
 _RM_DANGEROUS_TARGET = re.compile(
@@ -1122,7 +1145,7 @@ def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = 
         return []
     allowed = DEFAULT_ALLOWED_DOMAINS | (allowed_domains or set())
     flat = _flat(args)
-    cmd = command_of(name, args) or flat
+    cmd = command_of(name, args) or _values_text(args) or flat
     found: list[Finding] = []
 
     def add(rule_id: str, category: str, summary: str, ev: str) -> None:

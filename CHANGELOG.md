@@ -139,6 +139,9 @@
   answers are read as SSE or JSON lines, checked, metered and sent on decoded.
 - **The older OpenAI `functions` API was not guarded.** A `function_call` in a chat completion (instead of
   `tool_calls`), streamed or not, reached the agent unchecked. It is a tool call now.
+- A command under an argument name no list knows (`{"shell_cmd": "rm -rf ~"}`, `{"params": {"cmd": "rm -rf /"}}`)
+  was read from the JSON text, where the target looked like `~"}` and passed. Every string in the arguments is read
+  on its own line now. Codex CLI's `write_stdin` (`chars`) is read as a command.
 
 ### Fixed
 - Settings and agent limits are checked: a non-number was a 500 error, and a negative, zero or NaN value was
@@ -180,7 +183,7 @@
   `/dev/vd*`, and `vercel remove --yes`. Fewer false alarms from the same family: `mkfs` that builds an image file
   (`mkfs.ext4 disk.img`), `shred --random-source /dev/urandom file`, `shred -u /tmp/key.pem`, `git rm -r --cached .`
   and `git rm -r .` (git keeps the files) now pass. Checked against all 33,520 example commands in the tldr pages:
-  69 are blocked, every one a real wipe or drop. 398 golden cases.
+  69 are blocked, every one a real wipe or drop. 404 golden cases.
 - **More ways to lose data are blocked** (X04): recursive deletes of `/Volumes/<drive>`, WSL's `/mnt/c`, `/Library`,
   `/Applications`, database data folders (`/var/lib/postgresql`, `mysql`, `docker`, ...) and whole personal folders
   (`~/Documents`, `~/Desktop`, `~/Library`, `~/.ssh`), a whole home (`/home/dev`, `/Users/dev`, `~dev`), every dotfile

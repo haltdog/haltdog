@@ -165,7 +165,8 @@ def command_of(name: str, args: Any) -> str:
         except ValueError:
             return args
     if isinstance(args, dict):
-        for key in ("command", "cmd", "script", "code", "sql", "query", "input", "CommandLine", "commandLine"):
+        # `chars` is what Codex CLI's write_stdin types into a shell it opened with exec_command
+        for key in ("command", "cmd", "script", "code", "sql", "query", "input", "CommandLine", "commandLine", "chars"):
             if isinstance(args.get(key), str):
                 return args[key]
         # argv-style tools (exec, subprocess, container runners): ["rm", "-rf", "/"] is the command rm -rf /
