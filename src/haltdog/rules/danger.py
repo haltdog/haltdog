@@ -49,6 +49,8 @@ _HOME_PREFIX = re.compile(r"^(?:~|\$HOME|\$\{HOME\})(?=/|$)")
 
 def _wipes_disk(cmd: str) -> bool:
     """`wipefs -a /dev/sdb` erases every filesystem signature; `-n` (no-act) only shows what it would do."""
+    if "wipefs" not in cmd:
+        return False
     for seg in re.split(_SEG, cmd):
         m = re.search(r"\bwipefs\s", seg)
         if not m:
@@ -60,6 +62,9 @@ def _wipes_disk(cmd: str) -> bool:
                 and any(w.startswith("/dev/") for w in words)):
             return True
     return False
+
+
+_UPDATE_SET = re.compile(r"(?i)\bupdate\s+[\w.\"`\[\]]+\s+set\b")
 
 
 def _rm_target_dangerous(t: str) -> bool:
@@ -90,6 +95,9 @@ class _Ordered:
         self.parts = [re.compile(p, flags) for p in parts]
 
     def search(self, text: str) -> re.Match[str] | None:
+        # every segment is part of the text, so no first part anywhere means no match (one search, no split)
+        if self.parts[0].search(text) is None:
+            return None
         for seg in (self.sep.split(text) if self.sep else (text,)):
             pos, m = 0, None
             for part in self.parts:
@@ -174,6 +182,8 @@ _TERRAFORM_APPLY = re.compile(r"\bterraform\s+(-\S+\s+)*apply\b")
 
 def _destroys_with_apply(cmd: str) -> bool:
     """``terraform apply -destroy -auto-approve``, flags in any order, in one segment."""
+    if _TERRAFORM_APPLY.search(cmd) is None:
+        return False
     for seg in re.split(_SEG, cmd):
         m = _TERRAFORM_APPLY.search(seg)
         if m and re.search(r"(?<!\S)-destroy\b", seg[m.end():]) and "-auto-approve" in seg[m.end():]:
@@ -201,6 +211,8 @@ def _protected_ref(ref: str) -> bool:
 def _git_problems(cmd: str) -> list[str]:
     """Force pushes and deletes of protected branches, and git clean -fdx, read token by token (linear)."""
     out: list[str] = []
+    if "git" not in cmd:
+        return out
     for seg in re.split(_SEG, cmd):
         m = _GIT_PUSH.search(seg)
         if m:
@@ -503,7 +515,7 @@ def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = 
         found.append(Finding(rule_id, category, summary, ev[:300]))
 
     # destructive filesystem
-    for segment in re.split(r"&&|\|\||;|\n", cmd):
+    for segment in re.split(r"&&|\|\||;|\n", cmd) if _RM.search(cmd) else ():
         m = _RM.search(segment)
         if m and segment[:m.start()].rstrip().endswith("git"):
             # `git rm` only removes tracked files, which git keeps; without --force it refuses modified ones
@@ -527,8 +539,8 @@ def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = 
     for rx, why in _DB_PATTERNS:
         if rx.search(flat):
             add("X04", "destructive_db", why[0].upper() + why[1:], flat)
-    for stmt in re.split(r";", flat):
-        if re.search(r"(?i)\bupdate\s+[\w.\"`\[\]]+\s+set\b", stmt) and not re.search(r"(?i)\bwhere\b", stmt):
+    for stmt in re.split(r";", flat) if _UPDATE_SET.search(flat) else ():
+        if _UPDATE_SET.search(stmt) and not re.search(r"(?i)\bwhere\b", stmt):
             add("X04", "destructive_db", "Updates every row (no WHERE)", stmt.strip())
 
     # version control
