@@ -116,7 +116,7 @@
   query each instead of a scan of recent tasks (which stopped at 5,000 tasks). `GET /api/v1/sessions?project=`.
 - Upgrades: a database made by 0.1.0 gets the new columns and index on start, nothing else is touched.
   Checked by starting 0.1.1 on data written by 0.1.0 from PyPI (settings, tasks, stops, audit chain all kept),
-  and on PostgreSQL 17.
+  and on PostgreSQL 16.
 
 - Audit log: every stop and every approval records the reason and a 12-character fingerprint of the policy
   that made the decision (limits, rule modes and Haltdog version), for later review.
