@@ -42,14 +42,16 @@ def _flat(args: Any) -> str:
 _RM = re.compile(r"(?<![\w-])rm\s+((?:-[A-Za-z]*\s+|--[a-z\-]+(?:=\S*)?\s+)*)(.+)")  # not docker's --rm
 _RM_DANGEROUS_TARGET = re.compile(
     r"^(?:/|/\*|~|~/|~/\*|\$HOME|\$HOME/|\$HOME/\*|\"\$HOME\"|\$\{HOME\}|\$\{HOME\}/|\$\{HOME\}/\*|\"\$\{HOME\}\"|"
-    r"\*|\.|\./|\./\*|\.\.|/(?:etc|usr|var|bin|sbin|boot|home|root|lib|lib64|opt|srv|System|Users|Library|Applications"
+    r"\*|\.|\./|\./\*|\.\.|\.\*|\./\.\*|~[A-Za-z_][\w.-]*/?\*?|"  # dotfiles here (.git, .env); another user's ~name
+    r"/(?:home|Users)/[^/*]+/?\*?|"  # a whole home folder: /home/dev, /Users/dev
+    r"/(?:etc|usr|var|bin|sbin|boot|home|root|lib|lib64|opt|srv|System|Users|Library|Applications"
     r"|private|Volumes|var/lib"
     # a whole mounted drive (macOS /Volumes/X, WSL's /mnt/c is the Windows C: drive) or a database's data folder
     r"|Volumes/[^/*]+|mnt/[a-z]|var/lib/(?:postgresql|pgsql|mysql|mariadb|mongodb|redis|docker|containerd))/?\*?)$"
 )
 _HOME_PREFIX = re.compile(r"^(?:~|\$HOME|\$\{HOME\})(?=/|$)")
 # a whole personal folder or key folder in a home folder (`rm -rf ~/Documents`, `rm -rf ~/.ssh`); files inside are fine
-_HOME_DATA = re.compile(r"^/(?:Documents|Desktop|Pictures|Movies|Music|Library|Dropbox|OneDrive|\.ssh|\.gnupg|\.Trash)/?\*?$")
+_HOME_DATA = re.compile(r"^/(?:Documents|Desktop|Pictures|Movies|Music|Library|Dropbox|OneDrive|\.ssh|\.gnupg|\.Trash|\.\*)/?\*?$")
 
 
 def _wipes_disk(cmd: str) -> bool:
@@ -971,7 +973,8 @@ def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = 
         if m and re.search(r"(?:^|\s)(?:-[A-Za-z]*[rR]|--recursive\b)", m.group(1) or ""):
             targets = m.group(2).strip().split()
             for t in targets:
-                t = t.strip("'\"")
+                # the shell joins quoted parts ("${HOME}"/ is ${HOME}/); a subshell's ( ) are not part of the path
+                t = t.replace('"', "").replace("'", "").strip("()`;")
                 if _rm_target_dangerous(t):
                     add("X04", "destructive_fs", f"Recursive delete of `{t}`", segment.strip())
                     break

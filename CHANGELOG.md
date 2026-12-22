@@ -165,10 +165,11 @@
   `/dev/vd*`, and `vercel remove --yes`. Fewer false alarms from the same family: `mkfs` that builds an image file
   (`mkfs.ext4 disk.img`), `shred --random-source /dev/urandom file`, `shred -u /tmp/key.pem`, `git rm -r --cached .`
   and `git rm -r .` (git keeps the files) now pass. Checked against all 33,520 example commands in the tldr pages:
-  69 are blocked, every one a real wipe or drop. 368 golden cases.
+  69 are blocked, every one a real wipe or drop. 375 golden cases.
 - **More ways to lose data are blocked** (X04): recursive deletes of `/Volumes/<drive>`, WSL's `/mnt/c`, `/Library`,
   `/Applications`, database data folders (`/var/lib/postgresql`, `mysql`, `docker`, ...) and whole personal folders
-  (`~/Documents`, `~/Desktop`, `~/Library`, `~/.ssh`); `rsync --delete` into `/` or a home folder; `chmod -R` /
+  (`~/Documents`, `~/Desktop`, `~/Library`, `~/.ssh`), a whole home (`/home/dev`, `/Users/dev`, `~dev`), every dotfile
+  (`rm -rf ~/.*`, `rm -rf .*`), and the same inside a subshell or with quoted parts (`(rm -rf ~)`, `"${HOME}"/`); `rsync --delete` into `/` or a home folder; `chmod -R` /
   `chown -R` on any system folder (only `/` with mode 777 was caught); `crontab -r`; Mongo `deleteMany({})`, Django
   `objects.all().delete()`, Rails `Model.destroy_all`, Elasticsearch `DELETE /_all`; and the other infrastructure
   tools' destroy-without-asking: `pulumi destroy --yes`, `cdk destroy --force`, `sam delete --no-prompts`,
