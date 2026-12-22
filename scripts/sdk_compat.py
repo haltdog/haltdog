@@ -6,7 +6,8 @@
 Runs Haltdog on 127.0.0.1:18995 with its built-in demo model (Anthropic and OpenAI formats) and a tiny
 fake Ollama on 18996, then drives the official Python SDKs through a stuck loop and an ``rm -rf ~/`` in
 JSON and streaming mode. Each SDK must raise its own error type, carry Haltdog's message, and send exactly
-one HTTP request per step (no retries), with max_retries=3.
+one HTTP request per step (no retries), with max_retries=3. Last, a paused support bot with a customer reply
+must hand that reply to every SDK as plain assistant text (JSON, streams, Chat Completions and Responses).
 """
 import json
 import os
@@ -204,6 +205,62 @@ def ollama_tests():
     return out
 
 
+SORRY = "Thanks for waiting! A colleague will reply to you here shortly."
+
+
+def api(method, path, body=None):
+    req = urllib.request.Request(f"{BASE}/api/v1{path}", method=method, data=json.dumps(body or {}).encode(),
+                                 headers={"content-type": "application/json"})
+    with urllib.request.urlopen(req, timeout=5) as r:
+        return json.loads(r.read() or b"{}")
+
+
+def customer_reply_tests():
+    """A stopped support bot with a customer reply: every SDK gets the reply as plain assistant text, in one request."""
+    hdr = {"x-haltdog-agent": "support-bot"}
+    anthropic.Anthropic(base_url=f"{BASE}/demo-anthropic", api_key="demo").messages.create(
+        model="demo-opus-healthy", max_tokens=64, messages=[{"role": "user", "content": "hi"}], extra_headers=hdr)
+    time.sleep(0.5)  # the agent is stored by the background writer
+    api("PUT", "/agents/support-bot/config", {"customer_reply": SORRY})
+    api("POST", "/agents/support-bot/pause")
+    out = {}
+    http, n = counting_client(anthropic.Anthropic(api_key="x"))
+    a = anthropic.Anthropic(base_url=f"{BASE}/demo-anthropic", api_key="demo", max_retries=3, http_client=http)
+    m = a.messages.create(model="demo-opus-healthy", max_tokens=64, messages=[{"role": "user", "content": "refund?"}],
+                          extra_headers=hdr)
+    out["anthropic json"] = (m.content[0].text, m.stop_reason, n["requests"])
+    with a.messages.stream(model="demo-opus-healthy", max_tokens=64, messages=[{"role": "user", "content": "x"}],
+                           extra_headers=hdr) as s:
+        out["anthropic stream"] = ("".join(s.text_stream), s.get_final_message().stop_reason, n["requests"] - 1)
+    http, n = counting_client(openai.OpenAI(api_key="x"))
+    o = openai.OpenAI(base_url=f"{BASE}/demo-openai/v1", api_key="demo", max_retries=3, http_client=http)
+    r = o.chat.completions.create(model="demo-opus-healthy", messages=[{"role": "user", "content": "x"}], extra_headers=hdr)
+    out["openai chat json"] = (r.choices[0].message.content, r.choices[0].finish_reason, n["requests"])
+    text, fin = "", None
+    for chunk in o.chat.completions.create(model="demo-opus-healthy", messages=[{"role": "user", "content": "x"}],
+                                           stream=True, stream_options={"include_usage": True}, extra_headers=hdr):
+        for ch in chunk.choices:
+            text += ch.delta.content or ""
+            fin = ch.finish_reason or fin
+    out["openai chat stream"] = (text, fin, n["requests"] - 1)
+    r = o.responses.create(model="demo-opus-healthy", input="x", extra_headers=hdr)
+    out["openai responses json"] = (r.output_text, r.status, n["requests"] - 2)
+    text, status = "", None
+    for ev in o.responses.create(model="demo-opus-healthy", input="x", stream=True, extra_headers=hdr):
+        if ev.type == "response.output_text.delta":
+            text += ev.delta
+        elif ev.type == "response.completed":
+            status = ev.response.status
+    out["openai responses stream"] = (text, status, n["requests"] - 3)
+    c = ollama.Client(host=f"{BASE}/ollama", headers=hdr)
+    r = c.chat(model="qwen-loop", messages=[{"role": "user", "content": "x"}], stream=False)
+    out["ollama json"] = (r.message.content, r.done_reason, 1)
+    parts = list(c.chat(model="qwen-loop", messages=[{"role": "user", "content": "x"}], stream=True))
+    out["ollama stream"] = ("".join(p.message.content or "" for p in parts), parts[-1].done_reason, 1)
+    api("POST", "/agents/support-bot/resume")
+    return out
+
+
 def main():
     data = Path(tempfile.mkdtemp(prefix="hd-sdk-"))
     (data / "haltdog.yaml").write_text(
@@ -238,6 +295,12 @@ def main():
         check("ollama SDK stream: rm -rf blocked mid-stream", d[0] == 2 and d[1] == "ResponseError" and "Haltdog" in d[2], str(d))
         lp = o.get("loop", (None, "", ""))
         check("ollama SDK loop stopped with 403", lp[0] is not None and "403" in lp[1] and "Haltdog" in lp[2], str(lp))
+        try:
+            replies = customer_reply_tests()
+        except Exception as e:  # noqa: BLE001
+            replies = {"error": (type(e).__name__, str(e)[:160], 0)}
+        for name, (text, end, reqs) in replies.items():
+            check(f"customer reply via {name}", text == SORRY and reqs == 1, f"{text!r}, end={end}, {reqs} request(s)")
     finally:
         proc.terminate()
         proc.wait(10)

@@ -36,6 +36,11 @@
 - Telegram stop alerts: project, what happened, burned and saved, “already stopped, you can go back to
   sleep”, and **Resume / +10 steps (or +$5 today) / Keep stopped / False alarm** buttons.
 - Settings: daily budget quick picks ($0.50, $1, $5, $20).
+- **Reply to customers when stopped** (patch #14, per agent, off by default): a stopped support bot answers its
+  users with your text as a normal assistant message (JSON or stream, in the Anthropic, OpenAI Chat Completions
+  and Responses, Gemini and Ollama formats) instead of an error, so the chat ends politely. Nothing goes upstream,
+  the stop is recorded as before and the response carries `x-haltdog-blocked`. Checked with the official
+  anthropic, openai, google-genai and ollama SDKs. Agents page > Edit rules.
 - **Audit export for auditors**: Settings > Audit log > Download CSV (or `/api/v1/audit/export?format=csv|json`,
   optional `days`). Every record keeps its time, who, event, detail and SHA-256 chain hashes, and
   **`haltdog audit verify FILE`** recomputes the chain offline: it names the first record that was edited,
@@ -92,6 +97,9 @@
   settings or approve a held call. Agents' proxy traffic is not affected.
 
 ### Fixed
+- An OpenAI Responses API reply (non-streaming) was recorded as an error, because every such reply carries
+  `"error": null`; the same for any OpenAI or Gemini body with an empty error field. OpenTelemetry spans of
+  those calls were marked failed.
 - `haltdog demo` crashed on Windows consoles that are not UTF-8 (cp1252).
 - `POST /api/v1/demo/start` with no body returned 422.
 - Several rule and masking patterns could take seconds to minutes on hostile tool output (ReDoS); all are

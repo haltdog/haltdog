@@ -826,8 +826,9 @@ class Watchdog:
 
     async def _persist_block(self, ctx: CallContext, block: Block) -> None:
         await self._ensure_actor_session(ctx)
+        reason = block.message[:500] + (" · Customer reply sent." if ctx.guard.customer_reply else "")
         await self.repo.add_action({"session_id": ctx.session_id, "actor_id": ctx.actor_id, "kind": "reject",
-                                    "by": "gate", "reason": block.message[:500], "rule_id": block.rule_id,
+                                    "by": "gate", "reason": reason, "rule_id": block.rule_id,
                                     "latency_ms": round(ctx.gate_ms, 3)})
         await self.repo.meter_add(now_ms(), ctx.actor_id, blocked=1)
         self.publish({"type": "block", "session_id": ctx.session_id, "agent": ctx.actor_name, "code": block.code})

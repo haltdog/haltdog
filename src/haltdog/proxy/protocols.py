@@ -360,7 +360,8 @@ class ResponseAccumulator:
     def on_body(self, data: Any) -> None:
         if not isinstance(data, dict):
             return
-        if "error" in data and data.get("type") in (None, "error") and not data.get("choices"):
+        # "error": null is part of every OpenAI Responses object; only a real error counts
+        if data.get("error") and data.get("type") in (None, "error") and not data.get("choices"):
             err = data["error"]
             self.error = (err.get("type") or err.get("status") or "error") if isinstance(err, dict) else str(err)
         if self.protocol == "anthropic":
@@ -439,7 +440,7 @@ class ResponseAccumulator:
             elif t in ("response.completed", "response.incomplete", "response.failed"):
                 self._responses_final(data.get("response") or {}, text=False)
         elif self.protocol == "openai":
-            if "error" in data:
+            if data.get("error"):
                 err = data["error"]
                 self.error = err.get("type", "error") if isinstance(err, dict) else str(err)
             self.model = data.get("model") or self.model
@@ -509,7 +510,7 @@ class ResponseAccumulator:
         self._openai_usage(data.get("usage"))
 
     def _gemini_chunk(self, data: dict[str, Any]) -> None:
-        if "error" in data:
+        if data.get("error"):
             err = data["error"]
             self.error = err.get("status", "error") if isinstance(err, dict) else str(err)
         self.model = data.get("modelVersion") or self.model

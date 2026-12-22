@@ -79,6 +79,7 @@ class Guardrails:
     allowed_domains: set[str] = field(default_factory=set)
     disabled_rules: set[str] = field(default_factory=set)
     rule_modes: dict[str, str] = field(default_factory=dict)  # rule_id -> shadow | alert | enforce
+    customer_reply: str = ""  # said to the agent's users instead of an error when it is stopped (support bots)
 
     def version(self) -> str:
         """Short fingerprint of this policy (limits, rule modes and Haltdog's version), written into the audit
@@ -583,6 +584,7 @@ def guardrails_from(settings: Any, actor_config: dict[str, Any] | None, rule_con
         spend_per_minute_usd=float(cfg.get("spend_per_minute_usd", settings.spend_per_minute_usd)),
         max_steps_per_session=int(cfg.get("max_steps_per_session", settings.max_steps_per_session)),
         allowed_domains=set(cfg.get("allowed_domains") or []),
+        customer_reply=str(cfg.get("customer_reply") or ""),
     )
     for rule_id in DEFAULT_OFF:
         if not (rule_configs.get(rule_id) or {}).get("enabled", False):

@@ -201,7 +201,7 @@ async def agents(request: Request) -> list[dict[str, Any]]:
         r["effective"] = {"mode": g.mode, "daily_budget_usd": g.daily_budget_usd, "burst_cost_usd": g.burst_cost_usd,
                           "drift_steps": g.drift_steps, "loop_repeat": g.loop_repeat,
                           "spend_per_minute_usd": g.spend_per_minute_usd, "max_steps_per_session": g.max_steps_per_session,
-                          "allowed_domains": sorted(g.allowed_domains)}
+                          "allowed_domains": sorted(g.allowed_domains), "customer_reply": g.customer_reply}
     return rows
 
 
@@ -215,6 +215,10 @@ class AgentConfig(BaseModel):
     max_steps_per_session: int | None = None
     allowed_domains: list[str] | None = None
     disabled_rules: list[str] | None = None
+    customer_reply: str | None = None
+
+
+CUSTOMER_REPLY_MAX = 1000
 
 
 @router.put("/agents/{actor_id}/config")
@@ -222,6 +226,12 @@ async def agent_config(actor_id: str, body: AgentConfig, request: Request) -> di
     cfg = {k: v for k, v in body.model_dump().items() if v not in (None, "", "inherit")}
     if cfg.get("mode") and cfg["mode"] not in ("shadow", "enforce"):
         raise HTTPException(400, "mode must be shadow or enforce")
+    if "customer_reply" in cfg:
+        cfg["customer_reply"] = cfg["customer_reply"].strip()
+        if len(cfg["customer_reply"]) > CUSTOMER_REPLY_MAX:
+            raise HTTPException(400, f"customer_reply is limited to {CUSTOMER_REPLY_MAX} characters")
+        if not cfg["customer_reply"]:
+            del cfg["customer_reply"]
     await wd_of(request).update_actor_config(actor_id, cfg)
     return {"ok": True, "config": cfg}
 

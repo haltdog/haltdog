@@ -38,6 +38,7 @@ from .protocols import (
     parse_request,
     sse_error_event,
 )
+from .reply import customer_reply
 from .sse import SSEFramer, parse_block
 
 log = logging.getLogger("haltdog.proxy")
@@ -116,6 +117,30 @@ def block_response(ctx_protocol: str, kind: str, block: Block) -> JSONResponse:
     )
 
 
+def _client_wants_usage(body: bytes) -> bool:
+    try:
+        opts = json.loads(body).get("stream_options")
+    except (ValueError, AttributeError):
+        return False
+    return isinstance(opts, dict) and bool(opts.get("include_usage"))
+
+
+def stopped_response(ctx: CallContext, block: Block, body: bytes = b"", query: str = "") -> Response:
+    """The agent's customer reply as a normal assistant message when it has one; otherwise the error."""
+    text = ctx.guard.customer_reply
+    if text:
+        info = ctx.request
+        usage_chunk = info.stream and not ctx.hide_usage_chunk and _client_wants_usage(body)
+        built = customer_reply(ctx.protocol, info.kind, info.model, text, stream=info.stream,
+                               gemini_sse="alt=sse" in query.lower(), usage_chunk=usage_chunk)
+        if built is not None:
+            content, media = built
+            return Response(content, status_code=200, media_type=media,
+                            headers={"x-should-retry": "false", brand.HEADER_PREFIX + "blocked": block.code,
+                                     brand.HEADER_PREFIX + "reply": "customer"})
+    return block_response(ctx.protocol, ctx.request.kind, block)
+
+
 class _ToolHold:
     """Holds back SSE events that belong to a tool call until the call is complete and checked."""
 
@@ -190,7 +215,7 @@ class Forwarder:
                 self.wd.stats["gate_ms_total"] += ctx.gate_ms
                 if block:
                     self.wd.record_block(ctx, block)
-                    return block_response(protocol, kind, block)
+                    return stopped_response(ctx, block, body, query)
         except Exception:
             self.wd.stats["fail_open"] += 1
             log.exception("watchdog pre-check failed; forwarding anyway (fail-open)")
@@ -281,7 +306,7 @@ class Forwarder:
         self.wd.evaluate(ctx, acc, status=resp.status_code, latency_ms=latency, ttft_ms=latency, stream=False,
                          blocked_stream=block is not None)
         if block is not None:
-            return block_response(ctx.protocol, ctx.request.kind, block)
+            return stopped_response(ctx, block)
         headers = _response_headers(resp)
         headers[OVERHEAD_HEADER] = f"{ctx.gate_ms + (time.perf_counter() - t_end) * 1000:.2f}"
         return Response(content=raw, status_code=resp.status_code, headers=headers)

@@ -76,6 +76,10 @@ example a LangGraph run id) groups calls into one task, `x-haltdog-project: <nam
 gives it its own budget, and `x-haltdog-user: <id>` keeps each end user's conversation apart for support bots (only
 hashed, never stored). Without them Haltdog detects agents and tasks automatically.
 
+Support bots: give the agent a **customer reply** (Agents > Edit rules, or `PUT /api/v1/agents/<id>/config` with
+`{"customer_reply": "..."}`). When it is stopped, its users get that text as a normal reply instead of an error;
+your code can still tell from the `x-haltdog-blocked` response header.
+
 ## What it catches
 
 | Signal | Rules | Default action |

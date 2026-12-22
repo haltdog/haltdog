@@ -463,7 +463,7 @@
           <div class="line">${a.paused ? status("red", "Paused") : fresh ? status("green", "Connected") : status("grey", "Idle")}${a.effective.mode === "enforce" ? pill("", "Protect") : pill("orange", "Watch only")}</div>
           <div class="line"><span class="spend">${money(used)} today</span><span class="muted">${b ? "of " + money(b) : "no budget"}</span></div>
           <div class="meter" role="progressbar" aria-label="Daily budget used" aria-valuenow="${pct.toFixed(0)}" aria-valuemin="0" aria-valuemax="100"><i class="${pct >= 100 ? "red" : pct >= 80 ? "orange" : ""}" style="width:${pct.toFixed(1)}%"></i></div>
-          <div class="facts">${plural(a.today.requests, "call")} · ${num(a.today.blocked)} blocked · ${ago(a.last_seen_ms)}<br>${num(a.effective.max_steps_per_session)} calls per task · <span class="mono">${esc(a.id)}</span></div>
+          <div class="facts">${plural(a.today.requests, "call")} · ${num(a.today.blocked)} blocked · ${ago(a.last_seen_ms)}<br>${num(a.effective.max_steps_per_session)} calls per task${a.effective.customer_reply ? " · customer reply on" : ""} · <span class="mono">${esc(a.id)}</span></div>
           <div class="foot">${a.paused ? `<button class="btn primary" type="button" data-aresume="${esc(a.id)}">Resume</button>` : `<button class="btn" type="button" data-apause="${esc(a.id)}">Pause</button>`}<button class="link-btn" type="button" data-edit="${esc(a.id)}">Edit rules</button></div></div>`;
       }).join("")}</div>` + (projects.length ? `<div class="section-head" style="margin-top:28px"><h2>Projects</h2><span class="muted">One project running away stops only that project.</span></div>
       <div class="card"><table><thead><tr><th>Project</th><th class="num">Today</th><th class="num">Daily budget</th><th>Status</th><th></th></tr></thead><tbody>${projects.map((p) => {
@@ -492,9 +492,11 @@
       ${row("daily_budget_usd", "Daily budget per agent (US$)")}${row("burst_cost_usd", "Stop after wasting (US$)")}${row("spend_per_minute_usd", "Max spend per minute (US$)")}
       ${row("loop_repeat", "Identical calls in a row", "1")}${row("drift_steps", "Steps without progress", "1")}${row("max_steps_per_session", "Max model calls per task", "1")}
       <label class="f" for="f-dom" style="margin-top:18px">Allowed outbound domains</label><input id="f-dom" type="text" name="allowed_domains" value="${esc((c.allowed_domains || []).join(", "))}" placeholder="example.org, example.com">
-      <p class="hint">Sending secrets to other domains is blocked.</p>`, async (f) => {
+      <p class="hint">Sending secrets to other domains is blocked.</p>
+      <label class="f" for="f-reply" style="margin-top:18px">Reply to customers when stopped</label><textarea id="f-reply" name="customer_reply" rows="3" maxlength="1000" placeholder="Thanks for waiting! A colleague will reply to you here shortly.">${esc(c.customer_reply || "")}</textarea>
+      <p class="hint">For support bots. When this agent is stopped, its users get this text as a normal reply instead of an error. Blank keeps the error.</p>`, async (f) => {
       const body = {};
-      for (const [k, v] of new FormData(f).entries()) { if (v === "") continue; body[k] = k === "allowed_domains" ? v.split(/[\s,]+/).filter(Boolean) : k === "mode" ? v : Number(v); }
+      for (const [k, v] of new FormData(f).entries()) { if (v.trim() === "") continue; body[k] = k === "allowed_domains" ? v.split(/[\s,]+/).filter(Boolean) : k === "mode" || k === "customer_reply" ? v : Number(v); }
       await api(`/agents/${encodeURIComponent(a.id)}/config`, { method: "PUT", body });
       toast("Saved. New limits apply to the next request."); render(true);
     });
