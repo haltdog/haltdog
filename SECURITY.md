@@ -16,10 +16,12 @@ It is a seatbelt, not a sandbox.
 **It stops:**
 
 - runaway loops, spend spikes and budgets, before the next model call is sent;
-- dangerous tool calls before the agent receives them (rule X04): recursive deletes of a home, root or system
-  folder, database drops, force pushes to protected branches, cloud and disk wipes, pipe-to-shell installers,
-  money-moving tools. A shell script the agent runs is checked line by line;
-- keys and credential files leaving the machine (X06) through a shell command or a fetch, HTTP or browser tool;
+- dangerous tool calls before the agent receives them (rule X04): recursive deletes of a home, root, system,
+  personal or mounted-drive folder (on Linux, macOS and Windows), database drops and delete-everything calls,
+  force pushes to protected branches, cloud, disk and backup wipes, pipe-to-shell installers (also PowerShell
+  `irm | iex`), money-moving tools. A shell script the agent runs is checked line by line;
+- keys and credential files leaving the machine (X06) through a shell command, a fetch, HTTP or browser tool,
+  or a message, issue or gist the agent posts;
 - personal IDs sent to the model, when you turn on X09;
 - any tool you name in `guarded_tools`, which always needs a person.
 
