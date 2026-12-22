@@ -556,6 +556,7 @@
 
   // ---------------- provider health
   const HEALTHY_LINES = { anthropic: "Responses are arriving on time.", openai: "Every request succeeded.", gemini: "No requests timed out.", deepseek: "No rate limits were reached.", ollama: "Your local model is responding." };
+  const PRICE_SRC = { "built-in": pill("", "Built-in"), yours: pill("blue", "Yours"), estimated: pill("orange", "Estimated"), local: pill("green", "Local · $0") };
   PAGES.providers = async () => {
     const d = await api("/providers");
     const rank = { green: 0, yellow: 1, red: 2 };
@@ -577,8 +578,9 @@
     };
     root.innerHTML = pageHead(title, "Based on the last 15 minutes of local traffic. No extra requests were sent.") +
       `<div class="acc prov">${items.map((p, i) => `<details${!p.models.length ? "" : ""}><summary><span class="avatar" aria-hidden="true">${esc((PROVIDERS[p.name] || p.label || p.name)[0])}</span><span class="t"><b>${esc(PROVIDERS[p.name] || p.label || p.name)}</b><small>${esc(line(p))}</small></span>${p.light ? status(p.light === "green" ? "green" : p.light === "yellow" ? "orange" : "red", p.light === "green" ? "Healthy" : p.light === "yellow" ? "Slow" : "Degraded") : status("grey", "No traffic")}${icon("chevron", "chev")}</summary>
-        <div class="acc-body flush">${p.models.length ? `<div class="table-wrap"><table><thead><tr><th>Model</th><th class="num">Requests</th><th class="num">p50</th><th class="num">p95</th><th class="num">Tokens/s</th><th class="num">429</th><th class="num">5xx</th><th class="num">Timeouts</th></tr></thead><tbody>
-          ${p.models.map((m) => `<tr><td class="mono">${esc(m.model)}</td><td class="num">${num(m.requests)}</td><td class="num">${ms(m.ttft_p50_ms)}</td><td class="num">${ms(m.ttft_p95_ms)}</td><td class="num">${m.tokens_per_s ?? "—"}</td><td class="num">${m.rate_limited_pct}%</td><td class="num">${m.server_error_pct}%</td><td class="num">${m.timeout_pct}%</td></tr>`).join("")}</tbody></table></div>`
+        <div class="acc-body flush">${p.models.length ? `<div class="table-wrap"><table><thead><tr><th>Model</th><th class="num">Requests</th><th class="num">p50</th><th class="num">p95</th><th class="num">Tokens/s</th><th class="num">429</th><th class="num">5xx</th><th class="num">Timeouts</th><th>Price</th></tr></thead><tbody>
+          ${p.models.map((m) => `<tr><td class="mono">${esc(m.model)}</td><td class="num">${num(m.requests)}</td><td class="num">${ms(m.ttft_p50_ms)}</td><td class="num">${ms(m.ttft_p95_ms)}</td><td class="num">${m.tokens_per_s ?? "—"}</td><td class="num">${m.rate_limited_pct}%</td><td class="num">${m.server_error_pct}%</td><td class="num">${m.timeout_pct}%</td><td>${PRICE_SRC[m.price] || ""}</td></tr>`).join("")}</tbody></table></div>
+          ${p.models.some((m) => m.price === "estimated") ? `<p class="hint" style="padding:0 22px 12px">Estimated: ${esc(window.HD.brand)} has no price for this model yet, so its cost is a guess. Add it under <code>pricing:</code> in <code>haltdog.yaml</code>.</p>` : ""}`
           : `<p class="muted" style="padding:0 22px 12px">Health appears after the first request through ${esc(window.HD.brand)}. Base URL: <span class="mono">${esc(p.base_url)}</span></p>`}</div></details>`).join("")}</div>
       <div class="acc">
         ${accItem("ups", "Configured upstreams", "Protocols and base URLs", `<table class="kv"><tbody>${d.configured.map((c) => `<tr><td>${esc(PROVIDERS[c.name] || c.label || c.name)}</td><td class="muted">${esc(c.protocol)}</td><td class="mono">${esc(c.base_url)}</td></tr>`).join("")}</tbody></table><p class="hint">Add your own (OpenRouter, vLLM, Azure or Bedrock gateways) under <code>providers:</code> in <code>haltdog.yaml</code>.</p>`)}

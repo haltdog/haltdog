@@ -1,5 +1,6 @@
 """Price table: DeepSeek peak/off-peak, cache-hit pricing, aliases."""
 
+import json
 from datetime import datetime, timezone
 
 import httpx
@@ -101,3 +102,31 @@ def test_openai_and_gemini_prices_with_long_context_and_dated_changes():
     assert pricing.cost_usd("gemini-3-flash-preview", output_tokens=1_000_000)[0] == pytest.approx(3.0)
     # unknown models still fall back and say so
     assert pricing.cost_usd("gpt-9-ultra", input_tokens=1)[1] is True
+
+
+def test_price_source():
+    extra = pricing.prices_from({"acme-chat": {"input": 1, "output": 2}, "gpt-5.4": {"input": 9, "output": 9}})
+    assert pricing.source("acme-chat-2", extra) == "yours"
+    assert pricing.source("gpt-5.4-2026-03-05", extra) == "yours"  # same name replaces the built-in price
+    assert pricing.source("gpt-5.4-mini", extra) == "built-in"   # a longer built-in name still wins
+    assert pricing.source("claude-sonnet-5-6") == "built-in"
+    assert pricing.source("deepseek-chat") == "estimated"  # alias priced as Flash, not on the price page
+    assert pricing.source("mystery-model") == "estimated"
+
+
+@pytest.mark.anyio
+async def test_providers_page_says_where_each_price_comes_from(tmp_path):
+    from helpers import Upstream, running_app
+
+    def answer(r):
+        model = json.loads(r.content)["model"]
+        return httpx.Response(200, json={"id": "c", "object": "chat.completion", "model": model, "choices": [
+            {"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 2}})
+    async with running_app(tmp_path, Upstream(answer), pricing={"acme-chat": {"input": 1, "output": 2}}) as (app, client):
+        for model in ("gpt-5.4", "acme-chat-1", "mystery-model"):
+            r = await client.post("/openai/v1/chat/completions", headers={"authorization": "Bearer k"},
+                                  json={"model": model, "messages": [{"role": "user", "content": model}]})
+            assert r.status_code == 200
+        h = {m["model"]: m["price"] for m in (await client.get("/api/v1/providers")).json()["health"]}
+        assert h == {"gpt-5.4": "built-in", "acme-chat-1": "yours", "mystery-model": "estimated"}

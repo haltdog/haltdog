@@ -8,7 +8,8 @@
 - **DeepSeek prices** (Flash, V4 Pro) with cache-hit pricing and the off-peak half price.
 - **OpenAI and Gemini prices** (GPT-5.1 to 5.6, GPT-4.1, Gemini 2.5 to 4), read from the providers' pages on
   2026-12-23, including long-context rates (GPT-5.4 to 5.6 above 272k prompt tokens, Gemini 3.1 Pro above 200k)
-  and Gemini 3.8 Flash's new prices from 2027-01-01. These calls are no longer marked estimated.
+  and Gemini 3.8 Flash's new prices from 2027-01-01. These calls are no longer marked estimated. Provider health
+  shows where each model's price comes from (built-in, yours, estimated or local $0).
 - **`haltdog doctor`**: read-only check of settings, data folder, database, port, alerts and upstreams.
 - **`haltdog hook`**: the dangerous-action guard as a Claude Code `PreToolUse` hook, no server needed.
 - **Projects, blast radius** (patch #20): spend is counted per `x-haltdog-project`; projects can have a daily budget

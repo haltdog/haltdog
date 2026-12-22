@@ -105,7 +105,8 @@ def is_peak(when: datetime | None = None) -> bool:
     return t.weekday() < 5 and any(a <= t.hour < b for a, b in _DEEPSEEK_PEAK)
 
 
-def lookup(model: str | None, extra: dict[str, Any] | None = None) -> Price:
+def _match(model: str | None, extra: dict[str, Any] | None) -> tuple[str, Price]:
+    """(the matching table key or "", its price). Longest prefix wins; the user's entries replace built-in ones."""
     name = (model or "").lower()
     table: dict[str, Price] = dict(PRICES)
     for key, value in (extra or {}).items():
@@ -115,14 +116,26 @@ def lookup(model: str | None, extra: dict[str, Any] | None = None) -> Price:
         if name.startswith(prefix) and len(prefix) > len(best):
             best = prefix
     if best:
-        return table[best]
+        return best, table[best]
     # Anthropic models are sometimes addressed with a date suffix or an alias (claude-opus-latest)
     for family in ("fable", "opus", "sonnet", "haiku"):
         if family in name:
             for prefix, price in table.items():
                 if family in prefix:
-                    return price
-    return FALLBACK
+                    return prefix, price
+    return "", FALLBACK
+
+
+def lookup(model: str | None, extra: dict[str, Any] | None = None) -> Price:
+    return _match(model, extra)[1]
+
+
+def source(model: str | None, extra: dict[str, Any] | None = None) -> str:
+    """Where a model's price comes from: "yours" (haltdog.yaml), "built-in", or "estimated" (fallback)."""
+    key, price = _match(model, extra)
+    if key and key in {k.lower() for k in (extra or {})}:
+        return "yours"
+    return "built-in" if key and price.verified else "estimated"
 
 
 def prices_from(overrides: dict[str, Any] | None) -> dict[str, Price]:

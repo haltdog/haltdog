@@ -308,7 +308,12 @@ async def providers(request: Request) -> dict[str, Any]:
     wd = wd_of(request)
     configured = [{"name": n, "base_url": p.base_url, "protocol": p.protocol, "label": p.label}
                   for n, p in wd.settings.providers.items()]
-    return {"health": wd.health.snapshot(), "configured": configured, "prices_as_of": pricing.PRICES_AS_OF}
+    health = wd.health.snapshot()
+    for h in health:
+        cfg = wd.settings.providers.get(h["provider"])
+        local = bool(cfg and cfg.local) or h["provider"] == "ollama"
+        h["price"] = "local" if local else pricing.source(h.get("model"), wd.price_extra)
+    return {"health": health, "configured": configured, "prices_as_of": pricing.PRICES_AS_OF}
 
 
 def _settings_view(wd: Watchdog) -> dict[str, Any]:
