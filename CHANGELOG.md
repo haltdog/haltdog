@@ -165,7 +165,7 @@
   `/dev/vd*`, and `vercel remove --yes`. Fewer false alarms from the same family: `mkfs` that builds an image file
   (`mkfs.ext4 disk.img`), `shred --random-source /dev/urandom file`, `shred -u /tmp/key.pem`, `git rm -r --cached .`
   and `git rm -r .` (git keeps the files) now pass. Checked against all 33,520 example commands in the tldr pages:
-  66 are blocked, every one a real wipe or drop. 295 golden cases.
+  66 are blocked, every one a real wipe or drop. 314 golden cases.
 - **More ways to lose data are blocked** (X04): recursive deletes of `/Volumes/<drive>`, WSL's `/mnt/c`, `/Library`,
   `/Applications`, database data folders (`/var/lib/postgresql`, `mysql`, `docker`, ...) and whole personal folders
   (`~/Documents`, `~/Desktop`, `~/Library`, `~/.ssh`); `rsync --delete` into `/` or a home folder; `chmod -R` /
@@ -208,6 +208,15 @@
   `C:\Users\name\.ssh`). `.env.example` and friends, public keys (`id_rsa.pub`) and pages such as
   `.netrc-format.html` are not secrets. Fixed: docker's `--rm` flag next to a
   `..` path was read as `rm -r`.
+- **Login tokens and more upload paths** (X06): a token printed by `gh auth token`, `gcloud auth
+  print-access-token`, `aws configure export-credentials`, `az account get-access-token`, `npm config get
+  ..._authToken`, or a stored secret from `security find-generic-password`, 1Password `op read`, `vault kv get`,
+  `kubectl get secret` or `printenv OPENAI_API_KEY`, sent anywhere but its own service; `~/.git-credentials`,
+  GitHub CLI's `hosts.yml`, Claude Code's `.credentials.json`, Azure and Terraform token files and the macOS
+  keychain; sent with `ssh`, `aws s3 cp`, `gsutil cp`, `gh gist create`, `openssl s_client`, `smbclient` or `mail`.
+  `curl -H "Authorization: Bearer $(gcloud auth print-access-token)" https://...googleapis.com` (how Vertex AI is
+  called) still passes. **Fixed a false alarm:** a key file used to log in (`scp -i ~/.ssh/id_ed25519 build.tar
+  host:`, `rsync -e "ssh -i ..."`, `-o IdentityFile=...`, `--key-file`) was blocked as sending the key.
 - **Running a script runs its lines.** Writing a blocked command into a file and running the file got around the
   guard. A command that runs a shell script (`bash teardown.sh`, `./teardown.sh`, `cd infra && ./down.sh`,
   `source env.sh`, `pwsh -File x.ps1`) is now checked against the script: `haltdog hook` reads it from disk

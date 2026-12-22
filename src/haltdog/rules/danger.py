@@ -450,15 +450,52 @@ def _pipes_download_to_shell(cmd: str) -> bool:
 _HOME_DIR = r"(?:~|\$HOME|/home/\w+|/Users/\w+|/root|\$env:USERPROFILE|%USERPROFILE%|[A-Za-z]:\\Users\\[^\\\s]+)"
 _SECRET_FILES = re.compile(
     _HOME_DIR + r"?[\\/]?\.(ssh[\\/]id_[a-z0-9]+|aws[\\/]credentials|config[\\/]gcloud|netrc|docker[\\/]config\.json|"
-    r"kube[\\/]config|npmrc|pypirc)(?![\w.-])|"
+    r"kube[\\/]config|npmrc|pypirc|git-credentials|config[\\/]gh[\\/]hosts\.yml|claude[\\/]\.credentials\.json|"
+    r"azure[\\/](?:accessTokens|msal_token_cache)\.json|terraform\.d[\\/]credentials\.tfrc\.json)(?![\w.-])|"
+    + _HOME_DIR + r"[\\/]Library[\\/]Keychains\b|"
     + _HOME_DIR + r"[\\/]\.(ssh|aws|gnupg)[\\/]?(?=[\s|;&)'\"]|$)|"  # the whole folder (tar, zip)
     r"(^|[\s/'\"=@(])\.env(?!\.(?:example|sample|template|dist)\b)(\.[a-z]+)?\b|\b(id_rsa|id_ed25519|id_ecdsa)(?![\w.-])"
 )
 _NET_SEND = re.compile(
     r"\b(curl|wget|http|httpie|nc|ncat|netcat|socat|telnet|scp|rsync|ftp|sftp|nslookup|dig|Invoke-RestMethod|"
     r"Invoke-WebRequest|irm|iwr|requests\.(get|post|put|patch|request)|urllib\.request|http\.client)\b|"
-    r"\b(?:fetch|urlopen|axios)\(|\b(?:httpx|aiohttp|axios)\.\w+\("  # calls, not `pip install httpx`
+    r"\b(?:fetch|urlopen|axios)\(|\b(?:httpx|aiohttp|axios)\.\w+\(|"  # calls, not `pip install httpx`
+    # ssh itself (`... | ssh host 'cat > k'`), not ssh-keygen; uploads to buckets and gists; TLS and mail clients
+    r"(?<![\w./\\-])ssh(?![\w./\\-])|\baws\s+s3\s+(?:cp|mv|sync)\b|\bgsutil\s+(?:-m\s+)?cp\b|\bgcloud\s+storage\s+cp\b|"
+    r"\bgh\s+gist\s+(?:create|edit)\b|\bopenssl\s+s_client\b|\bsmbclient\b|"
+    r"(?:^|[;&|(]\s*)(?:mail|mailx|sendmail|mutt)\s"
 )
+# a key file used to log in is not sent anywhere: `scp -i ~/.ssh/id_ed25519 build.tar host:`, `-o IdentityFile=...`,
+# `rsync -e "ssh -i ..."`, `curl --cert client.pem --key client.key`
+_KEY_USE = re.compile(r"(?:(?<!\S)-i\s*|\bIdentityFile[= ]\s*|(?<!\S)--(?:key|key-file|keyfile|ssh-key|cert|cacert|identity|identity-file|private-key)[= ]\s*)"
+                      r"['\"]?[^\s'\"]+")
+# commands that print a login token or a stored password (`gh auth token | curl -d @- ...`), with the services the
+# token is meant for: `curl -H "Authorization: Bearer $(gcloud auth print-access-token)" https://...googleapis.com`
+# is how Vertex AI is called, not a leak
+_TOKEN_CMDS: list[tuple[re.Pattern[str], set[str]]] = [
+    (re.compile(r"\bgh\s+auth\s+token\b"), {"github.com", "githubusercontent.com"}),
+    (re.compile(r"\bgcloud\s+auth\s+(?:application-default\s+)?print-(?:access|identity)-token\b"),
+     {"googleapis.com", "run.app", "cloudfunctions.net"}),
+    (re.compile(r"\baws\s+(?:configure\s+(?:export-credentials|get\s+aws_secret_access_key)|ecr\s+get-login-password)\b"),
+     {"amazonaws.com"}),
+    (re.compile(r"\baz\s+account\s+get-access-token\b"), {"azure.com", "azure.net", "microsoft.com", "windows.net"}),
+    (re.compile(r"\bheroku\s+auth:token\b"), {"heroku.com"}),
+    (re.compile(r"\bnpm\s+config\s+get\s+\S*_authToken\b"), {"npmjs.org", "npmjs.com"}),
+    (re.compile(r"\bsecurity\s+find-(?:generic|internet)-password\b|\bop\s+(?:read|item\s+get)\b|"
+                r"\bvault\s+(?:kv\s+get|read)\b|\bkubectl\s+get\s+secrets?\b|\bprintenv\s+\w*(?:KEY|TOKEN|SECRET|PASSWORD)\w*"),
+     set()),
+]
+_TOKEN_HINT = re.compile(r"\b(?:gh|gcloud|aws|az|heroku|npm|security|op|vault|kubectl|printenv)\s")
+
+
+def _token_cmd(cmd: str) -> set[str] | None:
+    """The services the printed token belongs to, or None when the command prints no token."""
+    if _TOKEN_HINT.search(cmd) is None:
+        return None
+    for rx, owners in _TOKEN_CMDS:
+        if rx.search(cmd):
+            return owners
+    return None
 # every environment variable at once, keys included: `env | curl ...`, `printenv | nc ...`, json.dumps(os.environ)
 _ENV_DUMP = re.compile(
     r"(?:^|[;&|(]\s*)(?:env|printenv|export\s+-p|Get-ChildItem\s+env:|gci\s+env:)\s*(?:\||>)|"
@@ -808,9 +845,12 @@ def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = 
     if net_tool or _NET_SEND.search(cmd):
         text = flat if net_tool else cmd
         hosts = _URL.findall(text)
-        leak = ""
-        if not net_tool and _SECRET_FILES.search(cmd):  # a fetch tool cannot read a file or expand $VARS
+        leak, owners = "", set()
+        token_owners = None if net_tool else _token_cmd(cmd)
+        if not net_tool and _SECRET_FILES.search(_KEY_USE.sub(" ", cmd)):  # a fetch tool cannot read a file
             leak = "a credentials file"
+        elif token_owners is not None:
+            leak, owners = ("a login token" if token_owners else "a stored secret"), token_owners
         elif not net_tool and _ENV_DUMP.search(cmd):
             leak = "every environment variable"
         elif not net_tool and _env_secret(cmd):
@@ -822,8 +862,8 @@ def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = 
                 continue
             # a key sent to its own service (a Stripe key to api.stripe.com) is how it is used, not a leak
             unowned = [k for k in kinds if not _domain_allowed(host, _KEY_OWNERS.get(k, set()))]
-            if leak or unowned:
-                target, leak = host, leak or _key_names(unowned)
+            if (leak and not _domain_allowed(host, owners)) or unowned:
+                target, leak = host, (leak if leak and not _domain_allowed(host, owners) else _key_names(unowned))
                 break
         if not hosts and (leak or kinds):
             target, leak = "an unknown host", leak or _key_names(kinds)
