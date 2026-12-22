@@ -108,3 +108,14 @@ def test_a_tenant_host_is_not_the_service_itself():
     cmd = 'curl https://acme.supabase.co/rest/v1/users -H "apikey: $SUPABASE_SERVICE_ROLE_KEY"'
     assert danger.check_tool_call("Bash", {"command": cmd})
     assert danger.check_tool_call("Bash", {"command": cmd}, allowed_domains={"acme.supabase.co"}) == []
+
+
+def test_hook_tells_the_agent_where_to_allow_an_own_host():
+    send = {"hook_event_name": "PreToolUse", "tool_name": "Bash",
+            "tool_input": {"command": 'curl https://acme.supabase.co/x -H "apikey: $SUPABASE_SERVICE_ROLE_KEY"'}}
+    reason = decide(send)["hookSpecificOutput"]["permissionDecisionReason"]
+    assert "allowed_domains" in reason and "Hosts that may receive keys" in reason
+    wipe = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "rm -rf ~/"}}
+    assert "allowed_domains" not in decide(wipe)["hookSpecificOutput"]["permissionDecisionReason"]
+    stage = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "git add .env"}}
+    assert "allowed_domains" not in decide(stage)["hookSpecificOutput"]["permissionDecisionReason"]

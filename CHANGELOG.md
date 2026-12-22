@@ -235,7 +235,7 @@
   services were blocked as sending a secret variable; the variable's name now says whose key it is (exact domains,
   so `stripe.evil.example` is not Stripe). A host that any customer can own (`acme.supabase.co`,
   `acme.atlassian.net`, an Azure resource, an API Gateway or Lambda URL) is not the service itself: put yours in
-  **Hosts that may receive keys** (a blocked call's details now say so). Loading a file into the environment (`source .env`, `--env-file .env`) is not
+  **Hosts that may receive keys** (a blocked call's details, and `haltdog hook`'s answer to the agent, now say so). Loading a file into the environment (`source .env`, `--env-file .env`) is not
   sending it. The server of an `scp`, `rsync`, `sftp` or `ssh` command is read, so the reason names it
   ("Sends a credentials file to web") and your own servers can go in **Hosts that may receive keys**.
 - **`git add .env` is caught** (X06): adding `.env`, `.env.production`, a private key or another credentials file

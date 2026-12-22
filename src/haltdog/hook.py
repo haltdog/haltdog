@@ -54,7 +54,10 @@ def decide(event: dict[str, Any], guarded: Iterable[str] = (),
     findings = (danger.check_tool_call(name, args, allowed_domains=domains)
                 or _script_findings(name, args, event.get("cwd")))
     if findings:
-        return _deny(findings[0].summary)
+        f = findings[0]
+        hint = (" If that host is the user's own, they can add it to allowed_domains (Haltdog Settings, Hosts that may "
+                "receive keys, or HALTDOG_ALLOWED_DOMAINS)." if f.rule_id == "X06" and f.summary.startswith("Sends ") else "")
+        return _deny(f.summary, hint)
     low = name.lower()
     if any(fnmatch.fnmatchcase(low, pattern) for pattern in guarded):
         return _ask(name)
@@ -154,10 +157,10 @@ def _ask(name: str) -> dict[str, Any]:
                                    "permissionDecisionReason": reason}}
 
 
-def _deny(summary: str) -> dict[str, Any]:
+def _deny(summary: str, hint: str = "") -> dict[str, Any]:
     reason = (f"{brand.NAME} blocked this before it ran: {summary}. Nothing was run. "
               f"Do not retry it or try another way to do the same thing; tell the user what you wanted to do "
-              f"and let them run it themselves if it is really intended.")
+              f"and let them run it themselves if it is really intended.{hint}")
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                    "permissionDecisionReason": reason}}
 
