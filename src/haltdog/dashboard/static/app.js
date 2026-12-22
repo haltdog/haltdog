@@ -870,7 +870,9 @@
           ${fld("burst_cost_usd", "Stop after wasting (US$)")}${fld("spend_per_minute_usd", "Max spend per minute (US$)")}${fld("loop_repeat", "Identical calls in a row", "1")}${fld("drift_steps", "Steps without progress", "1")}${fld("max_steps_per_session", "Max model calls per task", "1")}
           <div class="field-row"><label class="t" for="s-approval_wait_s"><b>Ask me before dangerous actions</b><small>Seconds to wait for Allow once. 0 blocks at once. No answer = not run.</small></label><input id="s-approval_wait_s" type="number" min="0" max="300" step="1" name="approval_wait_s" value="${esc(s.approval_wait_s)}"></div>
           <label class="f" for="s-guarded_tools" style="margin-top:14px">Tools that always need a person</label><input id="s-guarded_tools" type="text" name="guarded_tools" value="${esc((s.guarded_tools || []).join(", "))}" placeholder="deploy_prod, send_email, post_*">
-          <p class="hint">Tool names, * as a wildcard. Moving money and deleting are always caught.</p></div>
+          <p class="hint">Tool names, * as a wildcard. Moving money and deleting are always caught.</p>
+          <label class="f" for="s-allowed_domains" style="margin-top:14px">Hosts that may receive keys</label><input id="s-allowed_domains" type="text" name="allowed_domains" value="${esc((s.allowed_domains || []).join(", "))}" placeholder="api.mycorp.com">
+          <p class="hint">Your own APIs. A key or credentials file sent anywhere else is stopped. A key sent to its own service (a Stripe key to Stripe) is always fine.</p></div>
         <div class="stack">
           <div class="card"><h2>Privacy</h2><p class="muted" style="font-size:14px;margin:4px 0 8px">Rules use fingerprints of each step.</p>
             ${lvl(0, "Numbers only", "Level 0 · Tokens, cost, fingerprints and signals.")}${lvl(1, "Masked evidence · default", "Level 1 · Short excerpts with sensitive data masked.")}${lvl(2, "Full content", "Level 2 · Longer masked text for debugging.")}
@@ -905,7 +907,7 @@
       e.preventDefault();
       const f = e.target, body = {};
       ["daily_budget_usd", "burst_cost_usd", "spend_per_minute_usd", "loop_repeat", "drift_steps", "max_steps_per_session", "approval_wait_s"].forEach((k) => body[k] = f[k].value);
-      body.guarded_tools = f.guarded_tools.value;
+      body.guarded_tools = f.guarded_tools.value; body.allowed_domains = f.allowed_domains.value;
       body.fail_open = f.fail_open.checked; body.offline = f.offline.checked;
       body.record_level = (f.querySelector("[name=record_level]:checked") || {}).value || 1;
       body.currency = f.currency.value; body.aud_per_usd = f.aud_per_usd.value;

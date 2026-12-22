@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 from pathlib import Path
 from typing import Any, Literal
 
@@ -70,6 +71,8 @@ class Settings(BaseModel):
     # Tools that always need a person, by name (shell-style wildcards, any case), e.g. place_order, transfer_*,
     # drop_database. A call to one is held for Allow once when approval_wait_s is on, otherwise blocked.
     guarded_tools: list[str] = Field(default_factory=list)
+    # hosts your agents may send keys and credential files to (your own APIs); others are X06
+    allowed_domains: list[str] = Field(default_factory=list)
     # Blast radius: a project (x-haltdog-project) can have its own daily budget, so one client's runaway job
     # stops that project only. 0 = no project budget; project_budgets overrides it per project name.
     project_daily_budget_usd: float = 0.0
@@ -151,6 +154,7 @@ _ENV_CASTS: dict[str, Any] = {
     "pricing": json.loads,  # HALTDOG_PRICING='{"gpt-5": {"input": 1.25, "output": 10}}'
     "project_budgets": json.loads,
     "guarded_tools": lambda v: [t.strip() for t in v.split(",") if t.strip()],  # HALTDOG_GUARDED_TOOLS=a,b*
+    "allowed_domains": lambda v: [t.strip() for t in re.split(r"[\s,]+", v) if t.strip()],  # HALTDOG_ALLOWED_DOMAINS
 }
 
 

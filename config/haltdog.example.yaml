@@ -15,6 +15,7 @@ loop_repeat: 3             # identical tool call + identical result this many ti
 drift_steps: 6             # steps without progress before a warning (stop at 2x)
 max_steps_per_session: 300
 # guarded_tools: [deploy_prod, send_email, "post_*"]   # tools that always need a person (blocked or Allow once)
+# allowed_domains: [api.mycorp.com]   # hosts your agents may send keys to (your own APIs); others are blocked (X06)
 
 # Alerts (or set them on the Alerts page)
 telegram_bot_token: ""

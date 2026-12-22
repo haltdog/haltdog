@@ -211,6 +211,31 @@ async def agents(request: Request) -> list[dict[str, Any]]:
     return rows
 
 
+_HOST = re.compile(r"(?:\*\.)?[a-z0-9](?:[a-z0-9\-]{0,62}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9\-]{0,62}[a-z0-9])?)*")
+
+
+def _domains(value: Any) -> list[str]:
+    """Host names (a list, or text split by commas or spaces): `api.mycorp.com`, `mycorp.com` (and its
+    subdomains). A pasted URL is cut to its host; `*.` in front is the same as the bare domain."""
+    items = re.split(r"[\s,]+", value) if isinstance(value, str) else value
+    if not isinstance(items, list):
+        raise HTTPException(400, "allowed_domains must be a list of host names")
+    out: list[str] = []
+    for d in items:
+        d = str(d).strip().lower()
+        d = re.sub(r"^[a-z][a-z0-9+.\-]*://", "", d).split("/", 1)[0].split(":", 1)[0].strip(".")
+        if not d:
+            continue
+        if len(d) > 253 or not _HOST.fullmatch(d):
+            raise HTTPException(400, f"not a host name: {d[:100]!r}")
+        d = d.removeprefix("*.")
+        if d not in out:
+            out.append(d)
+    if len(out) > 100:
+        raise HTTPException(400, "allowed_domains holds at most 100 hosts")
+    return out
+
+
 def _tool_patterns(value: Any) -> list[str]:
     """A list (or comma-separated text) of tool-name patterns: letters, digits, _ - . : / and * ? wildcards."""
     items = value.split(",") if isinstance(value, str) else value
@@ -290,6 +315,10 @@ async def agent_config(actor_id: str, body: AgentConfig, request: Request) -> di
         cfg["guarded_tools"] = _tool_patterns(cfg["guarded_tools"])
         if not cfg["guarded_tools"]:
             del cfg["guarded_tools"]
+    if "allowed_domains" in cfg:
+        cfg["allowed_domains"] = _domains(cfg["allowed_domains"])
+        if not cfg["allowed_domains"]:
+            del cfg["allowed_domains"]
     for key, allowed in (("enabled_rules", DEFAULT_OFF), ("disabled_rules", RULES)):
         if key in cfg:
             bad = [r for r in cfg[key] if r not in allowed]
@@ -432,6 +461,8 @@ async def put_settings(body: dict[str, Any], request: Request) -> dict[str, Any]
         raise HTTPException(400, "currency must be USD or AUD")
     if "guarded_tools" in clean:
         clean["guarded_tools"] = _tool_patterns(clean["guarded_tools"])
+    if "allowed_domains" in clean:
+        clean["allowed_domains"] = _domains(clean["allowed_domains"])
     if "project_budgets" in clean:
         try:
             clean["project_budgets"] = {str(k)[:100]: _number("project_daily_budget_usd", v)

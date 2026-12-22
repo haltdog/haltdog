@@ -171,6 +171,10 @@
   now checked too, in the proxy and in `haltdog hook`. A key sent to its own service (a Stripe key to
   api.stripe.com, a GitHub token to api.github.com) is how it is used and passes; the reason names the kind of
   key in words ("Sends an Anthropic API key to collect.example") and no longer lists an `sk-ant-` key twice.
+- **Hosts that may receive keys, for every agent** (`allowed_domains` in Settings, `haltdog.yaml` or
+  `HALTDOG_ALLOWED_DOMAINS`): your own APIs, so calling them with their key does not need X06 turned off. It was
+  per agent only; the hook reads it too. A pasted URL is cut to its host, `*.corp.example` means the domain and
+  its subdomains, and anything that is not a host name is refused with the reason.
 - **More ways of leaking a key from the shell are caught** (X06): `dig`/`nslookup` (DNS), `socat`, `telnet`,
   PowerShell `irm`/`iwr`, Python `requests.get`, `urllib`, `httpx.post(...)`, `aiohttp`, Node `fetch(...)` and `axios(...)`;
   keys read in code (`os.environ["OPENAI_API_KEY"]`, `os.getenv(...)`, `process.env.STRIPE_SECRET_KEY`,

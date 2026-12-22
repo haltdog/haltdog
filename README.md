@@ -137,7 +137,7 @@ it. The proxy does the same for scripts the agent wrote earlier in the task.
 
 Tools in your `guarded_tools` list (for example `mcp__vercel__*` or `mcp__gmail__send_*`) get an **ask** instead:
 Claude Code asks you before each call. The hook reads the list from `HALTDOG_GUARDED_TOOLS`, `haltdog.yaml` or
-the dashboard's Settings.
+the dashboard's Settings, and `allowed_domains` the same way.
 
 ### OpenTelemetry (optional)
 
@@ -157,6 +157,10 @@ Each agent can have its own limits, mode and rules on the Agents page, or with
 `PUT /api/v1/agents/{agent}/config` (the same limits as Settings, plus `guarded_tools`, `allowed_domains`,
 `customer_reply`, `disabled_rules`, and `enabled_rules` to turn on X07 or X09 for that agent only).
 The body replaces that agent's settings; an agent that has never connected is a 404.
+
+`allowed_domains` (Settings > Hosts that may receive keys, `haltdog.yaml` or `HALTDOG_ALLOWED_DOMAINS=api.mycorp.com`)
+lists your own APIs: keys and credential files may be sent there by every agent and through the hook. A key sent to
+its own service (a Stripe key to api.stripe.com) never needs an entry.
 
 Storage is SQLite in `~/.haltdog/` by default. For Postgres:
 `uv sync --extra postgres` and `HALTDOG_DATABASE_URL=postgresql+asyncpg://user:pass@host/haltdog`.

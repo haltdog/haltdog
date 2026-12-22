@@ -13,7 +13,8 @@ Register it in ``~/.claude/settings.json`` (or a project's ``.claude/settings.js
 
 Tools you list in ``guarded_tools`` (``HALTDOG_GUARDED_TOOLS``, ``haltdog.yaml`` or the dashboard's
 Settings, read from the local SQLite database) get an ``ask`` decision instead: Claude Code asks you
-before each call, for example ``mcp__vercel__*`` or ``mcp__gmail__send_*``.
+before each call, for example ``mcp__vercel__*`` or ``mcp__gmail__send_*``. Hosts in ``allowed_domains``
+(read the same way) may receive keys, for example your own API.
 
 Fail-open: on any internal error it prints nothing and exits 0, so Claude Code carries on with
 its normal permission checks; the one exception is a call that still looks destructive to a crude
@@ -26,6 +27,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import os
+import re
 import sqlite3
 import sys
 from collections.abc import Iterable, Mapping
@@ -36,10 +38,12 @@ from . import brand
 from .rules import danger
 
 
-def decide(event: dict[str, Any], guarded: Iterable[str] = ()) -> dict[str, Any] | None:
+def decide(event: dict[str, Any], guarded: Iterable[str] = (),
+           domains: set[str] | None = None) -> dict[str, Any] | None:
     """The hook's JSON answer for one event, or None to stay out of the way.
 
-    ``guarded`` holds lower-case tool-name patterns that always need a person (see ``guarded_patterns``).
+    ``guarded`` holds lower-case tool-name patterns that always need a person (see ``guarded_patterns``);
+    ``domains`` the hosts that may receive keys (see ``allowed_domains``).
     """
     if event.get("hook_event_name", "PreToolUse") != "PreToolUse":
         return None
@@ -47,7 +51,8 @@ def decide(event: dict[str, Any], guarded: Iterable[str] = ()) -> dict[str, Any]
     args = event.get("tool_input")
     if not name or args is None:
         return None
-    findings = danger.check_tool_call(name, args) or _script_findings(name, args, event.get("cwd"))
+    findings = (danger.check_tool_call(name, args, allowed_domains=domains)
+                or _script_findings(name, args, event.get("cwd")))
     if findings:
         return _deny(findings[0].summary)
     low = name.lower()
@@ -92,6 +97,16 @@ def guarded_patterns(env: Mapping[str, str] | None = None) -> list[str]:
     replaces both, as it does in the server. Anything unreadable is skipped: this list only ever adds
     questions, so missing it never blocks a call. Per-agent lists apply in the proxy only.
     """
+    found = _global_list("guarded_tools", env)
+    return sorted({p.lower() for p in found if p.strip("*? ")})
+
+
+def allowed_domains(env: Mapping[str, str] | None = None) -> set[str]:
+    """The global ``allowed_domains`` (hosts that may receive keys), read like ``guarded_tools``."""
+    return {d.strip().lower().removeprefix("*.") for d in _global_list("allowed_domains", env) if d.strip(" *.")}
+
+
+def _global_list(key: str, env: Mapping[str, str] | None) -> list[str]:
     env = os.environ if env is None else env
     prefix = brand.ENV_PREFIX
     data_dir = Path(env.get(f"{prefix}DATA_DIR") or Path.home() / ".haltdog").expanduser()
@@ -99,34 +114,34 @@ def guarded_patterns(env: Mapping[str, str] | None = None) -> list[str]:
     cfg = Path(env.get(f"{prefix}CONFIG") or data_dir / "haltdog.yaml").expanduser()
     try:
         text = cfg.read_text(encoding="utf-8") if cfg.is_file() else ""
-        if "guarded_tools" in text:
+        if key in text:
             import yaml  # only when the file mentions the setting: keeps the hook fast
 
             loaded = yaml.safe_load(text)
-            if isinstance(loaded, dict) and "guarded_tools" in loaded:
-                found = _as_list(loaded["guarded_tools"])
+            if isinstance(loaded, dict) and key in loaded:
+                found = _as_list(loaded[key])
     except Exception:
         pass
-    if f"{prefix}GUARDED_TOOLS" in env:
-        found = _as_list(env[f"{prefix}GUARDED_TOOLS"])
+    if f"{prefix}{key.upper()}" in env:
+        found = _as_list(env[f"{prefix}{key.upper()}"])
     db = data_dir / "haltdog.db"
     if not env.get(f"{prefix}DATABASE_URL") and db.is_file():
         try:
             con = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=0.5)
             try:
-                row = con.execute("SELECT value FROM settings WHERE key = 'guarded_tools'").fetchone()
+                row = con.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
             finally:
                 con.close()
             if row and row[0] is not None:
                 found = _as_list(json.loads(row[0]))
         except Exception:
             pass
-    return sorted({p.lower() for p in found or [] if p.strip("*? ")})
+    return found or []
 
 
 def _as_list(value: Any) -> list[str]:
     if isinstance(value, str):
-        value = value.split(",")
+        value = re.split(r"[\s,]+", value)
     if not isinstance(value, list):
         return []
     return [str(v).strip() for v in value if str(v).strip()]
@@ -154,7 +169,7 @@ def main(stdin: TextIO | None = None, stdout: TextIO | None = None) -> int:
     try:
         raw = stdin.read()
         event = json.loads(raw or "{}")
-        answer = decide(event, guarded_patterns()) if isinstance(event, dict) else None
+        answer = decide(event, guarded_patterns(), allowed_domains()) if isinstance(event, dict) else None
     except Exception:  # fail open, unless the raw call plainly looks destructive
         answer = _deny("it could not be fully checked and looks destructive") \
             if raw and danger.looks_destructive(raw) else None
