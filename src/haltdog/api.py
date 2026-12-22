@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from . import __version__, brand, entitlements, pricing
 from .alerts.channels import Alert, TelegramChannel
 from .core import SETTING_KEYS, Watchdog
+from .report.card import SIZES as CARD_SIZES
 from .report.card import incident_card_svg, summary_card_svg
 from .rules.engine import DEFAULT_OFF, RULES
 from .store import day_of, now_ms
@@ -527,8 +528,14 @@ async def demo_last(request: Request) -> dict[str, Any]:
     return {"running": bool(demo and demo.running), "summary": demo.last if demo else {}, "log": demo.log if demo else []}
 
 
+def _card_size(size: str) -> str:
+    if size not in CARD_SIZES:
+        raise HTTPException(400, f"size must be one of {', '.join(CARD_SIZES)}")
+    return size
+
+
 @router.get("/reports/incident/{signal_id}.svg")
-async def incident_card(signal_id: str, request: Request, show_agent: bool = False) -> Response:
+async def incident_card(signal_id: str, request: Request, show_agent: bool = False, size: str = "link") -> Response:
     wd = wd_of(request)
     sig = await wd.repo.get_signal(signal_id)
     if not sig:
@@ -537,18 +544,19 @@ async def incident_card(signal_id: str, request: Request, show_agent: bool = Fal
     acts = await wd.repo.list_actions(session_id=sig["session_id"], limit=50)
     stop = next((a for a in acts if a["kind"] in ("pause", "block") and a.get("rule_id") == sig["rule_id"]), None)
     svg = incident_card_svg(sig, sess, stop, agent_name=wd.actor_names.get(sess.get("actor_id", ""), "") if show_agent else None,
-                            rule_name=RULES.get(sig["rule_id"], {}).get("name", sig["rule_id"]))
+                            rule_name=RULES.get(sig["rule_id"], {}).get("name", sig["rule_id"]),
+                            size=_card_size(size))
     return Response(svg, media_type="image/svg+xml",
                     headers={"content-disposition": f'inline; filename="{brand.SLUG}-incident-{signal_id}.svg"'})
 
 
 @router.get("/reports/summary.svg")
-async def summary_card(request: Request, days: int = 7) -> Response:
+async def summary_card(request: Request, days: int = 7, size: str = "link") -> Response:
     wd = wd_of(request)
     rows = await wd.repo.meter_range(_days(max(1, min(days, 90))))
     since = now_ms() - days * 86_400_000
     sigs = await wd.repo.list_signals(since_ms=since, limit=5000)
-    svg = summary_card_svg(rows, sigs, days)
+    svg = summary_card_svg(rows, sigs, days, size=_card_size(size))
     return Response(svg, media_type="image/svg+xml")
 
 

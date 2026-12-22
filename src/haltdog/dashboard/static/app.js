@@ -608,23 +608,28 @@
     const want = new URLSearchParams(location.search).get("card");
     if (want) reportTab = "act";
     const showName = localStorage.getItem("hd-card-name") === "1";
+    const SIZES = { link: ["Link preview", 1200, 630], x: ["X post · 16:9", 1200, 675], tall: ["Instagram · 3:4", 1080, 1440] };
+    const size = SIZES[localStorage.getItem("hd-card-size")] ? localStorage.getItem("hd-card-size") : "link";
+    const [, cw, ch] = SIZES[size], dims = `${cw} × ${ch}`;
     const share = shareText(ov);
-    const frame = (src, title, meta, dl) => `<div class="card report-frame"><img src="${src}" alt="${esc(title)} card" width="1200" height="630">
+    const frame = (src, title, meta, dl) => `<div class="card report-frame${size === "tall" ? " tall" : ""}"><img src="${src}" alt="${esc(title)} card" width="${cw}" height="${ch}">
       <div class="report-foot"><div class="t"><b>${esc(title)}</b><small>${esc(meta)}</small></div><button class="btn primary" type="button" data-share="${esc(share)}">Share</button><a class="btn" href="${src}" download="${esc(dl)}.svg">Download SVG</a><button class="btn" type="button" data-png="${src}" data-name="${esc(dl)}">Download PNG</button></div>
       <button class="link-btn" type="button" data-copy="${esc(share)}" data-copied="Share text copied">Share text</button></div>`;
     let body;
-    if (reportTab === "week") body = frame(`/api/v1/reports/summary.svg?days=7&ts=${Date.now()}`, "Weekly summary", "1200 × 630 · Names hidden", "haltdog-week");
+    if (reportTab === "week") body = frame(`/api/v1/reports/summary.svg?days=7&size=${size}&ts=${Date.now()}`, "Weekly summary", `${dims} · Names hidden`, `haltdog-week-${size}`);
     else {
       const list = want ? [...stops.filter((s) => s.id === want), ...stops.filter((s) => s.id !== want)] : stops;
-      body = list.length ? list.slice(0, 6).map((s) => frame(`/api/v1/reports/incident/${encodeURIComponent(s.id)}.svg?show_agent=${showName}`, `${s.agent || "Agent"} · ${s.rule_name || s.rule_id}`, `1200 × 630 · ${showName ? "Names shown" : "Names hidden"} · ${ago(s.created_ms)}`, `haltdog-${s.id}`)).join("")
+      body = list.length ? list.slice(0, 6).map((s) => frame(`/api/v1/reports/incident/${encodeURIComponent(s.id)}.svg?show_agent=${showName}&size=${size}`, `${s.agent || "Agent"} · ${s.rule_name || s.rule_id}`, `${dims} · ${showName ? "Names shown" : "Names hidden"} · ${ago(s.created_ms)}`, `haltdog-${s.id}-${size}`)).join("")
         : `<div class="card"><div class="empty">${icon("chart", "ic-big")}<h2>No stops in the last 24 hours</h2><p>Run the demo to see a caught-in-the-act card.</p><div class="row"><a class="btn primary" href="/demo">Try the demo</a></div></div></div>`;
     }
     root.innerHTML = pageHead("Agent names are hidden by default.", "Reports omit prompts, commands, file paths, code and keys.") +
       `<div class="row between"><div class="seg" role="group" aria-label="Card type"><button type="button" data-tab="week" aria-pressed="${reportTab === "week"}">Weekly summary</button><button type="button" data-tab="act" aria-pressed="${reportTab === "act"}">Caught in the act</button></div>
+        <div class="seg" role="group" aria-label="Card size">${Object.entries(SIZES).map(([k, v]) => `<button type="button" data-size="${k}" aria-pressed="${k === size}">${esc(v[0])}</button>`).join("")}</div>
         <label class="row nowrap" style="gap:6px"><span>Show agent names</span><span class="switch"><input type="checkbox" role="switch" id="show-name"${showName ? " checked" : ""}><span class="track"></span></span></label></div>
       ${body}
       <div class="card tight"><div class="row"><div style="flex:1;min-width:220px"><b>Masked JSON</b><div class="muted" style="font-size:14px">Daily spending, events and actions. No prompts.</div></div><a class="btn" href="/api/v1/export?days=7" download>Last 7 days</a><a class="btn" href="/api/v1/export?days=30" download>Last 30 days</a></div></div>`;
     $$("[data-tab]").forEach((b) => b.onclick = () => { reportTab = b.dataset.tab; history.replaceState(null, "", "/reports"); render(); });
+    $$("[data-size]").forEach((b) => b.onclick = () => { localStorage.setItem("hd-card-size", b.dataset.size); render(); });
     $("#show-name").onchange = (e) => { localStorage.setItem("hd-card-name", e.target.checked ? "1" : "0"); if (reportTab === "act") render(); else toast(e.target.checked ? "Names will show on caught-in-the-act cards." : "Names hidden."); };
     $$("[data-png]").forEach((b) => b.onclick = () => svgToPng(b.dataset.png, b.dataset.name));
     $$("[data-share]").forEach((b) => b.onclick = async () => {
@@ -639,7 +644,8 @@
   async function svgToPng(url, name) {
     const svg = await (await fetch(url)).text();
     const img = new Image();
-    img.onload = () => { const c = document.createElement("canvas"); c.width = 2400; c.height = 1260; c.getContext("2d").drawImage(img, 0, 0, 2400, 1260); const a = document.createElement("a"); a.download = (name || "haltdog-card") + ".png"; a.href = c.toDataURL("image/png"); a.click(); };
+    const m = svg.match(/width="(\d+)" height="(\d+)"/), w = 2 * (m ? +m[1] : 1200), h = 2 * (m ? +m[2] : 630);
+    img.onload = () => { const c = document.createElement("canvas"); c.width = w; c.height = h; c.getContext("2d").drawImage(img, 0, 0, w, h); const a = document.createElement("a"); a.download = (name || "haltdog-card") + ".png"; a.href = c.toDataURL("image/png"); a.click(); };
     img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
   }
 

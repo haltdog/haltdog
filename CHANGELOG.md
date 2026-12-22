@@ -34,6 +34,8 @@
 - Telegram stop alerts: project, what happened, burned and saved, “already stopped, you can go back to
   sleep”, and **Resume / +10 steps (or +$5 today) / Keep stopped / False alarm** buttons.
 - Settings: daily budget quick picks ($0.50, $1, $5, $20).
+- Report cards in three sizes: link preview (1200 × 630), X post 16:9 (1200 × 675) and Instagram /
+  Xiaohongshu 3:4 (1080 × 1440, a portrait layout). `?size=link|x|tall` on both card URLs; PNG downloads at 2×.
 - **Keep task history** (Settings > Data, `HALTDOG_RETENTION_DAYS`): delete finished tasks older than 7, 30, 90 or
   365 days, at start and every 6 hours. Off by default (keeps everything, as before). Paused tasks, daily totals
   and the hash-chained audit log are never deleted; each clean-up is written to the audit log. Settings > Data

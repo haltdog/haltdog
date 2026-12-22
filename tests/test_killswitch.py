@@ -267,6 +267,14 @@ async def test_feedback_and_report_card(tmp_path):
         assert "Coder" not in card.text
         named = await client.get(f"/api/v1/reports/incident/{sig['id']}.svg?show_agent=true")
         assert "Coder" in named.text
+        # three sizes: link preview, X post 16:9, Instagram / Xiaohongshu 3:4; same de-identification
+        for size, dims in (("link", 'width="1200" height="630"'), ("x", 'width="1200" height="675"'),
+                           ("tall", 'width="1080" height="1440"')):
+            for url in (f"/api/v1/reports/incident/{sig['id']}.svg?size={size}", f"/api/v1/reports/summary.svg?size={size}"):
+                r = await client.get(url)
+                assert r.status_code == 200 and dims in r.text, (url, r.text[:120])
+                assert "pytest" not in r.text and "checkout" not in r.text and "Coder" not in r.text
+        assert (await client.get("/api/v1/reports/summary.svg?size=huge")).status_code == 400
 
 
 async def test_two_reasons_on_one_step_make_one_stop_and_one_alert(tmp_path):
