@@ -122,7 +122,7 @@ def main(args: Any) -> int:
     if args.json:
         print(json.dumps(res.as_dict()))
     elif res.ok:
-        span = f"records #{res.first_seq}–#{res.last_seq}" if res.records else "no records"
+        span = f"records #{res.first_seq} to #{res.last_seq}" if res.records else "no records"
         where = "" if res.from_start else " (a slice: earlier records are not in this file)"
         print(f"OK: hash chain intact, {res.records} {'record' if res.records == 1 else 'records'}, {span}{where}.")
     else:
