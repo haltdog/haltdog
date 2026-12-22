@@ -54,6 +54,39 @@ def _settings(env: dict[str, str]):
                            f"Fix {cfg} or the {brand.ENV_PREFIX}* environment variables.")
 
 
+_SAVED_KEYS = ("mode", "telegram_bot_token", "telegram_chat_id", "webhook_url", "global_pause")
+
+
+def _saved(settings) -> dict:
+    """Settings saved on the dashboard live in the SQLite settings table and win over haltdog.yaml.
+
+    Read them read-only so the Mode and Alerts lines match what the running server uses. Postgres is
+    not opened by doctor, so there the file and environment values are shown.
+    """
+    url = settings.resolved_database_url
+    if not url.startswith("sqlite"):
+        return {}
+    path = Path(url.split("///", 1)[-1])
+    if not path.is_file():
+        return {}
+    try:
+        con = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=0.5)
+        try:
+            marks = ",".join("?" * len(_SAVED_KEYS))
+            rows = con.execute(f"SELECT key, value FROM settings WHERE key IN ({marks})", _SAVED_KEYS).fetchall()
+        finally:
+            con.close()
+    except sqlite3.Error:  # no settings table yet, locked or damaged: the Database line reports damage
+        return {}
+    out = {}
+    for key, value in rows:
+        try:
+            out[key] = json.loads(value) if value is not None else None
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
 def _data_dir(path: Path) -> list[Check]:
     out: list[Check] = []
     if not path.exists():
@@ -223,8 +256,20 @@ def run_checks(env: dict[str, str] | None = None, *, online: bool = True) -> lis
     settings, err = _settings(env)
     if err:
         return checks + [err]
+    saved = _saved(settings)
+    for key in ("mode", "telegram_bot_token", "telegram_chat_id", "webhook_url"):
+        if saved.get(key) is not None:
+            try:
+                setattr(settings, key, saved[key])
+            except (TypeError, ValueError):
+                pass
     checks.append(Check("Mode", INFO, "Protect (stops runaway agents)" if settings.mode == "enforce"
                         else "Watch only (records, never stops)"))
+    pause = saved.get("global_pause")
+    if pause:
+        reason = str(pause.get("reason") or "paused")[:120] if isinstance(pause, dict) else "paused"
+        checks.append(Check("Pause", WARN, f"all agents are paused ({reason})",
+                            "Resume them on the dashboard Home page when you are ready."))
     checks += _data_dir(Path(settings.data_dir))
     checks.append(_database(settings))
     checks += _server(settings)

@@ -127,11 +127,14 @@
 - Settings and agent limits are checked: a non-number was a 500 error, and a negative, zero or NaN value was
   saved, which could switch a rule off without a word (a NaN budget) or stop every call (identical calls in a
   row = 0). Each number now has a range and a bad one is refused with a reason; alert and dashboard addresses
-  must be http(s). The dashboard shows why any action failed instead of doing nothing. A task whose calls were
-  refused before sending (personal ID, paused agent or project, spent budget) no longer reads “No problems found”.
-  Long agent sheets scroll instead of squeezing their rows, and saving one keeps `disabled_rules` set through the API. The same ranges apply to
+  must be http(s). The dashboard shows why any action failed instead of doing nothing. The same ranges apply to
   `haltdog.yaml` and `HALTDOG_*` (a bad one stops `haltdog run` with one line saying which; `haltdog doctor`
   shows it too), and a bad value saved by 0.1.0 is skipped with a warning, keeping the default.
+- A task whose calls were refused before sending (personal ID, paused agent or project, spent budget) no longer
+  reads “No problems found”. Long agent sheets scroll instead of squeezing their rows, and saving one keeps
+  `disabled_rules` set through the API.
+- `haltdog doctor` reads the settings saved on the dashboard (mode, Telegram, webhook), so it no longer says
+  “no alert channel” when alerts were set up on the Alerts page, and it warns when all agents are paused.
 - Your own model prices: `pricing:` in `haltdog.yaml` was documented but never read, so OpenAI, Gemini and other
   models stayed on the fallback price, marked estimated. It now works (model-name prefix -> `input`, `output`,
   optional `cache_read`, `cache_write`, `offpeak_factor`), also as `HALTDOG_PRICING` JSON; see the example config.

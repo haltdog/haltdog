@@ -134,3 +134,29 @@ def test_doctor_reports_tracing_only_when_configured(tmp_path):
     off = run_checks({**base, "HALTDOG_OFFLINE": "1", "OTEL_EXPORTER_OTLP_ENDPOINT": "https://otel.example.com"},
                      online=False)
     assert next(c for c in off if c.name.startswith("Tracing")).status == "warn"
+
+
+def test_settings_saved_on_the_dashboard_are_shown(tmp_path):
+    """Alerts set on the Alerts page and the mode chosen on Rules live in the database, not haltdog.yaml."""
+    con = sqlite3.connect(tmp_path / "haltdog.db")
+    con.execute("create table settings(key text primary key, value text)")
+    con.executemany("insert into settings values (?, ?)", [
+        ("mode", json.dumps("shadow")),
+        ("webhook_url", json.dumps("https://hooks.example.org/x")),
+        ("global_pause", json.dumps({"reason": "all agents paused", "by": "dashboard", "since_ms": 1})),
+    ])
+    con.commit()
+    con.close()
+    c = _by_name(run_checks({"HALTDOG_DATA_DIR": str(tmp_path), "HALTDOG_PORT": str(_free_port())}, online=False))
+    assert c["Alerts"].status == OK and "webhook" in c["Alerts"].detail
+    assert c["Mode"].detail.startswith("Watch only")
+    assert c["Pause"].status == WARN and "all agents paused" in c["Pause"].detail
+
+
+def test_database_without_settings_table_is_fine(tmp_path):
+    con = sqlite3.connect(tmp_path / "haltdog.db")
+    con.execute("create table t(x)")
+    con.commit()
+    con.close()
+    c = _by_name(run_checks({"HALTDOG_DATA_DIR": str(tmp_path), "HALTDOG_PORT": str(_free_port())}, online=False))
+    assert c["Alerts"].status == WARN and "Pause" not in c
