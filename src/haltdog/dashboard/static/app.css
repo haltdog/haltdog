@@ -284,7 +284,7 @@ html[data-side="rail"] .side-foot .live { justify-content: center; padding: 8px 
 
 /* ------------------------------------------------------------ 24 h + 7 days */
 .lights { display: flex; gap: 28px; flex-wrap: wrap; margin: 6px 0 4px; }
-.bars { display: grid; grid-template-columns: repeat(7, 1fr); align-items: end; gap: 8px; height: 104px; margin-top: 10px; }
+.bars { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); align-items: end; gap: 8px; height: 104px; margin-top: 10px; }
 .bars .day { display: flex; flex-direction: column; align-items: center; gap: 8px; height: 100%; justify-content: flex-end; }
 .bars .cols { display: flex; align-items: flex-end; gap: 3px; height: 78px; }
 .bars .cols i { display: block; width: 8px; border-radius: 4px; min-height: 8px; background: color-mix(in srgb, var(--blue) 55%, var(--surface)); }
@@ -543,6 +543,14 @@ dialog.sheet .foot { display: flex; justify-content: flex-end; gap: 10px; margin
 }
 @media (max-width: 420px) {
   .top #theme-btn { display: none; }
+}
+@media (max-width: 360px) {
+  .top { gap: 4px; padding: 0 8px; }
+  .top .seg button { padding: 0 8px; font-size: 13px; }
+  .top .btn.soft-red { padding: 0 10px; }
+  .content { padding: 18px 12px 36px; }
+  .bars { gap: 3px; }
+  .bars small { font-size: 10px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }

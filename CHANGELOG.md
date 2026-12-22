@@ -318,7 +318,8 @@
 - The batch writer never drops a task's or agent's first call, and tasks deleted by Keep task history are
   forgotten in memory too, so a task that comes back is stored again.
 - Shutting down while the live demo ran could hang on a database connection.
-- On a phone, a long agent id and the projects table made the Agents page wider than the screen.
+- On a phone, a long agent id and the projects table made the Agents page wider than the screen, and on a
+  320 px screen (iPhone SE, small Android) the top bar and the 7-day chart did on every page.
 
 ## 0.1.0 (2026-12-22)
 
