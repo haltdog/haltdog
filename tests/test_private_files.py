@@ -79,6 +79,15 @@ def test_what_the_person_hears():
     "export OPENAI_API_KEY=$(security find-generic-password -s openai -w)", "secret-tool lookup service github",
     "pass show email/gmail", "op read op://Private/GitHub/password", "op item get GitHub --fields password",
     "bw get password github.com", "lpass show --password github", "keyring get system me",
+    # after a separator with no space, after settings or `env`, inside if/for, bash -c or AppleScript
+    "security find-generic-password -s x -w; echo $?", "security find-generic-password -s x -w|pbcopy",
+    "export K=`security find-generic-password -s x -w`", "BW_SESSION=abc bw get password github.com",
+    "env FOO=1 security find-generic-password -s x -w", "if x; then security find-generic-password -s x -w; fi",
+    "bash -c 'security find-generic-password -s x -w'",
+    "osascript -e 'do shell script \"security find-generic-password -s x -w\"'",
+    # other spellings
+    "python3 -m keyring get system me", "bw --session $S get password x", "security -q find-generic-password -s x -w",
+    "op item get X --otp", "op item get X --format json", "bw list items --search github",
 ])
 def test_printing_a_saved_password_asks(cmd):
     found = danger.check_tool_call("Bash", {"command": cmd})
@@ -90,15 +99,27 @@ def test_printing_a_saved_password_asks(cmd):
     "security find-generic-password -s openai", "security find-identity -v -p codesigning", "security list-keychains",
     "security dump-keychain login.keychain", "pass ls", "op item list", "op item get GitHub", "op run -- npm test",
     "bw sync", "keyring --list-backends", "grep -rn 'op read' scripts/", "git commit -m 'pass show fixed'",
+    "security find-generic-password -G attr -s x", "op read --help", "pass show --help", "bw get password --help",
+    "pass show -c email/gmail", "gopass show --clip web/x", "lpass show -c github",
+    "op item get GitHub --fields username", "op item get GitHub --fields label=username,label=website",
+    "grep -rnE 'op read|pass show' .", "git commit -m 'docs: use `pass show` in README'",
+    "git commit -m 'Fetch the token (op read) at startup'",
 ])
 def test_using_a_password_manager_without_printing_a_password_does_not(cmd):
     assert danger.check_tool_call("Bash", {"command": cmd}) == []
+
+
+@pytest.mark.parametrize("name,args", [("Grep", {"pattern": "op read"}), ("WebSearch", {"query": "pass show multiline"}),
+                                       ("TodoWrite", {"todos": [{"content": "op read the token"}]})])
+def test_the_same_words_in_a_search_or_a_to_do_are_only_words(name, args):
+    assert danger.check_tool_call(name, args) == []
 
 
 def test_the_keychain_can_be_allowed():
     cmd = {"command": "security find-generic-password -s openai -w"}
     assert danger.check_tool_call("Bash", cmd, private_ok=["~/Library/Keychains"]) == []
     assert danger.check_tool_call("Bash", cmd, private_ok=["~/Pictures"])[0].rule_id == "X11"
+    assert danger.check_tool_call("Bash", {"command": "pass show email"}, private_ok=["~/.password-store"]) == []
 
 
 def test_folders_the_person_allowed_are_let_through():

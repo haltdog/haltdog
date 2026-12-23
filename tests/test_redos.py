@@ -40,6 +40,10 @@ ADVERSARIAL = {
     "launch-agents": ("tee " + "a" * 1990 + " LaunchAgents/x.plist\n") * (N // 2000),
     "background-spaces": ("echo &" + " " * 1990 + "x\n") * (N // 2000) + "true .zshrc",
     "startup-spaces": ("copy Programs\\Startup\\" + " " * 1975 + "'x\n") * (N // 2000),
+    "newlines": "\n" * N,
+    "blank-lines": "\n \t" * (N // 3),
+    "crlf": "\r\n" * (N // 2),
+    "newlines-then-cmd": "\n" * N + "sqlite3 x",
     "rc-heredocs": ("cat >> ~/.zshrc <<EOF\nx &" + " " * 1900 + "x\nEOF\n") * (N // 1930),
 }
 FUNCS = {

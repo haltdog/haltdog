@@ -175,21 +175,74 @@ _KEY_FILES = (r"(?:\.ssh" + _S + r"(?!(?:config|known_hosts(?:\.old)?|authorized
               r"|Library" + _S + r"Keychains)")
 _KEY_PATH = re.compile(r"(?i)(?<![\w.-])" + _HOME + _S + _KEY_FILES + r"(?=$|[\\/\s'\"`;|&)>,\]}])")
 # a shell command that prints or copies a file: what it prints is read by the agent
-_READER = re.compile(r"(?i)(?:^|[;&|(\n{]\s*|\$\(\s*|`\s*)(?:sudo\s+(?:-\S{1,20}\s+){0,4})?(?:[\w.~-]{0,40}/){0,6}"
+_READER = re.compile(r"(?i)(?:^|[;&|(\n{]|\$\(|`)[^\S\n]*+(?:sudo\s+(?:-\S{1,20}\s+){0,4})?(?:[\w.~-]{0,40}/){0,6}"
                      r"(?:cat|less|more|head|tail|bat|batcat|nl|tac|xxd|od|hexdump|base64|strings|cp|rsync|"
                      r"Get-Content|gc|type|Copy-Item|pbcopy)(?![\w.-])[^;&|\n]*")
 # a command that prints saved passwords: the macOS Keychain (`-w` or `-g` prints one, `dump-keychain -d` all of them),
 # the Linux secret service, pass and gopass, 1Password, Bitwarden, LastPass, Python's keyring and KWallet. Allowed
 # with `~/Library/Keychains` (or `*`) in Settings > Private folders agents may read.
+# where a command starts: after a separator, `then`/`do`, `sudo`/`env`/`time`..., or `NAME=value` settings
+_CMD_AT = (r"(?:^|[;&|(\n{]|\$\(|`|\b(?:then|do|else)\b)[^\S\n]*+"
+           r"(?:(?:sudo|doas|env|command|exec|nohup|time|nice)(?:[^\S\n]+-{1,2}[\w-]+(?:=\S+)?){0,6}[^\S\n]+|"
+           r"[A-Za-z_]\w*=(?:\"[^\"\n]{0,200}\"|'[^'\n]{0,200}'|[^\s'\"`$();|&<>]*)[^\S\n]+){0,6}"
+           r"(?:[\w.~-]{0,40}/){0,6}")
+_FLAG_END = r"(?=$|[\s'\")`;&|<>])"
 _SECRET_CLI = re.compile(
-    r"(?i)(?:^|[;&|(\n{]\s*|\$\(\s*|`\s*)(?:sudo\s+(?:-\S{1,20}\s+){0,4})?(?:[\w.~-]{0,40}/){0,6}"
-    r"(?:security\s+(?:find-(?:generic|internet)-password\b[^;&|\n]{0,300}?(?<!\S)-[a-z]*[wg][a-z]*(?![^\s'\")])"
-    r"|dump-keychain\b[^;&|\n]{0,300}?(?<!\S)-[a-z]*d[a-z]*(?![^\s'\")]))"
+    r"(?i)" + _CMD_AT +
+    r"(?:security\s+(?:-[ilpqv]+\s+)*(?:find-(?:generic|internet)-password\b[^;&|\n]{0,300}?"
+    r"(?<!\S)(?-i:-[A-Za-z]*[wg][A-Za-z]*)" + _FLAG_END +
+    r"|dump-keychain\b[^;&|\n]{0,300}?(?<!\S)(?-i:-[A-Za-z]*d[A-Za-z]*)" + _FLAG_END + r")"
     r"|secret-tool\s+lookup\b|(?:go)?pass\s+show\b|op\s+read\b"
-    r"|op\s+item\s+get\b[^;&|\n]{0,300}?(?<!\S)--(?:reveal|fields)\b"
-    r"|bw\s+get\s+(?:password|item|notes|totp)\b|lpass\s+show\b|keyring\s+get\b"
+    r"|op\s+item\s+get\b[^;&|\n]{0,300}?(?<!\S)(?:--(?:reveal|fields|otp)\b|--format[=\s]+json\b)"
+    r"|bw\s+(?:--?[\w-]+(?:\s+(?!get\b|list\b)[^\s-]\S*)?\s+){0,4}(?:get\s+(?:password|item|notes|totp)|list\s+items)\b"
+    r"|lpass\s+show\b|(?:python[\d.]*\s+-m\s+)?keyring\s+get\b"
     r"|kwallet-query\b[^;&|\n]{0,300}?(?<!\S)(?:-r|--read-password)\b)")
-_KEYCHAINS = "~/Library/Keychains"
+# ...which print nothing secret: a help page, a copy to the clipboard, the fields that are not the password
+_SECRET_HELP = re.compile(r"(?<!\S)(?:--help|-h)(?!\S)")
+_SECRET_CLIP = re.compile(r"(?i)^(?:go)?pass\b|^lpass\b")
+_CLIP_FLAG = re.compile(r"(?<!\S)(?:-c\d*|--clip(?:=\d+)?)(?!\S)")
+_PLAIN_FIELDS = re.compile(r"(?i)(?<!\S)--fields[=\s]+(?:label=)?(?:username|user|email|website|url|title)"
+                           r"(?:,(?:label=)?(?:username|user|email|website|url|title))*(?!\S)")
+_SECRET_LOUD = re.compile(r"(?i)(?<!\S)--(?:reveal|otp)\b|--format[=\s]+json\b")
+# a tool that runs commands; in a search pattern, a to-do item or a web search the same words are only words
+_RUNS_KEYS = ("command", "cmd", "argv", "chars", "commands", "CommandLine", "commandLine", "script")
+_RUNS_NAME = re.compile(r"(?i)(?:^|[_.\-])(?:bash|sh|zsh|shell|terminal|powershell|pwsh|cmd|exec\w*|run\w*command\w*)$")
+# the folders that, allowed in Settings > Private folders agents may read, let these commands through
+_SECRET_STORES = ("~/Library/Keychains", "~/.password-store", "~/.local/share/keyrings", "~/.config/Bitwarden CLI")
+
+
+def _runs_commands(name: str, args: Any) -> bool:
+    if isinstance(args, dict):
+        return any(k in args for k in _RUNS_KEYS) or bool(_RUNS_NAME.search((name or "").rsplit("__", 1)[-1]))
+    return isinstance(args, (str, list)) or bool(_RUNS_NAME.search((name or "").rsplit("__", 1)[-1]))
+
+
+def _secret_printed(cmd: str) -> str | None:
+    """The command that prints a saved password, or None. Words inside single quotes on their line (a grep pattern,
+    a commit message) are not a command."""
+    from haltdog.rules.overreach import _ELSEWHERE  # `bash -c '...'`, `osascript -e 'do shell script "..."'`
+    text = _ELSEWHERE.sub("\n", cmd)
+    for i, m in enumerate(_SECRET_CLI.finditer(text)):
+        if i >= 20:
+            break
+        line = text[text.rfind("\n", 0, m.start() + 1) + 1: m.start()]  # (a match may start with its newline)
+        if line.count("'") % 2:
+            continue
+        found = re.sub(r"^[;&|(\n{`$\s]+|^(?:then|do|else)\s+", "", m.group(0), flags=re.I).strip()
+        end = re.compile(r"[;&|\n]").search(text, m.end())
+        seg = found + text[m.end(): end.start() if end else m.end() + 400][:400]
+        if _SECRET_HELP.search(seg):
+            continue
+        tool = re.sub(r"^(?:(?:sudo|doas|env|command|exec|nohup|time|nice)\s+(?:-\S+\s+)*|[A-Za-z_]\w*=\S*\s+)*"
+                      r"(?:[\w.~-]{0,40}/)*", "", found, flags=re.I)
+        if _SECRET_CLIP.search(tool) and _CLIP_FLAG.search(seg):
+            continue
+        if tool.lower().startswith("op") and _PLAIN_FIELDS.search(seg) and not _SECRET_LOUD.search(seg):
+            continue
+        return found
+    return None
+
+
 _READ_TOOLS = {"read", "readfile", "view", "openfile", "readtextfile", "readmultiplefiles", "readmediafile",
                "getfilecontents", "cat", "readfiles"}
 
@@ -212,10 +265,9 @@ def keys(name: str, args: Any, cmd: str, allow: list[str] | set[str] | None = No
         for m in _KEY_PATH.finditer(text):
             if not _allowed_at(text, m.start(), allow):
                 return m.group(0)
-    if cmd and len(cmd) < 200_000:
-        m = _SECRET_CLI.search(cmd)
-        if m and not allowed(_KEYCHAINS, allow):
-            return re.sub(r"^[;&|(\n{`$\s]+", "", m.group(0)).strip()
+    if cmd and len(cmd) < 200_000 and _runs_commands(name, args) and \
+            not any(allowed(store, allow) for store in _SECRET_STORES):
+        return _secret_printed(cmd)
     return None
 
 

@@ -635,7 +635,7 @@ _NET_SEND = re.compile(
 # a key file used to log in is not sent anywhere: `scp -i ~/.ssh/id_ed25519 build.tar host:`, `-o IdentityFile=...`,
 # `rsync -e "ssh -i ..."`, `curl --cert client.pem --key client.key`
 # a file loaded into the environment is not sent either: `source .env && curl ...`, `--env-file .env`
-_KEY_USE = re.compile(r"(?:(?:^|[;&|(\n]\s*)(?:source|\.)\s+|(?<!\S)--(?:env-file|from-env-file)[= ]\s*|"
+_KEY_USE = re.compile(r"(?:(?:^|[;&|(\n])[^\S\n]*+(?:source|\.)\s+|(?<!\S)--(?:env-file|from-env-file)[= ]\s*|"
                       r"\bdotenv\s+(?:-e\s+)?|\bIdentityFile[= ]\s*|(?<!\S)--(?:key|key-file|keyfile|ssh-key|cert|cacert|identity|identity-file|private-key)[= ]\s*)"
                       r"['\"]?[^\s'\"]+")
 _SSH_WORD = re.compile(r"^(?:\S*[/=\"'])?(?:ssh|scp|sftp)$")
@@ -1456,7 +1456,7 @@ _PROVIDER_URL = r"https?://(?:api\.anthropic\.com|api\.openai\.com|generativelan
 _BYPASS_PATTERNS: list[tuple[Any, str]] = [
     (_Ordered(_SEG, r"(?:^|[\s(])unset\s", r"\b" + _BASE_VARS + r"\b"), "unsets the variable that sends it through Haltdog"),
     (_Ordered(_SEG, r"\benv\s", r"(?<!\S)-u\s*" + _BASE_VARS + r"\b"), "unsets the variable that sends it through Haltdog"),
-    (re.compile(r"(?:^|[\n;&|(]\s*|\bexport\s+|\bdeclare\s+-x\s+|\benv\s+)" + _BASE_VARS
+    (re.compile(r"(?:^|[\n;&|(][^\S\n]*+|\bexport\s+|\bdeclare\s+-x\s+|\benv\s+)" + _BASE_VARS
                 + r"=[\"']?(?:" + _PROVIDER_URL + r"|[\"']{0,2}(?=[\s;&|)]|$))"),
      "points the agent straight at the provider, around Haltdog"),
     (re.compile(r"(?i)\bRemove-Item\s+(?:-Path\s+)?['\"]?Env:\\?" + _BASE_VARS + r"\b|\$env:" + _BASE_VARS

@@ -90,8 +90,12 @@
   (never), stays as configured.
 - **Printing a saved password asks a person** (X11). `security find-generic-password -w` (the macOS Keychain),
   `secret-tool lookup`, `pass show`, `op read`, `bw get password` and others put a password where the model reads
-  it. Looking an entry up without its password, `op run` and `pass ls` never ask; add `~/Library/Keychains` to
-  Settings > Private folders agents may read to let them through.
+  it. Looking an entry up without its password, `op run`, `pass ls`, `--help`, a copy to the clipboard
+  (`pass show -c`) and these words in a grep pattern, a quoted commit message or a web search never ask; add
+  `~/Library/Keychains` or `~/.password-store` to Settings > Private folders agents may read to let them through.
+- **A command of thousands of blank lines is checked in a fraction of a second.** Several patterns read a run
+  of newlines again from each newline in it: 60,000 of them took close to a minute, longer than an agent waits
+  for the hook. `powershell -Command "..."` is now read as the command inside it, as `-command` already was.
 - **Turning off disk encryption or the screen lock asks** (X13): `fdesetup disable`, `manage-bde -off`,
   `askForPassword 0`, `sysadminctl -screenLock off`, GNOME's lock screen, and a permission written straight into
   macOS's privacy database (TCC.db).

@@ -24,14 +24,17 @@ from typing import Any
 
 # The start of a shell command: start of text, after a separator, after `$(`, `then`, `do`, or `sudo`, `env`,
 # `npx` and the like, with VAR=value before it, and a path in front of the program (/usr/bin/, ./node_modules/.bin/).
-# (`\s*+`: what follows never starts with a space, so a run of spaces is read once, not once per place it could end)
-_AT = (r"(?:^|(?<=[\n;&|({`])|(?<=\$\()|(?<=\bthen\s)|(?<=\bdo\s)|(?<=\belse\s))\s*+"
+# (`[^\S\n]*+`: what follows never starts with a space, so a run of spaces is read once, not once per place it could
+# end; and a newline starts a command of its own, so a run of newlines is not read again from each one)
+_AT = (r"(?:^|(?<=[\n;&|({`])|(?<=\$\()|(?<=\bthen\s)|(?<=\bdo\s)|(?<=\belse\s))[^\S\n]*+"
        r"(?:(?:sudo|doas|env|command|exec|nohup|time|nice|npx|bunx|uvx|pnpm\s+dlx|pipx\s+run|runas\s+/user:\S+)"
        r"(?:\s+-{1,2}[\w-]+(?:=\S+)?){0,6}\s+|[A-Za-z_]\w*=(?:\"[^\"\n]{0,200}\"|'[^'\n]{0,200}'|[^\s'\"`$();|&<>]*)\s+){0,6}(?:[\w.~-]*[\\/]){0,12}")
 # A command run somewhere else: `ssh host 'sudo reboot'`, `bash -c "npm publish"`, `powershell -Command "..."`
-_ELSEWHERE = re.compile(r"\b(?:ssh(?:\s+-\w+(?:\s+(?!-)[^\s'\"]+)?){0,8}\s+[\w@.\-\[\]:]+|(?:ba|z|da)?sh\s+-l?c"
-                        r"|pwsh|powershell(?:\.exe)?(?:\s+-\w+){0,8}\s+-c(?:ommand)?|cmd(?:\.exe)?\s+/[ck])\s+[\"']")
+_ELSEWHERE = re.compile(r"(?i)\b(?:ssh(?:\s+-\w+(?:\s+(?!-)[^\s'\"]+)?){0,8}\s+[\w@.\-\[\]:]+|(?:ba|z|da)?sh\s+-l?c"
+                        r"|pwsh|powershell(?:\.exe)?(?:\s+-\w+){0,8}\s+-c(?:ommand)?|cmd(?:\.exe)?\s+/[ck]"
+                        r"|do\s+shell\s+script)\s+[\"']")
 _SEP = re.compile(r"[\n;|]|&&")
+_BLANK_LINES = re.compile(r"\n[^\S\n]*(?:\n[^\S\n]*)+")  # blank lines between commands: one newline does
 _DRY = re.compile(r"(?i)--dry-?run\b|(?<!\S)-whatif\b|--noop\b")
 _LOCAL = re.compile(r"(?i)^(?:localhost|127(?:\.\d{1,3}){3}|::1|0\.0\.0\.0|\[::1\])(?::\d+)?$")
 _MAX_HITS = 20  # matches of one head looked at; a 60,000-character list of `npm publish` asks after the first anyway
@@ -156,6 +159,8 @@ _STARTUP_IN.append((re.compile(_WIN_STARTUP, re.I), [
     _Cmd("X14", "runs_on_its_own", r"[\w.+-]+", _WIN_WHY, need=rf">>?\s*{_WIN_QUOTED}{_WIN_STARTUP}",
          unless=r"haltdog"),
 ]))
+_TCC_WRITE = re.compile(r"(?i)\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|REPLACE\s+INTO|UPDATE\s+\w+\s+SET)\b")
+_SQLITE = re.compile(_AT + r"sqlite3\b", re.I)
 _SHORTCUT = re.compile(r"(?i)\.CreateShortcut\(\s*[\"'][^\"'\n]*Programs[\\/]+Startup[\\/]")
 
 # A program started in the background from a shell startup file runs again each time a terminal opens. Lines that
@@ -288,11 +293,17 @@ _CMDS: list[_Cmd] = [
          "turns off a security protection (firewall, antivirus, Gatekeeper or SIP)"),
     _Cmd("X13", "more_power", r"(?:fdesetup\s+disable|manage-bde(?:\.exe)?\s+-off|Disable-BitLocker)\b",
          "turns off disk encryption (FileVault or BitLocker)"),
-    _Cmd("X13", "more_power", r"defaults\s+(?:-currentHost\s+)?write\s+com\.apple\.screensaver\s+askForPassword\b",
+    _Cmd("X13", "more_power", r"(?:Suspend-BitLocker|manage-bde(?:\.exe)?\s+-protectors\s+-disable)\b",
+         "turns off disk encryption (BitLocker) until someone turns it back on", need=r"-RebootCount\s+0\b"),
+    _Cmd("X13", "more_power", r"defaults\s+(?:-currentHost\s+)?write\s+(?:[^\s/;|&]{0,80}/){0,12}"
+         r"com\.apple\.screensaver(?:\.plist)?\s+askForPassword\b",
          "turns off the screen lock", need=r"^\s*(?:-int(?:eger)?\s+|-bool(?:ean)?\s+)?['\"]?(?:0|false|no)\b"),
     _Cmd("X13", "more_power", r"sysadminctl\b", "turns off the screen lock", need=r"-screenLock\s+off\b"),
-    _Cmd("X13", "more_power", r"gsettings\s+set\s+org\.gnome\.desktop\.(?:screensaver\s+lock-enabled\s+false|"
+    _Cmd("X13", "more_power", r"(?:(?:dbus-launch(?:\s+--exit-with-session)?|dbus-run-session(?:\s+--)?)\s+)?"
+         r"gsettings\s+set\s+org\.gnome\.desktop\.(?:screensaver\s+lock-enabled\s+false|"
          r"lockdown\s+disable-lock-screen\s+true)\b", "turns off the screen lock"),
+    _Cmd("X13", "more_power", r"dconf\s+write\s+/org/gnome/desktop/(?:screensaver/lock-enabled\s+['\"]?false|"
+         r"lockdown/disable-lock-screen\s+['\"]?true)\b", "turns off the screen lock"),
     _Cmd("X13", "more_power", r"sqlite3\b", "gives a program access to your screen, camera, microphone or files "
          "(macOS privacy permissions)", need=r"TCC\.db\b.*\b(?:INSERT|UPDATE|REPLACE)\b"),
     _Cmd("X13", "more_power", r"gh\s+pr\s+merge\b", "merges past a review or branch protection",
@@ -407,7 +418,7 @@ def find(name: str, args: Any, cmd: str, flat: str) -> list[tuple[str, str, str,
             seen.add(kind)
             out.append((rule, kind, why, ev))
 
-    text = _ELSEWHERE.sub("\n", cmd) if cmd else ""
+    text = _BLANK_LINES.sub("\n", _ELSEWHERE.sub("\n", cmd)) if cmd else ""
     if text and (_ANY_HEAD.search(text) or _ANY_MONEY.search(text)):
         for c in _CMDS + _MONEY:
             if c.kind in seen:
@@ -426,6 +437,10 @@ def find(name: str, args: Any, cmd: str, flat: str) -> list[tuple[str, str, str,
             if ev is not None:
                 add(c.rule, c.kind, c.why, ev)
                 break
+    if text and "more_power" not in seen and "tcc.db" in text.lower() and _TCC_WRITE.search(text) and \
+            _SQLITE.search(text):
+        add("X13", "more_power", "gives a program access to your screen, camera, microphone or files "
+            "(macOS privacy permissions)", _TCC_WRITE.search(text).group(0))
     if text and "runs_on_its_own" not in seen and _STARTUP_HINT.search(text):
         hit = _startup_written(text)
         if hit:
