@@ -153,7 +153,10 @@ COMMAND_WORDS = ["GOCSPX-", "ya29.", "pdl_live_apikey_", "whsec_", "https://hook
                  "ln -s /dev/null ", "> /var/log/", "truncate /var/log/", "journalctl ", "journalctl --vacuum-time=1 ",
                  "wevtutil cl ", "systemctl stop rsyslog ", "aws ", "aws ec2 delete-snapshot ", "gcloud ", "restic ",
                  "restic forget ", "borg prune ", "rclone purge ", "rm -rf backups/", "rm -rf .git ", "git reflog expire ",
-                 "git filter-repo ", "volumeDelete ", "batchDelete ", "sed -i ", "sed -a ", "://x/batchDelete "]
+                 "git filter-repo ", "volumeDelete ", "batchDelete ", "sed -i ", "sed -a ", "://x/batchDelete ",
+                 # AUD-09 keys and saved logins
+                 "cat ~/.ssh/", "$(cat ", "(cat (", "a/b/c/cat ", "cp ~/.aws/credentials ", "/home/a/.ssh/", "~/.ssh/id_",
+                 "sudo -u ", "cat /home/a/.ssh/x"]
 
 
 @pytest.mark.parametrize("word", COMMAND_WORDS)

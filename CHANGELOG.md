@@ -9,6 +9,23 @@
   nothing in that mode. The hook now lets everything through while the dashboard (or `HALTDOG_MODE`, or
   `mode:` in haltdog.yaml) says Watch only; Protect brings it back.
 
+### Security
+
+- **Budgets hold when calls do not say how much they may write** (audit AUD-03, second part). Twenty calls at
+  once without `max_tokens` and with a short prompt went through on a US$1.00 budget and spent US$15.06, because
+  the estimate made from the request was far too small. A call that does not say now counts as up to 32,000
+  output tokens, a call no longer goes when it would take the calls on their way past the budget, and near its
+  budget a new agent sends its calls one at a time until the first is counted (at most two minutes each). Far
+  from the budget, and in Watch only, nothing waits.
+- **Placeholders also replace a known number written right against Chinese or Japanese** (AUD-07, second part):
+  `請核對123456782資料` keeps the placeholder, also in fullwidth digits.
+- **Reading a private key or a saved login asks a person** (AUD-09, second part; X11). Cursor's
+  `beforeReadFile` on `~/.ssh/id_rsa` was allowed, and what an agent reads goes to the model. Reading SSH keys,
+  cloud, Kubernetes, Docker, npm, PyPI, git and GitHub CLI logins, the Claude and Codex login files, GnuPG keys and
+  the macOS keychain now asks (Cursor's file reads are refused, as it cannot ask). Using a key (`ssh -i`,
+  `ssh-add`), public keys, `known_hosts` and `~/.ssh/config` are not asked about; a folder listed in Settings >
+  Private folders agents may read is let through.
+
 ## 0.2.0 (2026-12-23)
 
 ### Added

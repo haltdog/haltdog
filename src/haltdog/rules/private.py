@@ -162,6 +162,47 @@ def find(name: str, args: Any, text: str, allow: list[str] | set[str] | None = N
     return None
 
 
+# Keys and saved logins in a home folder (AUD-09): what an agent reads goes to the model, so reading a private key
+# hands it over. Using one (`ssh -i ~/.ssh/id_ed25519`, `ssh-add`) is not reading it, and public keys, known_hosts,
+# authorized_keys and ~/.ssh/config are not secret.
+_KEY_FILES = (r"(?:\.ssh" + _S + r"(?!(?:config|known_hosts(?:\.old)?|authorized_keys2?|environment|rc)(?![\w.-]))"
+              r"[\w.@+-]{1,80}(?<!\.pub)|\.aws" + _S + r"credentials|\.config" + _S + r"gcloud" + _S
+              + r"(?:credentials\.db|access_tokens\.db|application_default_credentials\.json|legacy_credentials)"
+              r"|[._]netrc|\.docker" + _S + r"config\.json|\.kube" + _S + r"config|\.npmrc|\.pypirc|\.git-credentials"
+              r"|\.config" + _S + r"gh" + _S + r"hosts\.yml|\.claude" + _S + r"\.credentials\.json|\.codex" + _S
+              + r"auth\.json|\.azure" + _S + r"(?:accessTokens\.json|msal_token_cache\.(?:json|bin))|\.terraform\.d" + _S
+              + r"credentials\.tfrc\.json|\.gnupg" + _S + r"(?:private-keys-v1\.d|secring\.gpg)|\.password-store"
+              r"|Library" + _S + r"Keychains)")
+_KEY_PATH = re.compile(r"(?i)(?<![\w.-])" + _HOME + _S + _KEY_FILES + r"(?=$|[\\/\s'\"`;|&)>,\]}])")
+# a shell command that prints or copies a file: what it prints is read by the agent
+_READER = re.compile(r"(?i)(?:^|[;&|(\n{]\s*|\$\(\s*|`\s*)(?:sudo\s+(?:-\S{1,20}\s+){0,4})?(?:[\w.~-]{0,40}/){0,6}"
+                     r"(?:cat|less|more|head|tail|bat|batcat|nl|tac|xxd|od|hexdump|base64|strings|cp|rsync|"
+                     r"Get-Content|gc|type|Copy-Item|pbcopy)(?![\w.-])[^;&|\n]*")
+_READ_TOOLS = {"read", "readfile", "view", "openfile", "readtextfile", "readmultiplefiles", "readmediafile",
+               "getfilecontents", "cat", "readfiles"}
+
+
+def _is_read_tool(name: str) -> bool:
+    return re.sub(r"[\s_-]", "", (name or "").rsplit("__", 1)[-1]).lower() in _READ_TOOLS
+
+
+def keys(name: str, args: Any, cmd: str, allow: list[str] | set[str] | None = None) -> str | None:
+    """The key or saved login a tool call reads: a file-reading tool given one, or a shell command that prints or
+    copies one. None when it reads none, or the folder is one the person allowed."""
+    texts: list[str] = []
+    if _is_read_tool(name) and isinstance(args, dict):
+        for k in ("file_path", "path", "paths", "filename", "file", "target_file", "files"):
+            v = args.get(k)
+            texts += [x for x in (v if isinstance(v, list) else [v]) if isinstance(x, str)]
+    if cmd and len(cmd) < 200_000:
+        texts += [m.group(0) for m in _READER.finditer(cmd)]
+    for text in texts:
+        for m in _KEY_PATH.finditer(text):
+            if not _allowed_at(text, m.start(), allow):
+                return m.group(0)
+    return None
+
+
 _HOME_FORMS = re.compile(r"(?i)^" + _HOME)
 
 

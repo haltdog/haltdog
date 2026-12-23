@@ -37,6 +37,13 @@ class TableFull(ValueError):
 _BLOB = re.compile(r"(?:data:[\w.+-]{1,100}/[\w.+-]{1,100}(?:;[\w.=-]{1,100}){0,5},)?[A-Za-z0-9+/=_-]{400,}")
 
 
+def _char(c: str) -> str:
+    """One character of a known value, also as its fullwidth form (１２３ for 123)."""
+    if c.isascii() and c.isalnum():
+        return "[" + re.escape(c) + chr(ord(c) + 0xFEE0) + "]"
+    return re.escape(c)
+
+
 class Pseudonyms:
     """One task's table: real value <-> placeholder."""
 
@@ -105,13 +112,19 @@ class Pseudonyms:
         with self._lock:
             if self._known_n != len(self.to_placeholder):
                 keys = sorted(self.to_placeholder, key=len, reverse=True)
-                alts = (r"[\s-]?".join(re.escape(c) for c in k) for k in keys)
-                self._known = re.compile(r"(?<!\w)(?:" + "|".join(alts) + r")(?!\w)", re.IGNORECASE) if keys else None
+                alts = (r"[\s-]?".join(_char(c) for c in k) for k in keys)
+                # ASCII edges (AUD-07): Chinese or Japanese written right against the number is not part of it
+                self._known = (re.compile(r"(?<![A-Za-z0-9_])(?:" + "|".join(alts) + r")(?![A-Za-z0-9_])",
+                                          re.IGNORECASE) if keys else None)
                 self._known_n = len(self.to_placeholder)
             known = self._known
         if known is None:
             return text
-        return known.sub(lambda m: self.to_placeholder.get(re.sub(r"[\s-]", "", m.group(0)).upper(), m.group(0)), text)
+
+        def swap(m: re.Match[str]) -> str:
+            return self.to_placeholder.get(re.sub(r"[\s-]", "", plain(m.group(0))[0]).upper(), m.group(0))
+
+        return known.sub(swap, text)
 
     def replace_json(self, value: Any) -> Any:
         """Every string in a request body (messages, tool results, system prompt), keys left alone."""

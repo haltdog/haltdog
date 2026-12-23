@@ -264,6 +264,8 @@ class Watchdog:
         self.holds: OrderedDict[int, tuple[str, str | None, float, float]] = OrderedDict()
         self._hold_seq = 0
         self.call_cost: dict[str, float] = {}  # agent -> a running average of what one call costs
+        self.counted: set[str] = set()  # agents with at least one call counted: their calls' cost is known
+        self._turns: dict[str, asyncio.Event] = {}  # agent -> set when one of its calls on the way is counted
         self.stats = {"requests": 0, "gate_ms_total": 0.0, "rule_ms_max": 0.0, "fail_open": 0}
         self.otel: Any = None  # OtlpExporter when OTEL_EXPORTER_OTLP_ENDPOINT is set
         self.extra_channels: list[Any] = []  # add-on alert channels: factory(wd) -> channel or None
@@ -419,6 +421,8 @@ class Watchdog:
         meters = await self.repo.meter_by_actor(self.today)
         for a in self.known_actors:
             self.cost_today[a] = float((meters.get(a) or {}).get("cost_usd") or 0.0)
+            if self.cost_today[a] > 0:
+                self.counted.add(a)  # this agent's calls already have a cost today
         self.cost_today_project = {}
         midnight = int(datetime.strptime(self.today, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp() * 1000)
         self.cost_today_project = await self.repo.cost_by_project_since(midnight)
@@ -825,6 +829,7 @@ class Watchdog:
         stop = self.unanswered_alert(ctx)
         if stop is not None:
             return stop
+        await self._first_calls_wait(ctx)
         spent = self._budget_block(ctx.actor_id, ctx.actor_name, ctx.project, ctx.guard, url, tg)
         if spent is None:
             spent = self._hold_budget(ctx, url, tg)
@@ -1012,39 +1017,89 @@ class Watchdog:
         p = sum(v[2] for v in self.holds.values() if project and v[1] == project)
         return a, p
 
+    _FIRST_CALL_WAIT_S = 120.0
+    _UNSAID_OUTPUT = 32_000  # output tokens assumed when a call does not say how many it may write
+
+    def _budgeted(self, ctx: CallContext) -> tuple[float, float]:
+        """The agent's and the project's daily budgets that stop calls (0 when there is none, or it only alerts)."""
+        g = ctx.guard
+        agent_budget = g.daily_budget_usd if ("B01" not in g.disabled_rules and self._mode(g, "B01") == "enforce") else 0
+        project_budget = (self.project_budget(ctx.project) if ctx.project and "B05" not in g.disabled_rules
+                          and self._mode(g, "B05") == "enforce" else 0.0)
+        return float(agent_budget or 0), float(project_budget or 0)
+
+    _UNSURE = 4  # how far off the estimate for an agent whose calls have no cost yet may be
+
+    def _near_budget(self, ctx: CallContext) -> bool:
+        """This call, at four times its estimate, would take the calls on their way past a budget."""
+        agent_budget, project_budget = self._budgeted(ctx)
+        try:
+            est = self._estimate(ctx) * self._UNSURE
+        except Exception:  # noqa: BLE001 - an unknown price holds nothing
+            return False
+        held_a, held_p = self._held(ctx.actor_id, ctx.project)
+        if agent_budget > 0 and self.cost_today.get(ctx.actor_id, 0.0) + held_a + est > agent_budget:
+            return True
+        return project_budget > 0 and self.cost_today_project.get(ctx.project or "", 0.0) + held_p + est > project_budget
+
+    async def _first_calls_wait(self, ctx: CallContext) -> None:
+        """Near its budget, an agent whose calls' cost is not known yet sends them one at a time, until the first
+        is counted (AUD-03): twenty calls at once that do not say how much they may write could each cost far more
+        than the request suggests. Far from the budget nothing waits. Each call waits at most two minutes, then
+        goes on to the budget check, which counts what the calls on their way are likely to cost."""
+        if ctx.actor_id in self.counted or not any(self._budgeted(ctx)):
+            return
+        deadline = time.monotonic() + self._FIRST_CALL_WAIT_S
+        while (ctx.actor_id not in self.counted and any(v[0] == ctx.actor_id for v in self.holds.values())
+               and self._near_budget(ctx)):
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return
+            turn = self._turns.setdefault(ctx.actor_id, asyncio.Event())
+            try:
+                await asyncio.wait_for(turn.wait(), timeout=left)
+            except asyncio.TimeoutError:
+                return
+
     def _estimate(self, ctx: CallContext) -> float:
-        """What this call may cost: its input as sent and the output it asks for, at the model's price; no more
-        than twice what this agent's calls have cost lately, so a long cached context is not counted as new."""
+        """What this call may cost: its input as sent and the output it asks for (32,000 tokens when it does not
+        say), at the model's price. Once the agent's calls have a cost, at least what one has cost lately and no
+        more than twice that, so a long cached context is not counted as new."""
         info = ctx.request
-        out = min(info.max_output or 1024, 32_000)
+        out = min(info.max_output or self._UNSAID_OUTPUT, 128_000)
         est, _ = pricing.cost_usd(info.model, input_tokens=max(info.total_chars // 4, 1), output_tokens=out,
                                   extra=self.price_extra)
         avg = self.call_cost.get(ctx.actor_id)
         if avg:
-            est = min(est, max(avg * 2, 0.0005))
+            est = max(avg, min(est, max(avg * 2, 0.0005)))
         return est
 
     def _hold_budget(self, ctx: CallContext, url: str, tg: str) -> Block | None:
         """Refuse a call when the calls already on their way would take the agent or project past its budget;
         otherwise set this call's likely cost aside until it is counted."""
-        g = ctx.guard
-        agent_budget = g.daily_budget_usd if ("B01" not in g.disabled_rules and self._mode(g, "B01") == "enforce") else 0
-        project_budget = (self.project_budget(ctx.project) if ctx.project and "B05" not in g.disabled_rules
-                          and self._mode(g, "B05") == "enforce" else 0.0)
+        agent_budget, project_budget = self._budgeted(ctx)
         if agent_budget <= 0 and project_budget <= 0:
             return None
-        held_a, held_p = self._held(ctx.actor_id, ctx.project)
-        if agent_budget > 0 and self.cost_today.get(ctx.actor_id, 0.0) + held_a >= agent_budget:
-            return Block(f"{brand.NAME}: agent '{ctx.actor_name}' would pass its daily budget of "
-                         f"${agent_budget:,.2f} with the calls it already has running. Wait for them to finish; "
-                         f"a person can raise the budget at {url}{tg}.", "budget_exhausted", "B01")
-        if project_budget > 0 and self.cost_today_project.get(ctx.project or "", 0.0) + held_p >= project_budget:
-            return Block(f"{brand.NAME}: project '{ctx.project}' would pass its daily budget of "
-                         f"${project_budget:,.2f} with the calls already running. Wait for them to finish; a person "
-                         f"can raise the budget at {url}/agents{tg}.", "project_budget_exhausted", "B05")
         try:
             est = self._estimate(ctx)
         except Exception:  # noqa: BLE001 - an unknown price holds nothing rather than stopping the call
+            est = None
+        held_a, held_p = self._held(ctx.actor_id, ctx.project)
+
+        def over(spent: float, held: float, budget: float) -> bool:
+            # the calls on their way already reach the budget, or this one would take them past it (a call with
+            # nothing else on its way always goes: the budget check after it is counted stops the next)
+            return spent + held >= budget or (held > 0 and est is not None and spent + held + est > budget)
+
+        if agent_budget > 0 and over(self.cost_today.get(ctx.actor_id, 0.0), held_a, agent_budget):
+            return Block(f"{brand.NAME}: agent '{ctx.actor_name}' would pass its daily budget of "
+                         f"${agent_budget:,.2f} with the calls it already has running. Wait for them to finish; "
+                         f"a person can raise the budget at {url}{tg}.", "budget_exhausted", "B01")
+        if project_budget > 0 and over(self.cost_today_project.get(ctx.project or "", 0.0), held_p, project_budget):
+            return Block(f"{brand.NAME}: project '{ctx.project}' would pass its daily budget of "
+                         f"${project_budget:,.2f} with the calls already running. Wait for them to finish; a person "
+                         f"can raise the budget at {url}/agents{tg}.", "project_budget_exhausted", "B05")
+        if est is None:
             return None
         self._hold_seq += 1
         ttl = float(self.settings.upstream_timeout_s or 600) + 30
@@ -1058,6 +1113,9 @@ class Watchdog:
         if ctx is not None and ctx.held is not None:
             self.holds.pop(ctx.held[0], None)
             ctx.held = None
+            turn = self._turns.pop(ctx.actor_id, None)
+            if turn is not None:
+                turn.set()  # calls of this agent waiting for its first to be counted look again
 
     def _budget_block(self, actor_id: str, actor_name: str, project: str | None, g: Guardrails, url: str,
                       tg: str) -> Block | None:
@@ -1325,6 +1383,8 @@ class Watchdog:
                            tokens_per_s=tps, error_kind=error_kind)
 
         self.cost_today[ctx.actor_id] = self.cost_today.get(ctx.actor_id, 0.0) + cost
+        if status < 400 and not error_kind:
+            self.counted.add(ctx.actor_id)
         self.release_hold(ctx)
         if cost > 0:
             prev = self.call_cost.get(ctx.actor_id)

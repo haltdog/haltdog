@@ -1693,6 +1693,11 @@ def _needs_person(name: str, args: Any, cmd: str, flat: str, private_ok: Any = N
     if mine:
         found.append(Finding("X11", "private_files", f"Reaches for {mine[0]} (`{mine[1][:120]}`)", mine[1][:300],
                              ask=True))
+    else:
+        key = private.keys(name, args, _drop_key_use(cmd) if cmd else cmd, private_ok)  # `ssh -i key` uses it
+        if key:
+            found.append(Finding("X11", "private_files", f"Reads your SSH keys or saved logins (`{key[:120]}`), "
+                                 "which would go to the model", key[:300], ask=True))
     for rule_id, kind, why, ev in overreach.find(name, args, cmd, flat):
         add(rule_id, kind, why, ev)
     return found
