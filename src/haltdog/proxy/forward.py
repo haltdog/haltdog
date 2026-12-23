@@ -187,6 +187,15 @@ def _gemini_calls(data: dict[str, Any]) -> list[dict[str, Any]]:
             for p in _dicts(_dict(c.get("content")).get("parts")) if isinstance(p.get("functionCall"), dict)]
 
 
+MAX_EVENT_BYTES = 32 * 1024 * 1024  # one stream event, held tool call or line: more cannot be checked in memory
+_TOO_BIG = (f"{brand.NAME} stopped this answer: one piece of it was over 32 MB, too big to check. "
+            f"Do not retry; stop and tell the user.")
+
+
+class _TooBig(Exception):
+    pass
+
+
 class _ToolHold:
     """Holds back SSE events that belong to a tool call until the call is complete and checked."""
 
@@ -383,6 +392,9 @@ class Forwarder:
     async def _buffered(self, ctx: CallContext, resp: httpx.Response, t_start: float, encoding: str) -> Response:
         try:
             raw = resp.content if resp.is_stream_consumed else await resp.aread()
+        except BaseException:
+            self.wd.release_hold(ctx)  # the client hung up or the provider failed: nothing to count
+            raise
         finally:
             await resp.aclose()
         t_end = time.perf_counter()
@@ -430,12 +442,17 @@ class Forwarder:
         blocked = False
         guard_on = True
         status = resp.status_code
+        held_bytes = 0
         try:
             chunks = _iter_raw(resp)
             ended = False
             while not ended:
                 try:
                     frames = framer.feed(await anext(chunks))
+                    if framer.pending > MAX_EVENT_BYTES:
+                        blocked = True
+                        yield sse_error_event(ctx.protocol, ctx.request.kind, _TOO_BIG, "stream_too_big")
+                        return
                 except StopAsyncIteration:
                     ended = True
                     rest = framer.flush()  # a last event with no blank line after it: clients still act on it
@@ -463,7 +480,13 @@ class Forwarder:
                         if guard_on and status < 400 and (hold.active or hold.wants_hold(event, data)):
                             if not hold.held:
                                 hold.start = before
+                                held_bytes = 0
                             hold.held.append(raw)
+                            held_bytes += len(raw)
+                            if held_bytes > MAX_EVENT_BYTES:  # a tool call too big to hold and check
+                                blocked = True
+                                yield sse_error_event(ctx.protocol, ctx.request.kind, _TOO_BIG, "stream_too_big")
+                                return
                             if not hold.releases(event, data):
                                 continue
                             calls = self._completed_calls(acc, hold.start, data)
@@ -536,9 +559,11 @@ class Forwarder:
         finally:
             latency = (time.perf_counter() - t_start) * 1000
             self.wd.mark_evaluating(ctx.session_id)
-            await resp.aclose()
-            self.wd.evaluate(ctx, acc, status=status, latency_ms=latency, ttft_ms=ttft, stream=True,
-                             blocked_stream=blocked)
+            try:
+                await resp.aclose()  # raises again when the client hung up: the evaluation still runs
+            finally:
+                self.wd.evaluate(ctx, acc, status=status, latency_ms=latency, ttft_ms=ttft, stream=True,
+                                 blocked_stream=blocked)
 
     async def _ndjson(self, ctx: CallContext, resp: httpx.Response, t_start: float) -> AsyncIterator[bytes]:
         """Ollama native streams: one JSON object per line. A tool call arrives whole in one line."""
@@ -556,6 +581,8 @@ class Forwarder:
                 rest, buf = buf, b""
                 return [rest] if rest else []
             *complete, buf = buf.split(b"\n")
+            if len(buf) > MAX_EVENT_BYTES:
+                raise _TooBig
             return [c + b"\n" for c in complete]
 
         async def check(line: bytes) -> bytes | None:
@@ -594,7 +621,14 @@ class Forwarder:
 
         try:
             async for chunk in _iter_raw(resp):
-                for line in split(chunk):
+                try:
+                    lines = split(chunk)
+                except _TooBig:
+                    blocked = True
+                    payload = block_payload(ctx.protocol, ctx.request.kind, _TOO_BIG, "stream_too_big")
+                    yield (json.dumps(payload) + "\n").encode()
+                    return
+                for line in lines:
                     stop = await check(line)
                     yield stop or line
                     if stop:
@@ -605,9 +639,11 @@ class Forwarder:
         finally:
             latency = (time.perf_counter() - t_start) * 1000
             self.wd.mark_evaluating(ctx.session_id)
-            await resp.aclose()
-            self.wd.evaluate(ctx, acc, status=status, latency_ms=latency, ttft_ms=ttft, stream=True,
-                             blocked_stream=blocked)
+            try:
+                await resp.aclose()  # raises again when the client hung up: the evaluation still runs
+            finally:
+                self.wd.evaluate(ctx, acc, status=status, latency_ms=latency, ttft_ms=ttft, stream=True,
+                                 blocked_stream=blocked)
 
     # ------------------------------------------------------------------ hold a dangerous call for a person
     def _wants_person(self, block: Block | None) -> bool:

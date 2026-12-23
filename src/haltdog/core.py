@@ -1084,7 +1084,9 @@ class Watchdog:
         except Exception:
             return None
         if getattr(g, "personal_id_action", "refuse") == "replace":
-            ctx.pseudo = self.pseudonyms.for_task(ctx.session_id)  # the proxy rewrites the body, fail-closed
+            # one table per agent, project and task (AUD-06): another agent naming the same task id gets its own
+            # table, so it cannot send [TFN_1] and read back this task's number
+            ctx.pseudo = self.pseudonyms.for_task(f"{ctx.actor_id}\x00{ctx.project or ''}\x00{ctx.session_id}")
             return None
         return await self._personal_data_gate(ctx)
 

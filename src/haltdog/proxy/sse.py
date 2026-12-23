@@ -36,6 +36,11 @@ class SSEFramer:
             del self._buf[: best + sep_len]
             self._scanned = 0
 
+    @property
+    def pending(self) -> int:
+        """Bytes of an event still waiting for its end."""
+        return len(self._buf)
+
     def flush(self) -> bytes:
         rest, self._buf, self._scanned = bytes(self._buf), bytearray(), 0
         return rest

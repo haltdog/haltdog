@@ -98,6 +98,9 @@ def _call(kind: str, event: Mapping[str, Any]) -> tuple[str, Any, Any, tuple[str
             if hook == "beforeMCPExecution" and server:
                 return f"mcp__{server}__{tool}", args, cwd, (tool,)
             return tool, args, cwd, ()
+        if hook == "beforeReadFile":
+            path = event.get("file_path")
+            return ("Read", {"file_path": path}, cwd, ("read_file",)) if isinstance(path, str) and path else None
         return None
     if event.get("hook_event_name", "PreToolUse") != "PreToolUse":
         return None
@@ -137,6 +140,10 @@ def answer(kind: str, event: Mapping[str, Any], found: tuple[str, str, str] | No
         if found is None:
             return {"permission": "allow"}  # Cursor reads no answer as a broken hook
         decision, short, reason = found
+        if decision == "ask" and event.get("hook_event_name") == "beforeReadFile":
+            # this hook can only allow or deny: a file that needs a person is not read
+            decision, reason = "deny", (reason + " Cursor cannot ask before reading a file, so it was not read: "
+                                        "ask the user to open it themselves if they want it used.")
         if decision == "ask" and event.get("hook_event_name") == "preToolUse":
             # Cursor does not ask here; a tool that always needs a person is blocked rather than let through
             decision, reason = "deny", (reason + " Cursor cannot ask for approval in this hook, so it was blocked: "
@@ -221,6 +228,17 @@ def _flood(name: str, args: Any, session: str) -> tuple[str, str, str] | None:
     return "ask", f"{brand.NAME}: {why}. Allow it only if you meant it.", _ask_found_reason(why)
 
 
+# How compiled programs start: ELF, Mach-O (32/64-bit, both byte orders, universal), Windows PE, WebAssembly
+_PROGRAM_MAGIC = (b"\x7fELF", b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe", b"\xcf\xfa\xed\xfe",
+                  b"\xca\xfe\xba\xbe", b"MZ", b"\x00asm")
+
+
+def _is_program(data: bytes) -> bool:
+    """A compiled program: it starts like one, with a NUL byte in its first bytes, as every real one has. A NUL
+    byte anywhere else no longer hides a shell script (shells run the lines after it)."""
+    return data.startswith(_PROGRAM_MAGIC) and b"\0" in data[:16].split(b"\n", 1)[0]
+
+
 def _script_findings(name: str, args: Any, cwd: Any) -> list[danger.Finding]:
     """A command that runs a shell script (``bash teardown.sh``, ``./teardown.sh``) is checked against the
     script's lines, read from disk: running a file runs what is in it."""
@@ -239,9 +257,9 @@ def _script_findings(name: str, args: Any, cwd: Any) -> list[danger.Finding]:
             data = path.read_bytes()
         except (OSError, ValueError):
             continue
-        if b"\0" in data[:4096]:
-            continue  # a program, not a script
-        text = data.decode("utf-8", "replace")
+        if _is_program(data):
+            continue  # a program, not a script: its text is not what runs
+        text = data.decode("utf-8", "replace").replace("\0", "")
         if not by_shell and not danger.is_shell_script(run, text):
             continue
         bad = danger.check_script(text)

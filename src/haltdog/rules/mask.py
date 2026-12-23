@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import bisect
 import re
+import unicodedata
 
 SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("anthropic_key", re.compile(r"sk-ant-[A-Za-z0-9_\-]{20,}")),
@@ -40,7 +42,15 @@ PII_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("hkid", re.compile(r"\b[A-Z]{1,2}\d{6}\(?[0-9A]\)?")),
 ]
 
-_CARD = re.compile(r"\b(?:\d[ \-]?){13,19}\b")
+
+def _ascii_edges(patterns: list[tuple[str, re.Pattern[str]]]) -> list[tuple[str, re.Pattern[str]]]:
+    return [(name, re.compile(rx.pattern, (rx.flags & ~re.UNICODE) | re.ASCII)) for name, rx in patterns]
+
+
+SECRET_PATTERNS = _ascii_edges(SECRET_PATTERNS)
+PII_PATTERNS = _ascii_edges(PII_PATTERNS)
+
+_CARD = re.compile(r"(?<![A-Za-z0-9_])(?:\d[ \-]?){13,19}(?![A-Za-z0-9_])")
 
 # Australian, Hong Kong and UK identifiers. Numbers with a check digit are masked only when the check
 # digit is right, so order numbers and timestamps survive; bank details only next to their label.
@@ -49,9 +59,10 @@ _MEDICARE = re.compile(r"(?<![\d-])[2-6]\d{3}[ -]?\d{5}[ -]?\d(?:[ -]?\d)?(?![\d
 _IBAN = re.compile(r"(?<![A-Z0-9])[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?(?![A-Z0-9])")
 _NINO = re.compile(r"(?<![A-Za-z0-9])(?!BG|GB|NK|KN|TN|NT|ZZ)[A-CEGHJ-PR-TW-Z][A-CEGHJ-NPR-TW-Z] ?\d{2} ?\d{2} ?\d{2} ?[A-D](?![A-Za-z0-9])")
 _BANK_LABELLED = [
-    ("bsb", re.compile(r"(?i)\bBSB(?: number| no\.?)?[:#\s]{0,3}\d{3}[- ]?\d{3}(?!\d)")),
-    ("sort_code", re.compile(r"(?i)\bsort[ -]?code[:#\s]{0,3}\d{2}[- ]?\d{2}[- ]?\d{2}(?!\d)")),
-    ("account_number", re.compile(r"(?i)\b(?:account|acct|a/c)(?: number| no\.?)?[:#\s]{0,3}\d{6,12}(?!\d)")),
+    ("bsb", re.compile(r"(?i)(?<![A-Za-z0-9_])BSB(?: number| no\.?)?[:#\s]{0,3}\d{3}[- ]?\d{3}(?!\d)")),
+    ("sort_code", re.compile(r"(?i)(?<![A-Za-z0-9_])sort[ -]?code[:#\s]{0,3}\d{2}[- ]?\d{2}[- ]?\d{2}(?!\d)")),
+    ("account_number", re.compile(r"(?i)(?<![A-Za-z0-9_])(?:account|acct|a/c)(?: number| no\.?)?[:#\s]{0,3}"
+                                  r"\d{6,12}(?!\d)")),
 ]
 
 
@@ -119,12 +130,15 @@ def find_secrets(text: str) -> list[str]:
 
 
 _HKID = re.compile(r"(?<![A-Za-z0-9])([A-Z]{1,2})(\d{6}) ?\(?([0-9A])\)?(?![A-Za-z0-9])")
-_TFN_LABEL = re.compile(r"(?i)\b(tfn|tax file)")
-_MEDICARE_LABEL = re.compile(r"(?i)\bmedicare")
-_NINO_LABEL = re.compile(r"(?i)\b(nino|ni (number|no)|national insurance)")
-_HKID_LABEL = re.compile(r"(?i)(\bhkid|identity card|\bID card|身份證|身份证)")
-_BANK_CONTEXT = re.compile(r"(?i)(\bbsb\b|sort[ -]?code|\bbank|\biban\b|\bswift\b|\bbic\b|routing)")
-_COMPANY_LABEL = re.compile(r"(?i)\b(acn|abn|arbn|arsn|company (number|no))\b")
+_A = r"(?<![A-Za-z0-9_])"  # a word starts here, also right after Chinese, Japanese or Korean text
+_Z = r"(?![A-Za-z0-9_])"
+_TFN_LABEL = re.compile(r"(?i)" + _A + r"(tfn|tax file)|稅號|税号|報稅號|报税号|稅務檔案|税务档案")
+_MEDICARE_LABEL = re.compile(r"(?i)" + _A + r"medicare")
+_NINO_LABEL = re.compile(r"(?i)" + _A + r"(nino|ni (number|no)|national insurance)")
+_HKID_LABEL = re.compile(r"(?i)(" + _A + r"hkid|identity card|" + _A + r"ID card|身份證|身份证)")
+_BANK_CONTEXT = re.compile(r"(?i)(" + _A + r"bsb" + _Z + r"|sort[ -]?code|" + _A + r"bank|" + _A + r"iban" + _Z
+                           + r"|" + _A + r"swift" + _Z + r"|" + _A + r"bic" + _Z + r"|routing|銀行|银行|戶口|户口|帳號|账号)")
+_COMPANY_LABEL = re.compile(r"(?i)" + _A + r"(acn|abn|arbn|arsn|company (number|no))" + _Z)
 _ABN_HEAD = re.compile(r"\d\d ?$")
 
 
@@ -176,6 +190,58 @@ ID_KINDS = ("tax file number", "Medicare number", "IBAN", "card number", "UK Nat
             "HKID number", "bank account details")
 
 
+# Characters that split a number for a pattern but not for a person: zero-width spaces and joiners, soft hyphens,
+# direction marks, word joiners, variation selectors, the BOM (AUD-07). Dropped before looking.
+_INVISIBLE = ("\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e"
+              "\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0")
+_ODD_SPACE = "\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000"
+_ODD_DASH = "\u2010-\u2015\u2212\ufe58\ufe63\uff0d"
+_UNPLAIN = re.compile("[" + _INVISIBLE + _ODD_SPACE + _ODD_DASH + "\uff01-\uff5e]|(?![\x00-\x7f])\\d")
+_DROP = re.compile("[" + _INVISIBLE + "]")
+_SPACE = re.compile("[" + _ODD_SPACE + "]")
+_DASH = re.compile("[" + _ODD_DASH + "]")
+
+
+def plain(text: str) -> tuple[str, list[int]]:
+    """``text`` as a pattern should read it: invisible characters dropped, odd spaces and dashes made plain,
+    full-width letters and digits (１２３) and other scripts' digits made ASCII. Every character but a dropped
+    one keeps its place, so a match maps back with ``original_span``; the list holds where each dropped one was,
+    counted in the new text."""
+    if text.isascii() or not _UNPLAIN.search(text):
+        return text, []
+    out: list[str] = []
+    dropped: list[int] = []
+    last = 0
+    n = 0  # characters written so far
+    for m in _UNPLAIN.finditer(text):
+        out.append(text[last:m.start()])
+        n += m.start() - last
+        ch = m.group(0)
+        last = m.end()
+        if _DROP.match(ch):
+            dropped.append(n)
+            continue
+        if _SPACE.match(ch):
+            new = " "
+        elif _DASH.match(ch):
+            new = "-"
+        elif "\uff01" <= ch <= "\uff5e":
+            new = chr(ord(ch) - 0xFEE0)
+        else:
+            new = str(unicodedata.digit(ch, 0))
+        out.append(new)
+        n += 1
+    out.append(text[last:])
+    return "".join(out), dropped
+
+
+def original_span(dropped: list[int], a: int, b: int) -> tuple[int, int]:
+    """Where ``plain`` text's [a, b) was in the original: the dropped characters before it, and inside it."""
+    if not dropped:
+        return a, b
+    return a + bisect.bisect_right(dropped, a), b + bisect.bisect_left(dropped, b)
+
+
 def find_personal_ids(text: str, limit: int = _MAX_SCAN) -> list[str]:
     """Kinds of government, health, bank or card identifiers in ``text`` (for the X09 guard).
 
@@ -183,7 +249,7 @@ def find_personal_ids(text: str, limit: int = _MAX_SCAN) -> list[str]:
     IBAN, HKID) or next to its label (BSB, sort code, account number). Email addresses and phone
     numbers do not count; agents send those all day.
     """
-    text = (text or "")[:limit]
+    text, _ = plain((text or "")[:limit])
     spans: list[list[int]] = []
     for m in _ID_CANDIDATE.finditer(text):
         a, b = max(0, m.start() - _ID_MARGIN), min(len(text), m.end() + _ID_MARGIN)
@@ -235,7 +301,8 @@ def personal_id_spans(text: str, limit: int = _MAX_SCAN) -> list[tuple[int, int,
     """Where the identifiers ``find_personal_ids`` counts are: (start, end, code) with the same rules, for
     replacing them with placeholders. Codes: TFN, MEDICARE, IBAN, CARD, NINO, HKID, BSB, SORTCODE, ACCOUNT.
     A labelled bank number covers only its digits, so the label stays readable."""
-    text = (text or "")[:limit]
+    original = (text or "")[:limit]
+    text, dropped = plain(original)
     if not _ID_CANDIDATE.search(text):
         return []
     found: list[tuple[int, int, str]] = []
@@ -272,10 +339,25 @@ def personal_id_spans(text: str, limit: int = _MAX_SCAN) -> list[tuple[int, int,
     for span in found:  # keep the first and longest of overlapping finds
         if not spans or span[0] >= spans[-1][1]:
             spans.append(span)
+    if dropped:
+        spans = [(*original_span(dropped, a, b), code) for a, b, code in spans]
     return spans
 
 
 _TRAILING_NUMBER = re.compile(r"\d[\d -]*\d$")
+_MASK_CODE = {"TFN": "tfn", "MEDICARE": "medicare", "IBAN": "iban", "CARD": "card", "NINO": "nino", "HKID": "hkid",
+              "BSB": "bsb", "SORTCODE": "sort_code", "ACCOUNT": "account_number"}
+
+
+def _mask_hidden(text: str) -> str:
+    """Identifiers that only show once invisible characters are dropped or full-width forms made plain:
+    masked in place, so the record keeps the rest of the text as it was written."""
+    if text.isascii() or not _UNPLAIN.search(text):
+        return text
+    spans = personal_id_spans(text)
+    for a, b, code in reversed(spans):
+        text = text[:a] + f"[{_MASK_CODE.get(code, code.lower())}]" + text[b:]
+    return text
 
 
 def mask(text: str, *, pii: bool = True, limit: int | None = 400) -> str:
@@ -297,6 +379,7 @@ def mask(text: str, *, pii: bool = True, limit: int | None = 400) -> str:
         return "[card]" if 13 <= len(digits) <= 19 and _luhn_ok(digits) else m.group(0)
 
     if pii:
+        out = _mask_hidden(out)  # identifiers split by invisible characters or written full-width
         out = _IBAN_SUB(out)  # before cards: an IBAN's digits can pass the card check
     out = _CARD.sub(_card, out)
     if pii:

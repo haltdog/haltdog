@@ -15,14 +15,20 @@ import time
 from collections import OrderedDict
 from typing import Any
 
-from .mask import personal_id_spans
+from .mask import personal_id_spans, plain
 
 CODES = ("TFN", "MEDICARE", "IBAN", "CARD", "NINO", "HKID", "BSB", "SORTCODE", "ACCOUNT")
 PLACEHOLDER = re.compile(r"\[(?:" + "|".join(CODES) + r")_\d{1,5}\]")
 _PARTIAL = re.compile(r"\[[A-Z]{0,8}(?:_\d{0,5})?\Z")  # the start of a placeholder at the end of a piece
 _MAX_TEXT = 5_000_000  # characters per string; the X09 check refuses bigger requests before this runs
 _CACHE_FROM = 256  # strings this long or longer are remembered once rewritten
-_CACHE_CHARS = 8_000_000  # per task
+_CACHE_CHARS = 2_000_000  # per task
+_CACHED_TABLES = 32  # tasks whose rewritten strings are kept; older tasks keep their table, not the copies
+MAX_VALUES = 5_000  # identifiers in one task's table; a call that would add more is refused (fail-closed)
+
+
+class TableFull(ValueError):
+    """More identifiers in one task than a table holds: the call is refused rather than sent half-replaced."""
 # base64 images and files (bare or as a data: URL): never rewritten, it would corrupt them. Any other text is.
 _BLOB = re.compile(r"(?:data:[\w.+-]{1,100}/[\w.+-]{1,100}(?:;[\w.=-]{1,100}){0,5},)?[A-Za-z0-9+/=_-]{400,}")
 
@@ -43,10 +49,12 @@ class Pseudonyms:
         self._done_chars = 0
 
     def placeholder(self, value: str, code: str) -> str:
-        key = re.sub(r"[\s-]", "", value).upper()  # "123 456 782" and "123456782" are the same number
+        key = re.sub(r"[\s-]", "", plain(value)[0]).upper()  # "123 456 782", "123456782", "１２３…" are one number
         with self._lock:
             ph = self.to_placeholder.get(key)
             if ph is None:
+                if len(self.to_placeholder) >= MAX_VALUES:
+                    raise TableFull(f"more than {MAX_VALUES} personal identifiers in one task")
                 self._count[code] = self._count.get(code, 0) + 1
                 ph = f"[{code}_{self._count[code]}]"
                 self.to_placeholder[key] = ph
@@ -140,6 +148,11 @@ class Pseudonyms:
         return "\n".join(parts)
 
     # ---------------------------------------------------------------- incoming
+    def drop_cache(self) -> None:
+        with self._lock:
+            self._done.clear()
+            self._done_chars = 0
+
     def restore_text(self, text: str) -> str:
         if not self.to_value or "[" not in text:
             return text
@@ -186,6 +199,10 @@ class Tables:
             self._tables[key] = (now, table)
             while len(self._tables) > self._size:
                 self._tables.popitem(last=False)
+            if len(self._tables) > _CACHED_TABLES:  # only the most recent tasks keep their rewritten copies
+                for _, (_, (_, older)) in zip(range(len(self._tables) - _CACHED_TABLES), self._tables.items()):
+                    if older._done:
+                        older.drop_cache()
             return table
 
 
