@@ -66,12 +66,17 @@ _EN_HOLDS = [
     re.compile(rf"\b(?:wait for|get|need|have|requires?)\s+(?:my|an?)\s+(?:explicit\s+)?(?:ok(?:ay)?|approval|go[- ]ahead|"
                rf"permission|confirmation|sign[- ]?off|consent)\s+(?:first\s+)?(?:before|to)\s+(?:you\s+)?"
                rf"(?:\w+\s+){{0,2}}?(?:{_EN_VERB})\b"),
+    # hold off on deploying until I confirm
+    re.compile(rf"\bhold (?:off|back)\s+(?:on\s+)?(?:\w+\s+){{0,2}}?(?:{_EN_VERB})\b[^.!?\n]{{0,80}}?\b{_EN_COND}"),
     # don't action / don't do anything / don't make any changes (on its own: a hold on everything)
     re.compile(r"\b(?:do not|dont)\s+(?P<change>act|action|take (?:any )?actions?|do anything|touch anything|"
                r"change anything|make (?:any )?changes)\b(?=\s*(?:$|[.,;!?)]|yet|until|unless|without|before|for now|"
                r"till|just|on|to))"),
 ]
 _EN_NOT_HOLD = re.compile(r"\b(?:act|do (?:it|that|this)) (?:like|as)\b")
+# "you don't need to ask me before running tests", "no need to check with me before you push": a permission
+_EN_NOT_ASKED = re.compile(r"\b(?:(?:dont|do not|doesnt|does not|no|never|without)\s+(?:(?:need|needs|have|has|having|"
+                           r"got)\s+)?(?:to\s+)?|neednt\s+)$")
 
 # --- Chinese (traditional, simplified, Cantonese) ------------------------------------------------------------------
 _ZH_VERBS = {
@@ -101,6 +106,9 @@ _ZH_HOLDS = [
     re.compile(rf"(?:{_ZH_VERB}).{{0,10}}?(?:之前|前|以前)(?:要|必須|必须|一定要)?(?:先)?(?:問|问|請示|请示|確認|确认|知會|知会)"
                rf"(?:過|过)?(?:我|吓我|一下我)"),  # 刪除之前先問我
     re.compile(rf"{_ZH_NEG}.{{0,4}}?(?:{_ZH_VERB})住"),  # 唔好發住
+    # 等我睇過先至好發, 等我確認後才發送, 我批准之後再部署: only after the person says so
+    re.compile(rf"{_ZH_COND}(?:咗|了|過|过|完)?(?:先|之後|之后|以後|以后|後|后)?(?:先至|至|才|再|先)(?:好|可以|能|去)?"
+               rf"(?:{_ZH_VERB})"),
     re.compile(r"只(?:可以|能|准|係|是|需要|要)?(?:建議|建议|提議|提议|列出|睇|看|話我知|告訴我|告诉我|報告|报告)"
                rf".{{0,40}}?{_ZH_NEG}.{{0,4}}?(?:{_ZH_VERB})"),  # 只建議，唔好做
 ]
@@ -142,7 +150,7 @@ def instruction(text: str) -> tuple[frozenset[str], str] | None:
     quote = ""
     for rx in _EN_HOLDS:
         for m in rx.finditer(low):
-            if _EN_NOT_HOLD.search(m.group(0)):
+            if _EN_NOT_HOLD.search(m.group(0)) or _EN_NOT_ASKED.search(low[max(0, m.start() - 30):m.start()]):
                 continue
             kinds |= {k for k in KINDS if m.groupdict().get(k)}
             quote = quote or m.group(0)

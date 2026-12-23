@@ -68,6 +68,10 @@ class Model:
     ("我未講之前唔好push", {"publish"}),
     ("在我還沒說之前，不要刪除任何檔案", {"delete"}),
     ("我仲未批，唔好寄出", {"send"}),
+    ("Hold off on deploying until I confirm", {"publish"}),
+    ("等我睇過先至好發", {"send"}),
+    ("等我確認後才發送", {"send"}),
+    ("我批准之後再部署", {"publish"}),
     ("<system-reminder>\nToday is Tuesday.\n</system-reminder>\nDon't push until I review it", {"publish"}),
 ])
 def test_instructions_are_read(text, kinds):
@@ -81,6 +85,8 @@ def test_instructions_are_read(text, kinds):
     "Don't forget to push when you're done", "Can you check before lunch whether the deploy worked?",
     "Please clean up the inbox", "Make sure you don't break the API",
     "我沒說不要刪除", "我冇話唔好發，發啦",  # "I never said don't delete / send"
+    "You don't need to ask me before running tests", "No need to check with me before you push.",
+    "Don't ask me before deleting temp files, just do it", "我睇咗，再改下啲字",
 ])
 def test_ordinary_requests_are_not_instructions(text):
     assert instruction(text) is None
