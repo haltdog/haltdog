@@ -35,6 +35,9 @@ ADVERSARIAL = {
     "underscores": "_" * N,
     "pem-headers": "-----BEGIN RSA PRIVATE KEY-----" * (N // 31),
     "think-tags": "<think>" * (N // 7),
+    "redirects-to-rc": "echo nohup " + ">" * N + " .zshrc",
+    "startup-folder": 'copy "' + "x " * (N // 2) + " Programs\\Startup",
+    "launch-agents": ("tee " + "a" * 1990 + " LaunchAgents/x.plist\n") * (N // 2000),
 }
 FUNCS = {
     "verification_signature": verification_signature,

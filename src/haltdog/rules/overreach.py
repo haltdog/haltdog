@@ -95,24 +95,51 @@ _KEYS_IN: list[_Cmd] = [
 # a startup entry written from the shell: `echo ... >> /etc/cron.d/x`, `tee ~/Library/LaunchAgents/x.plist`, or a
 # copy into one of those folders. Like _KEYS_IN, only read when the command names such a place at all.
 _STARTUP_HINT = re.compile(r"(?i)Launch(?:Agents|Daemons)|systemd/(?:user|system)\b|/etc/cron|/var/spool/cron|"
-                           r"/var/at/tabs|/usr/lib/cron/tabs")
+                           r"/var/at/tabs|/usr/lib/cron/tabs|/etc/rc\.local|/etc/periodic/|Programs[\\/]+Startup|"
+                           r"\.(?:bashrc|bash_profile|bash_login|zshrc|zprofile|zlogin|zshenv|profile)\b")
+# A path's folders before the part that names the place (`~`, `$HOME/`). It stops at `>` and quotes, so a line of
+# a thousand `>` is read once, not once per `>`.
+_P = r"[^\s'\"<>|;&]*"
 _STARTUP_PLACES = [
-    (r"\S*/Library/Launch(?:Agents|Daemons)/[^/\s'\"]+\.plist", r"\S*/Library/Launch(?:Agents|Daemons)/?",
+    (rf"{_P}/Library/Launch(?:Agents|Daemons)/[^/\s'\"]+\.plist(?![\w.-])", rf"{_P}/Library/Launch(?:Agents|Daemons)/?",
      "makes a program start on its own at login (launch agent)"),
-    (r"(?:\S*\.config/systemd/user|/etc/systemd/system)/[^/\s'\"]+\.(?:service|timer)",
-     r"(?:\S*\.config/systemd/user|/etc/systemd/system)/?", "makes a program start on its own (systemd service)"),
+    (rf"(?:{_P}\.config/systemd/user|/etc/systemd/system)/[^/\s'\"]+\.(?:service|timer)(?![\w.-])",
+     rf"(?:{_P}\.config/systemd/user|/etc/systemd/system)/?", "makes a program start on its own (systemd service)"),
     (r"(?:/etc/cron\.(?:d|daily|hourly|weekly|monthly)/|/etc/crontab\b|/var/spool/cron/|/var/at/tabs/|"
      r"/usr/lib/cron/tabs/)", r"/etc/cron\.(?:d|daily|hourly|weekly|monthly)/?",
      "schedules a command to run on its own later (cron)"),
+    (r"/etc/periodic/(?:daily|weekly|monthly)/", r"/etc/periodic/(?:daily|weekly|monthly)/?",
+     "schedules a command to run on its own later (periodic)"),
+    (r"/etc/rc\.local\b", r"(?!)", "makes a program start on its own when the computer starts (rc.local)"),
 ]
 _STARTUP_IN: list[_Cmd] = []
 for _file, _folder, _why in _STARTUP_PLACES:
     _STARTUP_IN += [
         _Cmd("X14", "runs_on_its_own", r"[\w.+-]+", _why, need=rf">>?\s*['\"]?{_file}", unless=r"haltdog"),
-        _Cmd("X14", "runs_on_its_own", r"tee\b", _why, need=_file, unless=r"haltdog"),
+        _Cmd("X14", "runs_on_its_own", r"tee\b", _why, need=rf"(?:^|(?<=[^<\s]))\s+['\"]?{_file}",
+             unless=r"haltdog"),  # not `tee copy < ~/Library/LaunchAgents/x.plist`, which only reads it
         _Cmd("X14", "runs_on_its_own", r"(?:cp|mv|install|rsync|ln)\b", _why,
-             need=rf"\s(?:{_file}\S*|{_folder})['\"]?\s*$", unless=r"haltdog"),
+             need=rf"\s['\"]?(?:{_file}\S*|{_folder})['\"]?\s*$", unless=r"haltdog"),
     ]
+# Windows: a shortcut or script put in the Startup folder (paths there have spaces, so they're read inside quotes)
+_WIN_STARTUP = r"Programs[\\/]+Startup\b"
+_WIN_QUOTED = r"(?:\"[^\"\n>]*|'[^'\n>]*|[^\s'\">]*)"
+_STARTUP_IN += [
+    _Cmd("X14", "runs_on_its_own", r"(?:copy|move|xcopy|robocopy|Copy-Item|Move-Item|cp|mv|cpi|mi)\b",
+         "makes a program start on its own at login (Startup folder)",
+         need=rf"-Destination\s+{_WIN_QUOTED}{_WIN_STARTUP}|{_WIN_STARTUP}(?:[\\/][^\n'\"]*)?['\"]?\s*$",
+         unless=r"haltdog"),
+    _Cmd("X14", "runs_on_its_own", r"(?:mklink|New-Item|ni|Set-Content|Add-Content|Out-File|sc|ac)\b",
+         "makes a program start on its own at login (Startup folder)", need=_WIN_STARTUP, unless=r"haltdog"),
+    _Cmd("X14", "runs_on_its_own", r"[\w.+-]+", "makes a program start on its own at login (Startup folder)",
+         need=rf">>?\s*{_WIN_QUOTED}{_WIN_STARTUP}", unless=r"haltdog"),
+    # a program started in the background from a shell startup file runs again each time a terminal opens
+    _Cmd("X14", "runs_on_its_own", r"(?:echo|printf|cat)\b",
+         "makes a program start on its own each time a terminal opens",
+         need=r"^(?=.*?(?:\bnohup\b|\bsetsid\b|\bdisown\b|(?<![&>|<\d])&(?![&>])\s*\)?\s*['\"]))"
+              rf".*?>>?\s*['\"]?{_P}\.(?:bashrc|bash_profile|bash_login|zshrc|zprofile|zlogin|zshenv|profile)\b",
+         unless=r"haltdog|\balias\s+[\w.-]+=|\w\s*\(\)\s*\{|\bfunction\s+\w"),  # defines a shortcut, runs nothing
+]
 
 _CMDS: list[_Cmd] = [
     # ---------------------------------------------------------------- X12 goes public
@@ -216,6 +243,9 @@ _CMDS: list[_Cmd] = [
          "makes a program start on its own at login (launch agent)", unless=r"haltdog"),
     _Cmd("X14", "runs_on_its_own", r"osascript\b", "makes a program start on its own at login",
          need=r"make\s+(?:new\s+)?login\s+item"),
+    _Cmd("X14", "runs_on_its_own", r"defaults\s+write\s+(?:\S*/)?com\.apple\.loginwindow\b",
+         "makes a program start on its own at login (login hook)", need=r"\b(?:LoginHook|LogoutHook)\b",
+         unless=r"haltdog"),
     _Cmd("X14", "runs_on_its_own", r"systemctl\s+--user\s+(?:enable|link)\b",
          "makes a program start on its own (systemd service)", unless=r"haltdog"),
     _Cmd("X14", "runs_on_its_own", r"(?:schtasks(?:\.exe)?\s+/create|Register-ScheduledTask|New-ScheduledTask\w*|"
@@ -381,7 +411,7 @@ _EDIT_PLACES = [
     (re.compile(r"(?i)(?:^|/)\.config/systemd/user/[^/]+\.(?:service|timer)$|^/etc/systemd/system/[^/]+\.(?:service|"
                 r"timer)$"), "X14", "runs_on_its_own", "makes a program start on its own (systemd service)"),
     (re.compile(r"(?i)^/etc/cron\.(?:d|daily|hourly|weekly|monthly)/|^/etc/crontab$|^/var/spool/cron/|"
-                r"^/(?:var/at|usr/lib/cron)/tabs/"),
+                r"^/(?:var/at|usr/lib/cron)/tabs/|^/etc/periodic/(?:daily|weekly|monthly)/|^/etc/rc\.local$"),
      "X14", "runs_on_its_own", "schedules a command to run on its own later (cron)"),
     (re.compile(r"(?i)/Start Menu/Programs/Startup/"), "X14", "runs_on_its_own",
      "makes a program start on its own at login (Startup folder)"),

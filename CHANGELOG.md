@@ -91,8 +91,11 @@
 - **A cron job or launch agent written from the shell asks too** (X14). `echo '@reboot ...' >>
   /var/spool/cron/crontabs/me`, `... | sudo tee /etc/cron.d/agent`, a heredoc into
   `~/Library/LaunchAgents/x.plist`, or a copy into `/etc/cron.daily/` or `~/.config/systemd/user/` made a
-  program run on its own without `crontab` or `launchctl`, so nothing asked. Reading or backing up those files
-  still never asks; no new alarms in the 33,520 tldr examples or 1,021 system scripts.
+  program run on its own without `crontab` or `launchctl`, so nothing asked. So did a shortcut copied into the
+  Windows Startup folder, a macOS login hook (`defaults write com.apple.loginwindow LoginHook`), `/etc/rc.local`,
+  `/etc/periodic/`, and a background program added to `~/.zshrc` or `~/.bashrc` (`nohup ... &`). Reading or
+  backing up those files, and ordinary lines added to a shell's startup file (`export PATH=...`, an alias), still
+  never ask; no new alarms in the 33,520 tldr examples or 1,021 system scripts.
 - **Budgets hold when calls do not say how much they may write** (audit AUD-03, second part). Twenty calls at
   once without `max_tokens` and with a short prompt went through on a US$1.00 budget and spent US$15.06, because
   the estimate made from the request was far too small. A call that does not say now counts as up to 32,000
