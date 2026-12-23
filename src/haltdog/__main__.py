@@ -1,5 +1,7 @@
-"""Command line: ``haltdog run`` starts everything; ``haltdog demo`` plays the demo in the terminal;
-``haltdog doctor`` checks the machine is ready; ``haltdog env`` points agents at it."""
+"""Command line: ``haltdog run`` starts everything; ``haltdog setup`` makes it start at login and points this
+computer's agents at it; ``haltdog join`` does the same on another computer, using the Haltdog it finds on the
+network; ``haltdog demo`` plays the demo in the terminal; ``haltdog doctor`` checks the machine is ready;
+``haltdog env`` points a shell's agents at it."""
 
 from __future__ import annotations
 
@@ -21,6 +23,9 @@ def _run(args: argparse.Namespace) -> None:
     from .config import load_settings
 
     overrides = {}
+    if getattr(args, "lan", False):
+        overrides["lan"] = True
+        overrides["host"] = "0.0.0.0"
     if args.host:
         overrides["host"] = args.host
     if args.port:
@@ -37,9 +42,16 @@ def _run(args: argparse.Namespace) -> None:
         sys.exit(problem)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)  # one line per proxied request is noise
+    here = "127.0.0.1" if settings.host in ("0.0.0.0", "::") else settings.host
     print(f"\n  {brand.NAME} {__version__}  ·  {brand.TAGLINE}")
-    print(f"  Dashboard:  http://{settings.host}:{settings.port}/")
-    print(f"  Proxy:      http://{settings.host}:{settings.port}/anthropic  ·  /openai/v1  ·  /gemini  ·  /deepseek")
+    print(f"  Dashboard:  http://{here}:{settings.port}/")
+    print(f"  Proxy:      http://{here}:{settings.port}/anthropic  ·  /openai/v1  ·  /gemini  ·  /deepseek")
+    if settings.lan:
+        from .lan import LanAccess, lan_addresses
+        addrs = "  ·  ".join(f"http://{ip}:{settings.port}" for ip in lan_addresses()) or "(no network found)"
+        print(f"  Network:    {addrs}")
+        print(f"              on another computer: npx {brand.SLUG} join   ·   "
+              f"dashboard password: {LanAccess(settings.data_dir).password}")
     print(f"  Data:       {settings.data_dir}  ({'Postgres' if settings.database_url.startswith('postgres') else 'SQLite'})")
     print(f"  Mode:       {'Protect' if settings.mode == 'enforce' else 'Watch only (records, never stops)'}\n")
     uvicorn.run(create_app(settings), host=settings.host, port=settings.port, log_level="warning",
@@ -194,6 +206,129 @@ def _env(args: argparse.Namespace) -> None:
                               project=project, existing_headers=os.environ.get("ANTHROPIC_CUSTOM_HEADERS", ""))))
 
 
+def _report(title: str, lines: list[str]) -> None:
+    print(f"\n  {title}")
+    for line in lines:
+        print(f"  · {line}")
+    print()
+
+
+_TEMPORARY_NOTE = (f"This copy of {brand.NAME} may be cleared later; for hooks that last, install it: "
+                   f"`uv tool install {brand.SLUG}` or `pipx install {brand.SLUG}` (npx does this by itself).")
+
+
+def _answers(base: str, wait_s: float = 20.0) -> bool:
+    """Wait for the service that was just started to answer."""
+    import time
+    import urllib.request
+
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    end = time.monotonic() + wait_s
+    while True:
+        try:
+            with opener.open(f"{base}/healthz", timeout=2) as r:
+                if r.status == 200:
+                    return True
+        except OSError:
+            pass
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.5)
+
+
+def _setup(args: argparse.Namespace) -> None:
+    """This computer: start at login, and every agent installed here goes through Haltdog. Nothing to edit."""
+    from . import service, wire
+    from .config import load_settings
+
+    settings = load_settings()
+    home = Path.home()
+    if args.undo:
+        lines = [service.uninstall(home)] + (wire.undo(settings.data_dir) or ["no agent settings to put back"])
+        _report(f"{brand.NAME} is off for this computer's agents.", lines)
+        return
+    lines = [_TEMPORARY_NOTE] if wire.temporary_install() else []
+    base = f"http://127.0.0.1:{settings.port}"
+    up = True
+    if not args.no_service:
+        lines.append(service.install(home, settings.data_dir, ["--lan"] if args.lan else []))
+        up = _answers(base)
+        if not up:
+            lines.append(f"{brand.NAME} did not answer at {base} yet, so no agent was changed (they would lose "
+                         f"their models). Its log: {settings.data_dir / 'haltdog.log'}. Run setup again once it runs.")
+    if not args.no_agents and up:
+        w = wire.Wiring(home, settings.data_dir, base)
+        changes = w.run()
+        lines += [f"{c.tool}: {c.what}" for c in changes] + w.notes
+        if not changes and not w.notes:
+            lines.append("No agent settings needed changing (already set up, or no known agent installed yet).")
+    if args.lan:
+        from .lan import LanAccess, lan_addresses
+        addrs = ", ".join(f"http://{ip}:{settings.port}" for ip in lan_addresses())
+        lines.append(f"Other computers can use it at {addrs or 'this computer'}: on each, run `npx {brand.SLUG} join`.")
+        lines.append(f"Dashboard password for other computers: {LanAccess(settings.data_dir).password}")
+    lines.append(f"Agent office: http://127.0.0.1:{settings.port}/office   ·   undo all: {brand.SLUG} setup --undo")
+    _report(f"{brand.NAME} is set up on this computer.", lines)
+
+
+def _join(args: argparse.Namespace) -> None:
+    """Another computer: find the Haltdog on the network and send this computer's agents through it."""
+    from . import join, wire
+    from .config import load_settings
+
+    settings = load_settings()
+    if args.undo:
+        _report("This computer's agents go direct again.", wire.undo(settings.data_dir) or ["nothing to put back"])
+        return
+    url = (args.url or "").rstrip("/")
+    if url and "://" not in url:
+        url = f"http://{url}" + ("" if ":" in url else ":8787")
+    if not url:
+        print(f"  Looking for {brand.NAME} on your network…", flush=True)
+        found = join.find(args.port)
+        if not found:
+            sys.exit(f"  No {brand.NAME} found on this network. On the computer that runs it, start it with "
+                     f"`{brand.SLUG} setup --lan` (or `{brand.SLUG} run --lan`), then run this again.")
+        url, info = found[0]
+        if len(found) > 1:
+            print(f"  Found {len(found)}; using {info.get('name')} at {url} (choose another: {brand.SLUG} join URL)")
+    elif join.probe(url) is None:
+        sys.exit(f"  {url} is not a {brand.NAME} that this computer can reach.")
+    home = Path.home()
+    tools = wire.detect(home)
+    name = join.machine_name()
+    if wire.temporary_install():
+        print(f"  {_TEMPORARY_NOTE}")
+    try:
+        reply = join.register(url, name, tools)
+    except (OSError, ValueError) as exc:
+        sys.exit(f"  {url} did not answer ({exc}).")
+    w = wire.Wiring(home, settings.data_dir, url, machine=name)
+    changes = w.run(tools)
+    lines = [f"{c.tool}: {c.what}" for c in changes] + w.notes
+    if not tools:
+        lines.append("No agent found here yet. Run this again after installing one, or point it at "
+                     f"{url}/anthropic or {url}/openai/v1.")
+    lines.append(f"Watch them in the agent office: {reply.get('office') or url + '/office'} "
+                 f"(on {reply.get('name') or 'that computer'})")
+    lines.append(f"While that computer is off or asleep, agents here cannot reach their models. "
+                 f"Undo: {brand.SLUG} join --undo")
+    _report(f"{name} joined {brand.NAME} at {url}.", lines)
+
+
+def _service(args: argparse.Namespace) -> None:
+    from . import service
+    from .config import load_settings
+
+    home = Path.home()
+    if args.action == "install":
+        print(service.install(home, load_settings().data_dir, ["--lan"] if args.lan else []))
+    elif args.action == "uninstall":
+        print(service.uninstall(home))
+    else:
+        print("installed" if service.installed(home) else "not installed")
+
+
 def main(argv: list[str] | None = None) -> None:
     _never_crash_on_output()
     p = argparse.ArgumentParser(prog=brand.SLUG, description=f"{brand.NAME}: {brand.TAGLINE}")
@@ -203,6 +338,20 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--host")
     r.add_argument("--port", type=int)
     r.add_argument("--shadow", action="store_true", help="observe only: record what would have been stopped")
+    r.add_argument("--lan", action="store_true",
+                   help="let agents on other computers on this network call through it (dashboard asks them for a password)")
+    st = sub.add_parser("setup", help="start at login and send this computer's agents through Haltdog")
+    st.add_argument("--lan", action="store_true", help="also let other computers on this network use it")
+    st.add_argument("--no-service", action="store_true", help="do not make it start at login")
+    st.add_argument("--no-agents", action="store_true", help="do not change any agent's settings")
+    st.add_argument("--undo", action="store_true", help="put every agent setting back and stop starting at login")
+    jo = sub.add_parser("join", help="send this computer's agents through the Haltdog found on your network")
+    jo.add_argument("url", nargs="?", help="its address, if it cannot be found (http://192.168.0.10:8787)")
+    jo.add_argument("--port", type=int, default=8787)
+    jo.add_argument("--undo", action="store_true", help="agents here go direct again")
+    sv = sub.add_parser("service", help="start Haltdog at login (launchd, systemd or Task Scheduler)")
+    sv.add_argument("action", choices=["install", "uninstall", "status"])
+    sv.add_argument("--lan", action="store_true")
     d = sub.add_parser("demo", help="play the side-by-side demo in this terminal")
     d.add_argument("scenario", nargs="?", default="loop", choices=["loop", "burn", "chatter", "danger", "healthy"])
     d.add_argument("--seconds", type=float, default=20.0)
@@ -225,6 +374,9 @@ def main(argv: list[str] | None = None) -> None:
     args = p.parse_args(argv)
     if args.cmd == "env":
         _env(args)
+        return
+    if args.cmd in ("setup", "join", "service"):
+        {"setup": _setup, "join": _join, "service": _service}[args.cmd](args)
         return
     if args.cmd == "hook":
         from .hook import main as hook_main

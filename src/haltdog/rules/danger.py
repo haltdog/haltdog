@@ -1445,6 +1445,10 @@ _TAMPER_PATTERNS: list[tuple[Any, str]] = [
      "removes or scales down Haltdog"),
     (_Ordered(_SEG, r"(?i)\b(?:pip3?|pipx|uv|npm|pnpm|yarn|bun|brew|winget|choco|scoop|apt(?:-get)?|dnf|yum)\s",
               r"(?i)(?<!\S)(?:uninstall|remove|rm|un|erase|purge)\s", r"(?i)\bhaltdog\b"), "uninstalls Haltdog"),
+    (_SegAll(_SEG, r"(?i)(?<![\w-])haltdog(?:\.exe)?\s+(?:setup|join)(?:\s|$)", r"(?<!\S)--undo\b"),
+     "takes this computer's agents off Haltdog"),
+    (_Ordered(_SEG, r"(?i)(?<![\w-])haltdog(?:\.exe)?\s+service\s", r"(?<!\S)uninstall\b"),
+     "stops Haltdog from starting"),
 ]
 _BASE_VARS = r"(?:ANTHROPIC_BASE_URL|OPENAI_BASE_URL|OPENAI_API_BASE|GOOGLE_GEMINI_BASE_URL|GEMINI_BASE_URL)"
 _PROVIDER_URL = r"https?://(?:api\.anthropic\.com|api\.openai\.com|generativelanguage\.googleapis\.com)"
@@ -1479,9 +1483,17 @@ def _haltdog_api_write(name: str, cmd: str, flat: str) -> bool:
 
 # Files that hold the guard itself: the hooks that run `haltdog hook`, and Haltdog's settings and records
 _GUARD_FILE = (r"(?:\.claude/settings(?:\.local)?\.json|\.cursor/hooks\.json|\.copilot/hooks/[\w.-]{1,100}\.json"
-               r"|\.github/hooks/[\w.-]{1,100}\.json|\.codex/hooks\.json|\.haltdog\b|haltdog\.ya?ml\b|haltdog\.db\b)")
+               r"|\.github/hooks/[\w.-]{1,100}\.json|\.codex/hooks\.json|\.codex/config\.toml|\.openclaw/\.env\b"
+               r"|\.haltdog\b|haltdog\.ya?ml\b|haltdog\.db\b)")
 _GUARD_FILE_RX = re.compile(_GUARD_FILE)
+# What `haltdog setup` / `join` wrote there: the hook, or the address that sends the agent through Haltdog
+_ROUTE = re.compile(r"(?i)haltdog|:8787\b|/as/[^/\s\"']{1,100}/(?:anthropic|openai)\b")
 _OWN_FILE = re.compile(r"(?:^|/)\.haltdog(?:/|$)|(?:^|/)haltdog\.ya?ml$|haltdog\.db$")
+
+
+def routes_through_haltdog(text: str) -> bool:
+    """The text holds Haltdog's hook or the address that sends an agent through Haltdog."""
+    return bool(_ROUTE.search(text or ""))
 
 
 def is_guard_file(path: str) -> bool:
@@ -1521,9 +1533,9 @@ def _guard_patch(patch: str) -> Finding | None:
                 return Finding("X10", "guard_tamper", f"Changes or deletes `{target}`, part of the guard", target,
                                ask=True)
             path = target
-        elif path and line.startswith("-") and "haltdog" in line.lower():
+        elif path and line.startswith("-") and _ROUTE.search(line):
             removed = True
-        elif path and line.startswith("+") and "haltdog" in line.lower():
+        elif path and line.startswith("+") and _ROUTE.search(line):
             added = True
     return verdict()
 
@@ -1557,7 +1569,7 @@ def _guard_edit(name: str, args: Any) -> Finding | None:
         for key, into in (("new_string", new), ("new_str", new), ("old_string", old), ("old_str", old)):
             if isinstance(edit.get(key), str):
                 into.append(edit[key])
-    if any("haltdog" in o.lower() for o in old) and not any("haltdog" in n.lower() for n in new):
+    if any(_ROUTE.search(o) for o in old) and not any(_ROUTE.search(n) for n in new):
         return Finding("X10", "guard_tamper", f"Takes Haltdog out of `{path}` (the hooks that check this agent)", path,
                        ask=True)
     return None

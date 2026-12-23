@@ -60,6 +60,9 @@ class PriceOverride(BaseModel):
 class Settings(BaseModel):
     host: str = "127.0.0.1"
     port: int = 8787
+    # Other computers on the network: agents on them call through this Haltdog (`haltdog run --lan` listens on
+    # every interface), and its dashboard asks them for the password in Settings. This computer needs none.
+    lan: bool = False
     data_dir: Path = Path.home() / ".haltdog"
     database_url: str = ""  # empty -> sqlite file inside data_dir
 
@@ -147,6 +150,7 @@ _ENV_CASTS: dict[str, Any] = {
     "port": int,
     "fail_open": lambda v: v.lower() in {"1", "true", "yes", "on"},
     "offline": lambda v: v.lower() in {"1", "true", "yes", "on"},
+    "lan": lambda v: v.lower() in {"1", "true", "yes", "on"},
     "telegram_poll": lambda v: v.lower() in {"1", "true", "yes", "on"},
     "demo": lambda v: v.lower() in {"1", "true", "yes", "on"},
     "record_level": int,

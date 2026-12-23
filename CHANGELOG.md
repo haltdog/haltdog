@@ -3,6 +3,22 @@
 ## Unreleased
 
 ### Added
+
+- `haltdog setup`: one command for the whole computer. It starts Haltdog at login (launchd, systemd user
+  service or Windows logon task), waits until it answers, then connects every agent it finds: Claude Code
+  (address and command hook), Codex CLI, OpenClaw, Cursor and Copilot CLI. Settings of your own are kept, each file
+  is copied first, a second run changes nothing, and `haltdog setup --undo` puts it all back.
+- Other computers (`--lan`): `npx haltdog join` on a Mac mini (or any computer) finds Haltdog on the local
+  network, gives that computer a desk in the agent office and connects its agents. Nothing to type or approve.
+  The dashboard asks other computers for a password made for you (Settings > Other computers); the Haltdog
+  computer never asks. Ten wrong tries wait ten minutes.
+- `/as/<agent>/<provider>/...` addresses name the agent for tools that cannot send a header (OpenClaw, Codex CLI).
+- `haltdog service install|uninstall|status`.
+- npx installs Haltdog for good for `setup`, `join` and `service` (`uv tool install`, else `pipx install`, else
+  `~/.haltdog/runtime`), so the hooks they write keep working after a cache is cleared. A hook left by an older
+  install is pointed at the new one.
+- An agent that undoes setup (`haltdog setup --undo`, `join --undo`, `service uninstall`) or removes the
+  Haltdog address from `~/.codex/config.toml`, `~/.openclaw/.env` or Claude Code's settings needs a person (X10).
 - **Agent office** (new dashboard page, `GET /api/v1/office`): every agent at its desk, grouped by the machine it
   runs on, with what it is doing now in plain words: working (with its last real progress), going round in
   circles, says it is done but did not check, no progress, waiting for you (an approval or an unanswered alert),

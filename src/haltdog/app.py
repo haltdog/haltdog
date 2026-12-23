@@ -8,17 +8,18 @@ import logging
 import re
 from contextlib import asynccontextmanager
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 
 from . import __version__, brand
 from .config import ProviderConfig, Settings, load_settings
 from .core import Watchdog
 from .demo.fake_upstream import create_fake_app
 from .demo.runner import DemoController
+from .lan import COOKIE, COOKIE_DAYS, OPEN_PATHS, LanAccess, is_this_computer, login_page
 from .otel import OtlpExporter
 from .proxy.forward import Forwarder
 from .store import SqlRepository
@@ -26,7 +27,8 @@ from .store import SqlRepository
 log = logging.getLogger("haltdog")
 
 RESERVED = {"api", "static", "healthz", "sessions", "agents", "rules", "providers", "alerts", "reports", "demo",
-            "connect", "plan", "settings", "audit", "favicon.ico", "docs", "openapi.json", "redoc"}
+            "connect", "plan", "settings", "audit", "favicon.ico", "docs", "openapi.json", "redoc", "office", "login",
+            "as"}
 
 DEMO_PROVIDERS = {
     "demo-anthropic": ProviderConfig(base_url="http://demo-upstream", protocol="anthropic", label="Demo (Anthropic format)"),
@@ -192,13 +194,59 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
     mount_dashboard(app)
 
     guard = LocalGuard(settings, set(settings.providers) | (set(DEMO_PROVIDERS) if settings.demo else set()))
+    lan = LanAccess(settings.data_dir) if settings.lan else None
+    app.state.lan = lan
 
     @app.middleware("http")
     async def local_only(request: Request, call_next):  # type: ignore[no-untyped-def]
         why = guard.refuse(request)
         if why:
             return PlainTextResponse(why, status_code=403)
+        if lan is not None and not is_this_computer(request.client.host if request.client else None):
+            path = request.url.path
+            first = path.lstrip("/").split("/", 1)[0]
+            if not (first in guard.proxy_prefixes or first == "as" or path in OPEN_PATHS
+                    or lan.cookie_ok(request.cookies.get(COOKIE))):
+                if path.startswith("/api/") or request.method not in ("GET", "HEAD"):
+                    return JSONResponse({"detail": "Sign in first: open this address in a browser."}, status_code=401)
+                return RedirectResponse(f"/login?next={quote(path)}", status_code=303)
         return await call_next(request)
+
+    def _next(value: str) -> str:
+        return value if value.startswith("/") and not value.startswith("//") and "\\" not in value else "/"
+
+    @app.get("/login", include_in_schema=False)
+    async def login_form(request: Request, next: str = "/"):  # noqa: A002 - the query parameter's name
+        if lan is None or is_this_computer(request.client.host if request.client else None):
+            return RedirectResponse(_next(next), status_code=303)
+        return HTMLResponse(login_page(nxt=_next(next)))
+
+    @app.post("/login", include_in_schema=False)
+    async def login(request: Request):
+        if lan is None:
+            return RedirectResponse("/", status_code=303)
+        form = parse_qs((await request.body())[:4096].decode("utf-8", "replace"))
+        nxt = _next((form.get("next") or ["/"])[0])
+        client = request.client.host if request.client else ""
+        if not lan.check((form.get("password") or [""])[0], client):
+            return HTMLResponse(login_page("That is not the password, or there were too many tries. "
+                                           "Wait a few minutes and try again.", nxt), status_code=401)
+        resp = RedirectResponse(nxt, status_code=303)
+        resp.set_cookie(COOKIE, lan.cookie_value(), max_age=COOKIE_DAYS * 86_400, httponly=True, samesite="strict",
+                        secure=request.url.scheme == "https")
+        await request.app.state.wd.repo.audit("dashboard", "signed_in", {"address": client})
+        return resp
+
+    @app.api_route("/as/{agent}/{provider}/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+                   include_in_schema=False)
+    async def proxy_as(agent: str, provider: str, path: str, request: Request):
+        """The agent's name in the address, for tools that cannot send headers (OpenClaw, Codex CLI, Aider):
+        http://127.0.0.1:8787/as/OpenClaw/anthropic. A header the tool does send wins."""
+        name = f"{brand.HEADER_PREFIX}agent".encode()
+        if not any(k == name for k, _ in request.scope["headers"]):
+            request.scope["headers"] = [*request.scope["headers"], (name, agent[:100].encode("utf-8", "replace"))]
+            request.__dict__.pop("_headers", None)  # Starlette keeps the headers it already read
+        return await proxy(provider, path, request)
 
     @app.api_route("/{provider}/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
                    include_in_schema=False)

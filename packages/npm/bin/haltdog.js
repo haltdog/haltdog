@@ -49,9 +49,16 @@ function cacheRoot() {
   return path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache"), "haltdog", "npx");
 }
 
+// Where `setup`, `join` and `service` keep Haltdog: agent hooks and start-at-login point at it for good, so it
+// cannot live in a cache that uv, pipx or the system may clear.
+function lastingRoot() {
+  const data = process.env.HALTDOG_DATA_DIR || path.join(os.homedir(), ".haltdog");
+  return path.join(data, "runtime");
+}
+
 // A virtual environment of our own, made once per version: `pip install haltdog==VERSION` into it.
-function venvCommand() {
-  const dir = path.join(cacheRoot(), VERSION);
+function venvCommand(root = cacheRoot()) {
+  const dir = path.join(root, VERSION);
   const bin = path.join(dir, IS_WIN ? "Scripts" : "bin");
   const exe = path.join(bin, IS_WIN ? "haltdog.exe" : "haltdog");
   const marker = path.join(dir, ".installed");
@@ -79,7 +86,48 @@ function venvCommand() {
   return [exe];
 }
 
+function installedHere(binDir) {
+  const exe = binDir && path.join(binDir.trim(), IS_WIN ? "haltdog.exe" : "haltdog");
+  if (!exe || !fs.existsSync(exe)) return null;
+  const out = works(exe, ["--version"]);
+  return out && out.trim().endsWith(` ${VERSION}`) ? exe : null;
+}
+
+// `setup`, `join` and `service` leave Haltdog running after this command ends (agent hooks, start at login), so
+// they install it for good: `uv tool install` (uv brings its own Python), else `pipx install`, else our venv.
+function lastingRunner() {
+  const tools = {
+    uv: () => {
+      if (works("uv", ["--version"]) === null) return null;
+      const dir = () => works("uv", ["tool", "dir", "--bin"]);
+      const have = installedHere(dir());
+      if (have) return [have];
+      say(`installing ${SPEC} with uv (once)...`);
+      const r = spawnSync("uv", ["tool", "install", "--quiet", "--force", SPEC],
+        { stdio: ["ignore", process.stderr, process.stderr] });
+      return r.status === 0 ? (installedHere(dir()) ? [installedHere(dir())] : null) : null;
+    },
+    pipx: () => {
+      if (works("pipx", ["--version"]) === null) return null;
+      const dir = () => works("pipx", ["environment", "--value", "PIPX_BIN_DIR"]);
+      const have = installedHere(dir());
+      if (have) return [have];
+      say(`installing ${SPEC} with pipx (once)...`);
+      const r = spawnSync("pipx", ["install", "--force", SPEC], { stdio: ["ignore", process.stderr, process.stderr] });
+      return r.status === 0 ? (installedHere(dir()) ? [installedHere(dir())] : null) : null;
+    },
+    venv: () => venvCommand(lastingRoot()),
+  };
+  const forced = process.env.HALTDOG_NPX_RUNNER;
+  if (forced === "uvx") return tools.uv();
+  if (forced === "pipx" || forced === "venv") return tools[forced]();
+  return tools.uv() || tools.pipx() || tools.venv();
+}
+
+const LASTING = new Set(["setup", "join", "service"]);
+
 function chooseRunner() {
+  if (LASTING.has(process.argv[2])) return lastingRunner();
   const forced = process.env.HALTDOG_NPX_RUNNER;
   const runners = {
     uvx: () => (works("uvx", ["--version"]) !== null ? ["uvx", "--quiet", "--from", SPEC, "haltdog"] : null),

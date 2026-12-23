@@ -130,3 +130,57 @@ def test_a_runner_can_be_chosen(tmp_path, bin_dir):
     assert json.loads(r.stdout)["tool"] == "pipx"
     bad = run(tmp_path, ["run"], path_dirs=[bin_dir], HALTDOG_NPX_RUNNER="brew")
     assert bad.returncode == 2 and "must be uvx, pipx or venv" in bad.stderr
+
+
+# A stand-in `uv`: `uv tool install` puts a haltdog into $HOME/uvbin that answers --version with this version.
+UV = """#!/bin/sh
+if [ "$1" = "--version" ]; then echo "uv 1.0"; exit 0; fi
+if [ "$1" = "tool" ] && [ "$2" = "dir" ]; then echo "$HOME/uvbin"; exit 0; fi
+if [ "$1" = "tool" ] && [ "$2" = "install" ]; then
+  echo "$@" >> "$HOME/uv.log"
+  mkdir -p "$HOME/uvbin"
+  cat > "$HOME/uvbin/haltdog" <<'PY'
+#!/bin/sh
+if [ "$1" = "--version" ]; then echo "Haltdog VERSION"; exit 0; fi
+FAKE_BODY
+PY
+  chmod +x "$HOME/uvbin/haltdog"
+  exit 0
+fi
+exit 9
+"""
+
+
+def test_setup_and_join_install_haltdog_for_good_not_in_a_cache(tmp_path, bin_dir):
+    body = FAKE.split("\n", 1)[1].replace('if [ "$1" = "--version" ]; then echo "fake 1.0"; exit 0; fi\n', "")
+    fake(bin_dir, "uv", UV.replace("VERSION", PACKAGE["version"]).replace("FAKE_BODY", body))
+    fake(bin_dir, "uvx")
+    first = run(tmp_path, ["setup", "--lan"], path_dirs=[bin_dir])
+    assert first.returncode == 0, first.stderr
+    assert json.loads(first.stdout) == {"tool": "haltdog", "argv": ["setup", "--lan"], "stdin": ""}
+    assert f"tool install --quiet --force haltdog=={PACKAGE['version']}" in (tmp_path / "uv.log").read_text()
+    again = run(tmp_path, ["join"], path_dirs=[bin_dir])
+    assert json.loads(again.stdout)["argv"] == ["join"]
+    assert (tmp_path / "uv.log").read_text().count("install") == 1  # already there: not installed again
+    # everything else still runs through uvx
+    assert json.loads(run(tmp_path, ["doctor"], path_dirs=[bin_dir]).stdout)["tool"] == "uvx"
+
+
+def test_without_uv_or_pipx_setup_keeps_its_own_environment_out_of_the_cache(tmp_path, bin_dir):
+    fake(bin_dir, "python3.12", f"""#!/bin/sh
+if [ "$1" = "-c" ]; then echo True; exit 0; fi
+if [ "$1" = "-m" ] && [ "$2" = "venv" ]; then
+  mkdir -p "$3/bin"
+  printf '#!/bin/sh\\nexit 0\\n' > "$3/bin/python"
+  cat > "$3/bin/haltdog" <<'PY'
+{FAKE}PY
+  chmod +x "$3/bin/python" "$3/bin/haltdog"
+  exit 0
+fi
+exit 9
+""")
+    r = run(tmp_path, ["service", "install"], path_dirs=[bin_dir], HALTDOG_DATA_DIR=str(tmp_path / "data"))
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout)["argv"] == ["service", "install"]
+    assert (tmp_path / "data" / "runtime" / PACKAGE["version"] / "bin" / "haltdog").exists()
+    assert not (tmp_path / "cache").exists()

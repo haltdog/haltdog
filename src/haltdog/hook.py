@@ -262,7 +262,7 @@ def _guard_write(name: str, args: Any, cwd: Any) -> list[danger.Finding]:
         return []
     path = next((args[k] for k in ("file_path", "path", "filename", "target_file") if isinstance(args.get(k), str)), "")
     text = next((args[k] for k in ("content", "file_text", "contents", "text") if isinstance(args.get(k), str)), None)
-    if not path or text is None or "haltdog" in text.lower() or not danger.is_guard_file(path):
+    if not path or text is None or danger.routes_through_haltdog(text) or not danger.is_guard_file(path):
         return []
     try:
         file = Path(path).expanduser()
@@ -273,7 +273,7 @@ def _guard_write(name: str, args: Any, cwd: Any) -> list[danger.Finding]:
         before = file.read_text("utf-8", "replace")
     except (OSError, ValueError):
         return []
-    if "haltdog" not in before.lower():
+    if not danger.routes_through_haltdog(before):
         return []
     return [danger.Finding("X10", "guard_tamper", f"Takes Haltdog out of `{path}` (the hooks that check this agent)",
                            path, ask=True)]

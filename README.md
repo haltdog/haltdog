@@ -34,8 +34,37 @@ loop, `rm -rf` and the panic button): macOS on Apple silicon; Linux x86_64 on De
 Ubuntu 22.04 and 24.04, Fedora, Rocky Linux 9, Amazon Linux 2023 and Alpine (musl); Linux aarch64
 (Ubuntu 22.04); Python 3.11 to 3.15; the Docker image.
 
-On a Linux server, run it as a service so it keeps watching overnight agents after you log out:
-see [deploy/haltdog.service](deploy/haltdog.service).
+### One command for the whole computer
+
+```bash
+npx haltdog setup             # starts at login, then connects every agent on this computer
+npx haltdog setup --lan       # the same, and lets the other computers on your network use it
+```
+
+`setup` starts Haltdog at login (launchd on macOS, a systemd user service on Linux, a logon task on Windows),
+waits until it answers, then points every agent it finds at it: Claude Code (its address, and the hook that
+checks commands before they run), Codex CLI, OpenClaw, Cursor and Copilot CLI. Your own settings in those files
+are kept, a copy of each file is saved first, and running it again changes nothing. `haltdog setup --undo` puts
+every file back and stops the start at login. Through npx it installs Haltdog for good (`uv tool install`, else
+`pipx install`, else its own environment in `~/.haltdog/runtime`), because the hooks keep calling it.
+
+### Other computers: a Mac mini for agents
+
+On the computer that runs Haltdog: `npx haltdog setup --lan`. On each other computer: `npx haltdog join`. It
+finds Haltdog on the local network by itself, gives the computer a desk in the **Agent office** under its own
+name, and connects its agents to that address. Nothing to type and nothing to approve: a new computer is
+shown in the office with a notice (and on Telegram), and **Block** there refuses it.
+
+With `--lan`, agents on other computers need only the address (they carry their own provider keys). The
+dashboard asks other computers for a password, made for you and shown in Settings > Other computers on the
+Haltdog computer, which never asks. `haltdog join --undo` puts that computer's agents back. While the
+Haltdog computer is off or asleep, agents that joined it cannot reach their models, so use one that stays on.
+
+Tools that cannot send a header carry the agent's name in the address instead:
+`http://<haltdog>:8787/as/OpenClaw/anthropic` (setup and join write these for you).
+
+Without npx: `haltdog service install [--lan]` and `haltdog service uninstall`. A system-wide Linux service is in
+[deploy/haltdog.service](deploy/haltdog.service).
 
 Or one container:
 

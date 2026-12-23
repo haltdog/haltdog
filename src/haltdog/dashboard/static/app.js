@@ -568,7 +568,7 @@
     clearTimeout(officeTimer);
     officeTimer = setTimeout(() => { if (view === "office") render(true); }, 20000);
     if (!d.desks.length) {
-      root.innerHTML = pageHead("Nobody at their desk yet.", "Every agent that calls through Haltdog gets a desk here, on the machine it runs on.") + `<div class="card"><div class="empty">${icon("office", "ic-big")}<h2>No agents yet</h2><p>Agents on this computer and on other machines appear after their first request.</p><div class="row"><a class="btn primary" href="/connect">Connect an agent</a></div></div></div>`;
+      root.innerHTML = pageHead("Nobody at their desk yet.", "Every agent that calls through Haltdog gets a desk here, on the machine it runs on.") + `<div class="card"><div class="empty">${icon("office", "ic-big")}<h2>No agents yet</h2><p>Agents on this computer and on other machines appear after their first request. On another computer, <code>npx haltdog join</code> connects all of its agents.</p><div class="row"><a class="btn primary" href="/connect">Connect an agent</a><a class="btn" href="/settings#computers">Other computers</a></div></div></div>`;
       return;
     }
     const c = d.counts, parts = [];
@@ -915,7 +915,7 @@
 
   // ---------------- settings
   PAGES.settings = async () => {
-    const [s, audit] = await Promise.all([api("/settings"), api("/audit")]);
+    const [s, audit, lan] = await Promise.all([api("/settings"), api("/audit"), api("/lan").catch(() => ({ on: false, addresses: [] }))]);
     const pref = themePref();
     const keepDays = +s.retention_days || 0, keep = keepDays ? `keeps ${plural(keepDays, "day")}` : "keeps everything";
     const lvl = (n, t, d) => `<label class="radio-row"><input type="radio" name="record_level" value="${n}"${+s.record_level === n ? " checked" : ""}><span><b>${t}</b><small>${d}</small></span></label>`;
@@ -947,10 +947,21 @@
         </div></div>
         <div class="row"><button class="btn primary" type="submit">Save settings</button><span class="hint" style="margin:0 0 0 8px">Changes apply to the next request and appear in the audit log.</span></div></form>
       <div class="acc">
+        ${accItem("computers", "Other computers", lan.on ? `On · ${plural(lan.addresses.length, "network address", "network addresses")}` : "Off · this computer only", lan.on
+          ? `<p class="muted" style="margin:0 0 12px">On each other computer (a Mac mini for agents, say), run <code>npx haltdog join</code>. It finds this computer by itself, sends every agent there through ${esc(window.HD.brand)} and gives it a desk in the <a href="/office">agent office</a>. Nothing to type.</p>
+            <table class="kv"><tbody><tr><td>Address</td><td class="mono">${lan.addresses.map(esc).join("<br>") || "—"}</td></tr>
+            ${lan.password ? `<tr><td>Dashboard password</td><td><span class="mono" id="lan-pw">${esc(lan.password)}</span> <button class="btn sm" type="button" id="lan-new" style="margin-left:8px">New password</button></td></tr>` : `<tr><td>Dashboard password</td><td class="muted">Shown on the computer ${esc(window.HD.brand)} runs on.</td></tr>`}</tbody></table>
+            <p class="hint" style="margin-top:12px">Agents on other computers need no password, only this address. People opening this dashboard from another computer need the password once a month; this computer never does. A new password signs everyone else out.</p>`
+          : `<p class="muted" style="margin:0">Only agents on this computer can use ${esc(window.HD.brand)} now. To let a Mac mini or another computer on your network in, run <code>npx haltdog setup --lan</code> here once: it starts ${esc(window.HD.brand)} at login with a password made for you, and connects every agent on this computer too.</p>`, location.hash === "#computers")}
         ${accItem("data", "Data", `${s.database === "postgres" ? "PostgreSQL" : "SQLite"} · ${s.storage_bytes != null ? fmtBytes(s.storage_bytes) : "Local database"} · ${keep}`, `<table class="kv"><tbody><tr><td>Database</td><td class="mono">${s.database === "postgres" ? "PostgreSQL" : "SQLite"}</td></tr><tr><td>Location</td><td class="mono">${esc(s.data_dir)}</td></tr>${s.storage_bytes != null ? `<tr><td>Size</td><td class="mono">${fmtBytes(s.storage_bytes)}</td></tr>` : ""}<tr><td>Task history</td><td>${cap(keep)} <button class="btn sm" type="button" id="retention-btn" style="margin-left:8px">Change</button></td></tr><tr><td>Version</td><td class="mono">${esc(s.version)}</td></tr></tbody></table>
           <div class="row" style="margin-top:14px"><a class="btn" href="/api/v1/export?days=30" download>Export 30 days</a><a class="btn" href="/api/docs" target="_blank" rel="noopener">API docs</a></div><p class="hint" style="margin-top:12px">Switch to Postgres with <code>HALTDOG_DATABASE_URL=postgresql+asyncpg://…</code></p>`)}
         ${accItem("audit", "Audit log", `${audit.valid ? "Hash chain intact" : "Hash chain broken"} · ${plural(audit.entries.length, "record")}`, audit.entries.length ? `<div class="row" style="justify-content:space-between;margin-bottom:6px">${audit.valid ? status("green", "Hash chain intact") : status("red", "Hash chain broken")}<a class="btn sm" href="/api/v1/audit/export?format=csv" download>Download CSV</a></div><table><tbody>${audit.entries.slice(0, 15).map((e) => `<tr><td class="mono muted">#${e.seq}</td><td class="mono">${esc(e.event)}</td><td class="muted">${esc(summarizeDetail(e.detail))}</td><td>${esc(e.who === "dashboard" ? "You" : cap(String(e.who || "")))}</td><td class="num muted">${ago(e.ts_ms)}</td></tr>`).join("")}</tbody></table><p class="hint" style="margin-top:8px">The CSV holds every record with its SHA-256 hash and no prompt text. Anyone can check it offline: <span class="mono">haltdog audit verify FILE</span></p>` : `<p class="muted">No entries yet.</p>`)}
       </div>`;
+    const lanNew = $("#lan-new");
+    if (lanNew) lanNew.onclick = async () => {
+      const r = await api("/lan/password", { method: "POST" });
+      $("#lan-pw").textContent = r.password; toast("New password. Other computers sign in again.");
+    };
     $$("[data-budget]").forEach((b) => b.onclick = () => {
       $("#s-daily_budget_usd").value = b.dataset.budget;
       $$("[data-budget]").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));

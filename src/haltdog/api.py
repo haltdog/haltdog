@@ -18,7 +18,8 @@ from . import __version__, auditlog, brand, entitlements, pricing
 from .alerts.channels import Alert, TelegramChannel
 from .config import LIMITS, check_limit
 from .core import SETTING_KEYS, Watchdog
-from .office import office
+from .lan import is_this_computer, lan_addresses
+from .office import office, this_computer
 from .report.card import SIZES as CARD_SIZES
 from .report.card import incident_card_svg, summary_card_svg
 from .report.tips import compute as savings_tips
@@ -190,6 +191,52 @@ async def pause_session(session_id: str, request: Request) -> dict[str, Any]:
 async def resume_session(session_id: str, request: Request, body: ResumeBody | None = None) -> dict[str, Any]:
     await wd_of(request).resume_session(session_id, "dashboard", extend_steps=(body.steps if body else 10))
     return {"ok": True}
+
+
+@router.get("/hello")
+async def hello(request: Request) -> dict[str, Any]:
+    """How `haltdog join` on another computer recognises this Haltdog (no password needed)."""
+    s = wd_of(request).settings
+    return {"app": brand.SLUG, "version": __version__, "name": this_computer(), "lan": bool(s.lan)}
+
+
+class JoinIn(BaseModel):
+    machine: str = ""
+    agents: list[str] = []
+
+
+@router.post("/join")
+async def join(body: JoinIn, request: Request) -> dict[str, Any]:
+    """Another computer's `haltdog join`: it gets a place in the agent office at once (no password, nothing for
+    a person to approve; a notice says so and the office can block it)."""
+    wd = wd_of(request)
+    client = request.client.host if request.client else ""
+    key = wd.join_machine(client, body.machine, [str(a)[:40] for a in body.agents[:20]])
+    return {"ok": True, "machine": key, "name": this_computer(), "office": f"{wd.dashboard_link()}/office"}
+
+
+@router.get("/lan")
+async def lan_info(request: Request) -> dict[str, Any]:
+    """Other computers: whether they can use this Haltdog, at which addresses, and (on this computer only) the
+    dashboard password they need."""
+    wd = wd_of(request)
+    lan = getattr(request.app.state, "lan", None)
+    here = is_this_computer(request.client.host if request.client else None)
+    port = wd.settings.port
+    return {"on": lan is not None, "port": port, "addresses": [f"http://{ip}:{port}" for ip in lan_addresses()],
+            "password": lan.password if lan is not None and here else None, "join": "npx haltdog join"}
+
+
+@router.post("/lan/password")
+async def lan_new_password(request: Request) -> dict[str, Any]:
+    lan = getattr(request.app.state, "lan", None)
+    if lan is None:
+        raise HTTPException(400, "other computers are off: start Haltdog with --lan")
+    if not is_this_computer(request.client.host if request.client else None):
+        raise HTTPException(403, "make a new password on the computer Haltdog runs on")
+    lan.new_password()
+    await wd_of(request).repo.audit("dashboard", "lan_password_changed", {})
+    return {"password": lan.password}
 
 
 @router.get("/office")

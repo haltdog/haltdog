@@ -604,6 +604,23 @@ class Watchdog:
             if ctx.actor_id in self.known_actors:
                 self.spawn(self.repo.update_actor(ctx.actor_id, machine=key))
 
+    def join_machine(self, ip: str, name: str, agents: list[str]) -> str:
+        """`haltdog join` from another computer: its place in the office, under its own name."""
+        name = clean_name(name)[:80]
+        local = not ip or ip.startswith(_LOOPBACK)
+        key = "local" if local else ip
+        m = self.machines.get(key)
+        if m is None:
+            m = self.machines[key] = self._machine_row(key, name or ip, "" if local else ip, local)
+            if not local:
+                self.spawn(self._new_machine(dict(m), ", ".join(agents) or "none yet", ""))
+        elif name and not local:
+            m["name"] = name
+            self.spawn(self._save_machines())
+        m["last_seen_ms"] = now_ms()
+        m["agents_found"] = agents
+        return key
+
     async def _save_machines(self) -> None:
         await self.repo.set_settings({"machines": {
             k: {f: m.get(f) for f in ("name", "ip", "status", "first_seen_ms", "last_seen_ms")}
