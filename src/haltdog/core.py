@@ -241,6 +241,7 @@ class Watchdog:
         self.cost_today_project: dict[str, float] = {}
         self.stats = {"requests": 0, "gate_ms_total": 0.0, "rule_ms_max": 0.0, "fail_open": 0}
         self.otel: Any = None  # OtlpExporter when OTEL_EXPORTER_OTLP_ENDPOINT is set
+        self.extra_channels: list[Any] = []  # add-on alert channels: factory(wd) -> channel or None
 
     # ------------------------------------------------------------------ lifecycle
     async def start(self) -> None:
@@ -1673,6 +1674,14 @@ class Watchdog:
             out.append(TelegramChannel(self._alert_client, s.telegram_bot_token, s.telegram_chat_id, s.telegram_api_base))
         if s.webhook_url:
             out.append(WebhookChannel(self._alert_client, s.webhook_url, s.webhook_secret))
+        for factory in self.extra_channels:
+            try:
+                ch = factory(self)
+            except Exception:
+                log.warning("an add-on alert channel failed to start", exc_info=True)
+                continue
+            if ch is not None:
+                out.append(ch)
         return out
 
     async def send_alert(self, alert: Alert, *, signal_id: str | None = None, session_id: str | None = None) -> list[tuple[str, bool, str]]:
@@ -1685,8 +1694,12 @@ class Watchdog:
             self._alert_times.append(now)
         results = []
         for ch in self.channels():
-            name = "telegram" if isinstance(ch, TelegramChannel) else "webhook"
-            ok, detail = await ch.send(alert)
+            name = "telegram" if isinstance(ch, TelegramChannel) else \
+                "webhook" if isinstance(ch, WebhookChannel) else str(getattr(ch, "name", "add-on"))[:40]
+            try:
+                ok, detail = await ch.send(alert)
+            except Exception as exc:  # an add-on's channel: one failing channel never stops the others
+                ok, detail = False, f"failed: {exc.__class__.__name__}"
             results.append((name, ok, detail))
             await self.repo.add_alert_log(name, ok, f"{alert.kind}: {alert.summary} -> {detail}",
                                           signal_id=signal_id, session_id=session_id)

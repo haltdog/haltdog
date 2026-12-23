@@ -239,6 +239,12 @@ async def lan_new_password(request: Request) -> dict[str, Any]:
     return {"password": lan.password}
 
 
+@router.get("/addons")
+async def addons_view(request: Request) -> list[dict[str, Any]]:
+    """Installed add-ons (Haltdog Pro): name, version, whether they loaded, and what they report."""
+    return [a.status() for a in getattr(request.app.state, "addons", [])]
+
+
 @router.get("/office")
 async def office_view(request: Request) -> dict[str, Any]:
     """The agent office: each agent's desk on its machine, and what it is doing now."""

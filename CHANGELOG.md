@@ -14,6 +14,10 @@
   computer never asks. Ten wrong tries wait ten minutes.
 - `/as/<agent>/<provider>/...` addresses name the agent for tools that cannot send a header (OpenClaw, Codex CLI).
 - `haltdog service install|uninstall|status`.
+- Add-ons: an installed package with a `haltdog.addons` entry point (Haltdog Pro is one) can add alert
+  channels, API routes, background jobs and dashboard pages. A broken add-on never stops Haltdog from starting, one failing alert
+  channel never stops the others, `GET /api/v1/addons` and the Plan page show what loaded, and
+  `HALTDOG_ADDONS=off` loads none.
 - npx installs Haltdog for good for `setup`, `join` and `service` (`uv tool install`, else `pipx install`, else
   `~/.haltdog/runtime`), so the hooks they write keep working after a cache is cleared. A hook left by an older
   install is pointed at the new one.

@@ -288,6 +288,10 @@
 
   // ------------------------------------------------------------------ pages
   const PAGES = {};
+  // Add-on pages (Haltdog Pro): their script, loaded before this one, sets window.HD.addonPages[key].
+  Object.entries(window.HD.addonPages || {}).forEach(([k, draw]) => {
+    PAGES[k] = () => draw({ root, api, esc, pageHead, toast, sheet, status, pill, icon, money, ago, plural, render });
+  });
 
   // ---------------- command center
   PAGES.overview = async () => {
@@ -891,7 +895,8 @@
   // ---------------- plan
   let billing = "monthly";
   PAGES.plan = async () => {
-    const s = await api("/settings");
+    const [s, addons] = await Promise.all([api("/settings"), api("/addons").catch(() => [])]);
+    const addonRows = addons.length ? `<table class="kv" style="margin-top:12px"><tbody>${addons.map((a) => `<tr><td><b>${esc(a.name)}</b> <span class="mono muted">${esc(a.version || "")}</span></td><td>${a.ok ? (a.licensed === false ? status("orange", "Installed · no license yet") : status("green", a.to ? `Active · ${a.to}` : "Active")) : status("red", a.error || "Did not load")}</td></tr>`).join("")}</tbody></table>` : "";
     const yr = billing === "year";
     const li = (items) => `<ul>${items.map((t) => `<li>${icon("check")}<span>${esc(t)}</span></li>`).join("")}</ul>`;
     root.innerHTML = pageHead("Local features are free forever.", "Every safety rule, the kill switch, alerts, reports and unlimited local traffic are included.") +
@@ -906,7 +911,7 @@
       <p style="margin-top:18px;font-size:14px"><b>Pro · Founder</b>&nbsp;&nbsp; ${yr ? "US$49 once for 12 months, with no automatic renewal. Before it ends, continue at US$19/month." : "US$19/month for as long as you stay subscribed, or US$49 once for 12 months."} Standard Pro is US$39/month after the founder seats.</p>
       <p class="fine" style="margin-top:8px">Prices in US dollars. Sales tax, VAT or GST is calculated at checkout. 14-day money-back guarantee, see the <a href="https://haltdog.com/refund" target="_blank" rel="noopener">refund policy</a>. Our order process is conducted by our online reseller Paddle.com. Paddle.com is the Merchant of Record for all our orders.</p>
       <div class="card" style="margin-top:8px"><h2>License key</h2><p class="muted" style="margin-top:6px">When cloud features launch, use the key in your purchase email to link this machine.</p>
-        <div class="row nowrap" style="margin-top:16px"><input type="text" placeholder="HD-XXXX-XXXX-XXXX" aria-label="License key" id="lic"><button class="btn quiet" type="button" id="lic-btn">Activate</button></div></div>`;
+        <div class="row nowrap" style="margin-top:16px"><input type="text" placeholder="HD-XXXX-XXXX-XXXX" aria-label="License key" id="lic"><button class="btn quiet" type="button" id="lic-btn">Activate</button></div>${addonRows}</div>`;
     $$("[data-bill]").forEach((b) => b.onclick = () => { billing = b.dataset.bill; render(); });
     $("#founder-btn").onclick = () => infoBox("Checkout opens soon", yr ? "Pro · Founder · US$49 once for 12 months, no automatic renewal." : "Pro · Founder · US$19 per month, locked for as long as you stay subscribed.",
       `<a class="btn" href="https://haltdog.com/#pricing" target="_blank" rel="noopener">Open haltdog.com</a>`);

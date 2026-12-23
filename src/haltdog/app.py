@@ -19,6 +19,8 @@ from .config import ProviderConfig, Settings, load_settings
 from .core import Watchdog
 from .demo.fake_upstream import create_fake_app
 from .demo.runner import DemoController
+from .addons import TAKEN, AddonContext
+from .addons import load as load_addons
 from .lan import COOKIE, COOKIE_DAYS, OPEN_PATHS, LanAccess, is_this_computer, login_page
 from .otel import OtlpExporter
 from .proxy.forward import Forwarder
@@ -28,7 +30,7 @@ log = logging.getLogger("haltdog")
 
 RESERVED = {"api", "static", "healthz", "sessions", "agents", "rules", "providers", "alerts", "reports", "demo",
             "connect", "plan", "settings", "audit", "favicon.ico", "docs", "openapi.json", "redoc", "office", "login",
-            "as"}
+            "as", "pro"}
 
 DEMO_PROVIDERS = {
     "demo-anthropic": ProviderConfig(base_url="http://demo-upstream", protocol="anthropic", label="Demo (Anthropic format)"),
@@ -122,13 +124,20 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
             raise ValueError(f"provider name '{name}' is reserved")
 
     fake_app = create_fake_app(latency=(0.05, 0.25)) if settings.demo else None
+    addon_ctx = AddonContext(None, settings)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         repo = SqlRepository(settings.resolved_database_url)
         alert_client = httpx.AsyncClient(transport=alert_transport) if alert_transport else None
         wd = Watchdog(settings, repo, alert_client=alert_client)
+        wd.extra_channels = addon_ctx.channel_factories
         await wd.start()
+        for hook in addon_ctx.start_hooks:
+            try:
+                await hook(wd)
+            except Exception:
+                log.warning("an add-on failed to start", exc_info=True)
         wd.otel = OtlpExporter.from_env(offline=settings.offline)
         if wd.otel is not None:
             wd.otel.start()
@@ -178,6 +187,11 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
                 await alert_client.aclose()
             if wd.otel is not None:
                 await wd.otel.stop()
+            for hook in addon_ctx.stop_hooks:
+                try:
+                    await hook(wd)
+                except Exception:
+                    log.warning("an add-on failed to stop", exc_info=True)
             await wd.stop()
 
     app = FastAPI(title=f"{brand.NAME}", version=__version__, lifespan=lifespan, docs_url="/api/docs",
@@ -188,10 +202,14 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
         return {"ok": True, "name": brand.NAME, "version": __version__}
 
     from .api import router as api_router
-    from .dashboard.routes import mount_dashboard
+    from .dashboard.routes import add_pages, mount_dashboard
 
     app.include_router(api_router)
     mount_dashboard(app)
+    addon_ctx.app = app
+    TAKEN.update(RESERVED)
+    app.state.addons = load_addons(addon_ctx)  # before the proxy routes, so an add-on's own routes are reached
+    add_pages(app, addon_ctx.pages, addon_ctx.scripts)
 
     guard = LocalGuard(settings, set(settings.providers) | (set(DEMO_PROVIDERS) if settings.demo else set()))
     lan = LanAccess(settings.data_dir) if settings.lan else None

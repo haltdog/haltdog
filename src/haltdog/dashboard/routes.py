@@ -53,10 +53,16 @@ def mount_dashboard(app: FastAPI) -> None:
     app.mount("/static", StaticFiles(directory=str(HERE / "static")), name="static")
 
     def render(request: Request, page: str, item_id: str | None = None) -> HTMLResponse:
+        extra = getattr(request.app.state, "addon_pages", [])
+        nav = NAV if not extra else [*NAV[:-3], *extra, *NAV[-3:]]  # add-on pages sit above Plan and Settings
+        title = PAGES.get(page) or next((p["label"] for p in extra if p["key"] == page), page)
         return templates.TemplateResponse(request, "base.html", {
-            "page": "sessions" if page == "session" else page, "view": page, "title": PAGES[page], "nav": NAV,
+            "page": "sessions" if page == "session" else page, "view": page, "title": title, "nav": nav,
             "brand": brand, "version": __version__, "item_id": item_id,
+            "addon_scripts": getattr(request.app.state, "addon_scripts", []),
         })
+
+    app.state.dashboard_render = render
 
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
     async def overview(request: Request):
@@ -77,3 +83,18 @@ def mount_dashboard(app: FastAPI) -> None:
             handler.__name__ = f"page_{k}"
             return handler
         app.add_api_route(f"/{key}", make(key), methods=["GET"], response_class=HTMLResponse, include_in_schema=False)
+
+
+def add_pages(app: FastAPI, pages: list[dict[str, str]], scripts: list[str]) -> None:
+    """Add-on pages: a sidebar entry and an address each; the add-on's script draws them."""
+    app.state.addon_pages = list(pages)
+    app.state.addon_scripts = list(scripts)
+    render = app.state.dashboard_render
+    for page in pages:
+        def make(k: str):
+            async def handler(request: Request):
+                return render(request, k)
+            handler.__name__ = f"addon_page_{k.replace('-', '_')}"
+            return handler
+        app.add_api_route(page["href"], make(page["key"]), methods=["GET"], response_class=HTMLResponse,
+                          include_in_schema=False)
