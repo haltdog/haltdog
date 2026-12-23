@@ -757,7 +757,7 @@ async def audit_export(request: Request, format: str = "csv", days: int = 0) -> 
     if format == "csv":
         return Response(auditlog.to_csv(rows), media_type="text/csv; charset=utf-8", headers=headers)
     data = {"exported_at": int(time.time()), "product": brand.NAME, "version": __version__,
-            "days": days, "chain": check.as_dict(), "entries": rows}
+            "days": days, "chain": check.as_dict(), "entries": rows, "end": auditlog.end_of(rows)}
     return JSONResponse(data, headers=headers)
 
 

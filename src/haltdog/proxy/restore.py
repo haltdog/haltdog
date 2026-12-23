@@ -21,7 +21,7 @@ def sse_frame(event: str | None, data: Any) -> bytes:
 async def restore_sse(table: Pseudonyms, protocol: str, frames: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
     restorer = StreamRestorer(table, protocol)
     async for raw in frames:
-        if not table.to_value or (not restorer.carry and b"[" not in raw):
+        if not table.to_value or (not restorer.carry and not table.may_hold(raw)):
             yield raw
             continue
         event, data = parse_block(raw)
@@ -42,7 +42,7 @@ async def restore_sse(table: Pseudonyms, protocol: str, frames: AsyncIterator[by
 async def restore_ndjson(table: Pseudonyms, protocol: str, lines: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
     restorer = StreamRestorer(table, protocol)
     async for raw in lines:
-        if not table.to_value or (not restorer.carry and b"[" not in raw):
+        if not table.to_value or (not restorer.carry and not table.may_hold(raw)):
             yield raw
             continue
         try:

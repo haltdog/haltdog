@@ -8,13 +8,18 @@ embedded SQLite file (default) and on Postgres (set ``HALTDOG_DATABASE_URL`` to 
 
 from __future__ import annotations
 
+from pathlib import Path
+
+import json
+
 import asyncio
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Iterable
 
-from sqlalchemy import BigInteger, Float, Integer, String, and_, bindparam, desc, func, inspect, select, update
+from sqlalchemy import (BigInteger, Float, Integer, String, and_, bindparam, desc, func, inspect, select, text,
+                        update)
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
@@ -709,17 +714,43 @@ class SqlRepository(Repository):
     # ---------- audit log (hash chained, append only) ----------
     _chain_hash = staticmethod(chain_hash)
 
+    audit_head: Path | None = None  # a file beside the database naming the newest audit record (set by the app)
+    _AUDIT_LOCK = 0x48414C54  # "HALT": Postgres advisory lock taken while a record is added
+
     async def audit(self, who: str, event: str, detail: dict[str, Any] | None = None) -> None:
         detail = detail or {}
         async with self._write_lock:
             async with self.engine.begin() as conn:
+                if self.engine.dialect.name == "postgresql":
+                    await conn.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": self._AUDIT_LOCK})
                 res = await conn.execute(select(audit_log.c.hash).order_by(desc(audit_log.c.seq)).limit(1))
                 r = res.first()
                 prev = r[0] if r else GENESIS
                 ts = now_ms()
                 h = self._chain_hash(prev, ts, who, event, detail)
-                await conn.execute(audit_log.insert().values(ts_ms=ts, who=who, event=event, detail=detail,
-                                                             prev_hash=prev, hash=h))
+                done = await conn.execute(audit_log.insert().values(ts_ms=ts, who=who, event=event, detail=detail,
+                                                                    prev_hash=prev, hash=h))
+                seq = (done.inserted_primary_key or [None])[0]
+            self._keep_head(seq, h)
+
+    def _keep_head(self, seq: Any, h: str) -> None:
+        if self.audit_head is None or seq is None:
+            return
+        try:
+            tmp = self.audit_head.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"seq": int(seq), "hash": h}), encoding="utf-8")
+            tmp.replace(self.audit_head)
+        except OSError:
+            pass
+
+    def _head(self) -> dict[str, Any] | None:
+        if self.audit_head is None:
+            return None
+        try:
+            data = json.loads(self.audit_head.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) and "seq" in data and "hash" in data else None
+        except (OSError, ValueError):
+            return None
 
     async def list_audit(self, limit: int = 100) -> list[dict[str, Any]]:
         return await self._fetchall(select(audit_log).order_by(desc(audit_log.c.seq)).limit(limit))
@@ -731,8 +762,15 @@ class SqlRepository(Repository):
         return await self._fetchall(q)
 
     async def verify_audit_chain(self) -> bool:
-        res = verify_rows(await self.audit_rows())
-        return res.ok and res.from_start
+        rows = await self.audit_rows()
+        res = verify_rows(rows)
+        if not (res.ok and res.from_start):
+            return False
+        head = self._head()
+        if head is None:
+            return True
+        # the newest record named beside the database must still be there, unchanged
+        return any(int(r["seq"]) == int(head["seq"]) and r["hash"] == head["hash"] for r in rows)
 
     # ---------- alerts ----------
     async def add_alert_log(self, channel: str, ok: bool, detail: str, *, signal_id: str | None = None,

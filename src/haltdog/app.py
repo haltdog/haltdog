@@ -129,6 +129,7 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         repo = SqlRepository(settings.resolved_database_url)
+        repo.audit_head = settings.data_dir / "audit-head.json"
         alert_client = httpx.AsyncClient(transport=alert_transport) if alert_transport else None
         wd = Watchdog(settings, repo, alert_client=alert_client)
         wd.extra_channels = addon_ctx.channel_factories

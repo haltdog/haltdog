@@ -1468,7 +1468,7 @@ class Watchdog:
                 cmd = command_of(c.name, c.args_obj())
                 item["summary"] = mask(cmd or c.args, pii=True, limit=160)
             if level >= 2:
-                item["args"] = mask(c.args, pii=False, limit=4000)
+                item["args"] = mask(c.args, pii=True, limit=4000)
             tool_calls.append(item)
         evidence: dict[str, Any] = {}
         if level >= 1:

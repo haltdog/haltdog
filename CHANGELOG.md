@@ -108,6 +108,26 @@ Found by a white-box review of the code (audit round 1); each has a test that fa
   the key, or sends that header, is asked about first (X10).
 - **X09 reads the whole request** (AUD-05): the system text, earlier messages and tool results, not only the last
   message.
+- **Placeholders stay with their own agent** (AUD-06). With X09 set to replace, another agent that used the same
+  task id could send `[TFN_1]` and get the first agent's number back. Each agent, project and task now has its own
+  table.
+- **Numbers hidden from X09 are found** (AUD-07): split by zero-width characters, soft hyphens or no-break spaces,
+  written in full-width digits (１２３), or right next to Chinese text (`我的TFN是123456782`, `卡號4111…`). Records
+  mask them in place and keep the rest of the text as written; keys and email addresses next to Chinese text are
+  masked too.
+- **A client hanging up mid-answer no longer holds up its task** (AUD-08): the task's next call waited for a
+  verdict that never came. One stream event, held tool call or line over 32 MB now ends the answer instead of
+  filling memory, and placeholder tables are capped (5,000 identifiers a task; rewritten copies only for the 32
+  most recent tasks).
+- **Cursor's file reads are checked** (AUD-09): `beforeReadFile` was allowed without a look. It is now read like a
+  Read call (private files, Haltdog's own key) and refused when it would need a person, since Cursor cannot ask
+  there. A NUL byte in a shell script no longer makes the hook skip it as a program.
+- **Placeholders written with JSON escapes come back** (AUD-10): `\u005bTFN_1\u005d` in a tool call's arguments now
+  gets the real value, like `[TFN_1]`.
+- **The audit log shows records cut from its end** (AUD-11). The newest record is also kept beside the database,
+  and exports end with a line naming their last record, so `haltdog audit verify` reports a file cut short
+  (files from before 0.2 have no end line, and say so). A cell starting with `'` keeps it through the CSV; several
+  Haltdogs on one Postgres take turns adding records; record level 2 masks personal identifiers in tool arguments.
 
 ### Fixed
 - **Loops that change a word each time are caught** (W03). An agent retrying the same failing call with a new

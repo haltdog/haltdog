@@ -19,6 +19,10 @@ from .mask import personal_id_spans, plain
 
 CODES = ("TFN", "MEDICARE", "IBAN", "CARD", "NINO", "HKID", "BSB", "SORTCODE", "ACCOUNT")
 PLACEHOLDER = re.compile(r"\[(?:" + "|".join(CODES) + r")_\d{1,5}\]")
+# The same placeholder with its brackets written as JSON escapes (\u005b...\u005d), as a model may write it inside a
+# tool call's arguments: the agent decodes it to [TFN_1], so it is restored too (AUD-10)
+_ESCAPED = re.compile(r"(?:\[|\\u005[bB])((?:" + "|".join(CODES) + r")_\d{1,5})(?:\]|\\u005[dD])")
+_ESCAPE_MARK = re.compile(rb"\\u005[bB]")
 _PARTIAL = re.compile(r"\[[A-Z]{0,8}(?:_\d{0,5})?\Z")  # the start of a placeholder at the end of a piece
 _MAX_TEXT = 5_000_000  # characters per string; the X09 check refuses bigger requests before this runs
 _CACHE_FROM = 256  # strings this long or longer are remembered once rewritten
@@ -154,9 +158,14 @@ class Pseudonyms:
             self._done_chars = 0
 
     def restore_text(self, text: str) -> str:
-        if not self.to_value or "[" not in text:
+        if not self.to_value or ("[" not in text and "\\u005" not in text):
             return text
-        return PLACEHOLDER.sub(lambda m: self.to_value.get(m.group(0), m.group(0)), text)
+        return _ESCAPED.sub(lambda m: self.to_value.get(f"[{m.group(1)}]", m.group(0)), text)
+
+    @staticmethod
+    def may_hold(raw: bytes) -> bool:
+        """Could these bytes hold a placeholder: a bracket, or a bracket written as a JSON escape."""
+        return b"[" in raw or bool(_ESCAPE_MARK.search(raw))
 
     def restore_json(self, value: Any) -> Any:
         if isinstance(value, str):
@@ -169,7 +178,7 @@ class Pseudonyms:
 
     def restore_body(self, raw: bytes) -> bytes:
         """A whole (buffered) answer. JSON is restored string by string; other text as text."""
-        if not self.to_value or b"[" not in raw:
+        if not self.to_value or not self.may_hold(raw):
             return raw
         try:
             data = json.loads(raw)
