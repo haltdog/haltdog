@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import fnmatch
 import hashlib
+import json
 import logging
 import re
 import time
@@ -17,6 +18,7 @@ import unicodedata
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -227,6 +229,9 @@ class Watchdog:
         self.recent_pauses: dict[str, deque] = {}
         self.pending_eval: dict[str, asyncio.Event] = {}
         self._tasks: set[asyncio.Task] = set()
+        self.selfcheck: Any = None  # selfcheck.Report of the last run
+        self.selfcheck_home: Path | None = None  # whose agent settings to check (tests set it)
+        self._checker: asyncio.Task | None = None
         self._subscribers: set[asyncio.Queue] = set()
         self._alert_times: deque = deque(maxlen=60)
         self._refused_alerted: dict[str, float] = {}  # task -> when its last X09 refusal was alerted
@@ -309,12 +314,16 @@ class Watchdog:
                                    ts=st["created_ms"] / 1000)
         self.restart_poller()
         self._janitor = asyncio.create_task(self._retention_loop())
+        self._checker = asyncio.create_task(self._selfcheck_loop())
 
     async def stop(self) -> None:
         if self._poller:
             self._poller.cancel()
         if self._janitor:
             self._janitor.cancel()
+        if self._checker:
+            self._checker.cancel()
+            await asyncio.gather(self._checker, return_exceptions=True)
         for key in list(self._retry_lines):
             self._list_retries(key)
         await self.drain()
@@ -523,6 +532,55 @@ class Watchdog:
             except Exception as e:  # noqa: BLE001 - housekeeping must never stop the proxy
                 log.warning("could not delete old history: %r", e)
             await asyncio.sleep(6 * 3600)
+
+    # ------------------------------------------------------------------ self-check
+    SELFCHECK_S = 6 * 3600
+
+    async def _selfcheck_loop(self) -> None:
+        await asyncio.sleep(2)  # let start-up finish first
+        while True:
+            try:
+                await self.run_selfcheck()
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001 - a self-check must never stop the proxy
+                log.warning("self-check failed to run: %r", e)
+            await asyncio.sleep(self.SELFCHECK_S)
+
+    async def run_selfcheck(self, by: str = "system") -> Any:
+        """Check the guard and the agents setup connected; alert once for each thing that stopped working."""
+        from . import selfcheck  # noqa: PLC0415
+
+        data_dir = Path(self.settings.data_dir)
+        report = await asyncio.to_thread(selfcheck.run, data_dir, self.selfcheck_home)
+        self.selfcheck = report
+        seen_file = data_dir / "selfcheck.json"
+        try:
+            before = json.loads(seen_file.read_text(encoding="utf-8"))
+            before = before if isinstance(before, dict) else {}
+        except (OSError, ValueError):
+            before = {}
+        now = {i.name: i.ok for i in report.items}
+        broke = [i for i in report.items if not i.ok and before.get(i.name, True)]
+        fixed = [i for i in report.items if i.fixed]
+        try:
+            data_dir.mkdir(parents=True, exist_ok=True)
+            seen_file.write_text(json.dumps(now), encoding="utf-8")
+        except OSError:
+            pass
+        for i in fixed:
+            await self.repo.audit("system", "selfcheck_fixed", {"what": i.name, "detail": i.fixed})
+        if broke:
+            await self.repo.audit(by, "selfcheck_problem", {"what": [i.name for i in broke],
+                                                             "detail": [i.detail[:200] for i in broke]})
+            await self.send_alert(Alert(
+                kind="selfcheck", agent=", ".join(i.name for i in broke), label="selfcheck", rule_id="",
+                rule_name="Self-check", summary=" ".join(f"{i.name}: {i.detail}" for i in broke)[:600],
+                session_id="", signal_id=None, spent_usd=0.0, saved_usd=0.0, kill_ms=None,
+                dashboard_url=f"{self.settings.dashboard_url}/settings#selfcheck"))
+        if broke or fixed:
+            self.publish({"type": "selfcheck", "ok": report.ok})
+        return report
 
     # ------------------------------------------------------------------ live events
     def subscribe(self) -> asyncio.Queue:

@@ -8,6 +8,7 @@ import os
 import re
 import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -226,6 +227,39 @@ async def lan_info(request: Request) -> dict[str, Any]:
     port = wd.settings.port
     return {"on": lan is not None, "port": port, "addresses": [f"http://{ip}:{port}" for ip in lan_addresses()],
             "password": lan.password if lan is not None and here else None, "join": "npx haltdog join"}
+
+
+@router.get("/selfcheck")
+async def get_selfcheck(request: Request) -> dict[str, Any]:
+    """The last self-check: the guard, and each agent `haltdog setup` connected on this computer."""
+    wd = wd_of(request)
+    report = wd.selfcheck or await wd.run_selfcheck()
+    return report.public()
+
+
+@router.post("/selfcheck")
+async def run_selfcheck(request: Request) -> dict[str, Any]:
+    return (await wd_of(request).run_selfcheck(by="dashboard")).public()
+
+
+class ReconnectIn(BaseModel):
+    tool: str
+
+
+@router.post("/selfcheck/reconnect")
+async def reconnect_agent(body: ReconnectIn, request: Request) -> dict[str, Any]:
+    """Connect an agent on this computer to Haltdog again, as setup did (its settings file is changed)."""
+    from . import selfcheck
+
+    if not is_this_computer(request.client.host if request.client else None):
+        raise HTTPException(403, "connect agents again on the computer Haltdog runs on")
+    wd = wd_of(request)
+    problems = await asyncio.to_thread(selfcheck.reconnect, Path(wd.settings.data_dir), body.tool[:40],
+                                       wd.selfcheck_home)
+    if problems:
+        raise HTTPException(400, " ".join(problems)[:300])
+    await wd.repo.audit("dashboard", "agent_reconnected", {"tool": body.tool[:40]})
+    return (await wd.run_selfcheck(by="dashboard")).public()
 
 
 @router.post("/lan/password")

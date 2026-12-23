@@ -19,6 +19,12 @@
 - **Says the tests pass, but they failed (S07).** The agent's claim is checked against the output of the last test,
   build or lint run it made (pytest, Jest, Vitest, Mocha, Go, Cargo, npm and others), so a failed run followed by
   something else (`git status`) and "all tests pass" is reported. An alert, not a stop.
+- **Self-check.** When it starts and every 6 hours, Haltdog checks that its guard still refuses what it must and
+  that each agent `haltdog setup` connected on this computer (Claude Code, Codex, OpenClaw, Cursor, Copilot CLI)
+  still goes through it. Something that stopped working (an address taken out, a hook removed, a settings file
+  gone) is alerted once, and Settings > Self-check has **Connect again**. A hook naming a Haltdog program that has
+  moved, which would let every command through unchecked, is pointed at this Haltdog by itself, and undo still
+  takes it out. `GET/POST /api/v1/selfcheck`, `POST /api/v1/selfcheck/reconnect`; alert event `selfcheck.problem`.
 - **Add-ons can tighten limits for a while.** `wd.guard_adjusters` (called with each agent's guardrails as they
   are worked out) and `wd.timeout_adjusters` (the minutes an unanswered alert waits) let an add-on lower a budget
   or shorten the wait, for example at night. An adjuster that fails changes nothing.

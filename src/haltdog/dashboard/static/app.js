@@ -911,7 +911,7 @@
         <div class="seg" role="group" aria-label="Billing"><button type="button" data-bill="monthly" aria-pressed="${!yr}">Monthly</button><button type="button" data-bill="year" aria-pressed="${yr}">12 months</button></div></div>
       <div class="plans">
         <div class="plan"><div class="kicker">Self-hosted</div><h3>Free</h3><div class="price">$0</div><div class="per">Forever</div><button class="btn quiet" type="button" disabled>Current plan</button>${li(["Kill switch and every rule", "Telegram and webhook alerts", "Dashboard, demo and report cards", "Unlimited local traffic", "Community support on GitHub"])}</div>
-        <div class="plan rec"><div class="kicker">Recommended</div><h3>Pro · Founder</h3><div class="price">${yr ? "$49" : "$19"}</div><div class="per">${yr ? "Once for 12 months" : "Per month"}</div><button class="btn primary" type="button" id="founder-btn">Become a founder</button>${li(["Everything in Free", "Alerts in Slack, Microsoft Teams, Discord and email", "A monthly report of spend, savings and every stop, sent to your team", "A monthly audit pack your auditor can check offline", "Turns on from your license key, on your own computer"])}</div>
+        <div class="plan rec"><div class="kicker">Recommended</div><h3>Pro · Founder</h3><div class="price">${yr ? "$49" : "$19"}</div><div class="per">${yr ? "Once for 12 months" : "Per month"}</div><button class="btn primary" type="button" id="founder-btn">Become a founder</button>${li(["Everything in Free", "Alerts in Slack, Microsoft Teams, Discord and email", "Night mode: a smaller budget and quicker stops while you sleep", "A monthly report of spend, savings and every stop, sent to your team", "A monthly audit pack your auditor can check offline", "Turns on from your license key, on your own computer"])}</div>
         <div class="plan"><div class="kicker">2 to 15 people</div><h3>Team</h3><div class="price">$59</div><div class="per">Per month · flat price</div><a class="btn" href="mailto:support@haltdog.com?subject=Haltdog%20Team%20waitlist">Join the waitlist</a>${li(["Everything in Pro", "Up to 15 machines", "Roles: admin, member, read-only", "Shared budgets across projects", "Two-person approval for resumes"])}</div>
         <div class="plan"><div class="kicker">Annual agreement</div><h3>Enterprise</h3><div class="price">Custom</div><div class="per">Private deployment</div><a class="btn" href="mailto:support@haltdog.com?subject=Haltdog%20Enterprise">Talk to us</a>${li(["Private deployment", "Single sign-on", "Compliance report packs", "Dedicated support and onboarding"])}</div>
       </div>
@@ -953,7 +953,7 @@
     ["U02", "Your earlier instruction", "\u201cDon't delete until I say\u201d still holds after the agent compacts its conversation."],
   ];
   PAGES.settings = async () => {
-    const [s, audit, lan, rules] = await Promise.all([api("/settings"), api("/audit"), api("/lan").catch(() => ({ on: false, addresses: [] })), api("/rules").catch(() => [])]);
+    const [s, audit, lan, rules, sc] = await Promise.all([api("/settings"), api("/audit"), api("/lan").catch(() => ({ on: false, addresses: [] })), api("/rules").catch(() => []), api("/selfcheck").catch(() => null)]);
     const byId = Object.fromEntries(rules.map((r) => [r.rule_id, r]));
     const prot = PROTECTIONS.filter(([id]) => byId[id]).map(([id, title, line]) => `<div class="field-row"><div class="t"><b>${esc(title)}</b><small>${esc(line)}</small></div><label class="switch"><input type="checkbox" role="switch" data-prot="${esc(id)}" aria-label="${esc(title)}"${byId[id].enabled ? " checked" : ""}><span class="track"></span></label></div>`).join("");
     const pref = themePref();
@@ -990,6 +990,11 @@
         </div></div>
         <div class="row"><button class="btn primary" type="submit">Save settings</button><span class="hint" style="margin:0 0 0 8px">Changes apply to the next request and appear in the audit log.</span></div></form>
       <div class="acc">
+        ${sc ? accItem("selfcheck", "Self-check", `${sc.ok ? "All good" : plural(sc.items.filter((i) => !i.ok).length, "problem")} · checked ${ago(sc.at * 1000).toLowerCase()}`,
+          `<p class="muted" style="margin:0 0 12px">${esc(window.HD.brand)} checks itself when it starts and every 6 hours: that its guard still refuses dangerous commands, and that the agents <code>haltdog setup</code> connected on this computer still go through it. A hook that names a ${esc(window.HD.brand)} program that has moved is pointed at this one by itself.</p>
+          <table><tbody>${sc.items.map((i) => `<tr><td>${i.ok ? status("green", "OK") : status("red", "Not protected")}</td><td><div class="t1">${esc(i.name)}</div><div class="t2">${esc(i.detail)}${i.fixed ? ` ${esc(i.fixed)}` : ""}</div></td><td class="num">${i.fix === "reconnect" ? `<button class="btn sm" type="button" data-reconnect="${esc(i.name)}">Connect again</button>` : ""}</td></tr>`).join("")}</tbody></table>
+          ${sc.items.length === 1 ? `<p class="hint" style="margin-top:10px">No agents were connected by <code>haltdog setup</code> on this computer, so only the guard is checked.</p>` : ""}
+          <div class="row" style="margin-top:12px"><button class="btn sm" type="button" id="selfcheck-run">Check now</button></div>`, !sc.ok) : ""}
         ${accItem("computers", "Other computers", lan.on ? `On · ${plural(lan.addresses.length, "network address", "network addresses")}` : "Off · this computer only", lan.on
           ? `<p class="muted" style="margin:0 0 12px">On each other computer (a Mac mini for agents, say), run <code>npx haltdog join</code>. It finds this computer by itself, sends every agent there through ${esc(window.HD.brand)} and gives it a desk in the <a href="/office">agent office</a>. Nothing to type.</p>
             <table class="kv"><tbody><tr><td>Address</td><td class="mono">${lan.addresses.map(esc).join("<br>") || "—"}</td></tr>
@@ -1000,6 +1005,19 @@
           <div class="row" style="margin-top:14px"><a class="btn" href="/api/v1/export?days=30" download>Export 30 days</a><a class="btn" href="/api/docs" target="_blank" rel="noopener">API docs</a></div><p class="hint" style="margin-top:12px">Switch to Postgres with <code>HALTDOG_DATABASE_URL=postgresql+asyncpg://…</code></p>`)}
         ${accItem("audit", "Audit log", `${audit.valid ? "Hash chain intact" : "Hash chain broken"} · ${plural(audit.entries.length, "record")}`, audit.entries.length ? `<div class="row" style="justify-content:space-between;margin-bottom:6px">${audit.valid ? status("green", "Hash chain intact") : status("red", "Hash chain broken")}<a class="btn sm" href="/api/v1/audit/export?format=csv" download>Download CSV</a></div><table><tbody>${audit.entries.slice(0, 15).map((e) => `<tr><td class="mono muted">#${e.seq}</td><td class="mono">${esc(e.event)}</td><td class="muted">${esc(summarizeDetail(e.detail))}</td><td>${esc(e.who === "dashboard" ? "You" : cap(String(e.who || "")))}</td><td class="num muted">${ago(e.ts_ms)}</td></tr>`).join("")}</tbody></table><p class="hint" style="margin-top:8px">The CSV holds every record with its SHA-256 hash and no prompt text. Anyone can check it offline: <span class="mono">haltdog audit verify FILE</span></p>` : `<p class="muted">No entries yet.</p>`)}
       </div>`;
+    const scRun = $("#selfcheck-run");
+    if (scRun) scRun.onclick = async () => {
+      scRun.disabled = true;
+      try { const r = await api("/selfcheck", { method: "POST" }); toast(r.ok ? "All good." : "Something needs a look."); render(true); }
+      catch (err) { toast(err.message); scRun.disabled = false; }
+    };
+    $$("[data-reconnect]").forEach((b) => b.onclick = async () => {
+      b.disabled = true;
+      try {
+        const r = await api("/selfcheck/reconnect", { method: "POST", body: { tool: b.dataset.reconnect } });
+        toast(`${b.dataset.reconnect} goes through ${window.HD.brand} again.${r.ok ? "" : " Something else still needs a look."}`); render(true);
+      } catch (err) { toast(err.message); b.disabled = false; }
+    });
     const lanNew = $("#lan-new");
     if (lanNew) lanNew.onclick = async () => {
       const r = await api("/lan/password", { method: "POST" });

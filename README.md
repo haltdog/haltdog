@@ -162,6 +162,12 @@ loop or cost warning sent to Telegram or your webhook that nobody answers within
 keeps going, pauses the task. Any answer counts (Right call, False alarm, Pause, Resume). 0 turns it off; without an
 alert channel nothing is paused. Watch only never pauses.
 
+**Self-check** (Settings > Self-check): when Haltdog starts and every 6 hours it checks that its guard still
+refuses `rm -rf ~/` and `DROP TABLE`, and that every agent `haltdog setup` connected on this computer still goes
+through it. An address someone took out of an agent's settings, a hook removed, or a settings file gone is
+reported once by alert, with **Connect again** in the dashboard. A hook that names a Haltdog program that has
+moved (after an upgrade) would let every command through without a word, so Haltdog points it at itself.
+
 **Ask me first** (optional, Settings or `HALTDOG_APPROVAL_WAIT_S=30`): instead of blocking a dangerous tool call
 at once, Haltdog holds it and asks you, in Telegram (**Allow once** / **Deny**), on any dashboard page, or through
 `POST /api/v1/approvals/{id}` (with the API key, below). The stream stays open while it waits. Each answer is single-use and tied to that exact
