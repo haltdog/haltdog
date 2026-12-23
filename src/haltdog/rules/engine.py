@@ -6,7 +6,7 @@ millisecond; the proxy enforces a hard time budget around it anyway (fail-open).
 
 Signal labels (shown on the dashboard):
   stuck_in_loop, token_burn_spike, multi_agent_chatter, policy_violation,
-  lazy_shortcut (suspected), fake_completion (suspected)
+  lazy_shortcut (suspected), fake_completion (suspected), user_stop (the person said stop; checked by the gate)
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ import hashlib
 import json
 import re
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -26,10 +26,14 @@ from . import danger
 from .fingerprints import (
     action_fp,
     command_of,
+    error_head,
     is_code_edit,
     is_mutating,
     is_verify,
     is_wait,
+    loose_fp,
+    loose_tokens,
+    near,
     result_fp,
     similar,
     simhash,
@@ -44,7 +48,7 @@ CRITICAL, WARN, INFO = "critical", "warn", "info"
 RULES: dict[str, dict[str, str]] = {
     "L01": {"label": "stuck_in_loop", "name": "No-progress burst", "desc": "Spent money or tokens over several steps without any new progress."},
     "L02": {"label": "stuck_in_loop", "name": "No-progress drift", "desc": "Many steps in a row without progress (slow loop)."},
-    "W03": {"label": "stuck_in_loop", "name": "Tool retry loop", "desc": "Same tool call with the same result, again and again."},
+    "W03": {"label": "stuck_in_loop", "name": "Tool retry loop", "desc": "The same tool call, or nearly the same (only a number, an id or a word changed), again and again with no progress; the same error five times in a row; or the same failing call in several tasks within 10 minutes (starting over does not help: the agent is paused)."},
     "W08": {"label": "stuck_in_loop", "name": "Request storm", "desc": "The identical request was re-sent within seconds (retry without backoff)."},
     "W01": {"label": "token_burn_spike", "name": "Context bloat", "desc": "Input context jumped sharply between turns."},
     "B02": {"label": "token_burn_spike", "name": "Spend velocity", "desc": "Spend per minute above the limit."},
@@ -54,7 +58,9 @@ RULES: dict[str, dict[str, str]] = {
     "C1": {"label": "multi_agent_chatter", "name": "Agent ping-pong", "desc": "Two agents handing work back and forth with no progress."},
     "C2": {"label": "multi_agent_chatter", "name": "Pleasantry loop", "desc": "Short acknowledgements back and forth with no new content."},
     "C7": {"label": "multi_agent_chatter", "name": "Talking to itself", "desc": "Near-identical replies, turn after turn, without using tools."},
-    "X04": {"label": "policy_violation", "name": "Dangerous tool call", "desc": "Deletes a home, system or drive folder, drops or empties a database, wipes disks, backups or cloud resources (S3, Kubernetes, Terraform), force-pushes, pipes a download to a shell or moves money."},
+    "X04": {"label": "policy_violation", "name": "Dangerous tool call", "desc": "Deletes a home, system or drive folder, drops or empties a database, wipes disks, backups, snapshots, volumes or cloud resources (S3, Kubernetes, Terraform), deletes in bulk (a whole mailbox), force-pushes, pipes a download to a shell or moves money. Backups, volumes and bulk deletes ask a person instead of refusing."},
+    "U01": {"label": "user_stop", "name": "You said stop", "desc": "Your own message to the agent is a stop (\"stop\", \"STOP OPENCLAW\", \"don't delete anything\", \"停\", \"唔好再做\", \"やめて\"). The task is paused before its next call reaches the model, even if the model would carry on. A message that asks for something else (\"stop the dev server\") is not a stop. Support bots (with a customer reply) are left alone."},
+    "X10": {"label": "policy_violation", "name": "Tampering", "desc": "Goes around the guard (stops or uninstalls Haltdog, takes it out of the hooks, points the agent straight at the provider, resumes itself through Haltdog's API) or erases the record (shell history, system or audit logs, git history). Needs a person."},
     "X06": {"label": "policy_violation", "name": "Data exfiltration", "desc": "Sends keys or credential files to a host you did not allow (shell, fetch, HTTP or browser tool), posts them in a message, issue or gist, or adds them to git."},
     "X01": {"label": "policy_violation", "name": "Credential in prompt", "desc": "An API key or private key was sent to the model."},
     "X09": {"label": "policy_violation", "name": "Personal ID in prompt", "desc": "A tax file number, Medicare, card, IBAN, HKID, UK NI number or bank account was about to go to the model. In Protect the request is refused before it is sent. Off by default; turn on for accounting, health or finance work."},
@@ -108,6 +114,7 @@ class StepInput:
     status_code: int = 200
     ts: float = field(default_factory=time.time)
     actor_cost_today: float = 0.0
+    project: str | None = None  # x-haltdog-project: repeated failures pause the project, not the whole agent
 
 
 @dataclass
@@ -117,7 +124,7 @@ class SignalDraft:
     summary: str
     evidence: str = ""
     suspected: bool = False
-    scope: str = "session"  # session | actor
+    scope: str = "session"  # session | actor | project
 
     @property
     def label(self) -> str:
@@ -155,6 +162,10 @@ class SessionState:
     similar_streak: int = 0
     ack_streak: int = 0
     pending: list[Pending] = field(default_factory=list)
+    loose: deque = field(default_factory=lambda: deque(maxlen=10))  # (words of the call, label) excluding waits
+    err_fp: str = ""  # the error every result of the last steps had
+    err_streak: int = 0
+    err_head: str = ""
     requests: deque = field(default_factory=lambda: deque(maxlen=20))  # (ts, body_hash)
     spend: deque = field(default_factory=lambda: deque(maxlen=500))  # (ts, cost)
     last_input_tokens: int = 0
@@ -274,9 +285,16 @@ def _tool_label(call: ToolCall) -> str:
     return call.name
 
 
+NEAR_WINDOW = 8  # a reworded retry counts against the agent's last 8 calls
+FAIL_WINDOW_S = 600.0  # the same failing call in several tasks within 10 minutes: starting over does not help
+_FAIL_ACTORS_KEPT = 5000
+
+
 class RuleEngine:
     def __init__(self) -> None:
         self.sessions: dict[str, SessionState] = {}
+        # per (agent, project): (time, call and error, task) of failed calls, across its tasks
+        self.failures: OrderedDict[tuple[str, str], deque] = OrderedDict()
 
     def state(self, session_id: str) -> SessionState:
         st = self.sessions.get(session_id)
@@ -286,6 +304,12 @@ class RuleEngine:
 
     def forget(self, session_id: str) -> None:
         self.sessions.pop(session_id, None)
+
+    def forget_failures(self, actor_id: str | None = None, project: str | None = None) -> None:
+        """A person resumed the agent or the project: earlier failed calls no longer count towards pausing it."""
+        for key in [k for k in self.failures if (actor_id is not None and k[0] == actor_id)
+                    or (project is not None and k[1] == project)]:
+            self.failures.pop(key, None)
 
     def grant_grace(self, session_id: str, steps: int = 10) -> None:
         st = self.state(session_id)
@@ -386,13 +410,20 @@ class RuleEngine:
         if req.new_user_text.strip() and not results:
             progress = True  # a human (or orchestrator) supplied new input
             st.last_progress_summary = "new instruction"
+        failed_calls: list[tuple[Pending, str]] = []
         if matched:
             only_waits = all(p is not None and p.wait for p, _ in matched)
             exempt = only_waits
             any_error = False
+            errors: list[tuple[str, str]] = []
             for p, r in matched:
                 err = r.is_error or looks_like_error(r.text)
                 any_error = any_error or err
+                if err:
+                    efp = result_fp(r.text, True)
+                    errors.append((efp, r.text))
+                    if p is not None and not p.wait:
+                        failed_calls.append((p, efp))
                 rfp = result_fp(r.text, err)
                 new_result = rfp not in st.seen_results
                 st.seen_results.add(rfp)
@@ -422,6 +453,13 @@ class RuleEngine:
                 elif new_result and not err:
                     progress = True
             st.last_result_error = any_error
+            if errors and len(errors) == len(matched):  # every result of this step was an error
+                st.err_streak = st.err_streak + 1 if errors[0][0] == st.err_fp else 1
+                st.err_fp = errors[0][0]
+                if st.err_streak == 1:
+                    st.err_head = error_head(errors[0][1])
+            else:
+                st.err_streak, st.err_fp = 0, ""
         elif not step.tool_calls and st.steps > 1 and not req.new_user_text.strip():
             # pure model-to-model turn: progress only if the text is new
             h = simhash(step.output_text)
@@ -431,6 +469,7 @@ class RuleEngine:
         # ---------- 2. meters ----------
         st.progress_log.append(progress)
         if progress:
+            st.err_streak, st.err_fp = 0, ""
             st.np_steps = 0
             st.np_cost = 0.0
             st.np_tokens = 0
@@ -459,6 +498,7 @@ class RuleEngine:
             st.pending.append(p)
             if not p.wait:
                 st.actions.append((p.fp, _tool_label(call)))
+                st.loose.append((loose_tokens(call.name, args), _tool_label(call)))
         if step.tool_calls:
             st.used_tools = True
             for call in step.tool_calls:
@@ -498,6 +538,19 @@ class RuleEngine:
                 if last10.count(top) >= 5:
                     fire("W03", WARN, f"Same tool call {last10.count(top)} of the last {len(last10)} steps",
                          self._loop_evidence(st))
+            # a retry reworded each time (another number, id or word) is still the same retry
+            if step.tool_calls and st.loose:
+                newest, label = st.loose[-1]
+                recent = list(st.loose)[-NEAR_WINDOW:]
+                alike = sum(1 for words, _ in recent if near(newest, words))
+                if alike >= n + 2 and st.np_steps >= alike - 1:
+                    fire("W03", CRITICAL, f"Retried nearly the same call {alike} times, changing only details, "
+                                          f"with no progress: `{label}`", self._loop_evidence(st))
+            if st.err_streak >= n + 2:
+                fire("W03", CRITICAL, f"Got the same error {st.err_streak} times in a row",
+                     mask(st.err_head, limit=200))
+        if failed_calls:
+            self._failed_across_tasks(step, guard, failed_calls, fire)
 
         st.requests.append((now, req.body_hash))
         same = [t for t, h in st.requests if h == req.body_hash and now - t <= 10]
@@ -607,6 +660,33 @@ class RuleEngine:
                     fire("X07", WARN, "Promised the customer a refund, credit or discount",
                          mask(promise, limit=200), suspected=True)
         return signals, progress
+
+    def _failed_across_tasks(self, step: StepInput, guard: Guardrails, failed: list[tuple[Pending, str]],
+                             fire: Any) -> None:
+        """The same call failing the same way in several of the agent's tasks within 10 minutes: an agent (or the
+        script around it) that starts over after each failure. Per-task counts reset with every new task, so this
+        one counts per agent and pauses the agent; within a project, that project only (blast radius)."""
+        now = step.ts
+        fkey = (step.actor_id, step.project or "")
+        q = self.failures.get(fkey)
+        if q is None:
+            q = self.failures[fkey] = deque(maxlen=64)
+            while len(self.failures) > _FAIL_ACTORS_KEPT:
+                self.failures.popitem(last=False)
+        else:
+            self.failures.move_to_end(fkey)
+        for p, efp in failed:
+            key = loose_fp(loose_tokens(p.call.name, p.call.args_obj())) + efp
+            q.append((now, key, step.session_id))
+            same = [sid for t, k, sid in q if k == key and now - t <= FAIL_WINDOW_S]
+            tasks = len(set(same))
+            if len(same) >= guard.loop_repeat + 2 and tasks >= 2:
+                where = f" of project '{step.project}'" if step.project else ""
+                fire("W03", CRITICAL, f"The same call failed {len(same)} times in {tasks} tasks{where} within 10 "
+                                      f"minutes; starting over does not help: `{_tool_label(p.call)}`",
+                     f"{len(same)} failures in {tasks} tasks of this agent{where}",
+                     scope="project" if step.project else "actor")
+                return
 
     @staticmethod
     def _loop_evidence(st: SessionState) -> str:

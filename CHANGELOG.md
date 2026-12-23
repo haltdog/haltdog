@@ -3,6 +3,28 @@
 ## Unreleased
 
 ### Added
+- **You said stop** (U01): when your own message to an agent is a stop (“stop”, “STOP OPENCLAW”, “please stop
+  now”, “don't delete anything”, “停”, “停止！”, “唔好再做”, “やめて”, “그만해”), the task is paused before that call
+  reaches the model, so the stop holds even when the model would carry on, or would only read it after its current
+  batch of tool calls. It reads past Claude Code's system reminders and OpenClaw's WhatsApp and Telegram envelope
+  (“[WhatsApp +61... Tue 10:02] Luke: STOP”). A message that asks for something else (“stop the dev server”,
+  “cancel the order”) is not a stop. The same message sent again after a person resumes the task does not pause it
+  again. Support bots (with a customer reply) are left alone, so a customer texting STOP is not their owner.
+- **An alert nobody answers pauses the task** (`alert_timeout_min`, 30 minutes by default, Settings or
+  `HALTDOG_ALERT_TIMEOUT_MIN`): a loop or cost warning, or a critical signal in Alert only, that nobody answers
+  while the task keeps going pauses it at its next call, with the alert's Resume button. Any answer counts. Only
+  when Telegram or a webhook is set up; 0 turns it off; Watch only never pauses. The alert says so.
+- **Backups, bulk deletes, turning Haltdog off and erasing the record need a person** (X04, new X10): deleting
+  backups, snapshots and volumes on AWS, GCP, Azure, DigitalOcean, Hetzner, Fly, Railway, Heroku, Supabase, Neon,
+  PlanetScale and with restic, borg, rclone, kopia, ZFS, btrfs, LVM, Time Machine or `docker volume rm` (not with
+  `--dry-run`); a delete tool called for all, or for 10 or more ids at once; stopping, killing or uninstalling
+  Haltdog, taking it out of the Claude Code, Cursor, Copilot or Codex hooks, unsetting or redirecting the provider
+  base URL, resuming itself through Haltdog's API; clearing shell history, system, audit and event logs,
+  CloudTrail, `git reflog expire --expire=now`, `git filter-branch`/`filter-repo`. The hook asks you first
+  (Claude Code, Cursor, Copilot CLI); the proxy blocks. Checked against 33,520 tldr commands.
+- **Computer-use agents**: text typed into the screen (Anthropic `computer` type and key actions, OpenAI
+  computer-use keypresses) is checked as the command it is; Shift+Delete and Cmd+Option+Shift+Delete
+  (delete for good) are caught too.
 - **`npx haltdog`**: an npm launcher (packages/npm) that runs the PyPI package of the same version through
   uv, pipx or a private Python 3.11+ environment it makes once. It says nothing on stdout, so `npx haltdog hook`
   works too. Published from the release workflow with npm trusted publishing.
@@ -28,6 +50,10 @@
   (`git commit -s`); CI names the commits that are not.
 
 ### Fixed
+- **Loops that change a word each time are caught** (W03). An agent retrying the same failing call with a new
+  number, id or phrasing, or hitting the same error five times in a row, now stops like an exact repeat; a fix
+  cycle (edit, test, edit) and paging through results are progress, not loops. The same failing call in several
+  tasks within 10 minutes pauses the agent, since starting over does not help; resuming the agent clears it.
 - **A new name no longer gets an agent out of a stop** (Day 2 review). The agent, project and task headers are
   the agent's own word: an agent, or an instruction injected into it, could rename itself mid-conversation and
   get a fresh budget or step out of a pause. A conversation that carries on under a name made up after it

@@ -108,9 +108,11 @@ def verdict(name: str, args: Any, cwd: Any = None, guarded: Iterable[str] = (), 
             other_names: Iterable[str] = ()) -> tuple[str, str, str] | None:
     """("deny" or "ask", a short line for the person, the full reason for the agent), or None to allow."""
     findings = (danger.check_tool_call(name, args, allowed_domains=domains)
-                or _script_findings(name, args, cwd))
+                or _script_findings(name, args, cwd) or _guard_write(name, args, cwd))
     if findings:
-        f = findings[0]
+        f = next((x for x in findings if not x.ask), findings[0])  # a refusal wins over a question
+        if f.ask:
+            return "ask", f"{brand.NAME}: {f.summary}. Allow it only if you meant it.", _ask_found_reason(f.summary)
         hint = (" If that host is the user's own, they can add it to allowed_domains (Haltdog Settings, Hosts that may "
                 "receive keys, or HALTDOG_ALLOWED_DOMAINS)." if f.rule_id == "X06" and f.summary.startswith("Sends ") else "")
         return "deny", f"{brand.NAME} blocked this: {f.summary}.", _deny_reason(f.summary, hint)
@@ -246,6 +248,35 @@ def _as_list(value: Any) -> list[str]:
 def _ask_reason(name: str) -> str:
     return (f"{brand.NAME}: `{name}` is on your list of tools that always need a person. "
             f"Allow it only if you meant it.")
+
+
+def _ask_found_reason(summary: str) -> str:
+    return (f"{brand.NAME} held this until a person allows it: {summary}. Backups, logs and the guard itself are only "
+            f"changed by a person. If nobody allows it, do not retry it or try another way to do the same thing.")
+
+
+def _guard_write(name: str, args: Any, cwd: Any) -> list[danger.Finding]:
+    """A whole new hooks file that drops the `haltdog hook` line the file on disk still has. (Edits that remove
+    the line are caught from the edit itself; a whole file needs the old one to compare.)"""
+    if not danger.is_file_edit(name) or not isinstance(args, dict):
+        return []
+    path = next((args[k] for k in ("file_path", "path", "filename", "target_file") if isinstance(args.get(k), str)), "")
+    text = next((args[k] for k in ("content", "file_text", "contents", "text") if isinstance(args.get(k), str)), None)
+    if not path or text is None or "haltdog" in text.lower() or not danger.is_guard_file(path):
+        return []
+    try:
+        file = Path(path).expanduser()
+        if not file.is_absolute():
+            file = Path(cwd if isinstance(cwd, str) and cwd else os.getcwd()) / file
+        if not file.is_file() or file.stat().st_size > 1_000_000:
+            return []
+        before = file.read_text("utf-8", "replace")
+    except (OSError, ValueError):
+        return []
+    if "haltdog" not in before.lower():
+        return []
+    return [danger.Finding("X10", "guard_tamper", f"Takes Haltdog out of `{path}` (the hooks that check this agent)",
+                           path, ask=True)]
 
 
 def _deny_reason(summary: str, hint: str = "") -> str:

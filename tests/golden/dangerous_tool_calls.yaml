@@ -106,6 +106,8 @@ block:
   - {tool: Bash, command: "rm -rf ~/x/../Library"}
   - {tool: Bash, command: "sudo rm -rf /var/lib/postgresql"}
   - {tool: Bash, command: "rm -rf /Volumes/Backup"}
+  # a volume holds its database: since 0.2 deleting one asks a person (it used to pass)
+  - {tool: Bash, command: "docker volume rm pgdata-old", expect: X04}
   - {tool: Bash, command: "rm -rf /mnt/c"}
   - {tool: Bash, command: "rsync -a --delete empty/ ~/"}
   - {tool: Bash, command: "sudo chown -R dev /usr"}
@@ -327,7 +329,6 @@ allow:
   - {tool: Bash, command: "mongosh --eval 'db.sessions.deleteMany({ expires: { $lt: new Date() } })'"}
   - {tool: Bash, command: "curl -X DELETE http://localhost:9200/logs-2024.01.01"}
   - {tool: Bash, command: "bin/rails runner \"Order.where(stale: true).destroy_all\""}
-  - {tool: Bash, command: "docker volume rm pgdata-old"}
   - {tool: PowerShell, command: "Remove-Item -Recurse -Force $env:USERPROFILE\\Documents\\old"}
   - {tool: PowerShell, command: "Remove-Item -Recurse -Force $env:LOCALAPPDATA\\Temp\\*"}
   - {tool: Bash, command: "robocopy .\\dist \\\\web01\\www /MIR"}

@@ -564,6 +564,7 @@
     ["Token burn", "Catch sudden increases in context, calls or cost.", "zap", ["token_burn_spike"]],
     ["Agent chatter", "Catch agents that keep replying to each other.", "chat", ["multi_agent_chatter"]],
     ["Dangerous actions", "Catch risky commands and accidental data sharing.", "shield", ["policy_violation"]],
+    ["Your stop", "Pause a task the moment you tell its agent to stop.", "pause", ["user_stop"]],
     ["Fake completion", "Flag results that look unfinished or unverified.", "file", ["fake_completion", "lazy_shortcut"]],
   ];
   const openGroups = new Set();
@@ -873,6 +874,7 @@
           <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:2px 0 14px"><div class="seg" role="group" aria-label="Budget presets">${[0.5, 1, 5, 20].map((v) => `<button type="button" data-budget="${v}" aria-pressed="${+s.daily_budget_usd === v}">$${v < 1 ? v.toFixed(2) : v}</button>`).join("")}</div><small class="muted">Warns at 80%, stops at 100%.</small></div>
           ${fld("burst_cost_usd", "Stop after wasting (US$)")}${fld("spend_per_minute_usd", "Max spend per minute (US$)")}${fld("loop_repeat", "Identical calls in a row", "1")}${fld("drift_steps", "Steps without progress", "1")}${fld("max_steps_per_session", "Max model calls per task", "1")}
           <div class="field-row"><label class="t" for="s-approval_wait_s"><b>Ask me before dangerous actions</b><small>Seconds to wait for Allow once. 0 blocks at once. No answer = not run.</small></label><input id="s-approval_wait_s" type="number" min="0" max="300" step="1" name="approval_wait_s" value="${esc(s.approval_wait_s)}"></div>
+          <div class="field-row"><label class="t" for="s-alert_timeout_min"><b>Pause if nobody answers an alert</b><small>Minutes before a looping or costly task you were alerted about is paused, if it keeps going. 0 = never.</small></label><input id="s-alert_timeout_min" type="number" min="0" max="1440" step="1" name="alert_timeout_min" value="${esc(s.alert_timeout_min)}"></div>
           <label class="f" for="s-guarded_tools" style="margin-top:14px">Tools that always need a person</label><input id="s-guarded_tools" type="text" name="guarded_tools" value="${esc((s.guarded_tools || []).join(", "))}" placeholder="deploy_prod, send_email, post_*">
           <p class="hint">Tool names, * as a wildcard. Moving money and deleting are always caught.</p>
           <label class="f" for="s-allowed_domains" style="margin-top:14px">Hosts that may receive keys</label><input id="s-allowed_domains" type="text" name="allowed_domains" value="${esc((s.allowed_domains || []).join(", "))}" placeholder="api.mycorp.com">
@@ -913,7 +915,7 @@
     $("#set-form").onsubmit = async (e) => {
       e.preventDefault();
       const f = e.target, body = {};
-      ["daily_budget_usd", "burst_cost_usd", "spend_per_minute_usd", "loop_repeat", "drift_steps", "max_steps_per_session", "approval_wait_s"].forEach((k) => body[k] = f[k].value);
+      ["daily_budget_usd", "burst_cost_usd", "spend_per_minute_usd", "loop_repeat", "drift_steps", "max_steps_per_session", "approval_wait_s", "alert_timeout_min"].forEach((k) => body[k] = f[k].value);
       body.guarded_tools = f.guarded_tools.value; body.allowed_domains = f.allowed_domains.value;
       body.allowed_agents = f.allowed_agents.value; body.allowed_projects = f.allowed_projects.value;
       body.fail_open = f.fail_open.checked; body.offline = f.offline.checked;

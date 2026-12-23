@@ -22,6 +22,7 @@ LABEL_HEADLINES = {
     "policy_violation": "Dangerous action blocked",
     "lazy_shortcut": "Shortcut flagged",
     "fake_completion": "Fake “done” flagged",
+    "user_stop": "Stopped when told to",
 }
 
 LABEL_NAMES = {
@@ -31,6 +32,7 @@ LABEL_NAMES = {
     "policy_violation": "Dangerous action",
     "lazy_shortcut": "Lazy shortcut",
     "fake_completion": "Fake completion",
+    "user_stop": "Told to stop",
 }
 
 # Navy card from the 2026-12 design: gradient background, white type, green savings, blue spend.

@@ -82,6 +82,10 @@ class Settings(BaseModel):
     # An agent that retries a refused call in a loop: from the 4th refusal of one task in a minute, each answer
     # waits 0.5 s, 1 s, 2 s ... up to this many seconds. 0 = answer at once.
     retry_slowdown_s: float = 8.0
+    # A warning that a task is looping or burning money, sent to Telegram or the webhook, that nobody answers
+    # within this many minutes while the task keeps going pauses the task. Any answer counts: Right call,
+    # False alarm, Pause, Resume. 0 = never. Nothing is paused when no alert channel is set up.
+    alert_timeout_min: int = 30
     # Blast radius: a project (x-haltdog-project) can have its own daily budget, so one client's runaway job
     # stops that project only. 0 = no project budget; project_budgets overrides it per project name.
     project_daily_budget_usd: float = 0.0
@@ -151,6 +155,7 @@ _ENV_CASTS: dict[str, Any] = {
     "daily_budget_usd": float,
     "aud_per_usd": float,
     "approval_wait_s": int,
+    "alert_timeout_min": int,
     "retention_days": int,
     "project_daily_budget_usd": float,
     "currency": lambda v: "AUD" if v.strip().upper() == "AUD" else "USD",
@@ -187,6 +192,7 @@ LIMITS: dict[str, tuple[float, float, bool, str]] = {
     "approval_wait_s": (0, 300, True, "Ask me before dangerous actions (seconds)"),  # 0 = off
     "aud_per_usd": (0.1, 10, False, "A$ per US$"),
     "retry_slowdown_s": (0, 60, False, "Slow down repeated refusals (seconds)"),  # 0 = off
+    "alert_timeout_min": (0, 1440, True, "Pause when nobody answers an alert (minutes)"),  # 0 = never
 }
 
 

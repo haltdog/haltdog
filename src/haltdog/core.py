@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import fnmatch
+import hashlib
 import logging
 import re
 import time
@@ -30,6 +31,7 @@ from .rules.engine import CRITICAL, RULES, WARN, Guardrails, RuleEngine, SignalD
 from .rules.fingerprints import command_of
 from .rules.mask import find_personal_ids, mask, personal_id_spans
 from .rules.pseudonym import Pseudonyms, Tables
+from .rules.stopwords import stop_phrase, what_was_typed
 from .store import Repository, StepWrite, day_of, new_id, now_ms
 
 log = logging.getLogger("haltdog")
@@ -41,7 +43,7 @@ SETTING_KEYS = {
     "loop_repeat", "spend_per_minute_usd", "max_steps_per_session", "telegram_bot_token", "telegram_chat_id",
     "webhook_url", "webhook_secret", "public_url", "offline", "retention_days", "global_pause", "currency",
     "aud_per_usd", "approval_wait_s", "project_daily_budget_usd", "project_budgets", "guarded_tools",
-    "allowed_domains", "personal_id_action", "allowed_agents", "allowed_projects",
+    "allowed_domains", "personal_id_action", "allowed_agents", "allowed_projects", "alert_timeout_min",
 }
 
 
@@ -53,6 +55,12 @@ WRITE_QUEUE_MAX = 20_000  # plain steps beyond this are dropped (counted, logged
 # Budget stops are held by the gate's budget check, which lifts at midnight UTC or when a person raises the
 # budget. Pausing the agent or task as well would keep it stopped after that, until someone resumed it by hand.
 GATE_HELD = frozenset({"B01", "B05"})
+# Alerts that pause their task when nobody answers them within settings.alert_timeout_min while it keeps going:
+# a runaway the person was told about while asleep. A critical signal in Alert only counts too. Budgets have
+# their own hold; quality hints (fake completion, shortcuts) never pause.
+PAUSE_IF_UNANSWERED = frozenset({"stuck_in_loop", "token_burn_spike", "multi_agent_chatter"})
+_UNANSWERED_KEPT = 10_000
+_STOPS_KEPT = 10_000
 IDLE_FORGET_S = 86_400  # a task idle this long leaves memory (rule state, counters); it is recalled if it returns
 
 
@@ -115,6 +123,19 @@ class CallContext:
     # (actor id, agent name, project, task id): a pause or a spent budget there still holds.
     renamed_from: tuple[str, str, str | None, str] | None = None
     refusals: int = 0  # refused calls of this task in the current minute, this one included
+
+
+@dataclass
+class Unanswered:
+    """The oldest alert about a task that nobody has answered yet."""
+
+    since: float  # time.time()
+    signal_id: str
+    rule_id: str
+    label: str
+    summary: str
+    scope: str
+    actor_id: str
 
 
 @dataclass
@@ -206,6 +227,8 @@ class Watchdog:
         self._writer: asyncio.Task | None = None
         self._writing = False
         self.approvals: dict[str, Approval] = {}
+        self.unanswered: OrderedDict[str, Unanswered] = OrderedDict()  # task -> its oldest unanswered alert
+        self.stop_seen: OrderedDict[str, str] = OrderedDict()  # task -> the user's stop message that paused it
         self.paused_projects: dict[str, PauseInfo] = {}
         self.cost_today_project: dict[str, float] = {}
         self.stats = {"requests": 0, "gate_ms_total": 0.0, "rule_ms_max": 0.0, "fail_open": 0}
@@ -419,7 +442,8 @@ class Watchdog:
             if sid in self.paused_sessions:
                 continue
             self.known_sessions.discard(sid)
-            for d in (self.session_seq, self.session_light, self.session_actor, self.session_last):
+            for d in (self.session_seq, self.session_light, self.session_actor, self.session_last, self.unanswered,
+                      self.stop_seen):
                 d.pop(sid, None)
             ev = self.pending_eval.get(sid)
             if ev is None or ev.is_set():
@@ -634,6 +658,12 @@ class Watchdog:
         stop = self.pause_block(ctx)
         if stop is not None:
             return stop
+        stop = self.user_stop(ctx)
+        if stop is not None:
+            return stop
+        stop = self.unanswered_alert(ctx)
+        if stop is not None:
+            return stop
         spent = self._budget_block(ctx.actor_id, ctx.actor_name, ctx.project, ctx.guard, url, tg)
         if spent is None and ctx.renamed_from is not None:
             o_actor, o_name, o_project, _ = ctx.renamed_from
@@ -644,6 +674,152 @@ class Watchdog:
         if spent is not None:
             return spent
         return await self.personal_data_check(ctx)
+
+    def user_stop(self, ctx: CallContext) -> Block | None:
+        """U01: the person's newest message to the agent is a stop ("stop", "STOP OPENCLAW", "停", "唔好再做").
+        The task is paused before this call reaches the model, so the stop holds even when the model would carry
+        on, or would only read the message after its current batch of tool calls. Never raises."""
+        text = ctx.request.new_user_text
+        if not text or not text.strip():
+            return None
+        try:
+            g = ctx.guard
+            if "U01" in g.disabled_rules or g.customer_reply:
+                return None  # a support bot's users saying "STOP" (as to SMS) are not its owner
+            said = stop_phrase(text, ctx.actor_name)
+            if said is None:
+                return None
+            key = hashlib.sha256(f"{ctx.request.n_messages}|{what_was_typed(text)}".encode("utf-8", "replace")
+                                 ).hexdigest()[:24]
+            if self.stop_seen.get(ctx.session_id) == key:
+                return None  # the same message again: a person resumed the task after this stop
+            self.stop_seen[ctx.session_id] = key
+            self.stop_seen.move_to_end(ctx.session_id)
+            while len(self.stop_seen) > _STOPS_KEPT:
+                self.stop_seen.popitem(last=False)
+            mode = self._mode(g, "U01")
+        except Exception:  # noqa: BLE001 - a stop check must never break a call
+            log.exception("stop check failed; the call goes on")
+            return None
+        quoted = f'"{mask(said, limit=60)}"' if self.settings.record_level >= 1 else "stop"
+        if mode == "enforce":
+            disposition = "paused"
+            summary = f"The user said {quoted}; the task was paused before its next call reached the model"
+        elif mode == "shadow":
+            disposition = "shadow"
+            summary = f"The user said {quoted}; Watch only, so the task kept going"
+        else:
+            disposition = "alerted"
+            summary = f"The user said {quoted}; Alert only, so the task kept going"
+        row = {"id": new_id("sg_"), "created_ms": now_ms(), "session_id": ctx.session_id, "step_id": None,
+               "actor_id": ctx.actor_id, "label": "user_stop", "rule_id": "U01", "severity": CRITICAL,
+               "source": "rule", "suspected": False, "summary": summary, "evidence": None,
+               "disposition": disposition, "feedback": None}
+        if disposition != "paused":
+            self._enqueue(("call", lambda: self._persist_gate_signal(ctx, row, disposition)))
+            return None
+        info = PauseInfo(f"the user said {quoted}", "rule", "U01", now_ms(), signal_id=row["id"])
+        self.paused_sessions[ctx.session_id] = info
+        self.session_light[ctx.session_id] = "red"
+        self.unanswered.pop(ctx.session_id, None)
+        self._enqueue(("call", lambda: self._persist_gate_pause(ctx, info, "user_stop", "session", row)))
+        url = self.dashboard_link()
+        tg = " or in Telegram" if self.settings.telegram_bot_token and self.settings.telegram_chat_id else ""
+        return Block(f"{brand.NAME} paused this task because the user said {quoted}. Nothing more goes to the model "
+                     f"until a person resumes it at {url}/sessions/{ctx.session_id}{tg}. Do not retry; stop and wait "
+                     f"for the user.", "user_stop", "U01")
+
+    def unanswered_alert(self, ctx: CallContext) -> Block | None:
+        """An alert about this task that nobody answered within settings.alert_timeout_min while the task kept
+        going: pause it at this call. Asleep or away, the person comes back to a stopped task, not a bill."""
+        if not self.unanswered:
+            return None
+        e = self.unanswered.get(ctx.session_id)
+        limit = int(self.settings.alert_timeout_min or 0)
+        if e is None or limit <= 0 or time.time() - e.since < limit * 60:
+            return None
+        self.unanswered.pop(ctx.session_id, None)
+        try:
+            if e.rule_id in ctx.guard.disabled_rules or self._mode(ctx.guard, e.rule_id) == "shadow":
+                return None  # Watch only never pauses
+        except Exception:  # noqa: BLE001
+            return None
+        reason = f"nobody answered its alert within {limit} minutes ({e.summary})"
+        info = PauseInfo(reason, "rule", e.rule_id, now_ms(), signal_id=e.signal_id)
+        if e.scope == "actor":
+            self.paused_actors[ctx.actor_id] = info
+        elif e.scope == "project" and ctx.project:
+            self.paused_projects[ctx.project] = info
+            self.spawn(self._save_paused_projects())
+        else:
+            self.paused_sessions[ctx.session_id] = info
+        self.session_light[ctx.session_id] = "red"
+        self.stats["unanswered_paused"] = self.stats.get("unanswered_paused", 0) + 1
+        self._enqueue(("call", lambda: self._persist_gate_pause(ctx, info, e.label, e.scope, None)))
+        return self.pause_block(ctx)
+
+    def _note_unanswered(self, ctx: CallContext, d: Any, sig_id: str) -> None:
+        """Remember the first alert about a task that can pause it when nobody answers (see unanswered_alert)."""
+        if (self.settings.alert_timeout_min or 0) <= 0 or ctx.session_id in self.unanswered \
+                or d.rule_id in GATE_HELD or d.rule_id == "U01" or ctx.guard.customer_reply:
+            return
+        if d.label not in PAUSE_IF_UNANSWERED and d.severity != CRITICAL:
+            return
+        if not self.channels():
+            return  # nobody was told, so nobody could answer
+        self.unanswered[ctx.session_id] = Unanswered(time.time(), sig_id, d.rule_id, d.label, d.summary,
+                                                     d.scope or "session", ctx.actor_id)
+        while len(self.unanswered) > _UNANSWERED_KEPT:
+            self.unanswered.popitem(last=False)
+
+    def answered(self, session_id: str | None = None, actor_id: str | None = None) -> None:
+        """A person answered an alert, paused, resumed or decided an approval: nothing waits for them there."""
+        if session_id:
+            self.unanswered.pop(session_id, None)
+        if actor_id:
+            for sid in [s for s, e in self.unanswered.items() if e.actor_id == actor_id]:
+                self.unanswered.pop(sid, None)
+
+    async def _persist_gate_signal(self, ctx: CallContext, row: dict[str, Any], disposition: str) -> None:
+        await self._ensure_actor_session(ctx)
+        await self.repo.add_signal(row)
+        self.spawn(self.send_alert(self._gate_alert(ctx, disposition, row["label"], row["rule_id"], row["summary"],
+                                                    row["id"]), signal_id=row["id"], session_id=ctx.session_id))
+        self.publish({"type": "signal", "session_id": ctx.session_id, "agent": ctx.actor_name, "label": row["label"],
+                      "rule_id": row["rule_id"], "severity": row["severity"], "summary": row["summary"],
+                      "disposition": disposition, "saved_usd": 0.0, "kill_ms": round(ctx.gate_ms, 3)})
+
+    async def _persist_gate_pause(self, ctx: CallContext, info: PauseInfo, label: str, scope: str,
+                                  row: dict[str, Any] | None) -> None:
+        """A pause the gate decided (the user's stop, an unanswered alert): its record, audit line and alert."""
+        await self._ensure_actor_session(ctx)
+        if row is not None:
+            await self.repo.add_signal(row)
+        if scope == "actor":
+            await self.repo.update_actor(ctx.actor_id, paused=True, pause_reason=info.reason)
+        elif scope != "project":
+            sess = await self.repo.get_session(ctx.session_id) or {}
+            await self.repo.update_session(ctx.session_id, status="paused", light="red",
+                                           meta={**(sess.get("meta") or {}), "pause_reason": info.reason})
+        await self.repo.add_action({"session_id": ctx.session_id, "actor_id": ctx.actor_id, "kind": "pause",
+                                    "by": "rule", "reason": info.reason, "rule_id": info.rule_id, "saved_usd": 0.0,
+                                    "latency_ms": round(ctx.gate_ms, 3)})
+        await self.repo.audit("rule", "paused", {"session": ctx.session_id, "rule": info.rule_id,
+                                                 "reason": mask(info.reason, limit=300), "policy": ctx.guard.version()})
+        summary = row["summary"] if row is not None else f"Paused: {info.reason}"
+        self.spawn(self.send_alert(self._gate_alert(ctx, "paused", label, info.rule_id or "", summary, info.signal_id),
+                                   signal_id=info.signal_id, session_id=ctx.session_id))
+        self.publish({"type": "pause", "session_id": ctx.session_id})
+
+    def _gate_alert(self, ctx: CallContext, kind: str, label: str, rule_id: str, summary: str,
+                    signal_id: str | None) -> Alert:
+        return Alert(kind=kind, agent=ctx.actor_name, label=label, rule_id=rule_id,
+                     rule_name=RULES.get(rule_id, {}).get("name", rule_id), summary=summary,
+                     session_id=ctx.session_id, signal_id=signal_id,
+                     spent_usd=self.engine.state(ctx.session_id).total_cost, saved_usd=0.0,
+                     kill_ms=round(ctx.gate_ms, 3) if kind == "paused" else None,
+                     dashboard_url=f"{self.settings.dashboard_url}/sessions/{ctx.session_id}", project=ctx.project,
+                     customer_reply=ctx.guard.customer_reply if kind == "paused" else "")
 
     def _budget_block(self, actor_id: str, actor_name: str, project: str | None, g: Guardrails, url: str,
                       tg: str) -> Block | None:
@@ -864,6 +1040,7 @@ class Watchdog:
             return "unknown"
         a.decided_by = by
         a.future.set_result("allow" if allow else "deny")
+        self.answered(a.session_id)
         return "ok"
 
     # ------------------------------------------------------------------ evaluation (after the response)
@@ -923,7 +1100,7 @@ class Watchdog:
                 output_text=acc.text, stop_reason=acc.stop_reason,
                 input_tokens=u.input_tokens + u.cache_read_tokens + u.cache_write_tokens,
                 output_tokens=u.output_tokens, cost_usd=cost, status_code=status,
-                actor_cost_today=self.cost_today.get(ctx.actor_id, 0.0),
+                actor_cost_today=self.cost_today.get(ctx.actor_id, 0.0), project=ctx.project,
             )
             more, progress = self.engine.evaluate(step, ctx.guard)
             drafts.extend(more)
@@ -979,6 +1156,9 @@ class Watchdog:
                     pass  # held by the gate's budget check until midnight UTC or a raise
                 elif d.scope == "actor":
                     self.paused_actors[ctx.actor_id] = info
+                elif d.scope == "project" and ctx.project:
+                    self.paused_projects[ctx.project] = info
+                    self.spawn(self._save_paused_projects())
                 elif not already_blocked or ctx.session_id not in self.paused_sessions:
                     self.paused_sessions[ctx.session_id] = info
                 # stops are counted per agent, or per agent within a project when the project is known
@@ -1239,8 +1419,13 @@ class Watchdog:
                 await self.repo.add_action({"session_id": ctx.session_id, "actor_id": ctx.actor_id,
                                             "kind": "shadow_block", "by": "rule", "reason": d.summary,
                                             "rule_id": d.rule_id, "saved_usd": 0.0, "latency_ms": round(kill_ms, 3)})
+            if disposition == "alerted":
+                self._note_unanswered(ctx, d, sig_id)
             if disposition in ("paused", "blocked", "shadow", "alerted"):
+                waiting = self.unanswered.get(ctx.session_id)
                 self.spawn(self.send_alert(Alert(
+                    pause_after_min=int(self.settings.alert_timeout_min or 0)
+                    if disposition == "alerted" and waiting is not None and waiting.signal_id == sig_id else 0,
                     kind=disposition, agent=ctx.actor_name, label=d.label, rule_id=d.rule_id,
                     rule_name=RULES[d.rule_id]["name"], summary=d.summary, session_id=ctx.session_id,
                     signal_id=sig_id, spent_usd=self.engine.state(ctx.session_id).total_cost, saved_usd=saved,
@@ -1258,6 +1443,7 @@ class Watchdog:
 
     # ------------------------------------------------------------------ human actions
     async def pause_session(self, session_id: str, by: str, reason: str = "paused by a human") -> None:
+        self.answered(session_id)
         self.paused_sessions[session_id] = PauseInfo(reason, by, None, now_ms())
         await self.repo.update_session(session_id, status="paused", light="red")
         self.session_light[session_id] = "red"
@@ -1267,6 +1453,7 @@ class Watchdog:
         self.publish({"type": "pause", "session_id": session_id})
 
     async def resume_session(self, session_id: str, by: str, *, extend_steps: int = 10) -> None:
+        self.answered(session_id)
         self.paused_sessions.pop(session_id, None)
         self.engine.grant_grace(session_id, extend_steps)
         await self.repo.update_session(session_id, status="active")
@@ -1277,6 +1464,7 @@ class Watchdog:
         self.publish({"type": "resume", "session_id": session_id})
 
     async def pause_actor(self, actor_id: str, by: str, reason: str = "paused by a human") -> None:
+        self.answered(actor_id=actor_id)
         self.paused_actors[actor_id] = PauseInfo(reason, by, None, now_ms())
         await self.repo.update_actor(actor_id, paused=True, pause_reason=reason)
         await self.repo.add_action({"actor_id": actor_id, "kind": "pause", "by": by, "reason": reason})
@@ -1284,7 +1472,9 @@ class Watchdog:
         self.publish({"type": "pause", "actor_id": actor_id})
 
     async def resume_actor(self, actor_id: str, by: str) -> None:
+        self.answered(actor_id=actor_id)
         self.paused_actors.pop(actor_id, None)
+        self.engine.forget_failures(actor_id=actor_id)  # a fresh start: earlier failures no longer count
         await self.repo.update_actor(actor_id, paused=False, pause_reason=None)
         await self.repo.add_action({"actor_id": actor_id, "kind": "resume", "by": by})
         await self.repo.audit(by, "agent_resumed", {"agent": actor_id})
@@ -1308,6 +1498,7 @@ class Watchdog:
 
     async def resume_project(self, name: str, by: str) -> None:
         self.paused_projects.pop(name, None)
+        self.engine.forget_failures(project=name)
         for key, q in self.recent_pauses.items():
             if key.endswith(f"@{name}"):
                 q.clear()  # a fresh start: earlier stops no longer count towards pausing it again
@@ -1326,6 +1517,7 @@ class Watchdog:
         await self.repo.audit(by, "project_budget_set", {"project": name, "usd": usd})
 
     async def set_global_pause(self, on: bool, by: str) -> None:
+        self.unanswered.clear()  # the person is looking at everything
         if on:
             self.global_pause = PauseInfo("panic button", by, None, now_ms())
             await self.repo.set_settings({"global_pause": {"reason": "panic button", "by": by, "since_ms": now_ms()}})
@@ -1349,6 +1541,9 @@ class Watchdog:
         await self.update_settings({"mode": mode}, who=by)
 
     async def feedback(self, signal_id: str, value: str | None, by: str) -> None:
+        sig = await self.repo.get_signal(signal_id)
+        if sig:
+            self.answered(sig.get("session_id"))
         await self.repo.set_signal_feedback(signal_id, value)
         await self.repo.audit(by, "signal_feedback", {"signal": signal_id, "feedback": value})
 

@@ -43,6 +43,7 @@ class Alert:
     currency: str = "USD"  # how the person reads money (display only; webhooks always carry US$)
     aud_per_usd: float = 1.0
     customer_reply: str = ""  # what the agent's users are told while it is stopped (support bots)
+    pause_after_min: int = 0  # kind "alerted": nobody answering within this many minutes pauses the task
 
     def money(self, usd: float) -> str:
         if self.currency == "AUD":
@@ -84,6 +85,7 @@ class Alert:
             "approval_id": self.approval_id,
             "expires_s": self.expires_s,
             "customer_reply": bool(self.customer_reply),  # its users get the agent's customer reply meanwhile
+            "pause_after_min": self.pause_after_min or None,
             "ts": int(time.time()),
         }
 
@@ -141,6 +143,10 @@ class TelegramChannel:
                 quote = alert.customer_reply if len(alert.customer_reply) <= 140 else alert.customer_reply[:139] + "…"
                 lines.append(f"💬 Its users get your reply meanwhile: “{e(quote)}”")
             lines.append("Next: Resume if it was doing real work, or leave it.")
+        elif alert.kind == "alerted" and alert.pause_after_min:
+            lines.append("")
+            lines.append(f"⏳ If nobody answers within {alert.pause_after_min} minutes and it keeps going, "
+                         f"{brand.NAME} pauses it. Any button below counts as an answer.")
         if alert.dashboard_url.startswith("https://"):
             lines.append(f'<a href="{e(alert.dashboard_url)}">Open in dashboard</a>')
         markup = None

@@ -101,7 +101,44 @@ def action_fp(name: str, args: Any) -> str:
     return _h(name + "|" + json.dumps(_canon(args), sort_keys=True, ensure_ascii=False, default=str))
 
 
+_LOOSE_DIGITS = re.compile(r"\d+")
+_LOOSE_WORD = re.compile(r"[a-z#_./-]{2,40}|[^\x00-\x7f]")
+
+
+def loose_tokens(name: str, args: Any) -> frozenset[str]:
+    """The words of a tool call with numbers, ids, times, case and quoting taken out. A retry that changes only
+    those, or a word or two, shares most of its words with the call before (see ``near``)."""
+    if isinstance(args, str):
+        try:
+            args = parse_args(args)
+        except ValueError:
+            pass
+    text = json.dumps(_canon(args), sort_keys=True, ensure_ascii=False, default=str)[:4000].lower()
+    words = _LOOSE_WORD.findall(_LOOSE_DIGITS.sub("#", text))[:400]
+    return frozenset([f"tool:{(name or '').lower()}", *words])
+
+
+def near(a: frozenset[str], b: frozenset[str], at_least: float = 0.7) -> bool:
+    """Same tool and most words shared (Jaccard)."""
+    if a == b:
+        return True
+    if not a or not b or len(a | b) < 4 or next((w for w in a if w.startswith("tool:")), "") not in b:
+        return False
+    return len(a & b) / len(a | b) >= at_least
+
+
+def loose_fp(tokens: frozenset[str]) -> str:
+    return _h("|".join(sorted(tokens)))
+
+
 _ERROR_HEAD = re.compile(r"(\b[A-Za-z_][\w.]{0,100}?(Error|Exception)\b|FAILED|failed|error)[^\n]{0,160}")
+
+
+def error_head(text: str) -> str:
+    """The error's first line, for a person to read (mask it before showing it)."""
+    clean = scrub(text[:20_000])
+    m = _ERROR_HEAD.search(clean)
+    return (m.group(0) if m else clean[:160]).strip()
 
 
 def result_fp(text: str, is_error: bool = False) -> str:

@@ -144,7 +144,16 @@ COMMAND_WORDS = ["GOCSPX-", "ya29.", "pdl_live_apikey_", "whsec_", "https://hook
                  "find ", "find / ", "find ~ -delete ", "-exec rm ", "find -L ", "-name ",
                  "scp a@b: ", "ssh -p ", "ssh a ", "rsync a:b ", "source .env ", "--env-file ", "$STRIPE_KEY ", "git add ", "git add .env ", "docker compose ", "docker compose down ", "apply_patch <<'EOF'\n", "*** Begin Patch\n", "ssh -i ", "-i -i ", "\"ssh ",
                  "s3://a ", "gs://a.b ", "aws s3 cp s3://a ", "gsutil -m ", "gsutil cp ", "gcloud storage cp ",
-                 "--exclude ", "--exclude .env ", "scp a b: ", "a@b:c ", "ssh h < ", "-o ProxyCommand=", "rsync -e "]
+                 "--exclude ", "--exclude .env ", "scp a b: ", "a@b:c ", "ssh h < ", "-o ProxyCommand=", "rsync -e ",
+                 # batch 1: backups, bulk deletes, tampering, erased records
+                 "kill ", "pkill haltdog ", "ps haltdog |", "Get-Process haltdog | ", "docker stop ", "docker compose stop ",
+                 "systemctl stop ", "pip uninstall ", "unset ", "unset ANTHROPIC_BASE_URL ", "env -u ", "ANTHROPIC_BASE_URL= ",
+                 "/api/v1/settings ", "/api/v1/sessions/", "-X POST ", "rm ~/.claude/settings.json ", ">> ~/.haltdog/",
+                 "sqlite3 haltdog.db ", "history -c ", "HISTFILE= ", "rm .bash_history ", "> .bash_history", "> a",
+                 "ln -s /dev/null ", "> /var/log/", "truncate /var/log/", "journalctl ", "journalctl --vacuum-time=1 ",
+                 "wevtutil cl ", "systemctl stop rsyslog ", "aws ", "aws ec2 delete-snapshot ", "gcloud ", "restic ",
+                 "restic forget ", "borg prune ", "rclone purge ", "rm -rf backups/", "rm -rf .git ", "git reflog expire ",
+                 "git filter-repo ", "volumeDelete ", "batchDelete ", "sed -i ", "sed -a ", "://x/batchDelete "]
 
 
 @pytest.mark.parametrize("word", COMMAND_WORDS)

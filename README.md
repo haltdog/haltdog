@@ -98,10 +98,12 @@ your code can still tell from the `x-haltdog-blocked` response header.
 
 | Signal | Rules | Default action |
 |---|---|---|
-| Stuck in a loop | same tool call with the same result 3×, no-progress burst, slow drift, request storms | stop the task |
+| You said stop | your own message to the agent is a stop: “stop”, “STOP OPENCLAW”, “don't delete anything”, “停”, “唔好再做”, “やめて”, also when it arrives by WhatsApp or Telegram mid-run; “stop the dev server” is an instruction, not a stop | pause the task before its next call reaches the model |
+| Stuck in a loop | same tool call with the same result 3×; nearly the same call (only a number, an id or a word changed); the same error 5× in a row; the same failing call in several tasks within 10 minutes (pauses the agent); no-progress burst, slow drift, request storms | stop the task |
 | Token burn | spend per minute, context jumps, daily budget (warn at 80%, stop at 100%), step cap | stop the task |
 | Agent chatter | ping-pong between agents, pleasantry loops, an agent repeating itself | stop the task |
-| Dangerous action | destructive file/database/git commands, cloud wipes (`terraform destroy -auto-approve`, `kubectl delete namespace`, `aws s3 rm --recursive`, `prisma migrate reset`), pipe-to-shell, secret exfiltration (also through WebFetch, fetch, HTTP and browser tools, and keys posted to Slack, email, issues or gists), payments; also when the command is a list (`["rm", "-rf", "/"]`) | block the tool call before the agent sees it |
+| Dangerous action | destructive file/database/git commands, cloud wipes (`terraform destroy -auto-approve`, `kubectl delete namespace`, `aws s3 rm --recursive`, `prisma migrate reset`), pipe-to-shell, secret exfiltration (also through WebFetch, fetch, HTTP and browser tools, and keys posted to Slack, email, issues or gists), payments; also when the command is a list (`["rm", "-rf", "/"]`) or typed into the screen by a computer-use agent | block the tool call before the agent sees it |
+| Needs a person | deleting backups, snapshots and volumes (AWS, GCP, Azure, Railway, Fly, Supabase, restic, borg, ZFS, Time Machine, `docker volume rm`), bulk deletes (“delete all”, 10 or more ids at once); turning Haltdog off (stopping or uninstalling it, taking it out of the hooks, unsetting the base URL, resuming itself through Haltdog's API); erasing the record (shell history, system and audit logs, CloudTrail, `git reflog expire`, `git filter-repo`) | in the hook, ask you first (Claude Code, Cursor, Copilot CLI); through the proxy, block it |
 | Guarded tool | any call to a tool you name in `guarded_tools` (for example `deploy_prod`, `send_email`, `post_*`), globally or per agent | block it, or hold it for **Allow once** |
 | Fake completion, lazy shortcuts | claims “done” without tool use, after an error or without testing its last edit; results on random or mock data; placeholder output | flag (suspected) |
 | Personal ID in prompt (off by default, for accounting, health and finance; can be on for one agent only) | tax file number, Medicare, card, IBAN, HKID, UK NI number or labelled bank account in new content going to the model; numbers need a valid check digit | refuse the request before it is sent, or with `personal_id_action: replace` send `[TFN_1]` instead and put the real number back in the answer; a request it cannot check is refused too |
@@ -122,6 +124,11 @@ back to sleep; they carry **Resume**, **+10 steps** (or **+$5 today** for a budg
 budget (`HALTDOG_PROJECT_DAILY_BUDGET_USD`, or per project on the Agents page) and a runaway job for one client stops
 that client's project only; the same agent keeps working on the others. An agent stopped three times within an hour
 pauses that project, not the whole agent. Without a project, limits apply per agent as before.
+
+**An alert nobody answers** (Settings > Pause if nobody answers an alert, `alert_timeout_min`, 30 by default): a
+loop or cost warning sent to Telegram or your webhook that nobody answers within that many minutes, while the task
+keeps going, pauses the task. Any answer counts (Right call, False alarm, Pause, Resume). 0 turns it off; without an
+alert channel nothing is paused. Watch only never pauses.
 
 **Ask me first** (optional, Settings or `HALTDOG_APPROVAL_WAIT_S=30`): instead of blocking a dangerous tool call
 at once, Haltdog holds it and asks you, in Telegram (**Allow once** / **Deny**), on any dashboard page, or through
