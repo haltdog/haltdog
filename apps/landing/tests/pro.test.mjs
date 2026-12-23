@@ -77,6 +77,7 @@ test("a paid order gets its key on the thank-you page, once", async () => {
   assert.match(key, /^HDPRO-[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
   const { payload } = await verifyLicense(key, env);
   assert.equal(payload.plan, "founder");
+  assert.equal(payload.renews, undefined); // the founder year does not renew
   assert.equal(payload.to, "Order txn_01testorder0001");
   // Paddle sends the same event again: the same key
   await onRequestPost({ request: signed(paid("txn_01testorder0001", FOUNDER_YEAR).replace("evt_txn", "evt_again")), env });
@@ -128,6 +129,7 @@ test("a renewed subscription hands out its newer key, with the same license id",
   const a = (await verifyLicense(first, env)).payload;
   const b = (await verifyLicense(key, env)).payload;
   assert.equal(a.id, b.id);
+  assert.equal(b.renews, true); // Haltdog Pro fetches the next one by itself
 });
 
 test("the deployed worker routes /api/pro/*", async () => {

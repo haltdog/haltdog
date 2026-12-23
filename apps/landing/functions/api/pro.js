@@ -139,6 +139,7 @@ export async function issueLicense(evt, env, nowSec = Math.floor(Date.now() / 10
   if (!id) id = "lic_" + [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, "0")).join("");
   const payload = { v: 1, kid: env.PRO_KEY_ID || "k1", id, plan: terms.plan, seats: 1,
     to: `Order ${txn}`.slice(0, 120), iat: nowSec, exp: terms.exp };
+  if (d.subscription_id) payload.renews = true; // Haltdog Pro asks /api/pro/renew for the next one by itself
   const key = await signLicense(payload, env.PRO_SIGNING_KEY);
   const nonce = String((d.custom_data && d.custom_data.nonce) || "").slice(0, 64);
   await kv.put(`lic-page:${txn}`, JSON.stringify({ key, nonce }), { expirationTtl: PAGE_S });
