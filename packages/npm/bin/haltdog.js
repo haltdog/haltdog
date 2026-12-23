@@ -1,0 +1,122 @@
+#!/usr/bin/env node
+"use strict";
+// `npx haltdog`: runs the Haltdog Python package (https://pypi.org/project/haltdog/) without a manual install.
+// It tries, in order: uv (`uvx`), pipx, then a private virtual environment made with Python 3.11 or newer.
+// The Python version it runs is this package's own version, so `npx haltdog@0.1.1` always runs haltdog 0.1.1.
+// Everything this launcher says goes to stderr: stdout belongs to Haltdog (`haltdog hook` answers there).
+
+const { spawn, spawnSync } = require("node:child_process");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+
+const VERSION = require("../package.json").version;
+const SPEC = `haltdog==${VERSION}`;
+const IS_WIN = process.platform === "win32";
+
+function say(text) {
+  process.stderr.write(`haltdog (npx): ${text}\n`);
+}
+
+function works(cmd, args) {
+  try {
+    const r = spawnSync(cmd, args, { stdio: ["ignore", "pipe", "ignore"], encoding: "utf8", timeout: 20000 });
+    return r.status === 0 ? (r.stdout || "") : null;
+  } catch {
+    return null;
+  }
+}
+
+function pythonCandidates() {
+  if (process.env.HALTDOG_PYTHON) return [[process.env.HALTDOG_PYTHON]];
+  if (IS_WIN) return [["py", "-3.13"], ["py", "-3.12"], ["py", "-3.11"], ["python"], ["python3"]];
+  return [["python3.13"], ["python3.12"], ["python3.11"], ["python3"], ["python"]];
+}
+
+function findPython() {
+  const probe = "import sys; print(sys.version_info >= (3, 11))";
+  for (const [cmd, ...pre] of pythonCandidates()) {
+    const out = works(cmd, [...pre, "-c", probe]);
+    if (out && out.trim() === "True") return [cmd, ...pre];
+  }
+  return null;
+}
+
+function cacheRoot() {
+  if (process.env.HALTDOG_NPX_HOME) return process.env.HALTDOG_NPX_HOME;
+  if (IS_WIN) return path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"), "haltdog", "npx");
+  if (process.platform === "darwin") return path.join(os.homedir(), "Library", "Caches", "haltdog", "npx");
+  return path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache"), "haltdog", "npx");
+}
+
+// A virtual environment of our own, made once per version: `pip install haltdog==VERSION` into it.
+function venvCommand() {
+  const dir = path.join(cacheRoot(), VERSION);
+  const bin = path.join(dir, IS_WIN ? "Scripts" : "bin");
+  const exe = path.join(bin, IS_WIN ? "haltdog.exe" : "haltdog");
+  const marker = path.join(dir, ".installed");
+  if (fs.existsSync(exe) && fs.existsSync(marker) && fs.readFileSync(marker, "utf8").trim() === SPEC) return [exe];
+
+  const python = findPython();
+  if (!python) return null;
+  say(`setting up ${SPEC} in ${dir} (first run only)...`);
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.mkdirSync(path.dirname(dir), { recursive: true });
+  const [cmd, ...pre] = python;
+  const steps = [
+    [cmd, [...pre, "-m", "venv", dir]],
+    [path.join(bin, IS_WIN ? "python.exe" : "python"),
+      ["-m", "pip", "install", "--disable-pip-version-check", "--quiet", SPEC]],
+  ];
+  for (const [step, args] of steps) {
+    const r = spawnSync(step, args, { stdio: ["ignore", process.stderr, process.stderr] });
+    if (r.status !== 0) {
+      say(`could not install ${SPEC} (${path.basename(step)} ${args.slice(0, 2).join(" ")} failed).`);
+      process.exit(1);
+    }
+  }
+  fs.writeFileSync(marker, SPEC + "\n");
+  return [exe];
+}
+
+function chooseRunner() {
+  const forced = process.env.HALTDOG_NPX_RUNNER;
+  const runners = {
+    uvx: () => (works("uvx", ["--version"]) !== null ? ["uvx", "--quiet", "--from", SPEC, "haltdog"] : null),
+    pipx: () => (works("pipx", ["--version"]) !== null ? ["pipx", "run", "--spec", SPEC, "haltdog"] : null),
+    venv: venvCommand,
+  };
+  if (forced) {
+    if (!runners[forced]) {
+      say(`HALTDOG_NPX_RUNNER must be uvx, pipx or venv, not "${forced}".`);
+      process.exit(2);
+    }
+    return runners[forced]();
+  }
+  return runners.uvx() || runners.pipx() || runners.venv();
+}
+
+function main() {
+  const runner = chooseRunner();
+  if (!runner) {
+    say("Haltdog needs Python 3.11 or newer, or uv.");
+    say("Install uv (https://docs.astral.sh/uv/) or Python (https://www.python.org/downloads/), then run npx haltdog again.");
+    process.exit(1);
+  }
+  const [cmd, ...pre] = runner;
+  const child = spawn(cmd, [...pre, ...process.argv.slice(2)], { stdio: "inherit" });
+  const forward = (signal) => {
+    if (!child.killed) child.kill(signal);
+  };
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => forward(signal));
+  child.on("error", (err) => {
+    say(`could not start ${cmd}: ${err.message}`);
+    process.exit(1);
+  });
+  child.on("exit", (code, signal) => {
+    if (signal) process.exit(128 + (os.constants.signals[signal] || 1));
+    process.exit(code === null ? 1 : code);
+  });
+}
+
+main();

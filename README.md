@@ -24,6 +24,9 @@ haltdog demo loop             # 30-second terminal demo, no API key needed
 haltdog doctor                # read-only check: settings, data folder, database, port, alerts, upstreams
 ```
 
+No Python setup? `npx haltdog run` runs the same version through uv, pipx or a private Python environment
+(see [packages/npm](packages/npm/README.md)).
+
 From a clone: `uv sync && uv run haltdog run`.
 
 Tested on 2026-12-22 with `scripts/smoke_test.py` (install from PyPI, then a normal agent, a runaway

@@ -1,6 +1,13 @@
 # Changelog
 
-## 0.1.1 (not released yet)
+## Unreleased
+
+### Added
+- **`npx haltdog`**: an npm launcher (packages/npm) that runs the PyPI package of the same version through
+  uv, pipx or a private Python 3.11+ environment it makes once. It says nothing on stdout, so `npx haltdog hook`
+  works too. Published from the release workflow with npm trusted publishing.
+
+## 0.1.1 (2026-12-23)
 
 ### Added
 - **Ollama's own API** (`/ollama/api/chat`, `/ollama/api/generate`, JSON and NDJSON streams) is metered and

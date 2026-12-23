@@ -93,3 +93,33 @@ jobs:
           push: ${{ github.event_name == 'release' }}
           sbom: true
           provenance: mode=max
+
+  npm:
+    # `npx haltdog`: the launcher in packages/npm runs the PyPI package of the same version, so it goes out after
+    # PyPI. npm trusted publishing (OpenID Connect): no npm token is stored anywhere. npm side: package
+    # "haltdog" -> Settings -> Trusted publisher: GitHub Actions, haltdog/haltdog, release.yml, environment npm.
+    name: Publish the npx launcher to npm
+    needs: publish
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/haltdog
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+      - name: Use an npm that supports trusted publishing
+        run: npm install -g npm@latest
+      - name: Check the launcher version matches the tag
+        run: |
+          version=$(node -p "require('./packages/npm/package.json').version")
+          test "${GITHUB_REF_NAME#v}" = "$version" || { echo "Tag $GITHUB_REF_NAME does not match launcher $version"; exit 1; }
+      - name: Publish
+        working-directory: packages/npm
+        run: npm publish --access public

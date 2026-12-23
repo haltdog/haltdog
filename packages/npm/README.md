@@ -1,0 +1,25 @@
+# haltdog (npx launcher)
+
+**Haltdog** is the sleep-safe kill switch for AI agents: a local watchdog that stops runaway loops, token burns
+and dangerous tool calls before they cost you. This npm package runs it with one command:
+
+```
+npx haltdog run          # dashboard at http://127.0.0.1:8787
+npx haltdog doctor
+```
+
+Haltdog itself is a Python program ([PyPI](https://pypi.org/project/haltdog/)). The launcher runs the matching
+version for you, using the first of these it finds:
+
+1. [uv](https://docs.astral.sh/uv/) (`uvx`), the fastest;
+2. [pipx](https://pipx.pypa.io/);
+3. Python 3.11 or newer: it makes a private virtual environment once, in your cache folder.
+
+`npx haltdog@0.1.1` runs haltdog 0.1.1. Set `HALTDOG_NPX_RUNNER` to `uvx`, `pipx` or `venv` to pick one, and
+`HALTDOG_PYTHON` to choose the Python it uses.
+
+For the Claude Code hook, install Haltdog once (`uv tool install haltdog` or `pipx install haltdog`) and use
+`haltdog hook`: starting through npx on every tool call is slower.
+
+Docker: `docker run -p 127.0.0.1:8787:8787 -v haltdog-data:/data ghcr.io/haltdog/haltdog`. Docs, source and issues:
+[github.com/haltdog/haltdog](https://github.com/haltdog/haltdog). Licence: Apache-2.0. © LEAF GLOW PTY LTD.

@@ -1,0 +1,14 @@
+{
+  "name": "haltdog",
+  "version": "0.1.1",
+  "description": "Haltdog: the sleep-safe kill switch for AI agents. Runs the Haltdog watchdog with npx, no manual Python install.",
+  "keywords": ["ai-agents", "llm", "kill-switch", "guardrails", "claude-code", "proxy", "observability"],
+  "homepage": "https://haltdog.com",
+  "bugs": { "url": "https://github.com/haltdog/haltdog/issues" },
+  "repository": { "type": "git", "url": "git+https://github.com/haltdog/haltdog.git", "directory": "packages/npm" },
+  "license": "Apache-2.0",
+  "author": "LEAF GLOW PTY LTD",
+  "bin": { "haltdog": "bin/haltdog.js" },
+  "files": ["bin/haltdog.js"],
+  "engines": { "node": ">=18" }
+}
