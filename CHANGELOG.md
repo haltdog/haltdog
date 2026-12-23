@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Watch only now quiets the hook too.** In Watch only, the Claude Code, Cursor and Copilot hook still asked
+  about or refused dangerous commands, although the README says to start new agents there and Haltdog itself stops
+  nothing in that mode. The hook now lets everything through while the dashboard (or `HALTDOG_MODE`, or
+  `mode:` in haltdog.yaml) says Watch only; Protect brings it back.
+
 ## 0.2.0 (2026-12-23)
 
 ### Added

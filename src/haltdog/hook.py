@@ -173,7 +173,15 @@ def decide(event: dict[str, Any], guarded: Iterable[str] = (),
     found = verdict(name, args, cwd, guarded, domains, other)
     if found is None:
         found = _flood(name, args, str(event.get("session_id") or event.get("conversation_id") or ""))
+    if found is not None and watch_only():
+        found = None  # Watch only: Haltdog records and stops nothing, the hook included
     return answer(kind, event, found)
+
+
+def watch_only(env: Mapping[str, str] | None = None) -> bool:
+    """The global mode is Watch only (``shadow``), read like the server reads it: the dashboard's saved choice
+    over the environment over ``haltdog.yaml``."""
+    return [m.lower() for m in _global_list("mode", env)][-1:] == ["shadow"]
 
 
 def quiet_rules(env: Mapping[str, str] | None = None) -> set[str]:
