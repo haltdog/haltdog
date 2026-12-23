@@ -15,6 +15,12 @@
   a number it cannot replace (in a JSON key) or a request it cannot read is still refused, also when the
   rest of the gate fails open. Files and images are never rewritten.
 
+### Fixed
+- **OpenTelemetry export speaks binary protobuf**, the OTLP default, so collectors that read nothing else
+  (Arize Phoenix) receive spans. Before, `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf` was accepted but JSON was
+  sent. `http/json` still sends JSON; `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL` is read too. The bytes match the
+  official encoder (no new dependency).
+
 ## 0.1.1 (2026-12-23)
 
 ### Added

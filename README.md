@@ -146,7 +146,7 @@ the dashboard's Settings, and `allowed_domains` the same way.
 
 Set `OTEL_EXPORTER_OTLP_ENDPOINT=http://<collector>:4318` (and `OTEL_EXPORTER_OTLP_HEADERS` if it needs a key)
 and every model call becomes a span with the GenAI semantic conventions (`gen_ai.*`, plus `haltdog.*` for
-cost, light and signals); all calls of one task share a trace. OTLP over HTTP/JSON, no extra packages, numbers
+cost, light and signals); all calls of one task share a trace. OTLP over HTTP (binary protobuf by default, JSON with `OTEL_EXPORTER_OTLP_PROTOCOL=http/json`), no extra packages, numbers
 and names only (never prompt or reply text). Works with Jaeger, Grafana Tempo, Honeycomb, Langfuse, Phoenix
 and any other OTLP collector. Off unless you set it.
 
