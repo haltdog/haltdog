@@ -208,9 +208,12 @@ def ollama_tests():
 SORRY = "Thanks for waiting! A colleague will reply to you here shortly."
 
 
+API_KEY = ""  # changes through Haltdog's API need the key it keeps in its data folder (api-token)
+
+
 def api(method, path, body=None):
     req = urllib.request.Request(f"{BASE}/api/v1{path}", method=method, data=json.dumps(body or {}).encode(),
-                                 headers={"content-type": "application/json"})
+                                 headers={"content-type": "application/json", "x-haltdog-token": API_KEY})
     with urllib.request.urlopen(req, timeout=5) as r:
         return json.loads(r.read() or b"{}")
 
@@ -307,6 +310,8 @@ def main():
                 break
             except OSError:
                 time.sleep(0.25)
+        global API_KEY
+        API_KEY = (data / "api-token").read_text(encoding="utf-8").strip()
         for stream in (False, True):
             step, reqs, err, msg = anthropic_loop(stream)
             check(f"anthropic SDK loop ({'stream' if stream else 'json'}) stopped, no retries",
