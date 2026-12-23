@@ -311,6 +311,9 @@
       sub = `${num(ov.running)} running. ${names.length > 2 ? names.slice(0, 2).join(", ") + " and others" : names.join(" and ")} ${waiting.length === 1 ? "is" : "are"} paused for review.`;
     } else { st = ["green", "Protection on"]; title = "All quiet."; sub = `${plural(ov.running, "task")} ${ov.running === 1 ? "is" : "are"} running. Nothing needs your attention.`; }
     let html = `<section class="hero" aria-label="Status"><div class="state">${status(st[0], st[1])}</div><h1>${esc(title)}</h1><p>${esc(sub)}</p></section>`;
+    // An agent that no longer goes through us sends nothing, so this shows on the empty page too.
+    const broken = ov.selfcheck_problems || [];
+    if (broken.length) html += `<div class="banner orange">${icon("info")}<span class="grow">Self-check: ${esc(broken.length > 2 ? broken.slice(0, 2).join(", ") + " and others" : broken.join(" and "))} ${broken.length === 1 ? "needs" : "need"} a look.</span><a class="btn primary sm" href="/settings#selfcheck">Open self-check</a></div>`;
     if (noTraffic) {
       html += `<div class="card"><div class="empty">${icon("plug", "ic-big")}<h2>No traffic yet</h2><p>Point your agent at ${esc(window.HD.brand)}. The first request will show up here.</p>
         <div class="row"><a class="btn primary" href="/connect">Connect an agent</a><a class="btn" href="/demo">Try the demo</a></div></div></div>`;
@@ -1082,7 +1085,14 @@
       try { if (keep.s != null) el.setSelectionRange(keep.s, keep.e); } catch (_) { }
     }
   }
-  api("/settings").then(setCur, () => {}).finally(() => render().then(refreshTop));
+  // A link such as /settings#selfcheck opens that part once the page has drawn it.
+  const toHash = () => {
+    const t = location.hash.length > 1 && document.getElementById(decodeURIComponent(location.hash.slice(1)));
+    if (!t) return;
+    if (t.tagName === "DETAILS") t.open = true;
+    t.scrollIntoView({ block: "start" });
+  };
+  api("/settings").then(setCur, () => {}).finally(() => render().then(() => { toHash(); return refreshTop(); }));
   showApprovals();
   connect();
   if (view === "demo") api("/demo/last").then((d) => {

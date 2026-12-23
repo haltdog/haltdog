@@ -10,6 +10,7 @@ import json
 import httpx
 import pytest
 
+from haltdog.alerts.channels import TelegramChannel
 from haltdog.hook import decide
 from haltdog.rules.constraints import go_ahead, instruction, kinds_of
 from helpers import Upstream, anthropic_body, anthropic_json, running_app
@@ -282,3 +283,58 @@ async def test_holds_are_not_stops(tmp_path):
         model.next = [LIST]
         assert (await client.post("/anthropic/v1/messages", headers=_hdr("h-1"),
                                   json=anthropic_body(_turns(said, "list them")))).status_code == 200
+
+
+async def test_telegram_lets_it_go_ahead(tmp_path):
+    """The alert for a held call says the task goes on, and offers "Let it go ahead" instead of Resume."""
+    model = Model()
+    sent = []
+
+    def tg(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={"ok": True, "result": {}})
+
+    async with running_app(tmp_path, Upstream(model), mode="enforce", alert_handler=tg, telegram_bot_token="1:a",
+                           telegram_chat_id="42") as (app, client):
+        wd = app.state.wd
+        assert (await client.post("/anthropic/v1/messages", headers=_hdr("g-1"),
+                                  json=anthropic_body(_turns(SAID)))).status_code == 200
+        model.next = [DELETE]
+        r = await client.post("/anthropic/v1/messages", headers=_hdr("g-1"), json=anthropic_body(_turns(SAID)))
+        assert r.status_code == 403
+        await wd.drain()
+        alert = next(m for m in sent if m.get("reply_markup") and "go-ahead" in m.get("text", ""))
+        assert "Already stopped" not in alert["text"] and "the task was not stopped" in alert["text"]
+        go = next(b["callback_data"] for row in alert["reply_markup"]["inline_keyboard"] for b in row
+                  if b["callback_data"].startswith("hd:go:"))
+        assert not any(b["callback_data"].startswith("hd:r:")
+                       for row in alert["reply_markup"]["inline_keyboard"] for b in row)
+        ch = TelegramChannel(wd._alert_client, "1:a", "42", "https://api.telegram.org")
+        reply = await wd.handle_telegram_update(ch, {"update_id": 3, "callback_query": {
+            "id": "q", "data": go, "message": {"chat": {"id": 42}}}})
+        assert reply.startswith("It can go ahead") and ("inbox-bot", "") not in wd.said
+        model.next = [DELETE]
+        r = await client.post("/anthropic/v1/messages", headers=_hdr("g-1"), json=anthropic_body(_turns(SAID)))
+        assert r.status_code == 200
+        again = await wd.handle_telegram_update(ch, {"update_id": 4, "callback_query": {
+            "id": "q2", "data": go, "message": {"chat": {"id": 42}}}})
+        assert again == "Nothing is held now."
+        events = [e["event"] for e in (await client.get("/api/v1/audit")).json()["entries"]]
+        assert "instruction_cleared" in events
+
+
+async def test_the_dashboard_lets_it_go_ahead_and_a_new_instruction_holds_again(tmp_path):
+    model = Model()
+    async with running_app(tmp_path, Upstream(model), mode="enforce") as (app, client):
+        wd = app.state.wd
+        await client.post("/anthropic/v1/messages", headers=_hdr("d-1"), json=anthropic_body(_turns(SAID)))
+        r = await client.delete("/api/v1/agents/inbox-bot/instruction")
+        assert r.json()["cleared"] is True and ("inbox-bot", "") not in wd.said
+        model.next = [DELETE]  # the same words sent again with the conversation do not hold it again
+        r = await client.post("/anthropic/v1/messages", headers=_hdr("d-1"), json=anthropic_body(_turns(SAID)))
+        assert r.status_code == 200
+        later = "Now look at the Promotions folder, but don't delete anything until I say so."
+        await client.post("/anthropic/v1/messages", headers=_hdr("d-1"), json=anthropic_body(_turns(SAID, later)))
+        model.next = [DELETE]
+        r = await client.post("/anthropic/v1/messages", headers=_hdr("d-1"), json=anthropic_body(_turns(SAID, later)))
+        assert r.status_code == 403

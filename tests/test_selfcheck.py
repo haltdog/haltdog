@@ -138,11 +138,13 @@ async def test_through_the_dashboard_with_one_alert(tmp_path):
         await wd.drain()
         assert len([a for a in sent if a["event"] == "selfcheck.problem"]) == 1
         assert (await client.get("/api/v1/selfcheck")).json()["ok"] is False
+        assert (await client.get("/api/v1/overview")).json()["selfcheck_problems"] == ["Codex CLI"]
         bad = await client.post("/api/v1/selfcheck/reconnect", json={"tool": "Notepad"})
         assert bad.status_code == 400
         r = await client.post("/api/v1/selfcheck/reconnect", json={"tool": "Codex CLI"})
         assert r.status_code == 200 and r.json()["ok"] is True
         assert BASE in (home / ".codex/config.toml").read_text() and 'model = "gpt-5"' in (home / ".codex/config.toml").read_text()
+        assert (await client.get("/api/v1/overview")).json()["selfcheck_problems"] == []
         events = [e["event"] for e in (await client.get("/api/v1/audit")).json()["entries"]]
         assert "selfcheck_problem" in events and "agent_reconnected" in events
     async with running_app(tmp_path / "hd", alert_handler=hook, webhook_url="https://hooks.example/x") as (app, client):

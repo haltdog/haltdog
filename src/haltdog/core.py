@@ -259,6 +259,8 @@ class Watchdog:
         self.stop_seen: OrderedDict[str, str] = OrderedDict()  # task -> the user's stop message that paused it
         # (agent, project) -> the person's "don't delete until I say", kept outside the conversation (U02)
         self.said: OrderedDict[tuple[str, str], constraints.Hold] = OrderedDict()
+        # instructions a person ended in the dashboard or Telegram: the same words sent again do not hold again
+        self.said_cleared: OrderedDict[tuple[str, str], str] = OrderedDict()
         self.said_waiting: OrderedDict[str, tuple[str, str]] = OrderedDict()  # task -> the hold its last call met
         # Add-ons (Pro's night mode) tighten limits for a while: each adjuster gets (agent, its guardrails) and may
         # change them in place; each timeout adjuster maps the configured alert timeout (minutes) to the one in force
@@ -1025,6 +1027,8 @@ class Watchdog:
             kinds, quote = said
             if old is not None and old.quote == quote:
                 return  # the same message, sent again with the conversation
+            if old is None and self.said_cleared.get(key) == quote:
+                return  # a person already let it go ahead
             hold = constraints.Hold(kinds | (old.kinds if old is not None else frozenset()), quote, time.time())
             self.said[key] = hold
             self.said.move_to_end(key)
@@ -1082,7 +1086,10 @@ class Watchdog:
         """A person ended the hold in the dashboard (every project of the agent when ``project`` is None)."""
         keys = [k for k in self.said if k[0] == actor_id and (project is None or k[1] == (project or ""))]
         for k in keys:
-            self.said.pop(k, None)
+            self.said_cleared[k] = self.said.pop(k).quote
+            self.said_cleared.move_to_end(k)
+        while len(self.said_cleared) > self._SAID_KEPT:
+            self.said_cleared.popitem(last=False)
         return bool(keys)
 
     def unanswered_alert(self, ctx: CallContext) -> Block | None:
@@ -2207,9 +2214,19 @@ class Watchdog:
                         if sig["actor_id"] in self.paused_actors:
                             await self.resume_actor(sig["actor_id"], "telegram")
                         reply = "Added $5 to today's budget and resumed."
+                    elif verb == "go" and sig.get("actor_id"):
+                        # U02: the person says the agent may go ahead after all (as "Let it go ahead" in the dashboard)
+                        actor, project = self.said_waiting.get(sid) or (sig["actor_id"], None)
+                        self.answered(sid)
+                        if self.clear_instruction(actor, project):
+                            await self.repo.audit("telegram", "instruction_cleared",
+                                                  {"agent": actor, "project": project or None})
+                            reply = "It can go ahead. Its next try runs."
+                        else:
+                            reply = "Nothing is held now."
                     elif verb == "k":
                         await self.feedback(sig_id, "correct", "telegram")
-                        reply = "It stays stopped. Sleep well."
+                        reply = "It stays held. Sleep well." if sig.get("rule_id") == "U02" else "It stays stopped. Sleep well."
                     elif verb == "p":
                         await self.pause_session(sid, "telegram")
                         reply = "Paused."

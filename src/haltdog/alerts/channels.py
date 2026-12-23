@@ -55,7 +55,19 @@ class Alert:
         return self.rule_id == "B01"
 
     @property
+    def held_for(self) -> str:
+        """What a refusal held when it did not stop the task: "instruction" (U02, the user's own "not until I say":
+        the agent asks them, the task goes on) or "customer" (B03, one customer of a support bot); else ""."""
+        if self.kind not in ("paused", "blocked"):
+            return ""
+        return {"U02": "instruction", "B03": "customer"}.get(self.rule_id, "")
+
+    @property
     def title(self) -> str:
+        if self.held_for == "instruction":
+            return "✋ An agent waits for a go-ahead"
+        if self.held_for == "customer":
+            return "💸 A customer reached their daily budget"
         return {
             "paused": f"🛑 {brand.NAME} stopped an agent",
             "blocked": f"⛔ {brand.NAME} blocked a dangerous action",
@@ -88,6 +100,7 @@ class Alert:
             "expires_s": self.expires_s,
             "customer_reply": bool(self.customer_reply),  # its users get the agent's customer reply meanwhile
             "pause_after_min": self.pause_after_min or None,
+            "held": self.held_for or None,  # instruction | customer: refused, but the task was not stopped
             "ts": int(time.time()),
         }
 
@@ -137,7 +150,7 @@ class TelegramChannel:
             if alert.dashboard_url.startswith("https://"):
                 lines.append(f'<a href="{e(alert.dashboard_url)}">Open in dashboard</a>')
             return "\n".join(lines), None
-        stopped = alert.kind in ("paused", "blocked")
+        stopped = alert.kind in ("paused", "blocked") and not alert.held_for
         lines = [f"<b>{e(alert.title)}</b>", ""]
         if alert.project:
             lines.append(f"Project: <b>{e(alert.project)}</b>")
@@ -150,11 +163,21 @@ class TelegramChannel:
         lines.append(money)
         if alert.kill_ms is not None and stopped:
             lines.append(f"Stopped in {alert.kill_ms:.1f} ms")
-        if stopped:
+        quote = alert.customer_reply if len(alert.customer_reply) <= 140 else alert.customer_reply[:139] + "…"
+        if alert.held_for == "instruction":
+            lines.append("")
+            lines.append("✅ Nothing was run, and the task was not stopped: the agent was told to ask the user first.")
+            lines.append("Next: Let it go ahead if the user has said yes, or leave it held.")
+        elif alert.held_for == "customer":
+            lines.append("")
+            lines.append("✅ Only this customer is refused until midnight UTC. The bot keeps answering everyone else.")
+            if alert.customer_reply:
+                lines.append(f"💬 This customer gets your reply: “{e(quote)}”")
+            lines.append("Next: nothing, unless this was a real customer. Their budget is in the agent's settings.")
+        elif stopped:
             lines.append("")
             lines.append("✅ Already stopped. It stays stopped until you resume it, so you can go back to sleep.")
             if alert.customer_reply:
-                quote = alert.customer_reply if len(alert.customer_reply) <= 140 else alert.customer_reply[:139] + "…"
                 lines.append(f"💬 Its users get your reply meanwhile: “{e(quote)}”")
             lines.append("Next: Resume if it was doing real work, or leave it.")
         elif alert.kind == "alerted" and alert.pause_after_min:
@@ -167,6 +190,15 @@ class TelegramChannel:
         if alert.signal_id and alert.kind in ("paused", "blocked", "alerted", "shadow"):
             sid = alert.signal_id
             row = []
+            if alert.held_for == "instruction":
+                return "\n".join(lines), {"inline_keyboard": [
+                    [{"text": "✅ Let it go ahead", "callback_data": f"hd:go:{sid}"}],
+                    [{"text": "🔒 Keep holding", "callback_data": f"hd:k:{sid}"},
+                     {"text": "👎 False alarm", "callback_data": f"hd:no:{sid}"}]]}
+            if alert.held_for == "customer":
+                return "\n".join(lines), {"inline_keyboard": [[
+                    {"text": "👍 Right call", "callback_data": f"hd:ok:{sid}"},
+                    {"text": "👎 False alarm", "callback_data": f"hd:no:{sid}"}]]}
             if stopped:
                 row.append({"text": "▶️ Resume", "callback_data": f"hd:r:{sid}"})
                 if alert.budget_stop:

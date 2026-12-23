@@ -314,6 +314,7 @@ tr.click:hover .t2.reveal, tr.click:focus-within .t2.reveal, tr.hot .t2.reveal {
 /* ------------------------------------------------------------ accordion (details/summary) */
 .acc { background: var(--surface); border: 1px solid var(--line); border-radius: 20px; box-shadow: var(--shadow-1); overflow: hidden; }
 .acc > details + details, .acc > .acc-item + .acc-item { border-top: 1px solid var(--line); }
+.acc > details { scroll-margin-top: 96px; }
 .acc summary { list-style: none; display: flex; align-items: center; gap: 16px; padding: 18px 22px; min-height: 72px; cursor: pointer; }
 .acc summary::-webkit-details-marker { display: none; }
 .acc summary .t { flex: 1; min-width: 0; }

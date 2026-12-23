@@ -114,3 +114,24 @@ def test_alert_money_in_australian_dollars():
     assert "Burned so far: A$6.30" in text and "Saved (est.): <b>A$56.25</b>" in text
     assert any(b["text"] == "➕ US$5 today" for row in markup["inline_keyboard"] for b in row)
     assert _alert(currency="AUD", aud_per_usd=1.5).as_dict()["spent_usd"] == 4.2  # webhooks stay in US$
+
+
+def test_a_held_call_is_not_called_a_stop():
+    text, markup = TelegramChannel.render(_alert(kind="blocked", rule_id="U02", label="user_instruction",
+                                                 rule_name="Your earlier instruction", kill_ms=None))
+    assert text.startswith("<b>✋ An agent waits for a go-ahead</b>")
+    assert "Already stopped" not in text and "the task was not stopped" in text
+    assert _buttons(markup) == ["go", "k", "no"]
+    assert _alert(kind="blocked", rule_id="U02").as_dict()["held"] == "instruction"
+    assert _alert().as_dict()["held"] is None
+
+
+def test_one_customer_over_budget_is_not_called_a_stop():
+    text, markup = TelegramChannel.render(_alert(rule_id="B03", label="token_burn_spike", rule_name="Customer budget",
+                                                 customer_reply="A colleague will reply soon."))
+    assert text.startswith("<b>💸 A customer reached their daily budget</b>")
+    assert "Already stopped" not in text and "Stopped in" not in text
+    assert "keeps answering everyone else" in text and "This customer gets your reply" in text
+    assert _buttons(markup) == ["ok", "no"]
+    shadow, _ = TelegramChannel.render(_alert(kind="shadow", rule_id="B03"))
+    assert "Watch only" in shadow

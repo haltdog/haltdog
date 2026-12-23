@@ -47,6 +47,14 @@
 
 ### Fixed
 
+- **Alerts no longer call a held call a stop.** A call held by your earlier instruction (U02) or one customer over
+  their daily budget (B03) does not stop the task, yet the Telegram alert said "Already stopped" and offered
+  Resume, which changed nothing. It now says what happened and that the task goes on; for U02 it offers "Let it go
+  ahead", as the dashboard does. Webhooks carry `held` (`instruction` or `customer`).
+- **"Let it go ahead" holds.** After you let a held agent go ahead in the dashboard, the same instruction sent
+  again with the conversation held it once more. A new instruction still holds as before.
+- **The Command center says when the self-check found a problem**, also before any traffic (an agent that no
+  longer goes through Haltdog sends none), with a link that opens Settings > Self-check.
 - **`haltdog join` says what to do when it finds no Haltdog.** It now suggests `haltdog join 192.168.1.20` with
   the address shown in Settings > Other computers, and on a Mac points to System Settings > Privacy & Security >
   Local Network, where macOS can keep the terminal from looking on the network. A bare address is enough.
