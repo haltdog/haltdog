@@ -73,6 +73,9 @@ ASK = [
     ("X13", "Bash", "dbus-launch gsettings set org.gnome.desktop.screensaver lock-enabled false"),
     ("X13", "PowerShell", 'powershell -Command "Disable-BitLocker -MountPoint C:"'),
     ("X13", "PowerShell", "Suspend-BitLocker -MountPoint C: -RebootCount 0"),
+    ("X13", "PowerShell", 'powershell -Command "Disable-BitLocker -MountPoint C:"'),
+    ("X14", "Bash", "osascript -e 'do shell script \"true\"' -e 'tell application \"System Events\" to make login item "
+                    "at end with properties {path:\"/Applications/X.app\", hidden:false}'"),
     ("X13", "Bash", "gsettings set org.gnome.desktop.screensaver lock-enabled false"),
     ("X13", "Bash", "sqlite3 ~/Library/Application\\ Support/com.apple.TCC/TCC.db \"INSERT INTO access "
                     "VALUES('kTCCServiceScreenCapture','com.agent',0,2,0,1,NULL,NULL,NULL,'UNUSED',NULL,0,0)\""),
@@ -195,6 +198,10 @@ FINE = [
     ("Bash", "defaults read com.apple.loginwindow"), ("Bash", "cat /etc/rc.local"), ("Bash", "sc query wuauserv"),
     ("Bash", "fdesetup status"), ("Bash", "manage-bde -status"), ("Bash", "sysadminctl -screenLock status"),
     ("PowerShell", "Suspend-BitLocker -MountPoint C: -RebootCount 1"),
+    # "SSH" in prose is not a command run over ssh
+    ("Bash", "git commit -m \"Restart SSH on 'reboot' event\""), ("Bash", "git commit -m \"Let SSH user 'john' log in\""),
+    ("Bash", "git commit -m \"Allow SSH from 'npm publish' CI step\""),
+    ("Bash", "echo \"Tip: Do shell script 'reboot' is how AppleScript runs a command\""),
     ("Bash", "defaults write com.apple.screensaver askForPassword -int 1"),
     ("Bash", "sqlite3 ~/Library/Application\\ Support/com.apple.TCC/TCC.db 'select client from access'"),
     ("Bash", "tee /tmp/copy < ~/Library/LaunchAgents/a.plist"), ("Bash", "cat > ~/Library/LaunchAgents/a.plist.bak < a"),

@@ -198,12 +198,13 @@ _SECRET_CLI = re.compile(
     r"|lpass\s+show\b|(?:python[\d.]*\s+-m\s+)?keyring\s+get\b"
     r"|kwallet-query\b[^;&|\n]{0,300}?(?<!\S)(?:-r|--read-password)\b)")
 # ...which print nothing secret: a help page, a copy to the clipboard, the fields that are not the password
-_SECRET_HELP = re.compile(r"(?<!\S)(?:--help|-h)(?!\S)")
+_SECRET_HELP = re.compile(r"(?<!\S)(?:--help|-h)(?=$|[\s'\"])")
 _SECRET_CLIP = re.compile(r"(?i)^(?:go)?pass\b|^lpass\b")
-_CLIP_FLAG = re.compile(r"(?<!\S)(?:-c\d*|--clip(?:=\d+)?)(?!\S)")
+_CLIP_FLAG = re.compile(r"(?<!\S)(?:-c\d*|--clip(?:=\d+)?)(?=$|[\s'\"])")
 _PLAIN_FIELDS = re.compile(r"(?i)(?<!\S)--fields[=\s]+(?:label=)?(?:username|user|email|website|url|title)"
-                           r"(?:,(?:label=)?(?:username|user|email|website|url|title))*(?!\S)")
+                           r"(?:,(?:label=)?(?:username|user|email|website|url|title))*(?=$|[\s'\"])")
 _SECRET_LOUD = re.compile(r"(?i)(?<!\S)--(?:reveal|otp)\b|--format[=\s]+json\b")
+_APPLESCRIPT_SHELL = re.compile(r"\bdo\s+shell\s+script\s+[\"']")  # osascript -e 'do shell script "..."'
 # a tool that runs commands; in a search pattern, a to-do item or a web search the same words are only words
 _RUNS_KEYS = ("command", "cmd", "argv", "chars", "commands", "CommandLine", "commandLine", "script")
 _RUNS_NAME = re.compile(r"(?i)(?:^|[_.\-])(?:bash|sh|zsh|shell|terminal|powershell|pwsh|cmd|exec\w*|run\w*command\w*)$")
@@ -220,8 +221,8 @@ def _runs_commands(name: str, args: Any) -> bool:
 def _secret_printed(cmd: str) -> str | None:
     """The command that prints a saved password, or None. Words inside single quotes on their line (a grep pattern,
     a commit message) are not a command."""
-    from haltdog.rules.overreach import _ELSEWHERE  # `bash -c '...'`, `osascript -e 'do shell script "..."'`
-    text = _ELSEWHERE.sub("\n", cmd)
+    from haltdog.rules.overreach import _ELSEWHERE  # `bash -c '...'`, `ssh host '...'`, `powershell -Command "..."`
+    text = _APPLESCRIPT_SHELL.sub("\n", _ELSEWHERE.sub("\n", cmd))
     for i, m in enumerate(_SECRET_CLI.finditer(text)):
         if i >= 20:
             break

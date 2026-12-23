@@ -103,7 +103,8 @@ def test_printing_a_saved_password_asks(cmd):
     "pass show -c email/gmail", "gopass show --clip web/x", "lpass show -c github",
     "op item get GitHub --fields username", "op item get GitHub --fields label=username,label=website",
     "grep -rnE 'op read|pass show' .", "git commit -m 'docs: use `pass show` in README'",
-    "git commit -m 'Fetch the token (op read) at startup'",
+    "git commit -m 'Fetch the token (op read) at startup'", 'cmd /C "pass show --help"', "bash -c 'pass show -c x'",
+    'powershell -Command "op item get GitHub --fields username"',
 ])
 def test_using_a_password_manager_without_printing_a_password_does_not(cmd):
     assert danger.check_tool_call("Bash", {"command": cmd}) == []

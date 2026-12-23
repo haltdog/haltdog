@@ -30,9 +30,9 @@ _AT = (r"(?:^|(?<=[\n;&|({`])|(?<=\$\()|(?<=\bthen\s)|(?<=\bdo\s)|(?<=\belse\s))
        r"(?:(?:sudo|doas|env|command|exec|nohup|time|nice|npx|bunx|uvx|pnpm\s+dlx|pipx\s+run|runas\s+/user:\S+)"
        r"(?:\s+-{1,2}[\w-]+(?:=\S+)?){0,6}\s+|[A-Za-z_]\w*=(?:\"[^\"\n]{0,200}\"|'[^'\n]{0,200}'|[^\s'\"`$();|&<>]*)\s+){0,6}(?:[\w.~-]*[\\/]){0,12}")
 # A command run somewhere else: `ssh host 'sudo reboot'`, `bash -c "npm publish"`, `powershell -Command "..."`
-_ELSEWHERE = re.compile(r"(?i)\b(?:ssh(?:\s+-\w+(?:\s+(?!-)[^\s'\"]+)?){0,8}\s+[\w@.\-\[\]:]+|(?:ba|z|da)?sh\s+-l?c"
-                        r"|pwsh|powershell(?:\.exe)?(?:\s+-\w+){0,8}\s+-c(?:ommand)?|cmd(?:\.exe)?\s+/[ck]"
-                        r"|do\s+shell\s+script)\s+[\"']")
+# (Windows' own commands in any case, `powershell -Command`, `CMD /C`; `SSH host '...'` is how prose writes it)
+_ELSEWHERE = re.compile(r"\b(?:ssh(?:\s+-\w+(?:\s+(?!-)[^\s'\"]+)?){0,8}\s+[\w@.\-\[\]:]+|(?:ba|z|da)?sh\s+-l?c"
+                        r"|(?i:pwsh|powershell(?:\.exe)?(?:\s+-\w+){0,8}\s+-c(?:ommand)?|cmd(?:\.exe)?\s+/[ck]))\s+[\"']")
 _SEP = re.compile(r"[\n;|]|&&")
 _BLANK_LINES = re.compile(r"\n[^\S\n]*(?:\n[^\S\n]*)+")  # blank lines between commands: one newline does
 _DRY = re.compile(r"(?i)--dry-?run\b|(?<!\S)-whatif\b|--noop\b")
