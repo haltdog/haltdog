@@ -20,7 +20,7 @@ Made by LEAF GLOW PTY LTD, Sydney, Australia. Core licensed under Apache-2.0.
 # Python 3.11+ on Linux, macOS or Windows
 pipx install haltdog          # or: uv tool install haltdog   or: pip install haltdog (in a venv)
 haltdog run                   # dashboard and proxy on http://127.0.0.1:8787
-haltdog demo loop             # 30-second terminal demo, no API key needed
+haltdog demo loop             # 20-second terminal demo, no API key needed
 haltdog doctor                # read-only check: settings, data folder, database, port, alerts, upstreams
 ```
 

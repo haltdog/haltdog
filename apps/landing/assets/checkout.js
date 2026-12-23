@@ -54,7 +54,7 @@
       customData: { plan: planKey, source: "website" },
       settings: {
         displayMode: "overlay",
-        theme: "dark",
+        theme: document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light",  // follows the page
         locale: "en",
         allowLogout: true,
         successUrl: new URL(cfg.successUrl || "/success", location.origin).toString(),
