@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Added
+
+- **Your earlier instruction (U02).** When you tell an agent to hold off until you say so ("don't delete
+  anything until I say", "ask me before you push", "don't send it yet", "唔好刪住，等我確認先", "未經我同意不要發送"),
+  Haltdog keeps that outside the conversation, for the agent and project, and asks you before a call it covers
+  runs: a delete, a message sent, a push or deploy, a payment, a commit, or anything that changes something for
+  "don't do anything until I say". An agent that compacts or summarises its conversation can lose such an
+  instruction (an OpenClaw agent deleted an inbox that way); with the proxy the instruction stays with the agent,
+  and the Claude Code hook reads it from the session's own transcript, which keeps every message after /compact.
+  Your go-ahead typed at the agent's prompt ("go ahead", "yes, delete them", "做吧") ends it. A go-ahead sent through
+  a chat app does not, as anyone can message the agent there; end it from the dashboard (Agents) instead. Reading,
+  tests and the agent's own notes are never held, the task is not stopped (the agent is told to ask you), and the
+  switch is in Settings > Protections.
+
 ### Fixed
 
 - **Watch only now quiets the hook too.** In Watch only, the Claude Code, Cursor and Copilot hook still asked

@@ -304,6 +304,9 @@ async def agents(request: Request) -> list[dict[str, Any]]:
         m = meters.get(r["id"]) or zero
         r["today"] = {k: m.get(k) for k in ("requests", "cost_usd", "blocked", "saved_usd")}
         r["paused"] = r["id"] in wd.paused_actors
+        held = [h for (a, _p), h in wd.said.items() if a == r["id"] and h.live()]
+        r["instruction"] = ({"quote": held[-1].quote if wd.settings.record_level >= 1 else "",
+                             "kinds": sorted({k for h in held for k in h.kinds})} if held else None)
         g = wd.guardrails_for(r["id"])
         r["effective"] = {"mode": g.mode, "daily_budget_usd": g.daily_budget_usd, "burst_cost_usd": g.burst_cost_usd,
                           "drift_steps": g.drift_steps, "loop_repeat": g.loop_repeat,
@@ -470,6 +473,17 @@ async def resume_agent(actor_id: str, request: Request) -> dict[str, Any]:
     await _known_agent(request, actor_id)
     await wd_of(request).resume_actor(actor_id, "dashboard")
     return {"ok": True}
+
+
+@router.delete("/agents/{actor_id}/instruction")
+async def clear_instruction(actor_id: str, request: Request, project: str | None = None) -> dict[str, Any]:
+    """End the person's standing instruction for an agent ("don't delete until I say", U02): its calls go again."""
+    await _known_agent(request, actor_id)
+    wd = wd_of(request)
+    cleared = wd.clear_instruction(actor_id, project)
+    if cleared:
+        await wd.repo.audit("dashboard", "instruction_cleared", {"agent": actor_id, "project": project})
+    return {"ok": True, "cleared": cleared}
 
 
 @router.get("/rules")

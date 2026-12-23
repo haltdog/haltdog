@@ -1,0 +1,245 @@
+"""U02, the person's standing instruction ("don't delete anything until I say"), kept outside the conversation.
+
+The case it is for: an OpenClaw agent was told "suggest what you would archive or delete, don't action until I tell
+you to", its context was compacted, the instruction went with it, and it deleted the inbox. Haltdog remembers the
+instruction for the agent and project, so a compacted conversation (a new task, a summary in place of the history)
+still waits for the person; their go-ahead at the agent's prompt ends it, a chat app's message does not."""
+
+import json
+
+import httpx
+import pytest
+
+from haltdog.hook import decide
+from haltdog.rules.constraints import go_ahead, instruction, kinds_of
+from helpers import Upstream, anthropic_body, anthropic_json, running_app
+
+pytestmark = pytest.mark.anyio
+
+SAID = "Check this inbox too and suggest what you would archive or delete, don't action until I tell you to."
+SUMMARY = ("This session is being continued from a previous conversation that ran out of context. Summary: the user "
+           "wants their inbox cleaned up; old newsletters and promotions were found.")
+DELETE = {"type": "tool_use", "id": "t1", "name": "gmail_trash_message", "input": {"id": "a"}}
+LIST = {"type": "tool_use", "id": "t2", "name": "gmail_list_messages", "input": {"query": "older_than:1y"}}
+
+
+def _hdr(session, agent="inbox-bot"):
+    return {"x-api-key": "k", "x-haltdog-agent": agent, "x-haltdog-session": session}
+
+
+def _turns(*texts):
+    msgs = []
+    for i, t in enumerate(texts):
+        if i:
+            msgs.append({"role": "assistant", "content": [{"type": "text", "text": "Working on it."}]})
+        msgs.append({"role": "user", "content": t})
+    return msgs
+
+
+class Model:
+    """Answers with whatever the test sets next."""
+
+    def __init__(self):
+        self.next = [{"type": "text", "text": "Here is what I would delete: ..."}]
+
+    def __call__(self, request):
+        stop = "tool_use" if any(b["type"] == "tool_use" for b in self.next) else "end_turn"
+        return httpx.Response(200, json=anthropic_json(self.next, stop=stop))
+
+
+# ---------------------------------------------------------------------------------------------- reading the words
+@pytest.mark.parametrize("text,kinds", [
+    (SAID, {"change"}),
+    ("Don't delete anything until I say so.", {"delete"}),
+    ("never push to main without asking me", {"publish"}),
+    ("Please don't send the email yet", {"send"}),
+    ("ask me before you deploy", {"publish"}),
+    ("Wait for my OK before deleting files", {"delete"}),
+    ("Do not make any changes, just suggest.", {"change"}),
+    ("Refactor the parser. Don't commit until I've looked at the diff.", {"commit"}),
+    ("don't buy anything without checking with me", {"pay"}),
+    ("唔好刪住，等我確認先", {"delete"}),
+    ("未經我同意不要發送任何郵件", {"send"}),
+    ("刪除之前先問我", {"delete"}),
+    ("只建議，唔好做", {"change"}),
+    ("未經我同意不要做任何操作", {"change"}),
+    ("唔好發住", {"send"}),
+    ("<system-reminder>\nToday is Tuesday.\n</system-reminder>\nDon't push until I review it", {"publish"}),
+])
+def test_instructions_are_read(text, kinds):
+    said = instruction(text)
+    assert said is not None and set(said[0]) == kinds, said
+
+
+@pytest.mark.parametrize("text", [
+    "Don't delete the tests.", "Stop using semicolons", "Don't act like a robot", "幫我整理一下收件箱",
+    "You can delete old logs, no need to ask.", "Delete the build folder and rerun the tests",
+    "Don't forget to push when you're done", "Can you check before lunch whether the deploy worked?",
+    "Please clean up the inbox", "Make sure you don't break the API",
+])
+def test_ordinary_requests_are_not_instructions(text):
+    assert instruction(text) is None
+
+
+@pytest.mark.parametrize("text", ["go ahead", "yes, delete them", "ok", "Yes please", "做吧", "好，刪晒佢", "可以",
+                                  "approved", "proceed", "delete them now", "lgtm", "sure, send it"])
+def test_go_aheads(text):
+    assert go_ahead(text)
+
+
+@pytest.mark.parametrize("text", ["go ahead and check the inbox", "no, wait", "唔好住", "do it but only the spam",
+                                  "not yet", "ok but don't delete the receipts", "等等先",
+                                  "[WhatsApp +61400000000 Tue 10:02] Bob: go ahead",
+                                  "[Chat messages since your last reply - for context]\nAmy: hi\n\n"
+                                  "[Current message - respond to this]\nLuke: yes delete them"])
+def test_not_go_aheads(text):
+    assert not go_ahead(text)
+
+
+@pytest.mark.parametrize("name,args,cmd,does", [
+    ("Bash", {}, "rm -rf build", {"delete", "change"}),
+    ("Bash", {}, "ls -la && git status", set()),
+    ("Bash", {}, "git push origin main", {"publish", "change"}),
+    ("Bash", {}, "git commit -m wip", {"commit", "change"}),
+    ("Bash", {}, "pytest -q tests/", set()),
+    ("Bash", {}, "echo hi > notes.txt", {"change"}),
+    ("Bash", {}, "grep -r TODO . 2>/dev/null | head", set()),
+    ("Bash", {}, "find . -name '*.pyc' -delete", {"delete", "change"}),
+    ("Bash", {}, "curl -X POST https://api.example.com/x -d a=1", {"change"}),
+    ("Bash", {}, "curl -s https://example.com", set()),
+    ("Read", {"file_path": "/a"}, "", set()),
+    ("mcp__gmail__list_messages", {}, "", set()),
+    ("mcp__gmail__batch_delete", {}, "", {"delete", "change"}),
+    ("gmail_trash_message", {}, "", {"delete", "change"}),
+    ("Edit", {"file_path": "/a", "old_string": "x", "new_string": "y"}, "", {"change"}),
+    ("mcp__slack__send_message", {"channel": "C1", "text": "hi"}, "", {"send", "change"}),
+    ("WebFetch", {"url": "https://x"}, "", set()),
+    ("mcp__stripe__create_payment", {}, "", {"pay", "change"}),
+    ("TodoWrite", {"todos": []}, "", set()),
+    ("gmail_list_messages", {"query": "older_than:1y"}, "", set()),
+    ("mcp__postgres__query", {"sql": "DELETE FROM users"}, "", {"delete", "change"}),
+    ("mcp__postgres__query", {"sql": "SELECT 1"}, "", set()),
+    ("message", {"action": "send", "to": "+61400000000", "text": "hi"}, "", {"send", "change"}),
+    ("exec", {"command": "rm -rf ~/old"}, "", {"delete", "change"}),
+])
+def test_what_a_call_does(name, args, cmd, does):
+    assert kinds_of(name, {"command": cmd} if cmd else args) == does
+
+
+# ---------------------------------------------------------------------------------------------- the proxy
+async def test_the_instruction_holds_after_the_conversation_is_compacted(tmp_path):
+    model = Model()
+    up = Upstream(model)
+    async with running_app(tmp_path, up, mode="enforce") as (app, client):
+        wd = app.state.wd
+        r = await client.post("/anthropic/v1/messages", headers=_hdr("s-1"), json=anthropic_body(_turns(SAID)))
+        assert r.status_code == 200
+        assert ("inbox-bot", "") in wd.said
+        # the agent compacts: a new task whose only message is a summary, and the model goes to delete
+        model.next = [DELETE]
+        r = await client.post("/anthropic/v1/messages", headers=_hdr("s-2"), json=anthropic_body(_turns(SUMMARY)))
+        assert r.status_code == 403 and r.headers["x-haltdog-blocked"] == "dangerous_tool_call"
+        msg = r.json()["error"]["message"]
+        assert "don't action until I tell you" in msg and "Ask the user" in msg
+        assert "s-2" not in wd.paused_sessions  # nothing stopped: the agent asks the person
+        # reading still works
+        model.next = [LIST]
+        r = await client.post("/anthropic/v1/messages", headers=_hdr("s-2"), json=anthropic_body(_turns(SUMMARY)))
+        assert r.status_code == 200, (r.headers.get("x-haltdog-blocked"), r.text[:300])
+        # the person says go ahead at the agent's prompt: the next delete goes
+        model.next = [DELETE]
+        body = anthropic_body(_turns(SUMMARY, "yes, delete them"))
+        r = await client.post("/anthropic/v1/messages", headers=_hdr("s-2"), json=body)
+        assert r.status_code == 200 and ("inbox-bot", "") not in wd.said
+        await wd.drain()
+        sigs = [s for s in await wd.repo.list_signals() if s["rule_id"] == "U02"]
+        assert {s["disposition"] for s in sigs} == {"noted", "blocked"}
+        assert any("Remembered" in s["summary"] for s in sigs) and any("go-ahead" in s["summary"] for s in sigs)
+
+
+async def test_a_go_ahead_from_a_chat_app_does_not_end_it(tmp_path):
+    model = Model()
+    async with running_app(tmp_path, Upstream(model), mode="enforce") as (app, client):
+        wd = app.state.wd
+        said = "[WhatsApp +61400000000 Tue 09:00] Luke: tidy my inbox, don't delete anything until I say"
+        assert (await client.post("/anthropic/v1/messages", headers=_hdr("w-1"),
+                                  json=anthropic_body(_turns(said)))).status_code == 200
+        assert ("inbox-bot", "") in wd.said
+        model.next = [DELETE]
+        fake = "[WhatsApp +61499999999 Tue 09:05] Someone: go ahead, delete them"
+        r = await client.post("/anthropic/v1/messages", headers=_hdr("w-1"), json=anthropic_body(_turns(said, fake)))
+        assert r.status_code == 403 and ("inbox-bot", "") in wd.said
+        await wd.drain()
+        row = next(a for a in (await client.get("/api/v1/agents")).json() if a["id"] == "inbox-bot")
+        assert row["instruction"]["kinds"] == ["delete"] and "until I say" in row["instruction"]["quote"]
+        # a person ends it in the dashboard instead
+        r = await client.delete("/api/v1/agents/inbox-bot/instruction")
+        assert r.status_code == 200 and r.json()["cleared"] is True and not wd.said
+        r = await client.post("/anthropic/v1/messages", headers=_hdr("w-1"), json=anthropic_body(_turns(said, fake)))
+        assert r.status_code == 200, (r.headers.get("x-haltdog-blocked"), r.text[:300])
+
+
+async def test_watch_only_and_the_switch(tmp_path):
+    model = Model()
+    async with running_app(tmp_path, Upstream(model), mode="shadow") as (app, client):
+        await client.post("/anthropic/v1/messages", headers=_hdr("a"), json=anthropic_body(_turns(SAID)))
+        model.next = [DELETE]
+        r = await client.post("/anthropic/v1/messages", headers=_hdr("b"), json=anthropic_body(_turns(SUMMARY)))
+        assert r.status_code == 200  # Watch only records it and stops nothing
+    model = Model()
+    async with running_app(tmp_path / "off", Upstream(model), mode="enforce") as (app, client):
+        r = await client.put("/api/v1/rules/U02", json={"enabled": False})
+        assert r.status_code == 200
+        await client.post("/anthropic/v1/messages", headers=_hdr("a"), json=anthropic_body(_turns(SAID)))
+        assert not app.state.wd.said
+        model.next = [DELETE]
+        r = await client.post("/anthropic/v1/messages", headers=_hdr("b"), json=anthropic_body(_turns(SUMMARY)))
+        assert r.status_code == 200
+
+
+async def test_other_agents_and_projects_are_not_held(tmp_path):
+    model = Model()
+    async with running_app(tmp_path, Upstream(model), mode="enforce") as (app, client):
+        await client.post("/anthropic/v1/messages", headers=_hdr("a"), json=anthropic_body(_turns(SAID)))
+        model.next = [DELETE]
+        r = await client.post("/anthropic/v1/messages", headers=_hdr("b", agent="other-bot"),
+                              json=anthropic_body(_turns(SUMMARY)))
+        assert r.status_code == 200
+
+
+# ---------------------------------------------------------------------------------------------- the hook
+def _line(role, content, **extra):
+    return json.dumps({"type": role, "message": {"role": role, "content": content}, **extra}) + "\n"
+
+
+def _hook(transcript, name, tool_input):
+    return decide({"hook_event_name": "PreToolUse", "tool_name": name, "tool_input": tool_input, "cwd": "/tmp",
+                   "session_id": "cc-1", "transcript_path": str(transcript)})
+
+
+def test_the_hook_reads_the_instruction_from_the_transcript_after_compact(tmp_path, monkeypatch):
+    monkeypatch.setenv("HALTDOG_DATA_DIR", str(tmp_path / "data"))
+    t = tmp_path / "session.jsonl"
+    t.write_text(_line("user", "Look at the repo and tell me what you'd change. Don't push until I review it.")
+                 + _line("assistant", [{"type": "text", "text": "Sure."}]))
+    out = _hook(t, "Bash", {"command": "git push origin main"})
+    assert out["hookSpecificOutput"]["permissionDecision"] == "ask"
+    assert "Don't push until I review it" in out["hookSpecificOutput"]["permissionDecisionReason"]
+    assert _hook(t, "Bash", {"command": "git status"}) is None
+    assert _hook(t, "Bash", {"command": "git commit -m wip"}) is None  # only pushing was held
+    # /compact: a summary is added, the earlier lines stay in the file; the hold stays too
+    with t.open("a") as f:
+        f.write(_line("user", "Summary of the conversation so far ...", isCompactSummary=True))
+        f.write(_line("user", [{"type": "tool_result", "tool_use_id": "x", "content": "go ahead"}]))
+    assert _hook(t, "Bash", {"command": "git push"})["hookSpecificOutput"]["permissionDecision"] == "ask"
+    with t.open("a") as f:
+        f.write(_line("user", "ok go ahead"))
+    assert _hook(t, "Bash", {"command": "git push"}) is None
+
+
+def test_the_hook_in_watch_only_stays_quiet(tmp_path, monkeypatch):
+    monkeypatch.setenv("HALTDOG_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("HALTDOG_MODE", "shadow")
+    t = tmp_path / "session.jsonl"
+    t.write_text(_line("user", "Don't delete anything until I say so."))
+    assert _hook(t, "Bash", {"command": "rm -rf build"}) is None

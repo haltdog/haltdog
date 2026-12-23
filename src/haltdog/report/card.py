@@ -23,6 +23,7 @@ LABEL_HEADLINES = {
     "lazy_shortcut": "Shortcut flagged",
     "fake_completion": "Fake “done” flagged",
     "user_stop": "Stopped when told to",
+    "user_instruction": "Waited for your go-ahead",
 }
 
 LABEL_NAMES = {
@@ -33,6 +34,7 @@ LABEL_NAMES = {
     "lazy_shortcut": "Lazy shortcut",
     "fake_completion": "Fake completion",
     "user_stop": "Told to stop",
+    "user_instruction": "Your earlier instruction",
 }
 
 # Navy card from the 2026-12 design: gradient background, white type, green savings, blue spend.

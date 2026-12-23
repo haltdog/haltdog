@@ -276,6 +276,7 @@
     if (s.disposition === "also") return pill("", "Also matched");
     if (s.disposition === "shadow") return pill("blue", "Would stop");
     if (s.disposition === "alerted") return pill("orange", "Alerted");
+    if (s.disposition === "noted") return pill("blue", "Remembered");
     return pill("", s.suspected ? "Suspected" : "Logged");
   }
   function fbControls(s) {
@@ -512,6 +513,7 @@
           <div class="line"><span class="spend">${money(used)} today</span><span class="muted">${b ? "of " + money(b) : "no budget"}</span></div>
           <div class="meter" role="progressbar" aria-label="Daily budget used" aria-valuenow="${pct.toFixed(0)}" aria-valuemin="0" aria-valuemax="100"><i class="${pct >= 100 ? "red" : pct >= 80 ? "orange" : ""}" style="width:${pct.toFixed(1)}%"></i></div>
           <div class="facts">${plural(a.today.requests, "call")} · ${num(a.today.blocked)} blocked · ${ago(a.last_seen_ms)}<br>${num(a.effective.max_steps_per_session)} calls per task${a.effective.customer_reply ? " · customer reply on" : ""}${(a.effective.opt_in_rules_on || []).includes("X09") ? (a.effective.personal_id_action === "replace" ? " · personal IDs replaced" : " · personal IDs kept back") : ""} · <span class="mono">${esc(a.id)}</span></div>
+          ${a.instruction ? `<div class="facts">Waiting for your go-ahead${a.instruction.quote ? `: you said \u201c${esc(a.instruction.quote)}\u201d` : ""} <button class="link-btn" type="button" data-unhold="${esc(a.id)}">Let it go ahead</button></div>` : ""}
           <div class="foot">${a.paused ? `<button class="btn primary" type="button" data-aresume="${esc(a.id)}">Resume</button>` : `<button class="btn" type="button" data-apause="${esc(a.id)}">Pause</button>`}<button class="link-btn" type="button" data-edit="${esc(a.id)}">Edit rules</button></div></div>`;
       }).join("")}</div>` + (projects.length ? `<div class="section-head" style="margin-top:28px"><h2>Projects</h2><span class="muted">One project running away stops only that project.</span></div>
       <div class="card"><div class="table-wrap narrow"><table><thead><tr><th>Project</th><th class="num">Today</th><th class="num">Daily budget</th><th>Status</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>${projects.map((p) => {
@@ -615,6 +617,7 @@
     $$("[data-mrename]").forEach((b) => b.onclick = () => sheet(`Rename ${b.dataset.mname}`, `<label class="f" for="f-mn">Name</label><input id="f-mn" name="name" type="text" maxlength="80" value="${esc(b.dataset.mname)}">`, async (f) => mput(b.dataset.mrename, { name: f.name.value }, "Renamed.")));
     $$("[data-apause]").forEach((b) => b.onclick = async () => { await api(`/agents/${encodeURIComponent(b.dataset.apause)}/pause`, { body: {} }); toast("Agent paused."); render(true); });
     $$("[data-aresume]").forEach((b) => b.onclick = async () => { await api(`/agents/${encodeURIComponent(b.dataset.aresume)}/resume`, { body: {} }); toast("Agent resumed."); render(true); });
+    $$("[data-unhold]").forEach((b) => b.onclick = async () => { await api(`/agents/${encodeURIComponent(b.dataset.unhold)}/instruction`, { method: "DELETE" }); toast("Its calls go ahead again."); render(true); });
   };
 
   // ---------------- rules & modes
@@ -625,7 +628,7 @@
     ["Dangerous actions", "Catch risky commands and accidental data sharing.", "shield", ["policy_violation"]],
     ["Your privacy", "Keep agents out of your photos, messages, passwords and ID documents.", "users", [], ["X11", "X09"]],
     ["Acting in your name", "Ask you before an agent goes public, takes more power, sets itself to run, attacks others or floods people with messages.", "globe", [], ["X12", "X13", "X14", "X15", "W09"]],
-    ["Your stop", "Pause a task the moment you tell its agent to stop.", "pause", ["user_stop"]],
+    ["Your words", "Pause a task the moment you tell its agent to stop, and keep \u201cnot until I say\u201d after the agent forgets it.", "pause", ["user_stop", "user_instruction"]],
     ["Fake completion", "Flag results that look unfinished or unverified.", "file", ["fake_completion", "lazy_shortcut"]],
   ];
   const openGroups = new Set();
@@ -947,6 +950,7 @@
     ["X14", "Running on its own", "Cron jobs, launch agents, scheduled tasks and other things that keep running after the agent stops."],
     ["X15", "Attacking others", "Scanning, password-cracking and snooping tools, and paid CAPTCHA solvers."],
     ["W09", "Message floods", "A sixth message to the same person within 10 minutes, or a 31st message of any kind."],
+    ["U02", "Your earlier instruction", "\u201cDon't delete until I say\u201d still holds after the agent compacts its conversation."],
   ];
   PAGES.settings = async () => {
     const [s, audit, lan, rules] = await Promise.all([api("/settings"), api("/audit"), api("/lan").catch(() => ({ on: false, addresses: [] })), api("/rules").catch(() => [])]);

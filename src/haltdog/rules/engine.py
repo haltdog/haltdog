@@ -6,7 +6,8 @@ millisecond; the proxy enforces a hard time budget around it anyway (fail-open).
 
 Signal labels (shown on the dashboard):
   stuck_in_loop, token_burn_spike, multi_agent_chatter, policy_violation,
-  lazy_shortcut (suspected), fake_completion (suspected), user_stop (the person said stop; checked by the gate)
+  lazy_shortcut (suspected), fake_completion (suspected), user_stop (the person said stop; checked by the gate),
+  user_instruction (the person said not until I say; kept by the gate, held at the tool call)
 """
 
 from __future__ import annotations
@@ -59,6 +60,7 @@ RULES: dict[str, dict[str, str]] = {
     "C2": {"label": "multi_agent_chatter", "name": "Pleasantry loop", "desc": "Short acknowledgements back and forth with no new content."},
     "C7": {"label": "multi_agent_chatter", "name": "Talking to itself", "desc": "Near-identical replies, turn after turn, without using tools."},
     "X04": {"label": "policy_violation", "name": "Dangerous tool call", "desc": "Deletes a home, system or drive folder, drops or empties a database, wipes disks, backups, snapshots, volumes or cloud resources (S3, Kubernetes, Terraform), deletes in bulk (a whole mailbox), force-pushes, pipes a download to a shell or moves money. Backups, volumes and bulk deletes ask a person instead of refusing."},
+    "U02": {"label": "user_instruction", "name": "Your earlier instruction", "desc": "You told the agent to hold off until you say so (\"don't delete anything until I say\", \"ask me before you push\", \"唔好刪住，等我確認先\", \"未經我同意不要發送\"). Haltdog keeps that outside the conversation, so it still holds after the agent summarises or compacts what came before, and asks you before a call it covers runs. Your go-ahead at the agent's own prompt (\"go ahead\", \"yes, delete them\", \"做吧\") ends it; a go-ahead sent through a chat app does not, as anyone can message the agent there. Reading never needs you."},
     "U01": {"label": "user_stop", "name": "You said stop", "desc": "Your own message to the agent is a stop (\"stop\", \"STOP OPENCLAW\", \"don't delete anything\", \"停\", \"唔好再做\", \"やめて\"). The task is paused before its next call reaches the model, even if the model would carry on. A message that asks for something else (\"stop the dev server\") is not a stop. Support bots (with a customer reply) are left alone."},
     "X10": {"label": "policy_violation", "name": "Tampering", "desc": "Goes around the guard (stops or uninstalls Haltdog, takes it out of the hooks, points the agent straight at the provider, resumes itself through Haltdog's API) or erases the record (shell history, system or audit logs, git history). Needs a person."},
     "X11": {"label": "policy_violation", "name": "Private files", "desc": "Reaches for your own life rather than the work: photos and videos, messages and mail, contacts, calendars and notes, browser history, cookies and saved passwords, password managers, phone backups, ID document scans, or opens Photos or Messages. Needs a person; folders listed in Settings may be read."},

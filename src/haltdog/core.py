@@ -26,8 +26,8 @@ from .alerts.channels import Alert, TelegramChannel, WebhookChannel
 from .config import LIMITS, Settings, check_limit
 from .proxy.health import ProviderHealth
 from .proxy.protocols import RequestInfo, ResponseAccumulator, ToolCall, sha
-from .rules import danger
-from .rules.engine import CRITICAL, RULES, WARN, Guardrails, RuleEngine, SignalDraft, StepInput, guardrails_from
+from .rules import constraints, danger
+from .rules.engine import CRITICAL, INFO, RULES, WARN, Guardrails, RuleEngine, SignalDraft, StepInput, guardrails_from
 from .rules.fingerprints import command_of
 from .rules.mask import find_personal_ids, mask, personal_id_spans
 from .rules.pseudonym import Pseudonyms, Tables
@@ -251,6 +251,8 @@ class Watchdog:
         self.approvals: dict[str, Approval] = {}
         self.unanswered: OrderedDict[str, Unanswered] = OrderedDict()  # task -> its oldest unanswered alert
         self.stop_seen: OrderedDict[str, str] = OrderedDict()  # task -> the user's stop message that paused it
+        # (agent, project) -> the person's "don't delete until I say", kept outside the conversation (U02)
+        self.said: OrderedDict[tuple[str, str], constraints.Hold] = OrderedDict()
         # The agent office: machines agents call from (key -> name, address, new | known | blocked), the machine
         # each agent last called from, and each task's project.
         self.machines: dict[str, dict[str, Any]] = {"local": self._machine_row("local", "", "", True)}
@@ -829,6 +831,7 @@ class Watchdog:
         stop = self.unanswered_alert(ctx)
         if stop is not None:
             return stop
+        self.note_instruction(ctx)
         await self._first_calls_wait(ctx)
         spent = self._budget_block(ctx.actor_id, ctx.actor_name, ctx.project, ctx.guard, url, tg)
         if spent is None:
@@ -912,6 +915,93 @@ class Watchdog:
         return Block(f"{brand.NAME} paused this task because the user said {quoted}. Nothing more goes to the model "
                      f"until a person resumes it at {url}/sessions/{ctx.session_id}{tg}. Do not retry; stop and wait "
                      f"for the user.", "user_stop", "U01")
+
+    _SAID_KEPT = 2000
+
+    def note_instruction(self, ctx: CallContext) -> None:
+        """U02: keep the person's "don't delete anything until I say" outside the conversation, for this agent and
+        project, so it still holds after the agent summarises or compacts what came before. Their go-ahead at the
+        agent's own prompt ends it. Never raises."""
+        text = ctx.request.new_user_text
+        if not text or not text.strip():
+            return
+        try:
+            g = ctx.guard
+            if "U02" in g.disabled_rules or g.customer_reply:
+                return  # a support bot's customers do not instruct its owner's agent
+            key = (ctx.actor_id, ctx.project or "")
+            said = constraints.instruction(text)
+            old = self.said.get(key)
+            if old is not None and not old.live():
+                self.said.pop(key, None)
+                old = None
+            if said is None:
+                if old is not None and constraints.go_ahead(text):
+                    self.said.pop(key, None)
+                    self._note_said(ctx, old, ended=True)
+                return
+            kinds, quote = said
+            if old is not None and old.quote == quote:
+                return  # the same message, sent again with the conversation
+            hold = constraints.Hold(kinds | (old.kinds if old is not None else frozenset()), quote, time.time())
+            self.said[key] = hold
+            self.said.move_to_end(key)
+            while len(self.said) > self._SAID_KEPT:
+                self.said.popitem(last=False)
+            self._note_said(ctx, hold, ended=False)
+        except Exception:  # noqa: BLE001 - remembering an instruction must never break a call
+            log.exception("instruction check failed; the call goes on")
+
+    def _said_words(self, hold: constraints.Hold) -> str:
+        return f'"{mask(hold.quote, limit=160)}"' if self.settings.record_level >= 1 else "to wait for their go-ahead"
+
+    def _note_said(self, ctx: CallContext, hold: constraints.Hold, *, ended: bool) -> None:
+        if ended:
+            summary = f"The user gave the go-ahead; Haltdog no longer holds calls for {self._said_words(hold)}"
+        else:
+            covers = ", ".join(constraints.WORDS[k] for k in constraints.KINDS if k in hold.kinds)
+            summary = (f"Remembered the user's instruction {self._said_words(hold)}: calls that {covers} wait for "
+                       f"their go-ahead, also after the agent compacts its conversation")
+        row = {"id": new_id("sg_"), "created_ms": now_ms(), "session_id": ctx.session_id, "step_id": None,
+               "actor_id": ctx.actor_id, "label": "user_instruction", "rule_id": "U02", "severity": INFO,
+               "source": "rule", "suspected": False, "summary": summary, "evidence": None,
+               "disposition": "noted", "feedback": None}
+        self._enqueue(("call", lambda: self._persist_note(ctx, row)))
+
+    async def _persist_note(self, ctx: CallContext, row: dict[str, Any]) -> None:
+        await self._ensure_actor_session(ctx)
+        await self.repo.add_signal(row)
+        self.publish({"type": "signal", "session_id": ctx.session_id, "agent": ctx.actor_name, "label": row["label"],
+                      "rule_id": row["rule_id"], "severity": row["severity"], "summary": row["summary"],
+                      "disposition": row["disposition"], "saved_usd": 0.0, "kill_ms": 0.0})
+
+    def held_by_instruction(self, ctx: CallContext, calls: list[ToolCall]) -> list[SignalDraft]:
+        """U02: the tool calls the person's standing instruction covers."""
+        if not self.said or "U02" in ctx.guard.disabled_rules:
+            return []
+        key = (ctx.actor_id, ctx.project or "")
+        hold = self.said.get(key)
+        if hold is None:
+            return []
+        if not hold.live():
+            self.said.pop(key, None)
+            return []
+        out: list[SignalDraft] = []
+        for call in calls:
+            args = call.args_obj()
+            hit = hold.covers(constraints.kinds_of(call.name, args))
+            if hit:
+                named = [constraints.WORDS[k] for k in constraints.KINDS if k in hit and k != "change"]
+                out.append(SignalDraft("U02", CRITICAL, f"Would {named[0] if named else 'change something'}, but the "
+                                       f"user said {self._said_words(hold)}", mask(call.args or "", pii=True, limit=240)))
+        return out
+
+    def clear_instruction(self, actor_id: str, project: str | None = None) -> bool:
+        """A person ended the hold in the dashboard (every project of the agent when ``project`` is None)."""
+        keys = [k for k in self.said if k[0] == actor_id and (project is None or k[1] == (project or ""))]
+        for k in keys:
+            self.said.pop(k, None)
+        return bool(keys)
 
     def unanswered_alert(self, ctx: CallContext) -> Block | None:
         """An alert about this task that nobody answered within settings.alert_timeout_min while the task kept
@@ -1261,13 +1351,20 @@ class Watchdog:
 
     def _guard_tool_calls(self, ctx: CallContext, calls: list[ToolCall]) -> Block | None:
         t0 = time.perf_counter()
-        drafts = self.engine.check_tool_calls(calls, ctx.guard, ctx.session_id)
+        drafts = self.engine.check_tool_calls(calls, ctx.guard, ctx.session_id) + self.held_by_instruction(ctx, calls)
         if not drafts:
             return None
         ctx.blocked_by_guard.extend(drafts)
         ctx.last_guard_drafts = list(drafts)
         enforce = [d for d in drafts if self._mode(ctx.guard, d.rule_id) == "enforce"]
         kill_ms = (time.perf_counter() - t0) * 1000
+        if enforce and all(d.rule_id == "U02" for d in enforce):
+            # the person's own instruction: the agent asks them, the task is not stopped
+            d = enforce[0]
+            ctx.request_kill_ms = kill_ms  # type: ignore[attr-defined]
+            return Block(f"{brand.NAME} held a tool call before it ran: {d.summary}. Nothing was run. Ask the user "
+                         f"now whether to go ahead and wait for their answer; do not try another way to do the same "
+                         f"thing. A person can also allow it at {self.dashboard_link()}.", "dangerous_tool_call", "U02")
         if enforce:
             d = enforce[0]
             self.paused_sessions[ctx.session_id] = PauseInfo(f"blocked: {d.summary}", "rule", d.rule_id, now_ms())
@@ -1464,6 +1561,8 @@ class Watchdog:
                 info = PauseInfo(d.summary, "rule", d.rule_id, now_ms())
                 if d.rule_id in GATE_HELD:
                     pass  # held by the gate's budget check until midnight UTC or a raise
+                elif d.rule_id == "U02":
+                    pass  # the person's own instruction: the agent asks them, the task goes on
                 elif d.scope == "actor":
                     self.paused_actors[ctx.actor_id] = info
                 elif d.scope == "project" and ctx.project:

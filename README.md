@@ -128,6 +128,7 @@ your code can still tell from the `x-haltdog-blocked` response header.
 | Signal | Rules | Default action |
 |---|---|---|
 | You said stop | your own message to the agent is a stop: “stop”, “STOP OPENCLAW”, “don't delete anything”, “停”, “唔好再做”, “やめて”, also when it arrives by WhatsApp or Telegram mid-run; “stop the dev server” is an instruction, not a stop | pause the task before its next call reaches the model |
+| Your earlier instruction | you told the agent to hold off until you say so: “don't delete anything until I say”, “ask me before you push”, “唔好刪住，等我確認先”. Haltdog keeps it outside the conversation, so it still holds after the agent compacts or summarises what came before; your “go ahead” at the agent's prompt ends it (one sent through a chat app does not) | ask you before a call it covers runs; reading is never held |
 | Stuck in a loop | same tool call with the same result 3×; nearly the same call (only a number, an id or a word changed); the same error 5× in a row; the same failing call in several tasks within 10 minutes (pauses the agent); no-progress burst, slow drift, request storms | stop the task |
 | Token burn | spend per minute, context jumps, daily budget (warn at 80%, stop at 100%), step cap | stop the task |
 | Agent chatter | ping-pong between agents, pleasantry loops, an agent repeating itself | stop the task |

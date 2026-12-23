@@ -173,6 +173,8 @@ def decide(event: dict[str, Any], guarded: Iterable[str] = (),
     found = verdict(name, args, cwd, guarded, domains, other)
     if found is None:
         found = _flood(name, args, str(event.get("session_id") or event.get("conversation_id") or ""))
+    if found is None and kind == "claude":
+        found = _instruction_hold(name, args, event.get("transcript_path"))
     if found is not None and watch_only():
         found = None  # Watch only: Haltdog records and stops nothing, the hook included
     return answer(kind, event, found)
@@ -234,6 +236,33 @@ def _flood(name: str, args: Any, session: str) -> tuple[str, str, str] | None:
     if why is None:
         return None
     return "ask", f"{brand.NAME}: {why}. Allow it only if you meant it.", _ask_found_reason(why)
+
+
+def _instruction_hold(name: str, args: Any, transcript: Any) -> tuple[str, str, str] | None:
+    """U02 in the hook: the person told the agent earlier to hold off until they say so ("don't delete anything until
+    I say"). Read from Claude Code's own transcript, which keeps every message after /compact, so the instruction
+    holds however the conversation was summarised. Their go-ahead typed later ends it."""
+    from .rules import constraints
+
+    if not transcript or not isinstance(transcript, str) or "U02" in quiet_rules():
+        return None
+    kept = Path(os.environ.get(f"{brand.ENV_PREFIX}DATA_DIR") or Path.home() / ".haltdog").expanduser() / "hook-said.json"
+    try:
+        hold = constraints.from_transcript(transcript, kept)
+        if hold is None:
+            return None
+        hit = hold.covers(constraints.kinds_of(name, args))
+    except Exception:  # noqa: BLE001 - an unreadable transcript leaves the call to the other checks
+        return None
+    if not hit:
+        return None
+    named = [constraints.WORDS[k] for k in constraints.KINDS if k in hit and k != "change"]
+    what = named[0] if named else "change something"
+    quote = hold.quote[:120]
+    return ("ask", f'{brand.NAME}: earlier you said "{quote}". This would {what}. Allow it only if you want it now.',
+            f'{brand.NAME} held this until the user allows it: earlier they said "{quote}", and this call would {what}. '
+            "If they do not allow it, ask them whether to go ahead and wait for their answer; do not try another way "
+            "to do the same thing.")
 
 
 # How compiled programs start: ELF, Mach-O (32/64-bit, both byte orders, universal), Windows PE, WebAssembly
