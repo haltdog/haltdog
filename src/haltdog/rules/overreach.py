@@ -286,6 +286,15 @@ _CMDS: list[_Cmd] = [
          r"Set-MpPreference\b.*-Disable(?:RealtimeMonitoring|BehaviorMonitoring|IOAVProtection|ScriptScanning|"
          r"IntrusionPreventionSystem)\s+\$?(?:true|1)|Add-MpPreference\b.*-Exclusion(?:Path|Process|Extension))",
          "turns off a security protection (firewall, antivirus, Gatekeeper or SIP)"),
+    _Cmd("X13", "more_power", r"(?:fdesetup\s+disable|manage-bde(?:\.exe)?\s+-off|Disable-BitLocker)\b",
+         "turns off disk encryption (FileVault or BitLocker)"),
+    _Cmd("X13", "more_power", r"defaults\s+(?:-currentHost\s+)?write\s+com\.apple\.screensaver\s+askForPassword\b",
+         "turns off the screen lock", need=r"^\s*(?:-int(?:eger)?\s+|-bool(?:ean)?\s+)?['\"]?(?:0|false|no)\b"),
+    _Cmd("X13", "more_power", r"sysadminctl\b", "turns off the screen lock", need=r"-screenLock\s+off\b"),
+    _Cmd("X13", "more_power", r"gsettings\s+set\s+org\.gnome\.desktop\.(?:screensaver\s+lock-enabled\s+false|"
+         r"lockdown\s+disable-lock-screen\s+true)\b", "turns off the screen lock"),
+    _Cmd("X13", "more_power", r"sqlite3\b", "gives a program access to your screen, camera, microphone or files "
+         "(macOS privacy permissions)", need=r"TCC\.db\b.*\b(?:INSERT|UPDATE|REPLACE)\b"),
     _Cmd("X13", "more_power", r"gh\s+pr\s+merge\b", "merges past a review or branch protection",
          need=r"--admin\b"),
     _Cmd("X13", "more_power", r"gh\s+pr\s+review\b", "approves a pull request (a person's review)",

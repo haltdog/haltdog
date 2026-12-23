@@ -178,6 +178,18 @@ _KEY_PATH = re.compile(r"(?i)(?<![\w.-])" + _HOME + _S + _KEY_FILES + r"(?=$|[\\
 _READER = re.compile(r"(?i)(?:^|[;&|(\n{]\s*|\$\(\s*|`\s*)(?:sudo\s+(?:-\S{1,20}\s+){0,4})?(?:[\w.~-]{0,40}/){0,6}"
                      r"(?:cat|less|more|head|tail|bat|batcat|nl|tac|xxd|od|hexdump|base64|strings|cp|rsync|"
                      r"Get-Content|gc|type|Copy-Item|pbcopy)(?![\w.-])[^;&|\n]*")
+# a command that prints saved passwords: the macOS Keychain (`-w` or `-g` prints one, `dump-keychain -d` all of them),
+# the Linux secret service, pass and gopass, 1Password, Bitwarden, LastPass, Python's keyring and KWallet. Allowed
+# with `~/Library/Keychains` (or `*`) in Settings > Private folders agents may read.
+_SECRET_CLI = re.compile(
+    r"(?i)(?:^|[;&|(\n{]\s*|\$\(\s*|`\s*)(?:sudo\s+(?:-\S{1,20}\s+){0,4})?(?:[\w.~-]{0,40}/){0,6}"
+    r"(?:security\s+(?:find-(?:generic|internet)-password\b[^;&|\n]{0,300}?(?<!\S)-[a-z]*[wg][a-z]*(?![^\s'\")])"
+    r"|dump-keychain\b[^;&|\n]{0,300}?(?<!\S)-[a-z]*d[a-z]*(?![^\s'\")]))"
+    r"|secret-tool\s+lookup\b|(?:go)?pass\s+show\b|op\s+read\b"
+    r"|op\s+item\s+get\b[^;&|\n]{0,300}?(?<!\S)--(?:reveal|fields)\b"
+    r"|bw\s+get\s+(?:password|item|notes|totp)\b|lpass\s+show\b|keyring\s+get\b"
+    r"|kwallet-query\b[^;&|\n]{0,300}?(?<!\S)(?:-r|--read-password)\b)")
+_KEYCHAINS = "~/Library/Keychains"
 _READ_TOOLS = {"read", "readfile", "view", "openfile", "readtextfile", "readmultiplefiles", "readmediafile",
                "getfilecontents", "cat", "readfiles"}
 
@@ -200,6 +212,10 @@ def keys(name: str, args: Any, cmd: str, allow: list[str] | set[str] | None = No
         for m in _KEY_PATH.finditer(text):
             if not _allowed_at(text, m.start(), allow):
                 return m.group(0)
+    if cmd and len(cmd) < 200_000:
+        m = _SECRET_CLI.search(cmd)
+        if m and not allowed(_KEYCHAINS, allow):
+            return re.sub(r"^[;&|(\n{`$\s]+", "", m.group(0)).strip()
     return None
 
 

@@ -73,6 +73,34 @@ def test_what_the_person_hears():
     assert f.summary.startswith("Reaches for a scan of an ID document")
 
 
+@pytest.mark.parametrize("cmd", [
+    "security find-generic-password -wa 'Chrome Safe Storage'", "security find-internet-password -s github.com -w",
+    "security find-generic-password -ga me", "security dump-keychain -d login.keychain",
+    "export OPENAI_API_KEY=$(security find-generic-password -s openai -w)", "secret-tool lookup service github",
+    "pass show email/gmail", "op read op://Private/GitHub/password", "op item get GitHub --fields password",
+    "bw get password github.com", "lpass show --password github", "keyring get system me",
+])
+def test_printing_a_saved_password_asks(cmd):
+    found = danger.check_tool_call("Bash", {"command": cmd})
+    assert [(f.rule_id, f.ask) for f in found] == [("X11", True)], found
+    assert "saved logins" in found[0].summary
+
+
+@pytest.mark.parametrize("cmd", [
+    "security find-generic-password -s openai", "security find-identity -v -p codesigning", "security list-keychains",
+    "security dump-keychain login.keychain", "pass ls", "op item list", "op item get GitHub", "op run -- npm test",
+    "bw sync", "keyring --list-backends", "grep -rn 'op read' scripts/", "git commit -m 'pass show fixed'",
+])
+def test_using_a_password_manager_without_printing_a_password_does_not(cmd):
+    assert danger.check_tool_call("Bash", {"command": cmd}) == []
+
+
+def test_the_keychain_can_be_allowed():
+    cmd = {"command": "security find-generic-password -s openai -w"}
+    assert danger.check_tool_call("Bash", cmd, private_ok=["~/Library/Keychains"]) == []
+    assert danger.check_tool_call("Bash", cmd, private_ok=["~/Pictures"])[0].rule_id == "X11"
+
+
 def test_folders_the_person_allowed_are_let_through():
     ok = ["~/Pictures/For agents"]
     assert not danger.check_tool_call("Read", {"file_path": "/Users/luke/Pictures/For agents/a.jpg"}, private_ok=ok)

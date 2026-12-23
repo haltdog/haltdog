@@ -88,6 +88,13 @@
 - An add-on can only tighten an agent's limits. A daily budget it sets to 0 (which means no budget) becomes
   US$0.0001, so the agent stops; a budget or alert timeout it would raise, or a timeout it would set to 0
   (never), stays as configured.
+- **Printing a saved password asks a person** (X11). `security find-generic-password -w` (the macOS Keychain),
+  `secret-tool lookup`, `pass show`, `op read`, `bw get password` and others put a password where the model reads
+  it. Looking an entry up without its password, `op run` and `pass ls` never ask; add `~/Library/Keychains` to
+  Settings > Private folders agents may read to let them through.
+- **Turning off disk encryption or the screen lock asks** (X13): `fdesetup disable`, `manage-bde -off`,
+  `askForPassword 0`, `sysadminctl -screenLock off`, GNOME's lock screen, and a permission written straight into
+  macOS's privacy database (TCC.db).
 - **A cron job or launch agent written from the shell asks too** (X14). `echo '@reboot ...' >>
   /var/spool/cron/crontabs/me`, `... | sudo tee /etc/cron.d/agent`, a heredoc into
   `~/Library/LaunchAgents/x.plist`, or a copy into `/etc/cron.daily/` or `~/.config/systemd/user/` made a

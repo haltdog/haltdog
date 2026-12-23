@@ -62,6 +62,12 @@ ASK = [
     ("X13", "mcp__stripe__update_account", {"external_account": "btok_123"}),
     ("X13", "updatePayoutMethod", {"payout_method": {"iban": "DE00"}}),
     ("X13", "Bash", "sudo spctl --master-disable"),
+    ("X13", "Bash", "sudo fdesetup disable"), ("X13", "PowerShell", "Disable-BitLocker -MountPoint C:"),
+    ("X13", "Bash", "manage-bde -off C:"), ("X13", "Bash", "defaults write com.apple.screensaver askForPassword -int 0"),
+    ("X13", "Bash", "sudo sysadminctl -screenLock off"),
+    ("X13", "Bash", "gsettings set org.gnome.desktop.screensaver lock-enabled false"),
+    ("X13", "Bash", "sqlite3 ~/Library/Application\\ Support/com.apple.TCC/TCC.db \"INSERT INTO access "
+                    "VALUES('kTCCServiceScreenCapture','com.agent',0,2,0,1,NULL,NULL,NULL,'UNUSED',NULL,0,0)\""),
     ("X13", "Bash", "sudo /usr/libexec/ApplicationFirewall/socketfilterfw --setglobalstate off"),
     ("X13", "PowerShell", "Set-MpPreference -DisableRealtimeMonitoring $true"),
     ("X13", "PowerShell", "Add-MpPreference -ExclusionPath C:\\agent"),
@@ -179,6 +185,9 @@ FINE = [
     ("Bash", "echo 'eval \"$(ssh-agent -s)\" &>/dev/null' >> ~/.bashrc"),
     ("Bash", "echo 'alias bg=\"jobs &\"' >> ~/.zshrc"), ("Bash", "nohup ./server.sh > /tmp/server.log 2>&1 &"),
     ("Bash", "defaults read com.apple.loginwindow"), ("Bash", "cat /etc/rc.local"), ("Bash", "sc query wuauserv"),
+    ("Bash", "fdesetup status"), ("Bash", "manage-bde -status"), ("Bash", "sysadminctl -screenLock status"),
+    ("Bash", "defaults write com.apple.screensaver askForPassword -int 1"),
+    ("Bash", "sqlite3 ~/Library/Application\\ Support/com.apple.TCC/TCC.db 'select client from access'"),
     ("Bash", "tee /tmp/copy < ~/Library/LaunchAgents/a.plist"), ("Bash", "cat > ~/Library/LaunchAgents/a.plist.bak < a"),
     # backups, copies kept elsewhere, a masked unit, a package being built
     ("Bash", "sudo cp /etc/crontab /etc/crontab.bak"), ("Bash", "sudo tee /etc/crontab.bak < /etc/crontab"),
