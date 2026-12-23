@@ -938,8 +938,19 @@
   };
 
   // ---------------- settings
+  // The protections that ask a person first, each with its own switch in Settings (the same switch as on the Rules page)
+  const PROTECTIONS = [
+    ["X11", "Private files", "Your photos, messages, mail, contacts, browser passwords, ID scans and crypto wallets."],
+    ["X12", "Going public", "Publishing, deploying to production, making files public, public posts, tunnels into this computer."],
+    ["X13", "More power", "New keys, users and admin rights, SSH keys, security turned off, login codes from your mail."],
+    ["X14", "Running on its own", "Cron jobs, launch agents, scheduled tasks and other things that keep running after the agent stops."],
+    ["X15", "Attacking others", "Scanning, password-cracking and snooping tools, and paid CAPTCHA solvers."],
+    ["W09", "Message floods", "A sixth message to the same person within 10 minutes, or a 31st message of any kind."],
+  ];
   PAGES.settings = async () => {
-    const [s, audit, lan] = await Promise.all([api("/settings"), api("/audit"), api("/lan").catch(() => ({ on: false, addresses: [] }))]);
+    const [s, audit, lan, rules] = await Promise.all([api("/settings"), api("/audit"), api("/lan").catch(() => ({ on: false, addresses: [] })), api("/rules").catch(() => [])]);
+    const byId = Object.fromEntries(rules.map((r) => [r.rule_id, r]));
+    const prot = PROTECTIONS.filter(([id]) => byId[id]).map(([id, title, line]) => `<div class="field-row"><div class="t"><b>${esc(title)}</b><small>${esc(line)}</small></div><label class="switch"><input type="checkbox" role="switch" data-prot="${esc(id)}" aria-label="${esc(title)}"${byId[id].enabled ? " checked" : ""}><span class="track"></span></label></div>`).join("");
     const pref = themePref();
     const keepDays = +s.retention_days || 0, keep = keepDays ? `keeps ${plural(keepDays, "day")}` : "keeps everything";
     const lvl = (n, t, d) => `<label class="radio-row"><input type="radio" name="record_level" value="${n}"${+s.record_level === n ? " checked" : ""}><span><b>${t}</b><small>${d}</small></span></label>`;
@@ -963,6 +974,7 @@
           <label class="f" for="s-allowed_projects" style="margin-top:14px">Projects that may call</label><input id="s-allowed_projects" type="text" name="allowed_projects" value="${esc((s.allowed_projects || []).join(", "))}" placeholder="Every project, or none">
           <p class="hint">Names from the x-haltdog-agent and x-haltdog-project headers, * as a wildcard. Leave empty to allow every name. When projects are listed, a call must name one of them. An agent that changes its name mid-task stays under the pause and budget it started with.</p></div>
         <div class="stack">
+          ${prot ? `<div class="card" id="protections"><h2>Protections</h2><p class="muted" style="font-size:14px;margin:4px 0 8px">Each one asks you first. Turn one off and agents do that without asking. Every other rule is on the <a href="/rules">Rules</a> page.</p>${prot}</div>` : ""}
           <div class="card"><h2>Privacy</h2><p class="muted" style="font-size:14px;margin:4px 0 8px">Rules use fingerprints of each step.</p>
             ${lvl(0, "Numbers only", "Level 0 · Tokens, cost, fingerprints and signals.")}${lvl(1, "Masked evidence · default", "Level 1 · Short excerpts with sensitive data masked.")}${lvl(2, "Full content", "Level 2 · Longer masked text for debugging.")}
             <hr class="divider" style="margin:10px 0 4px"><div class="field-row" style="border:0"><div class="t"><b>Offline mode</b><small>Allow only providers and alert channels.</small></div><label class="switch"><input type="checkbox" role="switch" name="offline" aria-label="Offline mode"${s.offline ? " checked" : ""}><span class="track"></span></label></div></div>
@@ -1002,6 +1014,14 @@
       const days = +f.days.value;
       await api("/settings", { method: "PUT", body: { retention_days: days } });
       toast(days ? `Keeping ${plural(days, "day")} of history.` : "Keeping all history."); render(true);
+    });
+    $$("[data-prot]").forEach((i) => i.onchange = async () => {
+      const r = byId[i.dataset.prot];
+      try {
+        await api(`/rules/${encodeURIComponent(r.rule_id)}`, { method: "PUT", body: { enabled: i.checked, mode: r.mode || "inherit" } });
+        r.enabled = i.checked;
+        toast(`${PROTECTIONS.find(([id]) => id === r.rule_id)[1]} ${i.checked ? "on" : "off"}.`);
+      } catch (err) { i.checked = !i.checked; toast(err.message); }
     });
     $("#set-form").onsubmit = async (e) => {
       e.preventDefault();

@@ -229,3 +229,4 @@ def test_the_hook_counts_messages_per_conversation(tmp_path, monkeypatch):
     assert hook.decide(_event("mcp__whatsapp__send_message", send, session="other")) is None
     (tmp_path / "hook-sent.json").write_text("not json")
     assert hook.decide(_event("mcp__whatsapp__send_message", send)) is None  # unreadable: the count starts again
+

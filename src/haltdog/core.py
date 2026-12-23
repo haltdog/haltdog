@@ -36,6 +36,23 @@ from .store import Repository, StepWrite, day_of, new_id, now_ms
 
 log = logging.getLogger("haltdog")
 
+# Early test plans named the headers X-AI-Monitor-* (and x-aimonitor-*): they are not read, so say once which to send
+_OLD_HEADER = re.compile(r"^x-ai-?monitor-([a-z-]+)$")
+_old_headers_seen: set[str] = set()
+
+
+def _warn_old_headers(headers: Any) -> None:
+    try:
+        names = [k.lower() for k in headers.keys()]
+    except Exception:
+        return
+    for name in names:
+        m = _OLD_HEADER.match(name) if name.startswith("x-ai") else None
+        if m and name not in _old_headers_seen and len(_old_headers_seen) < 32:
+            _old_headers_seen.add(name)
+            log.warning("Header %s is the old AI Monitor name and is not read; send %s%s instead", name,
+                        brand.HEADER_PREFIX, m.group(1))
+
 _SAFE_ID = re.compile(r"[^A-Za-z0-9_.:\-]")
 
 SETTING_KEYS = {
@@ -506,6 +523,7 @@ class Watchdog:
 
     # ------------------------------------------------------------------ identification
     def identify(self, headers: Any, info: RequestInfo, provider: str) -> tuple[str, str, str, str, str]:
+        _warn_old_headers(headers)
         ua = headers.get("user-agent", "")
         agent = headers.get(f"{brand.HEADER_PREFIX}agent")
         tool, default = "api", f"{provider.capitalize()} agent"
