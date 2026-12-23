@@ -25,7 +25,7 @@ from . import brand, pricing
 from .alerts.channels import Alert, TelegramChannel, WebhookChannel
 from .config import LIMITS, Settings, check_limit
 from .proxy.health import ProviderHealth
-from .proxy.protocols import RequestInfo, ResponseAccumulator, ToolCall
+from .proxy.protocols import RequestInfo, ResponseAccumulator, ToolCall, sha
 from .rules import danger
 from .rules.engine import CRITICAL, RULES, WARN, Guardrails, RuleEngine, SignalDraft, StepInput, guardrails_from
 from .rules.fingerprints import command_of
@@ -143,6 +143,8 @@ class CallContext:
     renamed_from: tuple[str, str, str | None, str] | None = None
     refusals: int = 0  # refused calls of this task in the current minute, this one included
     machine: str = "local"  # the machine the call came from (x-haltdog-machine, else its address)
+    raw_body: bytes | None = None  # the request as sent: the personal-ID guard reads all of it
+    held: tuple[int, float] | None = None  # (id, US$) set aside for this call against a budget until it is counted
 
 
 @dataclass
@@ -256,6 +258,12 @@ class Watchdog:
         self.session_project: dict[str, str] = {}
         self.paused_projects: dict[str, PauseInfo] = {}
         self.cost_today_project: dict[str, float] = {}
+        self.project_case: dict[str, str] = {}  # casefolded project name -> the spelling Haltdog keeps
+        # Budget set aside for calls on their way (AUD-03): twenty calls at once on the last dollar of a budget
+        # each saw the dollar free. id -> (agent, project, US$, until)
+        self.holds: OrderedDict[int, tuple[str, str | None, float, float]] = OrderedDict()
+        self._hold_seq = 0
+        self.call_cost: dict[str, float] = {}  # agent -> a running average of what one call costs
         self.stats = {"requests": 0, "gate_ms_total": 0.0, "rule_ms_max": 0.0, "fail_open": 0}
         self.otel: Any = None  # OtlpExporter when OTEL_EXPORTER_OTLP_ENDPOINT is set
         self.extra_channels: list[Any] = []  # add-on alert channels: factory(wd) -> channel or None
@@ -572,7 +580,7 @@ class Watchdog:
     def prepare(self, provider: str, protocol: str, info: RequestInfo, headers: Any, client: str = "") -> CallContext:
         actor_id, name, sid, tool, billing = self.identify(headers, info, provider)
         self.actor_names.setdefault(actor_id, name)
-        project = clean_name(headers.get(f"{brand.HEADER_PREFIX}project")) or None
+        project = self.canonical_project(clean_name(headers.get(f"{brand.HEADER_PREFIX}project")) or None)
         ctx = CallContext(provider=provider, protocol=protocol, request=info, actor_id=actor_id, actor_name=name,
                           session_id=sid, tool=tool, billing=billing, guard=self.guardrails_for(actor_id),
                           project=project)
@@ -687,7 +695,10 @@ class Watchdog:
         info = ctx.request
         if len(info.system_text.strip()) + len(info.first_user_text.strip()) < _MEANINGFUL_START:
             return None  # "hi" starts many conversations; too common to tell one from another
-        key = info.conversation_key
+        # The end user keeps a support bot's customers apart; for any other agent a new X-Haltdog-User on the
+        # same conversation is not a new conversation.
+        key = info.conversation_key if ctx.guard.customer_reply else sha(
+            f"{info.protocol}|{info.system_text[:2000]}|{info.first_user_text[:2000]}", 20)
         owner = self.conv_owner.get(key)
         if owner is None:
             self.conv_owner[key] = (ctx.actor_id, ctx.actor_name, ctx.project, ctx.session_id, now)
@@ -695,12 +706,27 @@ class Watchdog:
                 self.conv_owner.popitem(last=False)
             return None
         o_actor, o_name, o_project, o_session, since = owner
-        if ctx.actor_id != o_actor and actor_seen <= since:
-            return None  # another agent that was already calling, with the same prompt: not a rename
+        if ctx.actor_id != o_actor and actor_seen <= since and not self._stopped_owner(o_actor, o_project, o_session):
+            # another agent that was already calling, with the same prompt: not a rename. Unless the conversation's
+            # first agent is paused or out of budget: then taking an older agent's name is no way out either.
+            return None
         renamed = (ctx.actor_id != o_actor
                    or (ctx.project != o_project and (ctx.project is None or project_seen > since))
                    or ctx.session_id != o_session)
         return (o_actor, o_name, o_project, o_session) if renamed else None
+
+    def _stopped_owner(self, actor_id: str, project: str | None, session_id: str) -> bool:
+        if actor_id in self.paused_actors or (project and project in self.paused_projects) \
+                or session_id in self.paused_sessions:
+            return True
+        try:
+            budget = self.guardrails_for(actor_id).daily_budget_usd
+            if budget > 0 and self.cost_today.get(actor_id, 0.0) >= budget:
+                return True
+            pb = self.project_budget(project) if project else 0.0
+            return bool(project) and pb > 0 and self.cost_today_project.get(project, 0.0) >= pb
+        except Exception:  # noqa: BLE001
+            return False
 
     def identity_block(self, ctx: CallContext) -> Block | None:
         """Allow-lists a person set (Settings > Agents / Projects that may call), and pauses that a renamed
@@ -800,12 +826,30 @@ class Watchdog:
         if stop is not None:
             return stop
         spent = self._budget_block(ctx.actor_id, ctx.actor_name, ctx.project, ctx.guard, url, tg)
+        if spent is None:
+            spent = self._hold_budget(ctx, url, tg)
         if spent is None and ctx.renamed_from is not None:
             o_actor, o_name, o_project, _ = ctx.renamed_from
             spent = self._budget_block(o_actor, o_name, o_project, self.guardrails_for(o_actor), url, tg)
             if spent is not None:
                 spent.message = (f"{spent.message} This conversation started under that name; a new agent or "
                                  f"project name does not reset a budget.")
+        if spent is not None:
+            return spent
+        return await self.personal_data_check(ctx)
+
+    async def gate_other(self, ctx: CallContext) -> Block | None:
+        """The gate for paid calls that are not a conversation (embeddings, images, audio, batches, legacy
+        completions): pauses, allow-lists and spent budgets hold, and personal IDs are kept from the model."""
+        day = day_of(now_ms())
+        if day != self.today:
+            await self._load_today()
+        stop = self.pause_block(ctx)
+        if stop is not None:
+            return stop
+        url = self.dashboard_link()
+        tg = " or in Telegram" if self.settings.telegram_bot_token and self.settings.telegram_chat_id else ""
+        spent = self._budget_block(ctx.actor_id, ctx.actor_name, ctx.project, ctx.guard, url, tg)
         if spent is not None:
             return spent
         return await self.personal_data_check(ctx)
@@ -956,6 +1000,65 @@ class Watchdog:
                      dashboard_url=f"{self.settings.dashboard_url}/sessions/{ctx.session_id}", project=ctx.project,
                      customer_reply=ctx.guard.customer_reply if kind == "paused" else "")
 
+    def _held(self, actor_id: str, project: str | None) -> tuple[float, float]:
+        """US$ set aside for calls of this agent, and of this project, still on their way."""
+        now = time.monotonic()
+        while self.holds:
+            first = next(iter(self.holds.values()))
+            if first[3] > now:
+                break
+            self.holds.popitem(last=False)
+        a = sum(v[2] for v in self.holds.values() if v[0] == actor_id)
+        p = sum(v[2] for v in self.holds.values() if project and v[1] == project)
+        return a, p
+
+    def _estimate(self, ctx: CallContext) -> float:
+        """What this call may cost: its input as sent and the output it asks for, at the model's price; no more
+        than twice what this agent's calls have cost lately, so a long cached context is not counted as new."""
+        info = ctx.request
+        out = min(info.max_output or 1024, 32_000)
+        est, _ = pricing.cost_usd(info.model, input_tokens=max(info.total_chars // 4, 1), output_tokens=out,
+                                  extra=self.price_extra)
+        avg = self.call_cost.get(ctx.actor_id)
+        if avg:
+            est = min(est, max(avg * 2, 0.0005))
+        return est
+
+    def _hold_budget(self, ctx: CallContext, url: str, tg: str) -> Block | None:
+        """Refuse a call when the calls already on their way would take the agent or project past its budget;
+        otherwise set this call's likely cost aside until it is counted."""
+        g = ctx.guard
+        agent_budget = g.daily_budget_usd if ("B01" not in g.disabled_rules and self._mode(g, "B01") == "enforce") else 0
+        project_budget = (self.project_budget(ctx.project) if ctx.project and "B05" not in g.disabled_rules
+                          and self._mode(g, "B05") == "enforce" else 0.0)
+        if agent_budget <= 0 and project_budget <= 0:
+            return None
+        held_a, held_p = self._held(ctx.actor_id, ctx.project)
+        if agent_budget > 0 and self.cost_today.get(ctx.actor_id, 0.0) + held_a >= agent_budget:
+            return Block(f"{brand.NAME}: agent '{ctx.actor_name}' would pass its daily budget of "
+                         f"${agent_budget:,.2f} with the calls it already has running. Wait for them to finish; "
+                         f"a person can raise the budget at {url}{tg}.", "budget_exhausted", "B01")
+        if project_budget > 0 and self.cost_today_project.get(ctx.project or "", 0.0) + held_p >= project_budget:
+            return Block(f"{brand.NAME}: project '{ctx.project}' would pass its daily budget of "
+                         f"${project_budget:,.2f} with the calls already running. Wait for them to finish; a person "
+                         f"can raise the budget at {url}/agents{tg}.", "project_budget_exhausted", "B05")
+        try:
+            est = self._estimate(ctx)
+        except Exception:  # noqa: BLE001 - an unknown price holds nothing rather than stopping the call
+            return None
+        self._hold_seq += 1
+        ttl = float(self.settings.upstream_timeout_s or 600) + 30
+        self.holds[self._hold_seq] = (ctx.actor_id, ctx.project, est, time.monotonic() + ttl)
+        ctx.held = (self._hold_seq, est)
+        while len(self.holds) > 10_000:
+            self.holds.popitem(last=False)
+        return None
+
+    def release_hold(self, ctx: CallContext | None) -> None:
+        if ctx is not None and ctx.held is not None:
+            self.holds.pop(ctx.held[0], None)
+            ctx.held = None
+
     def _budget_block(self, actor_id: str, actor_name: str, project: str | None, g: Guardrails, url: str,
                       tg: str) -> Block | None:
         if project:
@@ -994,7 +1097,12 @@ class Watchdog:
         Fail-closed, unlike the rest of the gate: a call that cannot be checked is refused too."""
         req = ctx.request
         try:
-            outgoing = req.new_user_text + "\n" + "\n".join(r.text for r in req.tool_results)
+            if ctx.raw_body is not None:
+                # All of it: the system prompt, every message and every tool result. Older turns were checked
+                # when they were new, but a client can send a conversation Haltdog never saw.
+                outgoing = Pseudonyms.readable_text(ctx.raw_body)
+            else:
+                outgoing = req.new_user_text + "\n" + "\n".join(r.text for r in req.tool_results)
             if len(outgoing) > self._ID_SCAN_LIMIT:
                 found = "more new text than it can check in one call"
             else:
@@ -1191,6 +1299,7 @@ class Watchdog:
             self.stats["fail_open"] += 1
             log.exception("rule evaluation failed; failing open")
         finally:
+            self.release_hold(ctx)
             self.done_evaluating(ctx.session_id)
 
     def _evaluate(self, ctx: CallContext, acc: ResponseAccumulator, *, status: int, latency_ms: float,
@@ -1214,6 +1323,10 @@ class Watchdog:
                            tokens_per_s=tps, error_kind=error_kind)
 
         self.cost_today[ctx.actor_id] = self.cost_today.get(ctx.actor_id, 0.0) + cost
+        self.release_hold(ctx)
+        if cost > 0:
+            prev = self.call_cost.get(ctx.actor_id)
+            self.call_cost[ctx.actor_id] = cost if prev is None else prev * 0.8 + cost * 0.2
         project_over = None
         if ctx.project:
             before = self.cost_today_project.get(ctx.project, 0.0)
@@ -1618,8 +1731,29 @@ class Watchdog:
         self.publish({"type": "resume", "actor_id": actor_id})
 
     # ------------------------------------------------------------------ projects (blast radius)
+    def canonical_project(self, name: str | None) -> str | None:
+        """One project, however a call capitalises it: `billing` is the `Billing` that is paused or has a budget,
+        so a different case is not a way around them. The first spelling seen is kept."""
+        if not name:
+            return name
+        key = name.casefold()
+        known = self.project_case.get(key)
+        if known is not None:
+            return known
+        for n in [*self.paused_projects, *(self.settings.project_budgets or {}), *self.cost_today_project]:
+            if n.casefold() == key:
+                name = n
+                break
+        self.project_case[key] = name
+        while len(self.project_case) > 5000:
+            self.project_case.pop(next(iter(self.project_case)))
+        return name
+
     def project_budget(self, name: str) -> float:
-        own = (self.settings.project_budgets or {}).get(name)
+        budgets = self.settings.project_budgets or {}
+        own = budgets.get(name)
+        if own is None:
+            own = next((v for k, v in budgets.items() if k.casefold() == name.casefold()), None)
         return float(own) if own is not None else float(self.settings.project_daily_budget_usd or 0.0)
 
     async def _save_paused_projects(self) -> None:
@@ -1628,12 +1762,14 @@ class Watchdog:
             for n, p in self.paused_projects.items()}})
 
     async def pause_project(self, name: str, by: str, reason: str = "paused by a person") -> None:
+        name = self.canonical_project(name) or name
         self.paused_projects[name] = PauseInfo(reason, by, None, now_ms())
         await self._save_paused_projects()
         await self.repo.audit(by, "project_paused", {"project": name})
         self.publish({"type": "project_pause", "project": name})
 
     async def resume_project(self, name: str, by: str) -> None:
+        name = self.canonical_project(name) or name
         self.paused_projects.pop(name, None)
         self.engine.forget_failures(project=name)
         for key, q in self.recent_pauses.items():

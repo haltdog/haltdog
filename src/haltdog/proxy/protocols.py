@@ -79,6 +79,7 @@ class RequestInfo:
     new_chars: int = 0
     total_chars: int = 0
     end_user: str = ""  # who the agent is talking to, when the request says (metadata.user_id, user, ...)
+    max_output: int = 0  # the most output tokens the call asked for (max_tokens and the like), 0 when it did not say
 
     @property
     def conversation_key(self) -> str:
@@ -257,6 +258,7 @@ def parse_request(protocol: str, path: str, query: str, body: bytes) -> RequestI
     if not isinstance(data, dict):
         return info
     info.end_user = _end_user(data)
+    info.max_output = _max_output(data)
     try:
         _parse_body(info, protocol, kind, path, data)
     except Exception:  # noqa: BLE001 - keep what was read; the gate still runs on it
@@ -264,6 +266,16 @@ def parse_request(protocol: str, path: str, query: str, body: bytes) -> RequestI
     if b"\\ud" in body or b"\\uD" in body:
         _no_lone_surrogates(info)
     return info
+
+
+def _max_output(data: dict[str, Any]) -> int:
+    gen = data.get("generationConfig") if isinstance(data.get("generationConfig"), dict) else {}
+    opts = data.get("options") if isinstance(data.get("options"), dict) else {}
+    for v in (data.get("max_tokens"), data.get("max_output_tokens"), data.get("max_completion_tokens"),
+              gen.get("maxOutputTokens"), opts.get("num_predict")):
+        if isinstance(v, int) and not isinstance(v, bool) and v > 0:
+            return v
+    return 0
 
 
 def _fix(text: str | None) -> str | None:

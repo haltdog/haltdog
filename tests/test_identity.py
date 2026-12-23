@@ -58,9 +58,10 @@ async def test_a_paused_agent_cannot_carry_on_under_a_new_name(tmp_path):
             {"role": "assistant", "content": "Working on it."}, {"role": "user", "content": "go on"}))
         assert r.status_code == 403 and r.headers["x-haltdog-blocked"] == "renamed_while_paused"
         assert "bookkeeper" in r.json()["error"]["message"] and len(up.requests) == calls
-        # an agent that existed before the conversation started is not caught by it
+        # an agent that existed before the conversation started is no way out while its first agent is paused
+        # (audit AUD-02: taking an older agent's name lifted the pause)
         r = await client.post("/anthropic/v1/messages", headers=_hdr("old-hand"), json=_conv())
-        assert r.status_code == 200
+        assert r.headers.get("x-haltdog-blocked") == "renamed_while_paused"
         r = await client.post("/anthropic/v1/messages", headers=_hdr("會計"), json=_conv())
         assert r.headers.get("x-haltdog-blocked") == "renamed_while_paused"
         # other conversations of the new name are fine

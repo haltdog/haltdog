@@ -247,6 +247,7 @@ class Forwarder:
         self.extra_clients = extra_clients or {}
 
     async def _refuse(self, ctx: CallContext, block: Block, body: bytes, query: str) -> Response:
+        self.wd.release_hold(ctx)  # a refused call spends nothing
         self.wd.record_block(ctx, block)
         await self.wd.slow_repeat(ctx)
         return stopped_response(ctx, block, body, query)
@@ -262,9 +263,23 @@ class Forwarder:
         try:
             info = parse_request(provider.protocol, "/" + path, query, body)
             kind = info.kind
+            if info.kind == "other" and request.method == "POST":
+                # Embeddings, images, audio, batches, legacy completions: paid like chat, so a pause, a spent
+                # budget and the personal-ID guard hold here too. They are passed through unrecorded.
+                other = self.wd.prepare(provider_name, protocol, info, request.headers,
+                                        client=request.client.host if request.client else "")
+                other.raw_body = body
+                block = await self.wd.gate_other(other)
+                if block:
+                    return await self._refuse(other, block, body, query)
+                if other.pseudo is not None:
+                    body, block = await self.wd.pseudonymise(other, body)
+                    if block:
+                        return await self._refuse(other, block, body, query)
             if info.kind != "other" and request.method == "POST":
                 ctx = self.wd.prepare(provider_name, protocol, info, request.headers,
                                       client=request.client.host if request.client else "")
+                ctx.raw_body = body
                 if (protocol == "openai" and info.kind == "chat"
                         and provider_name in self.wd.settings.stream_usage_providers):
                     patched = _with_stream_usage(body)
