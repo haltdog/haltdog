@@ -9,6 +9,7 @@ from __future__ import annotations
 import errno
 import json
 import os
+import re
 import shutil
 import socket
 import sqlite3
@@ -17,6 +18,7 @@ import sys
 import tempfile
 import urllib.error
 import urllib.request
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from urllib.parse import urlparse
@@ -250,6 +252,12 @@ def _reach(name: str, base_url: str, env: dict[str, str]) -> Check:
     except OSError as exc:
         local = host in _LOOPBACK or host.startswith("host.docker")
         hint = "Is it running?" if local else "Only matters if your agents use it: check DNS, firewall or proxy."
+        if local and in_wsl(env):
+            hint = ("Is it running? If it runs on Windows, WSL reaches it at the Windows address, not 127.0.0.1: "
+                    "set OLLAMA_HOST=http://<Windows IP>:11434 (start Ollama on Windows with OLLAMA_HOST=0.0.0.0), "
+                    "or turn on networkingMode=mirrored in %UserProfile%\\.wslconfig.") if name == "ollama" else (
+                    "Is it running? A server on Windows is not 127.0.0.1 inside WSL unless WSL uses mirrored "
+                    "networking (networkingMode=mirrored in .wslconfig).")
         return Check(f"Upstream {name}", WARN, f"cannot connect to {host}:{port} ({exc.__class__.__name__})", hint)
     return Check(f"Upstream {name}", OK, f"{host}:{port} reachable")
 
@@ -307,6 +315,53 @@ def _claude_hook(env: dict[str, str]) -> Check | None:
     return Check("Claude Code hook", OK, f"set up in {found[0]}")
 
 
+def in_wsl(env: Mapping[str, str]) -> bool:
+    """Running inside Windows Subsystem for Linux."""
+    if env.get("WSL_DISTRO_NAME") or env.get("WSL_INTEROP"):
+        return True
+    try:
+        return "microsoft" in Path("/proc/sys/kernel/osrelease").read_text(encoding="utf-8").lower()
+    except OSError:
+        return False
+
+
+def _wsl(settings, env: dict[str, str]) -> Check | None:
+    """How Windows apps and this WSL copy reach each other (Day 2 review: Cursor on Windows, agents in WSL)."""
+    if not in_wsl(env):
+        return None
+    return Check("WSL", INFO, f"Windows apps (Cursor, Claude Code for Windows) reach this {brand.NAME} at "
+                              f"http://127.0.0.1:{settings.port} through WSL's localhost forwarding. Programs on Windows "
+                              f"are not 127.0.0.1 from here unless WSL uses mirrored networking.")
+
+
+def _tool_hooks(env: dict[str, str]) -> list[Check]:
+    """Whether Cursor and GitHub Copilot CLI run `haltdog hook` (only for the tools installed here)."""
+    home = env.get("HOME") or env.get("USERPROFILE")
+    if not home:
+        return []
+    out: list[Check] = []
+    tools = (("Cursor hook", Path(home) / ".cursor", [Path(home) / ".cursor" / "hooks.json",
+                                                      Path.cwd() / ".cursor" / "hooks.json"]),
+             ("Copilot CLI hook", Path(home) / ".copilot",
+              [*sorted((Path(home) / ".copilot" / "hooks").glob("*.json")), Path(home) / ".copilot" / "settings.json",
+               *sorted((Path.cwd() / ".github" / "hooks").glob("*.json"))]))
+    for label, folder, files in tools:
+        if not folder.is_dir():
+            continue
+        found = None
+        for f in files:
+            try:
+                text = f.read_text(encoding="utf-8")
+            except OSError:
+                continue
+            if re.search(r'"(?:command|bash|powershell)"\s*:\s*"[^"]*haltdog[^"]*\shook\b', text):
+                found = f
+                break
+        out.append(Check(label, OK, f"set up in {found}") if found else
+                   Check(label, INFO, "not set up (optional: `haltdog hook` checks its shell and MCP calls, see the README)"))
+    return out
+
+
 def run_checks(env: dict[str, str] | None = None, *, online: bool = True) -> list[Check]:
     env = dict(os.environ if env is None else env)
     checks = [Check(brand.NAME, INFO, __version__), _python()]
@@ -341,6 +396,10 @@ def run_checks(env: dict[str, str] | None = None, *, online: bool = True) -> lis
     hook = _claude_hook(env)
     if hook:
         checks.append(hook)
+    checks += _tool_hooks(env)
+    wsl = _wsl(settings, env)
+    if wsl:
+        checks.append(wsl)
     return checks
 
 

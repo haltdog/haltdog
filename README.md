@@ -135,22 +135,41 @@ which looks exactly like an agent repeating itself; with one, each conversation 
 “Saved” figures are estimates: spend per minute at the moment of the stop × 30 minutes, capped by the
 remaining daily budget. Blocked dangerous actions never claim a dollar figure.
 
-### Claude Code hook (optional)
+### Hooks for Claude Code, Cursor and Copilot CLI (optional)
 
-`haltdog hook` runs the same dangerous-action checks as a Claude Code `PreToolUse` hook, locally, with no server
-needed: about 0.1 s a call, most of it Python starting. It also covers tool calls that never pass through the
-proxy (a subscription login, local MCP servers). Add to `~/.claude/settings.json`:
+`haltdog hook` runs the same dangerous-action checks as a hook, locally, with no server needed: about 0.1 s a
+call, most of it Python starting. It also covers tool calls that never pass through the proxy (a subscription
+login, local MCP servers). It reads which tool is asking from the event and answers in that tool's format.
+
+Claude Code, in `~/.claude/settings.json`:
 
 ```json
 {"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "haltdog hook", "timeout": 10}]}]}}
 ```
+
+Cursor, in `~/.cursor/hooks.json` (shell commands and MCP calls):
+
+```json
+{"version": 1, "hooks": {"beforeShellExecution": [{"command": "haltdog hook", "timeout": 10}],
+                         "beforeMCPExecution": [{"command": "haltdog hook", "timeout": 10}]}}
+```
+
+GitHub Copilot CLI, in `~/.copilot/hooks/haltdog.json` (or a repository's `.github/hooks/haltdog.json`):
+
+```json
+{"version": 1, "hooks": {"preToolUse": [{"type": "command", "command": "haltdog hook", "timeoutSec": 10}]}}
+```
+
+On Windows, use the full path that `where haltdog` prints if the tool does not find `haltdog`. `haltdog doctor`
+says which of these tools run the hook, and, inside WSL, how Windows apps reach Haltdog.
 
 A command that runs a shell script (`bash teardown.sh`, `./teardown.sh`, `source env.sh`) is checked against the
 script's lines, read from disk, so writing a blocked command into a file and running the file does not get around
 it. The proxy does the same for scripts the agent wrote earlier in the task.
 
 Tools in your `guarded_tools` list (for example `mcp__vercel__*` or `mcp__gmail__send_*`) get an **ask** instead:
-Claude Code asks you before each call. The hook reads the list from `HALTDOG_GUARDED_TOOLS`, `haltdog.yaml` or
+the tool asks you before each call (Cursor asks for MCP calls; its `preToolUse` hook cannot ask, so there they
+are blocked). The hook reads the list from `HALTDOG_GUARDED_TOOLS`, `haltdog.yaml` or
 the dashboard's Settings, and `allowed_domains` the same way.
 
 ### OpenTelemetry (optional)

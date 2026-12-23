@@ -17,6 +17,13 @@
 - **Agents and projects that may call** (`allowed_agents`, `allowed_projects`, off unless set): Settings,
   `haltdog.yaml` or `HALTDOG_ALLOWED_AGENTS`. Other names are refused before anything is sent, also when the
   rest of the gate fails open. `*` works as a wildcard.
+- **`haltdog hook` for Cursor and GitHub Copilot CLI** (Day 2 review, M13), as well as Claude Code. It reads
+  which tool is asking from the event and answers in that tool's format: Cursor's `beforeShellExecution`,
+  `beforeMCPExecution` and `preToolUse` (always a valid answer, since Cursor blocks on a missing one), and
+  Copilot CLI's `preToolUse` (exit code always 0, since Copilot denies on any other). Copilot's file tools
+  (`create`, `edit`) are read as file edits, so a file that mentions a dangerous command is not blocked.
+  `haltdog doctor` reports whether Cursor and Copilot CLI run the hook, and inside WSL says how Windows apps
+  reach Haltdog and why Ollama on Windows is not 127.0.0.1 there.
 - **CONTRIBUTING.md** and a DCO check: each commit of a pull request is signed off by its author
   (`git commit -s`); CI names the commits that are not.
 

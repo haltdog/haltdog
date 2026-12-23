@@ -209,7 +209,7 @@ def main(argv: list[str] | None = None) -> None:
     doc = sub.add_parser("doctor", help="check this machine is ready (read-only)")
     doc.add_argument("--offline", action="store_true", help="skip the connection test to each upstream")
     doc.add_argument("--json", action="store_true", help="machine-readable output")
-    sub.add_parser("hook", help="Claude Code PreToolUse hook: deny dangerous tool calls (reads JSON on stdin)")
+    sub.add_parser("hook", help="hook for Claude Code, Cursor and Copilot CLI: deny dangerous tool calls (JSON on stdin)")
     au = sub.add_parser("audit", help="check an exported audit log file offline")
     au_sub = au.add_subparsers(dest="audit_cmd", required=True)
     av = au_sub.add_parser("verify", help="recompute the SHA-256 hash chain of an audit export (CSV or JSON)")

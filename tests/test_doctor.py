@@ -204,3 +204,29 @@ def test_start_says_what_to_do_when_the_data_folder_cannot_be_written(tmp_path, 
         raise OSError(errno.EACCES, "Permission denied")
     monkeypatch.setattr(doctor.tempfile, "NamedTemporaryFile", denied)
     assert "chown -R" in doctor.data_dir_problem(tmp_path)
+
+
+def test_cursor_and_copilot_hooks_and_wsl_are_reported(tmp_path, monkeypatch):
+    from haltdog import doctor
+
+    home = tmp_path / "home"
+    monkeypatch.chdir(tmp_path)
+    env = {"HALTDOG_DATA_DIR": str(tmp_path / "d"), "HALTDOG_PORT": str(_free_port()), "HOME": str(home)}
+    monkeypatch.setattr(doctor, "in_wsl", lambda env: False)
+    names = _by_name(run_checks(env, online=False))
+    assert "Cursor hook" not in names and "Copilot CLI hook" not in names and "WSL" not in names
+    (home / ".cursor").mkdir(parents=True)
+    (home / ".copilot" / "hooks").mkdir(parents=True)
+    names = _by_name(run_checks(env, online=False))
+    assert names["Cursor hook"].status == "info" and names["Copilot CLI hook"].status == "info"
+    (home / ".cursor" / "hooks.json").write_text(json.dumps(
+        {"version": 1, "hooks": {"beforeShellExecution": [{"command": "haltdog hook", "timeout": 10}]}}))
+    (home / ".copilot" / "hooks" / "haltdog.json").write_text(json.dumps(
+        {"version": 1, "hooks": {"preToolUse": [{"type": "command", "bash": "/usr/local/bin/haltdog hook"}]}}))
+    names = _by_name(run_checks(env, online=False))
+    assert names["Cursor hook"].status == OK and names["Copilot CLI hook"].status == OK
+    monkeypatch.setattr(doctor, "in_wsl", lambda env: True)
+    assert "localhost forwarding" in _by_name(run_checks(env, online=False))["WSL"].detail
+    assert doctor.in_wsl({"WSL_DISTRO_NAME": "Haltdog-Ubuntu"})
+    c = doctor._reach("ollama", "http://127.0.0.1:1", {})
+    assert c.status == WARN and "mirrored" in c.fix

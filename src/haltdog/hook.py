@@ -1,4 +1,4 @@
-"""``haltdog hook``: the dangerous-action guard as a Claude Code ``PreToolUse`` hook.
+"""``haltdog hook``: the dangerous-action guard as a hook for Claude Code, Cursor and GitHub Copilot CLI.
 
 It reads the hook's JSON on stdin and, when a tool call matches a dangerous pattern (recursive
 delete of a home or root folder, DROP TABLE, force push, pipe-to-shell, secret exfiltration,
@@ -10,6 +10,17 @@ Register it in ``~/.claude/settings.json`` (or a project's ``.claude/settings.js
 
     {"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [
         {"type": "command", "command": "haltdog hook", "timeout": 10}]}]}}
+
+Cursor, in ``~/.cursor/hooks.json`` (or a project's ``.cursor/hooks.json``)::
+
+    {"version": 1, "hooks": {"beforeShellExecution": [{"command": "haltdog hook", "timeout": 10}],
+                             "beforeMCPExecution": [{"command": "haltdog hook", "timeout": 10}]}}
+
+GitHub Copilot CLI, in ``~/.copilot/hooks/haltdog.json`` (or a repository's ``.github/hooks/``)::
+
+    {"version": 1, "hooks": {"preToolUse": [{"type": "command", "command": "haltdog hook", "timeoutSec": 10}]}}
+
+The format is read from the event itself and the answer goes back in the same tool's format.
 
 Tools you list in ``guarded_tools`` (``HALTDOG_GUARDED_TOOLS``, ``haltdog.yaml`` or the dashboard's
 Settings, read from the local SQLite database) get an ``ask`` decision instead: Claude Code asks you
@@ -38,6 +49,99 @@ from . import brand
 from .rules import danger
 
 
+# Cursor's events that wait for an answer; any other output there (or none) can block the action.
+_CURSOR_GATES = {"beforeShellExecution", "beforeMCPExecution", "preToolUse", "beforeReadFile"}
+# Copilot CLI's own tool names, as Claude Code names them, so file writes are read as file edits.
+_COPILOT_NAMES = {"create": "Write", "edit": "Edit", "view": "Read", "str_replace_editor": "Edit"}
+
+
+def dialect(event: Mapping[str, Any]) -> str:
+    """Which tool sent the event: "copilot" (camelCase toolName/toolArgs), "cursor" (cursor_version, or one of
+    its event names) or "claude" (Claude Code, and the Claude-compatible format other tools also send)."""
+    if "toolName" in event or "toolArgs" in event:
+        return "copilot"
+    if "cursor_version" in event or event.get("hook_event_name") in _CURSOR_GATES:
+        return "cursor"
+    return "claude"
+
+
+def _parsed(args: Any) -> Any:
+    if isinstance(args, str) and args.lstrip()[:1] in ("{", "["):
+        try:
+            return json.loads(args)
+        except ValueError:
+            return args
+    return args
+
+
+def _call(kind: str, event: Mapping[str, Any]) -> tuple[str, Any, Any, tuple[str, ...]] | None:
+    """(tool name, arguments, working folder, other names to match guarded_tools against), or None when the
+    event is not a tool call this hook checks."""
+    cwd = event.get("cwd")
+    if kind == "copilot":
+        name = str(event.get("toolName") or "")
+        args = _parsed(event.get("toolArgs"))
+        return (_COPILOT_NAMES.get(name.lower(), name), args, cwd, (name,)) if name and args is not None else None
+    if kind == "cursor":
+        hook = event.get("hook_event_name")
+        if hook == "beforeShellExecution":
+            command = event.get("command")
+            return ("Shell", {"command": command}, cwd, ()) if isinstance(command, str) else None
+        if hook in ("beforeMCPExecution", "preToolUse"):
+            tool = str(event.get("tool_name") or "")
+            server = str(event.get("mcp_server_name") or "")
+            args = _parsed(event.get("tool_input"))
+            if not tool or args is None:
+                return None
+            if hook == "beforeMCPExecution" and server:
+                return f"mcp__{server}__{tool}", args, cwd, (tool,)
+            return tool, args, cwd, ()
+        return None
+    if event.get("hook_event_name", "PreToolUse") != "PreToolUse":
+        return None
+    name = str(event.get("tool_name") or "")
+    args = event.get("tool_input")
+    return (name, args, cwd, ()) if name and args is not None else None
+
+
+def verdict(name: str, args: Any, cwd: Any = None, guarded: Iterable[str] = (), domains: set[str] | None = None,
+            other_names: Iterable[str] = ()) -> tuple[str, str, str] | None:
+    """("deny" or "ask", a short line for the person, the full reason for the agent), or None to allow."""
+    findings = (danger.check_tool_call(name, args, allowed_domains=domains)
+                or _script_findings(name, args, cwd))
+    if findings:
+        f = findings[0]
+        hint = (" If that host is the user's own, they can add it to allowed_domains (Haltdog Settings, Hosts that may "
+                "receive keys, or HALTDOG_ALLOWED_DOMAINS)." if f.rule_id == "X06" and f.summary.startswith("Sends ") else "")
+        return "deny", f"{brand.NAME} blocked this: {f.summary}.", _deny_reason(f.summary, hint)
+    names = [name.lower(), *(n.lower() for n in other_names if n)]
+    if any(fnmatch.fnmatchcase(n, pattern) for n in names for pattern in guarded):
+        return "ask", f"{brand.NAME}: {name} always needs a person.", _ask_reason(name)
+    return None
+
+
+def answer(kind: str, event: Mapping[str, Any], found: tuple[str, str, str] | None) -> dict[str, Any] | None:
+    """The verdict in the format of the tool that asked, or None to print nothing (the tool's own checks go on)."""
+    if kind == "cursor":
+        if event.get("hook_event_name", "beforeShellExecution") not in _CURSOR_GATES:
+            return None
+        if found is None:
+            return {"permission": "allow"}  # Cursor reads no answer as a broken hook
+        decision, short, reason = found
+        if decision == "ask" and event.get("hook_event_name") == "preToolUse":
+            # Cursor does not ask here; a tool that always needs a person is blocked rather than let through
+            decision, reason = "deny", (reason + " Cursor cannot ask for approval in this hook, so it was blocked: "
+                                        "register haltdog hook on beforeMCPExecution to be asked instead.")
+        return {"permission": decision, "user_message": short, "agent_message": reason}
+    if found is None:
+        return None
+    decision, _short, reason = found
+    if kind == "copilot":
+        return {"permissionDecision": decision, "permissionDecisionReason": reason}
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": decision,
+                                   "permissionDecisionReason": reason}}
+
+
 def decide(event: dict[str, Any], guarded: Iterable[str] = (),
            domains: set[str] | None = None) -> dict[str, Any] | None:
     """The hook's JSON answer for one event, or None to stay out of the way.
@@ -45,23 +149,12 @@ def decide(event: dict[str, Any], guarded: Iterable[str] = (),
     ``guarded`` holds lower-case tool-name patterns that always need a person (see ``guarded_patterns``);
     ``domains`` the hosts that may receive keys (see ``allowed_domains``).
     """
-    if event.get("hook_event_name", "PreToolUse") != "PreToolUse":
-        return None
-    name = str(event.get("tool_name") or "")
-    args = event.get("tool_input")
-    if not name or args is None:
-        return None
-    findings = (danger.check_tool_call(name, args, allowed_domains=domains)
-                or _script_findings(name, args, event.get("cwd")))
-    if findings:
-        f = findings[0]
-        hint = (" If that host is the user's own, they can add it to allowed_domains (Haltdog Settings, Hosts that may "
-                "receive keys, or HALTDOG_ALLOWED_DOMAINS)." if f.rule_id == "X06" and f.summary.startswith("Sends ") else "")
-        return _deny(f.summary, hint)
-    low = name.lower()
-    if any(fnmatch.fnmatchcase(low, pattern) for pattern in guarded):
-        return _ask(name)
-    return None
+    kind = dialect(event)
+    call = _call(kind, event)
+    if call is None:
+        return answer(kind, event, None) if kind == "cursor" else None
+    name, args, cwd, other = call
+    return answer(kind, event, verdict(name, args, cwd, guarded, domains, other))
 
 
 def _script_findings(name: str, args: Any, cwd: Any) -> list[danger.Finding]:
@@ -150,37 +243,50 @@ def _as_list(value: Any) -> list[str]:
     return [str(v).strip() for v in value if str(v).strip()]
 
 
-def _ask(name: str) -> dict[str, Any]:
-    reason = (f"{brand.NAME}: `{name}` is on your list of tools that always need a person. "
-              f"Allow it only if you meant it.")
-    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask",
-                                   "permissionDecisionReason": reason}}
+def _ask_reason(name: str) -> str:
+    return (f"{brand.NAME}: `{name}` is on your list of tools that always need a person. "
+            f"Allow it only if you meant it.")
 
 
-def _deny(summary: str, hint: str = "") -> dict[str, Any]:
-    reason = (f"{brand.NAME} blocked this before it ran: {summary}. Nothing was run. "
-              f"Do not retry it or try another way to do the same thing; tell the user what you wanted to do "
-              f"and let them run it themselves if it is really intended.{hint}")
-    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                   "permissionDecisionReason": reason}}
+def _deny_reason(summary: str, hint: str = "") -> str:
+    return (f"{brand.NAME} blocked this before it ran: {summary}. Nothing was run. "
+            f"Do not retry it or try another way to do the same thing; tell the user what you wanted to do "
+            f"and let them run it themselves if it is really intended.{hint}")
 
 
-def _unreadable(raw: str) -> dict[str, Any] | None:
-    """The answer for an event that could not be parsed or checked (one nested deeper than Python's JSON parser
-    goes, which Claude Code reads fine): its strings are checked, then the crude check runs on the raw text."""
+def _deny_found(summary: str) -> tuple[str, str, str]:
+    return "deny", f"{brand.NAME} blocked this: {summary}.", _deny_reason(summary)
+
+
+def _sniff(raw: str) -> tuple[str, dict[str, Any]]:
+    """The tool and the event's name, from text that did not parse as a whole."""
+    head = raw[:20_000]
+    if '"toolName"' in head or '"toolArgs"' in head:
+        return "copilot", {}
+    for gate in sorted(_CURSOR_GATES):
+        if f'"{gate}"' in head:
+            return "cursor", {"hook_event_name": gate}
+    if '"cursor_version"' in head:
+        return "cursor", {"hook_event_name": "beforeShellExecution"}
+    return "claude", {}
+
+
+def _unreadable(raw: str) -> tuple[str, str, str] | None:
+    """The verdict for an event that could not be parsed or checked (one nested deeper than Python's JSON parser
+    goes, which the tools read fine): its strings are checked, then the crude check runs on the raw text."""
     if not raw:
         return None
     try:
         from .rules.fingerprints import json_strings
 
         strings = json_strings(raw[:2_000_000])
-        name = next((strings[i + 1] for i, s in enumerate(strings[:-1]) if s == "tool_name"), "tool")
+        name = next((strings[i + 1] for i, s in enumerate(strings[:-1]) if s in ("tool_name", "toolName")), "tool")
         found = danger.check_tool_call(name, strings, allowed_domains=allowed_domains())
     except Exception:
         found = []
     if found:
-        return _deny(found[0].summary)
-    return _deny("it could not be fully checked and looks destructive") if danger.looks_destructive(raw) else None
+        return _deny_found(found[0].summary)
+    return _deny_found("it could not be fully checked and looks destructive") if danger.looks_destructive(raw) else None
 
 
 def main(stdin: TextIO | None = None, stdout: TextIO | None = None) -> int:
@@ -190,10 +296,14 @@ def main(stdin: TextIO | None = None, stdout: TextIO | None = None) -> int:
     try:
         raw = stdin.read()
         event = json.loads(raw or "{}")
-        answer = decide(event, guarded_patterns(), allowed_domains()) if isinstance(event, dict) else None
+        out = decide(event, guarded_patterns(), allowed_domains()) if isinstance(event, dict) else None
     except Exception:  # fail open, unless the call plainly looks dangerous
-        answer = _unreadable(raw)
-    if answer:
-        stdout.write(json.dumps(answer))
+        try:
+            kind, event = _sniff(raw)
+            out = answer(kind, event, _unreadable(raw))
+        except Exception:
+            out = None
+    if out:
+        stdout.write(json.dumps(out))
         stdout.flush()
-    return 0
+    return 0  # Copilot CLI denies on any other exit code; Cursor treats 2 as deny
