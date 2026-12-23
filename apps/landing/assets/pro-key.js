@@ -20,7 +20,13 @@
   function ask() {
     fetch("/api/pro/key", { method: "POST", headers: { "content-type": "application/json", accept: "application/json" },
       body: JSON.stringify({ txn: txn, nonce: nonce }) })
-      .then(function (r) { return r.status === 200 ? r.json() : r.status === 202 ? null : Promise.reject(r.status); })
+      .then(function (r) {
+        if (r.status === 200) return r.json();
+        if (r.status === 202) return null;
+        // the site says why (another browser than the one that paid): show its words
+        return r.json().then(function (e) { return Promise.reject((e && e.error) || ""); },
+          function () { return Promise.reject(""); });
+      })
       .then(function (d) {
         if (d && d.key) {
           pre.textContent = d.key;
@@ -33,8 +39,9 @@
           note.textContent = "Your key is taking longer than usual. Reload this page in a minute, or write to support@haltdog.com with order " + txn + ".";
         }
       })
-      .catch(function () {
-        note.textContent = "Could not load your key. Reload this page, or write to support@haltdog.com with order " + txn + ".";
+      .catch(function (why) {
+        note.textContent = (typeof why === "string" && why ? why : "Could not load your key. Reload this page.") +
+          " Or write to support@haltdog.com with order " + txn + ".";
       });
   }
   ask();
