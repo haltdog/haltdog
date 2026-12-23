@@ -35,6 +35,7 @@ class Upstream:
 
 @asynccontextmanager
 async def running_app(tmp_path: Path, upstream: Upstream | None = None, alert_handler=None, **overrides: Any):
+    overrides.setdefault("retry_slowdown_s", 0)  # tests that retry a stop on purpose turn it on
     settings = load_settings(env={}, data_dir=tmp_path, telegram_poll=False, **overrides)
     transport = httpx.MockTransport(upstream) if upstream else None
     alert_transport = httpx.MockTransport(alert_handler) if alert_handler else None

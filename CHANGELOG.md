@@ -14,10 +14,26 @@
   wherever it comes back (earlier answers, tool calls). The table lives in memory only. It works in Protect;
   a number it cannot replace (in a JSON key) or a request it cannot read is still refused, also when the
   rest of the gate fails open. Files and images are never rewritten.
+- **Agents and projects that may call** (`allowed_agents`, `allowed_projects`, off unless set): Settings,
+  `haltdog.yaml` or `HALTDOG_ALLOWED_AGENTS`. Other names are refused before anything is sent, also when the
+  rest of the gate fails open. `*` works as a wildcard.
 - **CONTRIBUTING.md** and a DCO check: each commit of a pull request is signed off by its author
   (`git commit -s`); CI names the commits that are not.
 
 ### Fixed
+- **A new name no longer gets an agent out of a stop** (Day 2 review). The agent, project and task headers are
+  the agent's own word: an agent, or an instruction injected into it, could rename itself mid-conversation and
+  get a fresh budget or step out of a pause. A conversation that carries on under a name made up after it
+  started now keeps the pauses and spent budgets of the agent, project and task it started under (with the
+  agent's or project's name in the refusal). Dropping the project header does not lift a project pause either.
+  Invisible characters (zero-width spaces, direction marks) are removed from names.
+- **A retry loop after a stop no longer floods the database.** Every refused call was written as its own line,
+  and refusals are never dropped from the write queue, so an agent retrying a stop thousands of times a minute
+  could fill both. Now the first five refusals of a task in a minute are listed, the rest become one line
+  ("37 more refused calls..."), and from the fourth refusal each answer waits longer (0.5 s, 1 s, 2 s, up to
+  `retry_slowdown_s`, 8 s by default; 0 turns it off). Customer replies are never slowed.
+- **Agent names in Chinese, Japanese or other scripts** each get their own id (會計 and 客服 were both "agent"),
+  and names sent as UTF-8 header bytes are read as UTF-8.
 - **OpenTelemetry export speaks binary protobuf**, the OTLP default, so collectors that read nothing else
   (Arize Phoenix) receive spans. Before, `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf` was accepted but JSON was
   sent. `http/json` still sends JSON; `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL` is read too. The bytes match the

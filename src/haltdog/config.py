@@ -76,6 +76,11 @@ class Settings(BaseModel):
     # X09 (personal IDs, opt-in): "refuse" the call, or "replace" each ID with a placeholder such as [TFN_1]
     # before it is sent and put the real value back in the answer. The table stays in memory only.
     personal_id_action: str = "refuse"
+    allowed_agents: list[str] = Field(default_factory=list)  # when set, other agent names are refused
+    allowed_projects: list[str] = Field(default_factory=list)  # when set, calls must name one of these projects
+    # An agent that retries a refused call in a loop: from the 4th refusal of one task in a minute, each answer
+    # waits 0.5 s, 1 s, 2 s ... up to this many seconds. 0 = answer at once.
+    retry_slowdown_s: float = 8.0
     # Blast radius: a project (x-haltdog-project) can have its own daily budget, so one client's runaway job
     # stops that project only. 0 = no project budget; project_budgets overrides it per project name.
     project_daily_budget_usd: float = 0.0
@@ -159,6 +164,8 @@ _ENV_CASTS: dict[str, Any] = {
     "guarded_tools": lambda v: [t.strip() for t in v.split(",") if t.strip()],  # HALTDOG_GUARDED_TOOLS=a,b*
     "allowed_domains": lambda v: [t.strip() for t in re.split(r"[\s,]+", v) if t.strip()],  # HALTDOG_ALLOWED_DOMAINS
     "personal_id_action": lambda v: "replace" if v.strip().lower() == "replace" else "refuse",
+    "allowed_agents": lambda v: [t.strip() for t in v.split(",") if t.strip()],  # HALTDOG_ALLOWED_AGENTS=a,b*
+    "allowed_projects": lambda v: [t.strip() for t in v.split(",") if t.strip()],
 }
 
 
@@ -178,6 +185,7 @@ LIMITS: dict[str, tuple[float, float, bool, str]] = {
     "retention_days": (0, 3650, True, "Keep finished tasks (days)"),  # 0 = keep everything
     "approval_wait_s": (0, 300, True, "Ask me before dangerous actions (seconds)"),  # 0 = off
     "aud_per_usd": (0.1, 10, False, "A$ per US$"),
+    "retry_slowdown_s": (0, 60, False, "Slow down repeated refusals (seconds)"),  # 0 = off
 }
 
 

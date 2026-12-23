@@ -79,6 +79,12 @@ example a LangGraph run id) groups calls into one task, `x-haltdog-project: <nam
 gives it its own budget, and `x-haltdog-user: <id>` keeps each end user's conversation apart for support bots (only
 hashed, never stored). Without them Haltdog detects agents and tasks automatically.
 
+The headers are the agent's own word, so a new name does not get it out of a stop: a conversation that carries
+on under a name made up after it started keeps the pauses and spent budgets of the agent, project and task it
+started under, and invisible characters in a name are ignored. To refuse names you did not set up, list them in
+Settings > Agents that may call / Projects that may call (`allowed_agents`, `allowed_projects`, `*` as a wildcard,
+or `HALTDOG_ALLOWED_AGENTS=billing,sales-*`). With projects listed, a call must name one.
+
 Support bots: give the agent a **customer reply** (Agents > Edit rules, or `PUT /api/v1/agents/<id>/config` with
 `{"customer_reply": "..."}`). When it is stopped, its users get that text as a normal reply instead of an error;
 your code can still tell from the `x-haltdog-blocked` response header.

@@ -18,6 +18,9 @@ max_steps_per_session: 300
 # personal_id_action: replace   # X09: send [TFN_1] instead of a personal ID and restore it in the answer (default refuse)
 # allowed_domains: [api.mycorp.com, acme.supabase.co]   # hosts your agents may send keys to (your own APIs,
 #                                                      # servers and projects on shared hosts); others are blocked (X06)
+# allowed_agents: [billing, "sales-*"]     # refuse calls from any other x-haltdog-agent name (default: every name)
+# allowed_projects: ["client-*"]           # calls must name one of these projects (default: any, or none)
+# retry_slowdown_s: 8      # an agent retrying a refused call in a loop waits up to this long per answer (0 = off)
 
 # Alerts (or set them on the Alerts page)
 telegram_bot_token: ""

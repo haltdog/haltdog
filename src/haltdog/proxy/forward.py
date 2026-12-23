@@ -246,6 +246,11 @@ class Forwarder:
         self.client = client
         self.extra_clients = extra_clients or {}
 
+    async def _refuse(self, ctx: CallContext, block: Block, body: bytes, query: str) -> Response:
+        self.wd.record_block(ctx, block)
+        await self.wd.slow_repeat(ctx)
+        return stopped_response(ctx, block, body, query)
+
     async def handle(self, request: Request, provider_name: str, provider: ProviderConfig, path: str) -> Response:
         t_start = time.perf_counter()
         body = await request.body()
@@ -268,13 +273,11 @@ class Forwarder:
                 ctx.gate_ms = (time.perf_counter() - t_start) * 1000
                 self.wd.stats["gate_ms_total"] += ctx.gate_ms
                 if block:
-                    self.wd.record_block(ctx, block)
-                    return stopped_response(ctx, block, body, query)
+                    return await self._refuse(ctx, block, body, query)
                 if ctx.pseudo is not None:  # X09 replace: placeholders go out, never the identifiers
                     body, block = await self.wd.pseudonymise(ctx, body)
                     if block:
-                        self.wd.record_block(ctx, block)
-                        return stopped_response(ctx, block, body, query)
+                        return await self._refuse(ctx, block, body, query)
         except Exception:
             self.wd.stats["fail_open"] += 1
             log.exception("watchdog pre-check failed; forwarding anyway (fail-open)")
@@ -285,16 +288,14 @@ class Forwarder:
             if stop is not None:
                 if ctx is None:
                     return block_response(protocol, kind, stop)
-                self.wd.record_block(ctx, stop)
-                return stopped_response(ctx, stop, body, query)
+                return await self._refuse(ctx, stop, body, query)
             # The personal-ID guard is fail-closed: it still runs (it needs no database) before anything is sent.
             strict = await self.wd.personal_data_check(ctx) if ctx is not None else None
             if strict is None and ctx is not None and ctx.pseudo is not None:
                 body, strict = await self.wd.pseudonymise(ctx, body)
                 open_pseudo = ctx.pseudo
             if strict:
-                self.wd.record_block(ctx, strict)
-                return stopped_response(ctx, strict, body, query)
+                return await self._refuse(ctx, strict, body, query)
             if not self.wd.settings.fail_open:
                 return JSONResponse(block_payload(protocol, kind, f"{brand.NAME} is unavailable and fail-open is off.",
                                                   "watchdog_unavailable"), status_code=503,

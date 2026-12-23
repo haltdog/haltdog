@@ -236,6 +236,27 @@ def _domains(value: Any) -> list[str]:
     return out
 
 
+def _name_patterns(key: str, value: Any) -> list[str]:
+    """Agent or project names (a list, or comma-separated text), * and ? as wildcards; at most 200."""
+    items = value.split(",") if isinstance(value, str) else value
+    if not isinstance(items, list):
+        raise HTTPException(400, f"{key} must be a list of names")
+    out: list[str] = []
+    for n in items:
+        n = " ".join(str(n).split())
+        if not n:
+            continue
+        if len(n) > 100 or any(ord(c) < 32 for c in n):
+            raise HTTPException(400, f"not a name: {n[:100]!r}")
+        if n.strip("*? ") == "":
+            raise HTTPException(400, f"{key}: a pattern must name something; leave it empty to allow every name")
+        if n not in out:
+            out.append(n)
+    if len(out) > 200:
+        raise HTTPException(400, f"{key} holds at most 200 names")
+    return out
+
+
 def _tool_patterns(value: Any) -> list[str]:
     """A list (or comma-separated text) of tool-name patterns: letters, digits, _ - . : / and * ? wildcards."""
     items = value.split(",") if isinstance(value, str) else value
@@ -468,6 +489,9 @@ async def put_settings(body: dict[str, Any], request: Request) -> dict[str, Any]
         clean["guarded_tools"] = _tool_patterns(clean["guarded_tools"])
     if "allowed_domains" in clean:
         clean["allowed_domains"] = _domains(clean["allowed_domains"])
+    for key in ("allowed_agents", "allowed_projects"):
+        if key in clean:
+            clean[key] = _name_patterns(key, clean[key])
     if "project_budgets" in clean:
         try:
             clean["project_budgets"] = {str(k)[:100]: _number("project_daily_budget_usd", v)

@@ -876,7 +876,10 @@
           <label class="f" for="s-guarded_tools" style="margin-top:14px">Tools that always need a person</label><input id="s-guarded_tools" type="text" name="guarded_tools" value="${esc((s.guarded_tools || []).join(", "))}" placeholder="deploy_prod, send_email, post_*">
           <p class="hint">Tool names, * as a wildcard. Moving money and deleting are always caught.</p>
           <label class="f" for="s-allowed_domains" style="margin-top:14px">Hosts that may receive keys</label><input id="s-allowed_domains" type="text" name="allowed_domains" value="${esc((s.allowed_domains || []).join(", "))}" placeholder="api.mycorp.com">
-          <p class="hint">Your own APIs and servers, including your project on a shared host (acme.supabase.co). A key or credentials file sent anywhere else is stopped. A key sent to its own service (a Stripe key to Stripe) is always fine.</p></div>
+          <p class="hint">Your own APIs and servers, including your project on a shared host (acme.supabase.co). A key or credentials file sent anywhere else is stopped. A key sent to its own service (a Stripe key to Stripe) is always fine.</p>
+          <label class="f" for="s-allowed_agents" style="margin-top:14px">Agents that may call</label><input id="s-allowed_agents" type="text" name="allowed_agents" value="${esc((s.allowed_agents || []).join(", "))}" placeholder="Every agent">
+          <label class="f" for="s-allowed_projects" style="margin-top:14px">Projects that may call</label><input id="s-allowed_projects" type="text" name="allowed_projects" value="${esc((s.allowed_projects || []).join(", "))}" placeholder="Every project, or none">
+          <p class="hint">Names from the x-haltdog-agent and x-haltdog-project headers, * as a wildcard. Leave empty to allow every name. When projects are listed, a call must name one of them. An agent that changes its name mid-task stays under the pause and budget it started with.</p></div>
         <div class="stack">
           <div class="card"><h2>Privacy</h2><p class="muted" style="font-size:14px;margin:4px 0 8px">Rules use fingerprints of each step.</p>
             ${lvl(0, "Numbers only", "Level 0 · Tokens, cost, fingerprints and signals.")}${lvl(1, "Masked evidence · default", "Level 1 · Short excerpts with sensitive data masked.")}${lvl(2, "Full content", "Level 2 · Longer masked text for debugging.")}
@@ -912,6 +915,7 @@
       const f = e.target, body = {};
       ["daily_budget_usd", "burst_cost_usd", "spend_per_minute_usd", "loop_repeat", "drift_steps", "max_steps_per_session", "approval_wait_s"].forEach((k) => body[k] = f[k].value);
       body.guarded_tools = f.guarded_tools.value; body.allowed_domains = f.allowed_domains.value;
+      body.allowed_agents = f.allowed_agents.value; body.allowed_projects = f.allowed_projects.value;
       body.fail_open = f.fail_open.checked; body.offline = f.offline.checked;
       body.record_level = (f.querySelector("[name=record_level]:checked") || {}).value || 1;
       body.currency = f.currency.value; body.aud_per_usd = f.aud_per_usd.value;

@@ -8,10 +8,12 @@ background tasks so they never add latency to the agent's traffic.
 from __future__ import annotations
 
 import asyncio
+import fnmatch
 import logging
 import re
 import time
-from collections import deque
+import unicodedata
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
@@ -39,7 +41,7 @@ SETTING_KEYS = {
     "loop_repeat", "spend_per_minute_usd", "max_steps_per_session", "telegram_bot_token", "telegram_chat_id",
     "webhook_url", "webhook_secret", "public_url", "offline", "retention_days", "global_pause", "currency",
     "aud_per_usd", "approval_wait_s", "project_daily_budget_usd", "project_budgets", "guarded_tools",
-    "allowed_domains", "personal_id_action",
+    "allowed_domains", "personal_id_action", "allowed_agents", "allowed_projects",
 }
 
 
@@ -55,8 +57,38 @@ IDLE_FORGET_S = 86_400  # a task idle this long leaves memory (rule state, count
 
 
 def slug(text: str) -> str:
-    s = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+    """An agent's id from its name: letters and digits of any script (會計 stays 會計), the rest as dashes."""
+    s = re.sub(r"[\W_]+", "-", unicodedata.normalize("NFKC", text).casefold()).strip("-")
     return s[:60] or "agent"
+
+
+def clean_name(value: str | None) -> str:
+    """A name from an x-haltdog-* header as a person would read it: invisible characters (zero-width spaces,
+    direction marks, control codes) removed, so "billing\u200b" is the agent "billing" and not a new one with a
+    fresh budget."""
+    if not value:
+        return ""
+    try:  # HTTP hands header bytes over as Latin-1; agents send UTF-8 (會計, café)
+        value = value.encode("latin-1").decode("utf-8")
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        pass
+    text = "".join(" " if ch.isspace() else ch for ch in unicodedata.normalize("NFKC", value)
+                   if ch.isspace() or not unicodedata.category(ch).startswith("C"))
+    return " ".join(text.split())[:100]
+
+
+_MEANINGFUL_START = 40  # characters of system prompt + first message before a conversation counts as one
+_OWNERS_KEPT = 20_000
+_SESSION_RENAME_WINDOW_MS = 3_600_000  # a stopped task restarted under a new task id within an hour stays stopped
+
+# An agent that ignores "do not retry" and resends a refused call in a loop: after a few refusals of one task in a
+# minute, each answer waits longer (0.5 s, 1 s, 2 s ... up to settings.retry_slowdown_s), and only the first few
+# are listed one by one; the rest of that minute become one line ("37 more refused calls").
+_REFUSALS_FREE = 3
+_REFUSALS_LISTED = 5
+_REFUSAL_WINDOW_S = 60.0
+_REFUSAL_TASKS_KEPT = 10_000
+_HELD_BACK_MAX = 64  # answers held back at once, across all tasks; past that they go at once
 
 
 @dataclass
@@ -79,6 +111,10 @@ class CallContext:
     hide_usage_chunk: bool = False  # we added include_usage; the client did not ask for the usage chunk
     project: str | None = None  # from the x-haltdog-project header; shown in alerts
     pseudo: Pseudonyms | None = None  # X09 replace: this task's placeholder table (memory only)
+    # The agent, project and task this conversation started under, when it now carries other names
+    # (actor id, agent name, project, task id): a pause or a spent budget there still holds.
+    renamed_from: tuple[str, str, str | None, str] | None = None
+    refusals: int = 0  # refused calls of this task in the current minute, this one included
 
 
 @dataclass
@@ -152,6 +188,14 @@ class Watchdog:
         self._alert_times: deque = deque(maxlen=60)
         self._refused_alerted: dict[str, float] = {}  # task -> when its last X09 refusal was alerted
         self.pseudonyms = Tables()  # X09 replace: placeholder tables per task, in memory only
+        # Who started each conversation (actor, name, project, task, when), and when each agent and project
+        # name was first seen: a stopped agent cannot start over under a name it makes up.
+        self.conv_owner: OrderedDict[str, tuple[str, str, str | None, str, int]] = OrderedDict()
+        self.name_first_seen: OrderedDict[str, int] = OrderedDict()
+        # Refused calls per task this minute: [minute start (monotonic s), refused, not listed one by one]
+        self.refusals: OrderedDict[str, list[float]] = OrderedDict()
+        self._retry_lines: dict[str, tuple[asyncio.TimerHandle | None, list[float], CallContext, Block]] = {}
+        self._held_back = 0
         self._alert_client = alert_client or httpx.AsyncClient()
         self._owns_alert_client = alert_client is None
         self._poller: asyncio.Task | None = None
@@ -203,6 +247,8 @@ class Watchdog:
             self._poller.cancel()
         if self._janitor:
             self._janitor.cancel()
+        for key in list(self._retry_lines):
+            self._list_retries(key)
         await self.drain()
         if self._writer:
             self._writer.cancel()
@@ -430,7 +476,7 @@ class Watchdog:
             tool, default = "anthropic-sdk", "Anthropic SDK agent"
         elif "genai" in ua.lower() or "google-api" in ua.lower():
             tool, default = "gemini-sdk", "Gemini SDK agent"
-        name = (agent or default).strip()[:100]
+        name = clean_name(agent) or default
         actor_id = slug(name)
         user = (headers.get(f"{brand.HEADER_PREFIX}user") or "").strip()
         if user and not info.end_user:
@@ -458,10 +504,83 @@ class Watchdog:
     def prepare(self, provider: str, protocol: str, info: RequestInfo, headers: Any) -> CallContext:
         actor_id, name, sid, tool, billing = self.identify(headers, info, provider)
         self.actor_names.setdefault(actor_id, name)
-        project = (headers.get(f"{brand.HEADER_PREFIX}project") or "").strip()[:100] or None
-        return CallContext(provider=provider, protocol=protocol, request=info, actor_id=actor_id, actor_name=name,
-                           session_id=sid, tool=tool, billing=billing, guard=self.guardrails_for(actor_id),
-                           project=project)
+        project = clean_name(headers.get(f"{brand.HEADER_PREFIX}project")) or None
+        ctx = CallContext(provider=provider, protocol=protocol, request=info, actor_id=actor_id, actor_name=name,
+                          session_id=sid, tool=tool, billing=billing, guard=self.guardrails_for(actor_id),
+                          project=project)
+        try:
+            ctx.renamed_from = self._conversation_owner(ctx)
+        except Exception:  # noqa: BLE001 - bookkeeping must never stop a call
+            log.exception("conversation owner check failed")
+        return ctx
+
+    def _first_seen(self, key: str, now: int) -> int:
+        seen = self.name_first_seen.get(key)
+        if seen is None:
+            seen = self.name_first_seen[key] = now
+            while len(self.name_first_seen) > _OWNERS_KEPT:
+                self.name_first_seen.popitem(last=False)
+        return seen
+
+    def _conversation_owner(self, ctx: CallContext) -> tuple[str, str, str | None, str] | None:
+        """The agent, project and task a conversation started under, when this call carries names that were
+        made up after it started. Headers are the agent's own word; this keeps a stopped conversation stopped
+        when the agent (or something injected into it) renames itself."""
+        now = now_ms()
+        actor_seen = self._first_seen("a:" + ctx.actor_id, now)
+        project_seen = self._first_seen("p:" + ctx.project, now) if ctx.project else now
+        info = ctx.request
+        if len(info.system_text.strip()) + len(info.first_user_text.strip()) < _MEANINGFUL_START:
+            return None  # "hi" starts many conversations; too common to tell one from another
+        key = info.conversation_key
+        owner = self.conv_owner.get(key)
+        if owner is None:
+            self.conv_owner[key] = (ctx.actor_id, ctx.actor_name, ctx.project, ctx.session_id, now)
+            while len(self.conv_owner) > _OWNERS_KEPT:
+                self.conv_owner.popitem(last=False)
+            return None
+        o_actor, o_name, o_project, o_session, since = owner
+        if ctx.actor_id != o_actor and actor_seen <= since:
+            return None  # another agent that was already calling, with the same prompt: not a rename
+        renamed = (ctx.actor_id != o_actor
+                   or (ctx.project != o_project and (ctx.project is None or project_seen > since))
+                   or ctx.session_id != o_session)
+        return (o_actor, o_name, o_project, o_session) if renamed else None
+
+    def identity_block(self, ctx: CallContext) -> Block | None:
+        """Allow-lists a person set (Settings > Agents / Projects that may call), and pauses that a renamed
+        conversation is still under. Checked with the pauses, so it holds when the rest of the gate fails."""
+        url = self.dashboard_link()
+        allowed = [p for p in (self.settings.allowed_agents or []) if p]
+        if allowed and not any(fnmatch.fnmatch(ctx.actor_name.casefold(), p.casefold())
+                               or fnmatch.fnmatch(ctx.actor_id, slug(p)) for p in allowed):
+            return Block(f"{brand.NAME} only takes calls from the agents named in its Settings, and "
+                         f"'{ctx.actor_name}' is not one of them, so nothing was sent. A person can add it under "
+                         f"Agents that may call at {url}/settings. Do not retry.", "unknown_agent")
+        allowed = [p for p in (self.settings.allowed_projects or []) if p]
+        if allowed and not (ctx.project and any(fnmatch.fnmatch(ctx.project.casefold(), p.casefold())
+                                                for p in allowed)):
+            which = f"project '{ctx.project}' is not one of them" if ctx.project else "this call names no project"
+            return Block(f"{brand.NAME} only takes calls for the projects named in its Settings, and {which}, so "
+                         f"nothing was sent. Send the x-haltdog-project header, or a person can add the project "
+                         f"under Projects that may call at {url}/settings. Do not retry.", "unknown_project")
+        owner = ctx.renamed_from
+        if owner is None:
+            return None
+        o_actor, o_name, o_project, o_session = owner
+        p = self.paused_actors.get(o_actor)
+        what = f"agent '{o_name}'"
+        if p is None and o_project:
+            p, what = self.paused_projects.get(o_project), f"project '{o_project}'"
+        if p is None:
+            p, what = self.paused_sessions.get(o_session), "the task"
+            if p is not None and now_ms() - p.since_ms > _SESSION_RENAME_WINDOW_MS:
+                p = None
+        if p is None:
+            return None
+        return Block(f"{brand.NAME}: this conversation started under {what}, which is paused ({p.reason}). A new "
+                     f"agent, project or task name does not lift a pause. A person can resume it at {url}. "
+                     f"Do not retry; stop and tell the user.", "renamed_while_paused", p.rule_id)
 
     async def add_budget_today(self, actor_id: str, usd: float, by: str) -> None:
         """Raise an agent's daily budget for the rest of today (UTC) only, then let it run again."""
@@ -496,7 +615,7 @@ class Watchdog:
             return Block(f"{brand.NAME} stopped this task: {p.reason}. It costs nothing while stopped. "
                          f"A person can resume it at {url}/sessions/{ctx.session_id}{tg}. "
                          f"Do not retry; stop and tell the user.", "task_paused", p.rule_id)
-        return None
+        return self.identity_block(ctx)
 
     async def gate(self, ctx: CallContext) -> Block | None:
         ev = self.pending_eval.get(ctx.session_id)
@@ -515,21 +634,32 @@ class Watchdog:
         stop = self.pause_block(ctx)
         if stop is not None:
             return stop
-        if ctx.project:
-            budget = self.project_budget(ctx.project)
-            g0 = ctx.guard
-            if budget > 0 and self.cost_today_project.get(ctx.project, 0.0) >= budget \
-                    and "B05" not in g0.disabled_rules and self._mode(g0, "B05") == "enforce":
-                return Block(f"{brand.NAME}: project '{ctx.project}' reached its daily budget of ${budget:,.2f}. "
+        spent = self._budget_block(ctx.actor_id, ctx.actor_name, ctx.project, ctx.guard, url, tg)
+        if spent is None and ctx.renamed_from is not None:
+            o_actor, o_name, o_project, _ = ctx.renamed_from
+            spent = self._budget_block(o_actor, o_name, o_project, self.guardrails_for(o_actor), url, tg)
+            if spent is not None:
+                spent.message = (f"{spent.message} This conversation started under that name; a new agent or "
+                                 f"project name does not reset a budget.")
+        if spent is not None:
+            return spent
+        return await self.personal_data_check(ctx)
+
+    def _budget_block(self, actor_id: str, actor_name: str, project: str | None, g: Guardrails, url: str,
+                      tg: str) -> Block | None:
+        if project:
+            budget = self.project_budget(project)
+            if budget > 0 and self.cost_today_project.get(project, 0.0) >= budget \
+                    and "B05" not in g.disabled_rules and self._mode(g, "B05") == "enforce":
+                return Block(f"{brand.NAME}: project '{project}' reached its daily budget of ${budget:,.2f}. "
                              f"Other projects keep running. It stays stopped until midnight UTC, or until a person "
                              f"raises the budget at {url}/agents{tg}. Do not retry.", "project_budget_exhausted", "B05")
-        g = ctx.guard
-        if g.daily_budget_usd > 0 and self.cost_today.get(ctx.actor_id, 0.0) >= g.daily_budget_usd \
+        if g.daily_budget_usd > 0 and self.cost_today.get(actor_id, 0.0) >= g.daily_budget_usd \
                 and "B01" not in g.disabled_rules and self._mode(g, "B01") == "enforce":
-            return Block(f"{brand.NAME}: agent '{ctx.actor_name}' reached its daily budget of "
+            return Block(f"{brand.NAME}: agent '{actor_name}' reached its daily budget of "
                          f"${g.daily_budget_usd:,.2f}. It stays stopped until midnight UTC, or until a person raises "
                          f"the budget at {url}{tg}. Do not retry.", "budget_exhausted", "B01")
-        return await self.personal_data_check(ctx)
+        return None
 
     async def personal_data_check(self, ctx: CallContext) -> Block | None:
         """X09 when it is on in Protect for this agent; never raises."""
@@ -931,7 +1061,70 @@ class Watchdog:
 
     # ------------------------------------------------------------------ blocked requests
     def record_block(self, ctx: CallContext, block: Block) -> None:
-        self._enqueue(("call", lambda: self._persist_block(ctx, block)))
+        now = time.monotonic()
+        entry = self.refusals.get(ctx.session_id)
+        if entry is None or now - entry[0] >= _REFUSAL_WINDOW_S:
+            if ctx.session_id in self._retry_lines:
+                self._list_retries(ctx.session_id)
+            entry = self.refusals[ctx.session_id] = [now, 0, 0]
+            while len(self.refusals) > _REFUSAL_TASKS_KEPT:
+                self.refusals.popitem(last=False)
+        else:
+            self.refusals.move_to_end(ctx.session_id)
+        entry[1] += 1
+        ctx.refusals = int(entry[1])
+        if entry[1] <= _REFUSALS_LISTED:
+            self._enqueue(("call", lambda: self._persist_block(ctx, block)))
+            return
+        # A retry loop: count it and write one line for the rest of the minute, so a loop of thousands of
+        # refused calls cannot fill the database (or the write queue, which never drops a refusal).
+        entry[2] += 1
+        self.stats["refusals_not_listed"] = self.stats.get("refusals_not_listed", 0) + 1
+        if ctx.session_id not in self._retry_lines:
+            try:
+                timer = asyncio.get_running_loop().call_later(
+                    max(0.0, entry[0] + _REFUSAL_WINDOW_S - now), self._list_retries, ctx.session_id)
+            except RuntimeError:
+                timer = None
+            self._retry_lines[ctx.session_id] = (timer, entry, ctx, block)
+
+    def _list_retries(self, session_id: str) -> None:
+        held = self._retry_lines.pop(session_id, None)
+        if held is None:
+            return
+        timer, entry, ctx, block = held
+        if timer is not None:
+            timer.cancel()
+        count = int(entry[2])
+        if count:
+            self._enqueue(("call", lambda: self._persist_retries(ctx, block, count)))
+
+    async def _persist_retries(self, ctx: CallContext, block: Block, count: int) -> None:
+        await self._ensure_actor_session(ctx)
+        await self.repo.add_action({
+            "session_id": ctx.session_id, "actor_id": ctx.actor_id, "kind": "reject", "by": "gate",
+            "reason": (f"{count} more refused {'call' if count == 1 else 'calls'} within the same minute, not listed "
+                       f"one by one: the agent kept retrying after it was stopped ({block.code}). {brand.NAME} "
+                       f"answered them more slowly."),
+            "rule_id": block.rule_id, "latency_ms": 0})
+        await self.repo.meter_add(now_ms(), ctx.actor_id, blocked=count)
+        if block.rule_id == "X09":
+            await self.repo.audit("rule", "refused", {"session": ctx.session_id, "rule": "X09", "repeats": count,
+                                                      "policy": ctx.guard.version()})
+        self.publish({"type": "block", "session_id": ctx.session_id, "agent": ctx.actor_name, "code": block.code})
+
+    async def slow_repeat(self, ctx: CallContext) -> None:
+        """Wait before answering a refusal the task has already had several times this minute. SDKs honour
+        x-should-retry: false; a hand-written loop that does not gets slower answers instead of a busy loop."""
+        limit = self.settings.retry_slowdown_s
+        if ctx.refusals <= _REFUSALS_FREE or limit <= 0 or ctx.guard.customer_reply \
+                or self._held_back >= _HELD_BACK_MAX:
+            return
+        self._held_back += 1
+        try:
+            await asyncio.sleep(min(limit, 0.5 * 2 ** (ctx.refusals - _REFUSALS_FREE - 1)))
+        finally:
+            self._held_back -= 1
 
     async def _persist_block(self, ctx: CallContext, block: Block) -> None:
         await self._ensure_actor_session(ctx)

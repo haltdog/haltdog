@@ -33,6 +33,20 @@ It is a seatbelt, not a sandbox.
   tool that is not routed through the proxy);
 - a program running as your user from calling the dashboard API, including **Allow once**.
 
+**Agent, project and task names are the agent's own word.** The `x-haltdog-agent`, `-project` and `-session`
+headers are not proof of who is calling. Haltdog holds them to these limits:
+
+- invisible characters (zero-width spaces, direction marks, control codes) are removed, so they do not make
+  a new name;
+- a conversation that carries on under a name made up after it started keeps the pauses and spent budgets
+  of the agent, project and task it started under (a stopped task restarted under a new task id stays
+  stopped for an hour); conversations need 40 characters of system prompt and first message to be told apart;
+- `allowed_agents` and `allowed_projects` (Settings > Agents / Projects that may call) refuse every other
+  name. They are checked with the pauses, so they hold when the rest of the gate fails open.
+
+An agent that has its own key to the model can still call it without Haltdog. Keep the real keys out of the
+agent's reach (give it only the proxy address) where that matters.
+
 For high-risk work, combine Haltdog with `guarded_tools` or **Ask me first**, approvals in Telegram, and an
 operating-system boundary: run agents in a container or as another user.
 
@@ -45,7 +59,12 @@ operating-system boundary: run agents in a container or as another user.
   With `personal_id_action: replace`, a call it cannot rewrite, or that still holds a number after the
   rewrite, is refused the same way. The placeholder table is kept in memory only, per task, and forgotten
   after a day without use or once 2,000 newer tasks have one.
+- **Pauses and name lists fail closed.** Pauses of the agent, project and task, and the agent and project
+  allow-lists, are checked again when the rest of the gate fails open.
 - A stop is answered with a non-retryable error (`x-should-retry: false`), so SDKs do not retry into it.
+  A loop that retries anyway gets slower answers from the fourth refusal of a task in a minute (up to
+  `retry_slowdown_s`, 8 seconds by default), and only the first five refusals of each minute are listed one by
+  one; the rest become one line, so a retry loop cannot fill the database.
 
 ## Data
 
