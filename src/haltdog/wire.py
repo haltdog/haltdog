@@ -12,6 +12,7 @@ changed) so `haltdog setup --undo` puts everything back:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -35,6 +36,12 @@ class Change:
     file: str
     what: str
     backup: str | None  # a copy of the file before the change; None when the file is new
+    sha: str | None = None  # of the text Haltdog wrote: a file that differs later was changed by someone else
+    base: str | None = None  # the Haltdog address written into it
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def hook_command() -> str:
@@ -75,6 +82,10 @@ class Wiring:
         if not path.exists():
             return None
         dest = self.data_dir / "backups" / self.stamp / path.relative_to(self.home)
+        n = 1
+        while dest.exists():  # two runs within one second keep both copies (the first is how it was before)
+            dest = dest.with_name(f"{path.name}.{n}")
+            n += 1
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(path, dest)
         return str(dest)
@@ -90,7 +101,7 @@ class Wiring:
         if path.exists():
             shutil.copymode(path, tmp)
         os.replace(tmp, path)
-        self.changes.append(Change(tool, str(path), what, backup))
+        self.changes.append(Change(tool, str(path), what, backup, _sha(text), self.base))
 
     def _json(self, path: Path) -> dict[str, Any] | None:
         if not path.exists():
@@ -225,31 +236,142 @@ def temporary_install() -> bool:
 
 
 def undo(data_dir: Path) -> list[str]:
-    """Put every file `setup` or `join` changed back the way it was (the first copy wins), newest first."""
+    """Put every file `setup` or `join` changed back the way it was. A file nobody touched since is restored from
+    its first copy; one changed since (a setting the person added later) keeps those changes and only loses what
+    Haltdog put in, after a copy of it is kept."""
     path = data_dir / MANIFEST
     try:
         changes = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return []
-    done: list[str] = []
-    seen: set[str] = set()
+    if not isinstance(changes, list):
+        return []
+    first: dict[str, dict[str, Any]] = {}
+    last: dict[str, dict[str, Any]] = {}
     for c in changes:  # oldest first: the first copy of a file is how it was before Haltdog
-        f = c.get("file")
-        if not f or f in seen:
-            continue
-        seen.add(f)
+        f = c.get("file") if isinstance(c, dict) else None
+        if f:
+            first.setdefault(f, c)
+            last[f] = c
+    done: list[str] = []
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    for f, c in first.items():
         target = Path(f)
+        tool = c.get("tool")
         try:
-            if c.get("backup"):
+            current = target.read_text(encoding="utf-8") if target.exists() else None
+            wrote = last[f].get("sha")
+            if current is not None and wrote and _sha(current) != wrote:
+                before = Path(c["backup"]).read_text(encoding="utf-8") if c.get("backup") else None
+                bases = {x.get("base") for x in changes if isinstance(x, dict) and x.get("file") == f and x.get("base")}
+                kept = _take_out(str(tool), target, current, before, bases)
+                if kept is None:
+                    done.append(f"{tool}: {target} was changed since, so it was left as it is; take the Haltdog "
+                                "address and `haltdog hook` out of it by hand")
+                    continue
+                copy = data_dir / "backups" / f"undo-{stamp}" / target.name
+                copy.parent.mkdir(parents=True, exist_ok=True)
+                copy.write_text(current, encoding="utf-8")
+                if kept == "":
+                    target.unlink()
+                else:
+                    target.write_text(kept, encoding="utf-8")
+                done.append(f"{tool}: Haltdog taken out of {target}; your later changes kept (copy in {copy.parent})")
+            elif c.get("backup"):
                 shutil.copy2(c["backup"], target)
-                done.append(f"{c.get('tool')}: {target} restored")
+                done.append(f"{tool}: {target} restored")
             elif target.exists():
                 target.unlink()
-                done.append(f"{c.get('tool')}: {target} removed")
-        except OSError as exc:
-            done.append(f"{c.get('tool')}: could not restore {target} ({exc})")
+                done.append(f"{tool}: {target} removed")
+        except (OSError, ValueError) as exc:
+            done.append(f"{tool}: could not restore {target} ({exc})")
     path.unlink(missing_ok=True)
     return done
+
+
+def _ours_url(value: Any, bases: set[str]) -> bool:
+    return isinstance(value, str) and any(value.startswith(b) for b in bases if b)
+
+
+def _is_our_hook(h: Any) -> bool:
+    cmd = str(h.get("command", "")) if isinstance(h, dict) else ""
+    return brand.SLUG in cmd and cmd.rstrip().endswith(" hook")
+
+
+def _take_out(tool: str, target: Path, current: str, before: str | None, bases: set[str]) -> str | None:
+    """``current`` without what Haltdog put in (as it was in ``before`` where it had a value), "" to remove a file
+    only Haltdog wrote, or None when it cannot be read."""
+    if tool == "Copilot CLI":
+        return ""  # hooks/haltdog.json is Haltdog's own file
+    if tool in ("Claude Code", "Cursor"):
+        data = json.loads(current)
+        old = json.loads(before) if before else {}
+        if not isinstance(data, dict):
+            return None
+        old = old if isinstance(old, dict) else {}
+        if tool == "Claude Code":
+            env, old_env = data.get("env"), old.get("env") if isinstance(old.get("env"), dict) else {}
+            if isinstance(env, dict):
+                if _ours_url(env.get("ANTHROPIC_BASE_URL"), bases):
+                    if "ANTHROPIC_BASE_URL" in old_env:
+                        env["ANTHROPIC_BASE_URL"] = old_env["ANTHROPIC_BASE_URL"]
+                    else:
+                        env.pop("ANTHROPIC_BASE_URL", None)
+                headers = env.get("ANTHROPIC_CUSTOM_HEADERS")
+                if isinstance(headers, str):
+                    lines = [ln for ln in headers.splitlines()
+                             if not ln.lower().startswith(f"{brand.HEADER_PREFIX}machine:")]
+                    if lines:
+                        env["ANTHROPIC_CUSTOM_HEADERS"] = "\n".join(lines)
+                    else:
+                        env.pop("ANTHROPIC_CUSTOM_HEADERS", None)
+                if not env and "env" not in old:
+                    data.pop("env", None)
+            events = ["PreToolUse"]
+        else:
+            events = ["beforeShellExecution", "beforeMCPExecution"]
+        hooks, old_hooks = data.get("hooks"), old.get("hooks") if isinstance(old.get("hooks"), dict) else {}
+        if isinstance(hooks, dict):
+            for event in events:
+                entries = hooks.get(event)
+                if not isinstance(entries, list):
+                    continue
+                kept = []
+                for e in entries:
+                    if _is_our_hook(e):
+                        continue  # Cursor: the hook itself is the entry
+                    if isinstance(e, dict) and isinstance(e.get("hooks"), list):
+                        inner = [h for h in e["hooks"] if not _is_our_hook(h)]
+                        if not inner and e["hooks"]:
+                            continue
+                        e = {**e, "hooks": inner}
+                    kept.append(e)
+                if kept or event in old_hooks:
+                    hooks[event] = kept
+                else:
+                    hooks.pop(event, None)
+            if not hooks and "hooks" not in old:
+                data.pop("hooks", None)
+        if tool == "Cursor" and set(data) <= {"version"} and not before:
+            return ""
+        indent = 2
+        return json.dumps(data, indent=indent, ensure_ascii=False) + "\n"
+    if tool in ("Codex CLI", "OpenClaw"):
+        names = ("openai_base_url",) if tool == "Codex CLI" else ("ANTHROPIC_BASE_URL", "OPENAI_BASE_URL")
+        old_lines = (before or "").splitlines()
+        out = []
+        for line in current.splitlines(keepends=True):
+            m = re.match(r"\s*(?:export\s+)?([A-Za-z_]\w*)\s*=\s*\"?([^\"\n]*)", line)
+            if m and m.group(1) in names and _ours_url(m.group(2).strip(), bases):
+                prev = next((ln for ln in old_lines
+                             if re.match(rf"\s*(?:export\s+)?{m.group(1)}\s*=", ln)), None)
+                if prev is not None:
+                    out.append(prev + ("\n" if line.endswith("\n") else ""))
+                continue
+            out.append(line)
+        text = "".join(out)
+        return "" if not text.strip() and not before else text
+    return None
 
 
 def shell_quote(text: str) -> str:

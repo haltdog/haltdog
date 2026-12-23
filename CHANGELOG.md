@@ -25,6 +25,11 @@
 
 ### Fixed
 
+- **`haltdog setup --undo` keeps what you changed after setup.** A settings file changed since setup (a command
+  you allowed in Claude Code, a new Codex profile, another hook) used to go back to its copy from before setup,
+  losing those changes. Now only what Haltdog put in is taken out (its address, where you had one before that comes
+  back, its hook and the machine header), and a copy of the file is kept first. A file nobody touched is restored
+  as before; one that no longer reads is left alone with a note. Two setups within one second keep both copies.
 - **Watch only now quiets the hook too.** In Watch only, the Claude Code, Cursor and Copilot hook still asked
   about or refused dangerous commands, although the README says to start new agents there and Haltdog itself stops
   nothing in that mode. The hook now lets everything through while the dashboard (or `HALTDOG_MODE`, or
