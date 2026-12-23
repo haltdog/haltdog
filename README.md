@@ -175,8 +175,9 @@ call; nobody answering in time means it is not run, exactly as before. Off by de
 
 Support bots: send a per-customer id (OpenAI `user` or `safety_identifier`, Anthropic `metadata.user_id`, or an
 `x-conversation-id` header). Without one, many customers asking the same question get the same correct answer,
-which looks exactly like an agent repeating itself; with one, each conversation is watched on its own. With an id,
-each customer can also have a daily budget (agent sheet > Daily budget per customer, or
+which looks exactly like an agent repeating itself; with one, each conversation is watched on its own. With a
+customer id (`user`, `safety_identifier`, `metadata.user_id` or an `x-haltdog-user` header), each customer can also
+have a daily budget (agent sheet > Daily budget per customer, or
 `HALTDOG_CUSTOMER_DAILY_BUDGET_USD`): a customer who reaches it gets the bot's customer reply, while the bot keeps
 answering everyone else and is never paused for it (rule B03). The id is kept only as a hash, in memory.
 

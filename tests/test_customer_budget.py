@@ -81,6 +81,30 @@ async def test_watch_only_and_calls_with_no_customer(tmp_path):
         assert app.state.wd.cost_today_customer == {}
 
 
+async def test_openai_user_counts_and_a_shared_cache_key_does_not(tmp_path):
+    usage = {"prompt_tokens": 200_000, "completion_tokens": 20_000, "total_tokens": 220_000}
+    up = Upstream(lambda r: httpx.Response(200, json={
+        "id": "c1", "object": "chat.completion", "model": "gpt-5", "usage": usage,
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": "Happy to help."}, "finish_reason": "stop"}]}))
+    hdr = {"authorization": "Bearer k", "x-haltdog-agent": "support"}
+
+    def body(i, **who):
+        return {"model": "gpt-5", "messages": [{"role": "user", "content": f"Where is order {i}?"}], **who}
+
+    async with running_app(tmp_path, up, mode="enforce", daily_budget_usd=0, customer_daily_budget_usd=0.5) as (app, client):
+        # one app-wide prompt_cache_key for every customer: not a customer, so nobody is held by it
+        for i in range(4):
+            r = await client.post("/openai/v1/chat/completions", headers=hdr, json=body(i, prompt_cache_key="faq-v1"))
+            assert r.status_code == 200
+        assert app.state.wd.cost_today_customer == {}
+        codes = [(await client.post("/openai/v1/chat/completions", headers=hdr,
+                                    json=body(i, user="cust_9", prompt_cache_key="faq-v1"))).status_code
+                 for i in range(4)]
+        assert codes[0] == 200 and codes[-1] == 403
+        r = await client.post("/openai/v1/chat/completions", headers=hdr, json=body(9, safety_identifier="cust_10"))
+        assert r.status_code == 200
+
+
 async def test_the_dashboard_shows_and_checks_it(tmp_path):
     async with running_app(tmp_path, _ok(), daily_budget_usd=0) as (app, client):
         await _setup(client, customer_daily_budget_usd=3.5)

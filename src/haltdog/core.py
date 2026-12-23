@@ -630,6 +630,8 @@ class Watchdog:
         user = (headers.get(f"{brand.HEADER_PREFIX}user") or "").strip()
         if user and not info.end_user:
             info.end_user = user[:200]  # only hashed into the automatic task id, never stored
+        if user and not info.customer:
+            info.customer = user[:200]
         sid = (headers.get(f"{brand.HEADER_PREFIX}session") or headers.get(f"{brand.HEADER_PREFIX}run")
                or headers.get("x-claude-code-session-id") or headers.get("x-session-id")
                or headers.get("x-conversation-id"))
@@ -1301,7 +1303,7 @@ class Watchdog:
     @staticmethod
     def _customer(ctx: CallContext) -> str | None:
         """Who the agent is talking to, hashed: the id itself is never kept."""
-        who = getattr(ctx.request, "end_user", "") or ""
+        who = getattr(ctx.request, "customer", "") or ""
         return sha(f"{ctx.actor_id}|{who}", 16) if who else None
 
     def _count_customer(self, ctx: CallContext, cost: float) -> SignalDraft | None:

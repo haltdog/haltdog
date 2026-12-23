@@ -79,6 +79,9 @@ class RequestInfo:
     new_chars: int = 0
     total_chars: int = 0
     end_user: str = ""  # who the agent is talking to, when the request says (metadata.user_id, user, ...)
+    # the same, only from fields that name a person (not prompt_cache_key, which an app may set once for everyone):
+    # what a per-customer budget counts by
+    customer: str = ""
     max_output: int = 0  # the most output tokens the call asked for (max_tokens and the like), 0 when it did not say
 
     @property
@@ -231,10 +234,10 @@ def _chat_messages(info: RequestInfo, msgs: list[Any]) -> None:
     info.new_chars = len(json.dumps(msgs[-1], default=str)) if msgs else 0
 
 
-def _end_user(data: dict[str, Any]) -> str:
+def _end_user(data: dict[str, Any], person_only: bool = False) -> str:
     md = data.get("metadata")
     for v in ((md.get("user_id") if isinstance(md, dict) else None), data.get("user"),
-              data.get("safety_identifier"), data.get("prompt_cache_key")):
+              data.get("safety_identifier"), None if person_only else data.get("prompt_cache_key")):
         if isinstance(v, str) and v.strip():
             return v.strip()[:200]
     return ""
@@ -258,6 +261,7 @@ def parse_request(protocol: str, path: str, query: str, body: bytes) -> RequestI
     if not isinstance(data, dict):
         return info
     info.end_user = _end_user(data)
+    info.customer = _end_user(data, person_only=True)
     info.max_output = _max_output(data)
     try:
         _parse_body(info, protocol, kind, path, data)
@@ -291,7 +295,7 @@ def _fix(text: str | None) -> str | None:
 def _no_lone_surrogates(info: RequestInfo) -> None:
     """JSON can escape half of an emoji ("\\ud83d" alone). Python keeps it, but no database or UTF-8 file can,
     so the call would not be recorded. Replace such halves with "?" in what Haltdog keeps (never in what it sends)."""
-    for name in ("model", "system_text", "first_user_text", "new_user_text", "end_user"):
+    for name in ("model", "system_text", "first_user_text", "new_user_text", "end_user", "customer"):
         setattr(info, name, _fix(getattr(info, name)))
     for r in info.tool_results:
         r.text, r.name, r.tool_use_id = _fix(r.text) or "", _fix(r.name), _fix(r.tool_use_id)
