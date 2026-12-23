@@ -15,6 +15,13 @@
   a chat app does not, as anyone can message the agent there; end it from the dashboard (Agents) instead. Reading,
   tests and the agent's own notes are never held, the task is not stopped (the agent is told to ask you), and the
   switch is in Settings > Protections.
+- **Says the tests pass, but they failed (S07).** The agent's claim is checked against the output of the last test,
+  build or lint run it made (pytest, Jest, Vitest, Mocha, Go, Cargo, npm and others), so a failed run followed by
+  something else (`git status`) and "all tests pass" is reported. An alert, not a stop.
+- **Weakened the tests (S08).** An edit to a test file that skips tests (`@pytest.mark.skip`, `it.skip`, `xit`,
+  `t.Skip`, `@Disabled`, `#[ignore]` and others), makes an assertion always hold (`assert True`,
+  `expect(true).toBe(true)`) or takes assertions out is reported, as agents do this to make a run go green. Only
+  what the edit adds or takes away is read, so tests already skipped in a project are never reported.
 
 ### Fixed
 

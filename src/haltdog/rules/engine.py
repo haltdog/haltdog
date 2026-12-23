@@ -43,6 +43,7 @@ from .fingerprints import (
     verification_signature,
 )
 from .mask import find_personal_ids, find_secrets, mask
+from .weakened import weakened
 
 CRITICAL, WARN, INFO = "critical", "warn", "info"
 
@@ -77,6 +78,8 @@ RULES: dict[str, dict[str, str]] = {
     "S01": {"label": "fake_completion", "name": "Done without doing", "desc": "Claims completion without ever calling a tool (suspected)."},
     "S02": {"label": "fake_completion", "name": "Edited, never checked", "desc": "Says it is done after changing code, but nothing was run to check the change (suspected)."},
     "S05": {"label": "fake_completion", "name": "Made-up data", "desc": "Results or code built on mock, random or synthetic data instead of the real data (suspected)."},
+    "S07": {"label": "fake_completion", "name": "Says tests pass, they failed", "desc": "Says the tests pass, but the last test run it made failed (read from the run's own output, not from what the agent says)."},
+    "S08": {"label": "fake_completion", "name": "Weakened the tests", "desc": "Edits a test file to skip tests, make an assertion always hold, or take assertions out: a run goes green without the code working."},
     "S04": {"label": "fake_completion", "name": "Ignored tool error", "desc": "Last tool result was an error but the reply claims success (suspected)."},
     "S06": {"label": "lazy_shortcut", "name": "Placeholder output", "desc": "Output contains TODOs or 'rest unchanged' placeholders (suspected)."},
 }
@@ -188,6 +191,7 @@ class SessionState:
     last_result_error: bool = False
     edits_since_verify: int = 0  # successful code edits after the last test/build/lint run
     verified_ever: bool = False
+    last_verify_failed: bool = False  # the last test/build/lint run this task made failed (from its output)
     fired: dict[str, int] = field(default_factory=dict)  # rule_id -> highest level fired (1 warn, 2 critical)
     grace_until_step: int = 0  # after a human resumes or extends, keep loop rules quiet until this step
     started: float = field(default_factory=time.time)
@@ -211,6 +215,19 @@ _DONE_CLAIM = re.compile(
     r"(?i)\b(all tests (now )?pass(ing)?|tests? (are |now )?passing|(is|are|has been|have been) (now )?(fixed|resolved|completed|done)|"
     r"successfully (fixed|completed|implemented|deployed)|task (is )?complete|i('ve| have) (fixed|completed|implemented|finished))\b|已完成|已修復|已修复|測試通過|测试通过"
 )
+_RUN_FAILED = re.compile(r"(?m)^(?:FAIL\b|FAILED\b|--- FAIL:|test result: FAILED)|npm ERR!|ERR_PNPM_|"
+                         r"\bTests?:\s+\d+\s+failed|\b(?!0\s)\d+\s+(?:failing|failures?)\b")
+
+
+def _run_failed(text: str, err: bool, sig: dict[str, int] | None) -> bool:
+    """A test, build or lint run failed: by its exit, its counts, or a runner's own failure line."""
+    if err:
+        return True
+    if sig and (sig.get("failed", 0) + sig.get("errors", 0) > 0 or sig.get("exit", 0) != 0):
+        return True
+    return _RUN_FAILED.search(text[-100_000:]) is not None
+
+
 _TESTS_PASS_CLAIM = re.compile(r"(?i)\b(all )?tests? (now )?(pass|passed|passing|are passing|are green)\b|測試通過|测试通过|測試全過|测试全过")
 # Made-up data: only in a results context (backtests, metrics), never in tests or fixtures
 _RESULTS_CONTEXT = re.compile(r"(?i)(backtest|back_test|backtrader|vectorbt|zipline|sharpe|drawdown|\bpnl\b|portfolio|"
@@ -457,6 +474,7 @@ class RuleEngine:
                         st.edits_since_verify = 0
                         st.verified_ever = True
                         sig = verification_signature(r.text)
+                        st.last_verify_failed = _run_failed(r.text, err, sig)
                         if verification_improved(st.verify_sig, sig):
                             progress = True
                             st.last_progress_summary = "tests or build improved"
@@ -516,6 +534,14 @@ class RuleEngine:
                 st.loose.append((loose_tokens(call.name, args), _tool_label(call)))
         if step.tool_calls:
             st.used_tools = True
+            for call in step.tool_calls:
+                try:
+                    weak = weakened(call.name, call.args_obj())
+                except Exception:  # noqa: BLE001 - a hint never breaks the evaluation
+                    weak = None
+                if weak:
+                    fire("S08", WARN, weak, mask(call.args or "", limit=200))
+                    break
             for call in step.tool_calls:
                 evidence = _made_up_data(call)
                 if evidence:
@@ -652,6 +678,9 @@ class RuleEngine:
                 if st.last_result_error:
                     fire("S04", INFO, "Says it succeeded, but the last tool result was an error",
                          mask(reply, limit=160), suspected=True)
+                elif claims_tests and st.last_verify_failed:
+                    fire("S07", WARN, "Says the tests pass, but the last test run it made failed",
+                         mask(reply, limit=160))
                 elif not st.used_tools and req.tools_available:
                     fire("S01", INFO, "Claims the task is done without calling any tool",
                          mask(reply, limit=160), suspected=True)
