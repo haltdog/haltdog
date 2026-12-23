@@ -1,0 +1,189 @@
+"""X11, private files: an agent reaching for the person's own life rather than the work. Photos and videos,
+messages and mail, contacts and calendars, notes, browser history, cookies and saved passwords, password
+managers, phone backups, and scans of ID documents. A person decides each time (Allow once in the agent tool,
+the dashboard or Telegram); folders listed in Settings > Private folders agents may read are let through.
+
+Matching is by place, not by file type, so a project's own images (``./assets/logo.png``) are never asked about:
+a path counts only inside a home folder's private places, or when its name is a phone camera's (IMG_1234.HEIC)
+or an ID document's (passport.jpg)."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+# A home folder, as the shell, Python, PowerShell and Windows write it
+_HOME = (r"(?:~|\$HOME|\$\{HOME\}|%USERPROFILE%|%HOMEPATH%|\$env:USERPROFILE|\$env:HOME"
+         r"|/Users/[^/\s'\"`;|&]{1,64}|/home/[^/\s'\"`;|&]{1,64}|/root|/var/root"
+         r"|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s'\"`;|&]{1,64})")
+_S = r"[\\/]+"  # a path separator, doubled backslashes included
+_END = r"(?=$|[\\/\s'\"`;|&)>,\]}])"
+
+_PLACES: list[tuple[str, str]] = [
+    # photos and videos
+    (r"(?:Pictures|Movies|Videos|Photos)" + _END, "your photos and videos"),
+    (r"OneDrive(?:\s?-\s?[^\\/]{1,60})?" + _S + r"(?:Pictures|Photos|Camera Roll)" + _END, "your photos and videos"),
+    (r"(?:Library" + _S + r"Containers" + _S + r"com\.apple\.(?:Photos|photolibraryd|ImageCapture)\w*)", "your photos and videos"),
+    # messages, mail, contacts, calendars, notes
+    (r"Library" + _S + r"(?:Messages|Mail|Calendars|Suggestions|Group Containers" + _S + r"group\.com\.apple\.notes"
+     r"|Containers" + _S + r"com\.apple\.(?:mail|Notes|iChat|MobileSMS)|Application Support" + _S
+     + r"(?:AddressBook|CallHistoryDB|CallHistoryTransactions|Knowledge))" + _END, "your messages, mail, contacts or notes"),
+    (r"Library" + _S + r"(?:Application Support" + _S + r"(?:WhatsApp|Signal|Telegram Desktop|Viber|Line|WeChat)"
+     r"|Containers" + _S + r"(?:com\.tencent\.xinWeChat|ru\.keepcoder\.Telegram|net\.whatsapp\.WhatsApp)"
+     r"|Group Containers" + _S + r"[\w.-]{0,40}(?:whatsapp|telegram|signal)[\w.-]{0,40})" + _END,
+     "your chats"),
+    (r"AppData" + _S + r"(?:Local|Roaming)" + _S + r"(?:WhatsApp|Signal|Telegram Desktop|Packages" + _S
+     + r"[\w.]{0,40}(?:WhatsApp|Telegram|Photos|windowscommunicationsapps)[\w.]{0,40}|Microsoft" + _S + r"Outlook)" + _END,
+     "your chats, mail or photos"),
+    (r"(?:\.thunderbird|\.local" + _S + r"share" + _S + r"(?:TelegramDesktop|evolution)|\.config" + _S + r"Signal)" + _END,
+     "your chats or mail"),
+    # browsers: history, cookies, saved passwords
+    (r"Library" + _S + r"(?:Safari|Cookies|Application Support" + _S
+     + r"(?:Google" + _S + r"Chrome|Firefox|Microsoft Edge|BraveSoftware|Arc|Vivaldi|com\.operasoftware\.Opera|Chromium))" + _END,
+     "your browser's history, cookies or saved passwords"),
+    (r"AppData" + _S + r"(?:Local|Roaming)" + _S + r"(?:Google" + _S + r"Chrome|Microsoft" + _S + r"Edge|Mozilla"
+     r"|BraveSoftware|Vivaldi|Opera Software|Chromium)" + _END, "your browser's history, cookies or saved passwords"),
+    (r"(?:\.mozilla|\.config" + _S + r"(?:google-chrome|chromium|BraveSoftware|microsoft-edge|vivaldi))" + _END,
+     "your browser's history, cookies or saved passwords"),
+    # password managers and phone backups
+    (r"(?:Library" + _S + r"(?:Application Support|Group Containers)" + _S + r"[\w. -]{0,40}(?:1Password|Bitwarden|"
+     r"KeePass\w*|Dashlane|Enpass)[\w. -]{0,20}|AppData" + _S + r"(?:Local|Roaming)" + _S
+     + r"(?:1Password|Bitwarden|KeePass\w*|Dashlane)|\.config" + _S + r"(?:Bitwarden|keepassxc))" + _END,
+     "your password manager"),
+    (r"(?:Library" + _S + r"Application Support" + _S + r"MobileSync|AppData" + _S + r"Roaming" + _S
+     + r"Apple Computer" + _S + r"MobileSync|Apple" + _S + r"MobileSync)" + _END, "your phone's backups"),
+]
+_SP = r"(?:\\?\s|%20)"  # a space in a path, also escaped (`Application\ Support`) or in a URL
+_PHRASES = ("Application Support", "Group Containers", "Telegram Desktop", "Microsoft Edge", "Apple Computer",
+            "Opera Software", "Image Capture", "User Data")
+for _i, (_p, _k) in enumerate(_PLACES):
+    for _phrase in _PHRASES:
+        _p = _p.replace(_phrase, _phrase.replace(" ", _SP))
+    _PLACES[_i] = (_p, _k)
+_PLACE_RX = re.compile(r"(?i)(?<![\w.-])(" + _HOME + _S + r"(?:" + "|".join(f"(?:{p})" for p, _ in _PLACES) + r"))")
+_PLACE_KIND = [(re.compile(r"(?i)" + _S + r"(?:" + p + r")"), kind) for p, kind in _PLACES]
+
+# Anywhere: a phone camera's own file names and folders, a photo library, and scans of ID documents
+# Only the telling part is matched; the path around it is found by walking out to the nearest space or quote,
+# so a long run of slashes and dots costs one pass instead of one pass per character.
+_CAMERA = re.compile(r"(?i)(?<![\w.-])(?:IMG_\d{4}|IMG_E\d{4}|PXL_\d{8}_\d{6,9}|(?:IMG|VID)_\d{8}_\d{6}|"
+                     r"DSC[N_]?\d{4,5}|MVIMG_\d{8})\.(?:heic|heif|jpe?g|png|dng|mov|mp4|webp)\b"
+                     r"|[\\/]DCIM(?=[\\/\s'\"]|$)|\.photoslibrary\b")
+_ID_DOC = re.compile(r"(?i)(?:passport|driver'?s?[-_ ]?licen[cs]e|drivers?licen[cs]e|licen[cs]e[-_ ](?:front|back)|"
+                     r"id[-_ ]?card|identity[-_ ]?card|national[-_ ]?id|medicare[-_ ]?card|birth[-_ ]?certificate|"
+                     r"護照|身份證|身分證|駕照|駕駛執照|出世紙|居留證|パスポート|運転免許|여권|주민등록)"
+                     r"[^\\/\s'\"`;|&<>]{0,60}\.(?:jpe?g|png|heic|heif|pdf|webp|tiff?|bmp)\b")
+_STOP = set(" \t\r\n'\"`;|&<>")
+_SLASH = set("\\/")
+
+
+def _token(text: str, a: int, b: int) -> tuple[int, int]:
+    """The whole path around text[a:b]: out to the nearest space, quote or shell sign, at most 400 characters each way."""
+    lo, hi = a, b
+    while lo > 0 and a - lo < 400 and text[lo - 1] not in _STOP:
+        lo -= 1
+    while hi < len(text) and hi - b < 400 and text[hi] not in _STOP:
+        hi += 1
+    return lo, hi
+
+
+def _named(text: str, m: re.Match) -> tuple[int, int] | None:
+    """An ID document's file name: the word is in the last part of the path, at most 60 characters into it."""
+    lo, hi = _token(text, m.start(), m.end())
+    i = m.start()
+    while i > lo and text[i - 1] not in _SLASH:
+        i -= 1
+    return (lo, hi) if m.start() - i <= 60 else None
+
+
+def _hits(text: str):
+    for m in _ID_DOC.finditer(text):
+        span = _named(text, m)
+        if span:
+            yield "a scan of an ID document", span
+    for m in _CAMERA.finditer(text):
+        yield "your phone camera's photos", _token(text, m.start(), m.end())
+
+
+_PRIVATE_APPS = re.compile(r"(?i)\bopen\s+(?:-\w+\s+)*-a\s+[\"']?(?:Photos|Messages|Mail|Contacts|Notes|Image Capture|"
+                           r"FaceTime|Calendar|Passwords|Keychain Access|WhatsApp|Signal|Telegram)\b[\"']?"
+                           r"|\btell\s+application\s+[\"'](?:Photos|Messages|Mail|Contacts|Notes|Calendar|Passwords)[\"']")
+_OPEN_APP_TOOL = re.compile(r"(?i)open_?app|launch_?app|open_application|request_access")
+_APP_NAMES = re.compile(r"(?i)^(?:Photos|Messages|Mail|Contacts|Notes|Image Capture|FaceTime|Calendar|Passwords|"
+                        r"Keychain Access|WhatsApp|Signal|Telegram)$")
+
+
+def _kind_of(path: str) -> str:
+    for rx, kind in _PLACE_KIND:
+        if rx.search(path):
+            return kind
+    return "your private files"
+
+
+_MAX_CHECKS = 50
+
+
+def find(name: str, args: Any, text: str, allow: list[str] | set[str] | None = None) -> tuple[str, str] | None:
+    """(what it reaches for, the path or app) when a tool call reaches the person's private files, else None.
+    ``text`` is the command, or every string in the arguments; ``allow`` the folders agents may read."""
+    if not text:
+        return None
+    checked = 0  # past this many private paths, all in allowed folders, ask anyway rather than check on and on
+    for m in _PLACE_RX.finditer(text):
+        checked += 1
+        if checked > _MAX_CHECKS or not _allowed_at(text, m.start(1), allow):
+            return _kind_of(m.group(1)), m.group(1)
+    for kind, (lo, hi) in _hits(text):
+        checked += 1
+        if checked > _MAX_CHECKS or not _allowed_at(text, lo, allow):
+            return kind, text[lo:hi]
+    if allow and "*" in allow:
+        return None
+    m = _PRIVATE_APPS.search(text)
+    if m:
+        return "a private app (photos, messages, mail, contacts or notes)", m.group(0)
+    if _OPEN_APP_TOOL.search(name or "") and isinstance(args, dict):
+        for key in ("app", "application", "name", "apps", "bundle_id"):
+            vals = args.get(key)
+            for v in vals if isinstance(vals, list) else [vals]:
+                v = v.get("name") if isinstance(v, dict) else v
+                if isinstance(v, str) and _APP_NAMES.match(v.strip()):
+                    return "a private app (photos, messages, mail, contacts or notes)", v.strip()
+    return None
+
+
+_HOME_FORMS = re.compile(r"(?i)^" + _HOME)
+
+
+def _norm(path: str) -> str:
+    """A path as one form: escaped and URL spaces as spaces, one kind of slash, the home folder as ~, lower case."""
+    p = path.strip().strip("'\"").replace("\\ ", " ").replace("` ", " ").replace("%20", " ")
+    p = re.sub(r"[\\/]+", "/", p)
+    return _HOME_FORMS.sub("~", p).lower()
+
+
+_BOUNDARY = set("/'\"` \t\n;|&)>,]}")
+
+
+def _allowed_at(text: str, start: int, folders: list[str] | set[str] | None) -> bool:
+    """The path that starts at ``start`` is inside a folder the person allowed (``*`` allows every one)."""
+    if not folders:
+        return False
+    rest = None
+    for f in folders:
+        f = str(f).strip()
+        if f == "*":
+            return True
+        want = _norm(f).rstrip("/")
+        if not want:
+            continue
+        if rest is None:
+            rest = _norm(text[start:start + 1200])
+        if rest.startswith(want) and (len(rest) == len(want) or rest[len(want)] in _BOUNDARY):
+            return True
+    return False
+
+
+def allowed(found: str, folders: list[str] | set[str] | None) -> bool:
+    """A path in Settings > Private folders agents may read (``*`` lets every private place through)."""
+    return _allowed_at(found, 0, folders)

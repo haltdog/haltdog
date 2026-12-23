@@ -75,6 +75,7 @@ class Settings(BaseModel):
     # Tools that always need a person, by name (shell-style wildcards, any case), e.g. place_order, transfer_*,
     # drop_database. A call to one is held for Allow once when approval_wait_s is on, otherwise blocked.
     guarded_tools: list[str] = Field(default_factory=list)
+    private_folders_ok: list[str] = Field(default_factory=list)  # X11: private folders agents may read, "*" for all
     # hosts your agents may send keys and credential files to (your own APIs); others are X06
     allowed_domains: list[str] = Field(default_factory=list)
     # X09 (personal IDs, opt-in): "refuse" the call, or "replace" each ID with a placeholder such as [TFN_1]
@@ -172,6 +173,7 @@ _ENV_CASTS: dict[str, Any] = {
     "pricing": json.loads,  # HALTDOG_PRICING='{"gpt-5": {"input": 1.25, "output": 10}}'
     "project_budgets": json.loads,
     "guarded_tools": lambda v: [t.strip() for t in v.split(",") if t.strip()],  # HALTDOG_GUARDED_TOOLS=a,b*
+    "private_folders_ok": lambda v: [t.strip() for t in v.split(",") if t.strip()],  # HALTDOG_PRIVATE_FOLDERS_OK
     "allowed_domains": lambda v: [t.strip() for t in re.split(r"[\s,]+", v) if t.strip()],  # HALTDOG_ALLOWED_DOMAINS
     "personal_id_action": lambda v: "replace" if v.strip().lower() == "replace" else "refuse",
     "allowed_agents": lambda v: [t.strip() for t in v.split(",") if t.strip()],  # HALTDOG_ALLOWED_AGENTS=a,b*

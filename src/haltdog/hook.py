@@ -105,9 +105,11 @@ def _call(kind: str, event: Mapping[str, Any]) -> tuple[str, Any, Any, tuple[str
 
 
 def verdict(name: str, args: Any, cwd: Any = None, guarded: Iterable[str] = (), domains: set[str] | None = None,
-            other_names: Iterable[str] = ()) -> tuple[str, str, str] | None:
+            other_names: Iterable[str] = (), private_ok: list[str] | None = None) -> tuple[str, str, str] | None:
     """("deny" or "ask", a short line for the person, the full reason for the agent), or None to allow."""
-    findings = (danger.check_tool_call(name, args, allowed_domains=domains)
+    if private_ok is None:
+        private_ok = _global_list("private_folders_ok", None)
+    findings = (danger.check_tool_call(name, args, allowed_domains=domains, private_ok=private_ok)
                 or _script_findings(name, args, cwd) or _guard_write(name, args, cwd))
     if findings:
         f = next((x for x in findings if not x.ask), findings[0])  # a refusal wins over a question

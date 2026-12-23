@@ -592,6 +592,8 @@ async def put_settings(body: dict[str, Any], request: Request) -> dict[str, Any]
         clean["guarded_tools"] = _tool_patterns(clean["guarded_tools"])
     if "allowed_domains" in clean:
         clean["allowed_domains"] = _domains(clean["allowed_domains"])
+    if "private_folders_ok" in clean:
+        clean["private_folders_ok"] = _folders(clean["private_folders_ok"])
     for key in ("allowed_agents", "allowed_projects"):
         if key in clean:
             clean[key] = _name_patterns(key, clean[key])
@@ -603,6 +605,17 @@ async def put_settings(body: dict[str, Any], request: Request) -> dict[str, Any]
             raise HTTPException(400, "project_budgets must map project names to dollar amounts") from None
     await wd.update_settings(clean)
     return _settings_view(wd)
+
+
+def _folders(value: Any) -> list[str]:
+    """X11: private folders agents may read: paths (~/Pictures/Export) or "*", at most 50."""
+    items = re.split(r"[\n,]+", value) if isinstance(value, str) else value
+    if not isinstance(items, list):
+        raise HTTPException(400, "private_folders_ok must be a list of folders")
+    out = [str(x).strip().strip("'\"") for x in items if str(x).strip()]
+    if len(out) > 50 or any(len(x) > 300 or "\x00" in x for x in out):
+        raise HTTPException(400, "private_folders_ok holds at most 50 folders of up to 300 characters")
+    return out
 
 
 class ProjectBudget(BaseModel):

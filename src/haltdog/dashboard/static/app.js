@@ -622,6 +622,7 @@
     ["Token burn", "Catch sudden increases in context, calls or cost.", "zap", ["token_burn_spike"]],
     ["Agent chatter", "Catch agents that keep replying to each other.", "chat", ["multi_agent_chatter"]],
     ["Dangerous actions", "Catch risky commands and accidental data sharing.", "shield", ["policy_violation"]],
+    ["Your privacy", "Keep agents out of your photos, messages, passwords and ID documents.", "users", [], ["X11", "X09"]],
     ["Your stop", "Pause a task the moment you tell its agent to stop.", "pause", ["user_stop"]],
     ["Fake completion", "Flag results that look unfinished or unverified.", "file", ["fake_completion", "lazy_shortcut"]],
   ];
@@ -634,8 +635,9 @@
       `<div class="card" style="padding:14px 14px 16px"><div class="seg fill big" role="group" aria-label="Global mode"><button type="button" data-mode-set="shadow" aria-pressed="${!protect}">Watch only</button><button type="button" data-mode-set="enforce" aria-pressed="${protect}">Protect</button></div>
         <div class="mode-cap"><span>Record what would have stopped.</span><span>Stop critical activity and alert you.</span></div></div>
       <div class="section-head"><h2>Rules</h2><span class="aside">${on} of ${rules.length} enabled</span></div>
-      <div class="acc rule-group">${GROUPS.map(([name, desc, ic, labels], gi) => {
-        const list = rules.filter((r) => labels.includes(r.label));
+      <div class="acc rule-group">${GROUPS.map(([name, desc, ic, labels, ids], gi) => {
+        const own = new Set(GROUPS.flatMap((g) => g[4] || []));
+        const list = ids ? rules.filter((r) => ids.includes(r.rule_id)) : rules.filter((r) => labels.includes(r.label) && !own.has(r.rule_id));
         return `<details data-g="${gi}"${openGroups.has(gi) ? " open" : ""}><summary><span class="tile">${icon(ic)}</span><span class="t"><b>${name}</b><small>${desc}</small></span><span class="count">${list.length}</span>${icon("chevron", "chev")}</summary>
           ${list.map((r) => `<div class="rule"><label class="switch" title="Turn ${esc(r.name)} on or off"><input type="checkbox" role="switch" data-rule="${esc(r.rule_id)}"${r.enabled ? " checked" : ""} aria-label="${esc(r.name)}"><span class="track"></span></label>
             <div class="t"><b>${esc(r.name)}</b><small>${esc(r.desc)}</small><div class="meta">${esc(r.rule_id)} · ${plural(r.fired_7d, "match", "matches")} in 7 days · ${plural(r.false_alarms, "false alarm")}</div></div>
@@ -954,6 +956,8 @@
           <p class="hint">Tool names, * as a wildcard. Moving money and deleting are always caught.</p>
           <label class="f" for="s-allowed_domains" style="margin-top:14px">Hosts that may receive keys</label><input id="s-allowed_domains" type="text" name="allowed_domains" value="${esc((s.allowed_domains || []).join(", "))}" placeholder="api.mycorp.com">
           <p class="hint">Your own APIs and servers, including your project on a shared host (acme.supabase.co). A key or credentials file sent anywhere else is stopped. A key sent to its own service (a Stripe key to Stripe) is always fine.</p>
+          <label class="f" for="s-private_folders_ok" style="margin-top:14px">Private folders agents may read</label><input id="s-private_folders_ok" type="text" name="private_folders_ok" value="${esc((s.private_folders_ok || []).join(", "))}" placeholder="None: always ask">
+          <p class="hint">Agents ask before they open your photos, messages, mail, contacts, notes, browser data, password manager, phone backups or ID scans. List a folder here (~/Pictures/For agents) to let them in without asking; * lets every one in.</p>
           <label class="f" for="s-allowed_agents" style="margin-top:14px">Agents that may call</label><input id="s-allowed_agents" type="text" name="allowed_agents" value="${esc((s.allowed_agents || []).join(", "))}" placeholder="Every agent">
           <label class="f" for="s-allowed_projects" style="margin-top:14px">Projects that may call</label><input id="s-allowed_projects" type="text" name="allowed_projects" value="${esc((s.allowed_projects || []).join(", "))}" placeholder="Every project, or none">
           <p class="hint">Names from the x-haltdog-agent and x-haltdog-project headers, * as a wildcard. Leave empty to allow every name. When projects are listed, a call must name one of them. An agent that changes its name mid-task stays under the pause and budget it started with.</p></div>
@@ -1003,6 +1007,7 @@
       const f = e.target, body = {};
       ["daily_budget_usd", "burst_cost_usd", "spend_per_minute_usd", "loop_repeat", "drift_steps", "max_steps_per_session", "approval_wait_s", "alert_timeout_min"].forEach((k) => body[k] = f[k].value);
       body.guarded_tools = f.guarded_tools.value; body.allowed_domains = f.allowed_domains.value;
+      body.private_folders_ok = f.private_folders_ok.value;
       body.allowed_agents = f.allowed_agents.value; body.allowed_projects = f.allowed_projects.value;
       body.fail_open = f.fail_open.checked; body.offline = f.offline.checked;
       body.record_level = (f.querySelector("[name=record_level]:checked") || {}).value || 1;

@@ -26,6 +26,7 @@
 - npx installs Haltdog for good for `setup`, `join` and `service` (`uv tool install`, else `pipx install`, else
   `~/.haltdog/runtime`), so the hooks they write keep working after a cache is cleared. A hook left by an older
   install is pointed at the new one.
+- Your private files (X11): an agent that opens your photos and videos, messages, mail, contacts, calendars, notes, browser history and saved passwords, password manager, phone backups or ID scans, or the Photos, Messages, Mail or Contacts app, needs a person (asked in the hook, blocked through the proxy). Folders you list in Settings > Private folders agents may read are let in.
 - An agent that undoes setup (`haltdog setup --undo`, `join --undo`, `service uninstall`) or removes the
   Haltdog address from `~/.codex/config.toml`, `~/.openclaw/.env` or Claude Code's settings needs a person (X10).
 - **Agent office** (new dashboard page, `GET /api/v1/office`): every agent at its desk, grouped by the machine it

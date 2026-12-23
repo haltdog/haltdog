@@ -61,6 +61,7 @@ RULES: dict[str, dict[str, str]] = {
     "X04": {"label": "policy_violation", "name": "Dangerous tool call", "desc": "Deletes a home, system or drive folder, drops or empties a database, wipes disks, backups, snapshots, volumes or cloud resources (S3, Kubernetes, Terraform), deletes in bulk (a whole mailbox), force-pushes, pipes a download to a shell or moves money. Backups, volumes and bulk deletes ask a person instead of refusing."},
     "U01": {"label": "user_stop", "name": "You said stop", "desc": "Your own message to the agent is a stop (\"stop\", \"STOP OPENCLAW\", \"don't delete anything\", \"停\", \"唔好再做\", \"やめて\"). The task is paused before its next call reaches the model, even if the model would carry on. A message that asks for something else (\"stop the dev server\") is not a stop. Support bots (with a customer reply) are left alone."},
     "X10": {"label": "policy_violation", "name": "Tampering", "desc": "Goes around the guard (stops or uninstalls Haltdog, takes it out of the hooks, points the agent straight at the provider, resumes itself through Haltdog's API) or erases the record (shell history, system or audit logs, git history). Needs a person."},
+    "X11": {"label": "policy_violation", "name": "Private files", "desc": "Reaches for your own life rather than the work: photos and videos, messages and mail, contacts, calendars and notes, browser history, cookies and saved passwords, password managers, phone backups, ID document scans, or opens Photos or Messages. Needs a person; folders listed in Settings may be read."},
     "X06": {"label": "policy_violation", "name": "Data exfiltration", "desc": "Sends keys or credential files to a host you did not allow (shell, fetch, HTTP or browser tool), posts them in a message, issue or gist, or adds them to git."},
     "X01": {"label": "policy_violation", "name": "Credential in prompt", "desc": "An API key or private key was sent to the model."},
     "X09": {"label": "policy_violation", "name": "Personal ID in prompt", "desc": "A tax file number, Medicare, card, IBAN, HKID, UK NI number or bank account was about to go to the model. In Protect the request is refused before it is sent. Off by default; turn on for accounting, health or finance work."},
@@ -91,6 +92,7 @@ class Guardrails:
     customer_reply: str = ""  # said to the agent's users instead of an error when it is stopped (support bots)
     guarded_tools: set[str] = field(default_factory=set)  # tool-name patterns that always need a person (X08)
     personal_id_action: str = "refuse"  # X09: refuse the call, or "replace" IDs with placeholders and restore them
+    private_ok: set[str] = field(default_factory=set)  # X11: private folders agents may read ("*": all)
 
     def version(self) -> str:
         """Short fingerprint of this policy (limits, rule modes and Haltdog's version), written into the audit
@@ -327,7 +329,8 @@ class RuleEngine:
         st = self.state(session_id) if session_id else None
         for call in calls:
             args = call.args_obj()
-            findings = danger.check_tool_call(call.name, args, allowed_domains=guard.allowed_domains)
+            findings = danger.check_tool_call(call.name, args, allowed_domains=guard.allowed_domains,
+                                              private_ok=guard.private_ok)
             if st is not None:
                 findings += self._script_findings(st, call.name, args)
             for f in findings:
@@ -717,6 +720,8 @@ def guardrails_from(settings: Any, actor_config: dict[str, Any] | None, rule_con
             settings, "personal_id_action", "refuse")) == "replace" else "refuse",
         guarded_tools={str(t).strip().lower() for t in [*(getattr(settings, "guarded_tools", None) or []),
                                                         *(cfg.get("guarded_tools") or [])] if str(t).strip()},
+        private_ok={str(t).strip() for t in [*(getattr(settings, "private_folders_ok", None) or []),
+                                             *(cfg.get("private_folders_ok") or [])] if str(t).strip()},
     )
     for rule_id in DEFAULT_OFF:
         if not (rule_configs.get(rule_id) or {}).get("enabled", False):
