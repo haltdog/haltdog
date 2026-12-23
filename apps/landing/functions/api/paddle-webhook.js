@@ -5,13 +5,16 @@
  *   PADDLE_WEBHOOK_SECRET  secret  Paddle > Developer tools > Notifications > (destination) > Secret key
  *   FOUNDER_PRICE_IDS      text    comma-separated founder price IDs, e.g. "pri_01..,pri_01.."
  *   FOUNDER_SEATS_TOTAL    text    optional, default 50
- * Binding (optional, enables duplicate protection and the live founder-seat counter):
+ * Binding (optional, enables duplicate protection, the live founder-seat counter and license keys):
  *   HALTDOG_KV             KV namespace
+ * A paid Haltdog Pro order also gets its license key here (pro.js; needs PRO_SIGNING_KEY).
  *
  * Paddle signs "<ts>:<raw body>" with HMAC-SHA256 and sends `Paddle-Signature: ts=...;h1=...`.
  * The raw body is verified before it is parsed. A bad signature gets 401; everything else that was
  * verified gets 200 quickly so Paddle does not retry it.
  */
+
+import { issueLicense } from "./pro.js";
 
 const enc = new TextEncoder();
 
@@ -95,7 +98,14 @@ export async function handleEvent(evt, env) {
       founder = true;
     }
   }
-  return { ok: true, type: evt.event_type, founder };
+  // the product itself, delivered by software: a Haltdog Pro license key for a paid order (see pro.js)
+  let license = false;
+  try {
+    license = Boolean(await issueLicense(evt, env));
+  } catch (e) {
+    console.error("license not issued", e && e.message);
+  }
+  return { ok: true, type: evt.event_type, founder, license };
 }
 
 export async function onRequestPost({ request, env }) {

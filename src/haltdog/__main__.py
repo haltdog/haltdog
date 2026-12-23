@@ -335,7 +335,7 @@ def _pro(args: argparse.Namespace) -> None:
         print(f"  Haltdog Pro: {'installed' if proinstall.installed() else 'not installed'}; "
               f"license key {'saved' if key else 'not added yet'}.")
         return
-    key = args.key or (input("  License key (from your purchase email): ") if sys.stdin.isatty() else "")
+    key = args.key or (input("  License key (shown after checkout): ") if sys.stdin.isatty() else "")
     try:
         said = proinstall.install(key, settings.data_dir)
     except proinstall.ProError as exc:
@@ -381,7 +381,7 @@ def main(argv: list[str] | None = None) -> None:
     sv.add_argument("--lan", action="store_true")
     pr = sub.add_parser("pro", help="turn on Haltdog Pro from its license key")
     pr.add_argument("action", choices=["install", "status"])
-    pr.add_argument("key", nargs="?", help="the key from your purchase email (HDPRO-...)")
+    pr.add_argument("key", nargs="?", help="the key shown after checkout (HDPRO-...)")
     d = sub.add_parser("demo", help="play the side-by-side demo in this terminal")
     d.add_argument("scenario", nargs="?", default="loop", choices=["loop", "burn", "chatter", "danger", "healthy"])
     d.add_argument("--seconds", type=float, default=20.0)

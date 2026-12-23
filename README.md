@@ -260,7 +260,7 @@ Storage is SQLite in `~/.haltdog/` by default. For Postgres:
 
 Haltdog Pro is an add-on for teams: alerts in Slack, Microsoft Teams, Discord and email, a monthly report of
 spend, savings and every stop (made on the 1st and sent to your team), and a monthly audit pack an auditor can
-check offline. Paste the license key from your purchase email on the **Plan** page, or run
+check offline. Paste the license key shown after checkout on the **Plan** page, or run
 `npx haltdog pro install`: Haltdog downloads Pro from haltdog.com once, installs it next to itself and restarts.
 That download is the only time Haltdog contacts haltdog.com, and only when you ask. Everything in this README
 stays free.

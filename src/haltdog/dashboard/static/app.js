@@ -922,14 +922,14 @@
       </div>
       <p style="margin-top:18px;font-size:14px"><b>Pro · Founder</b>&nbsp;&nbsp; ${yr ? "US$49 once for 12 months, with no automatic renewal. Before it ends, continue at US$19/month." : "US$19/month for as long as you stay subscribed, or US$49 once for 12 months."} Standard Pro is US$39/month after the founder seats.</p>
       <p class="fine" style="margin-top:8px">Prices in US dollars. Sales tax, VAT or GST is calculated at checkout. 14-day money-back guarantee, see the <a href="https://haltdog.com/refund" target="_blank" rel="noopener">refund policy</a>. Our order process is conducted by our online reseller Paddle.com. Paddle.com is the Merchant of Record for all our orders.</p>
-      <div class="card" style="margin-top:8px"><h2>License key</h2><p class="muted" style="margin-top:6px">Paste the key from your purchase email. ${esc(window.HD.brand)} downloads Haltdog Pro from haltdog.com once, installs it next to itself and restarts. Nothing else is sent, then or later.</p>
+      <div class="card" style="margin-top:8px"><h2>License key</h2><p class="muted" style="margin-top:6px">Paste the key shown after checkout. ${esc(window.HD.brand)} downloads Haltdog Pro from haltdog.com once, installs it next to itself and restarts. Nothing else is sent, then or later.</p>
         <div class="row nowrap" style="margin-top:16px"><input type="text" placeholder="HDPRO-…" aria-label="License key" id="lic" spellcheck="false" autocomplete="off"><button class="btn quiet" type="button" id="lic-btn">Turn on Pro</button></div>${addonRows}</div>`;
     $$("[data-bill]").forEach((b) => b.onclick = () => { billing = b.dataset.bill; render(); });
     $("#founder-btn").onclick = () => infoBox("Checkout opens soon", yr ? "Pro · Founder · US$49 once for 12 months, no automatic renewal." : "Pro · Founder · US$19 per month, locked for as long as you stay subscribed.",
       `<a class="btn" href="https://haltdog.com/#pricing" target="_blank" rel="noopener">Open haltdog.com</a>`);
     $("#lic-btn").onclick = async () => {
       const b = $("#lic-btn"), key = $("#lic").value.trim();
-      if (!key) { toast("Paste the key from your purchase email first."); return; }
+      if (!key) { toast("Paste your license key first."); return; }
       b.disabled = true; b.textContent = "Installing…";
       try {
         const r = await api("/pro/install", { method: "POST", body: { key } });

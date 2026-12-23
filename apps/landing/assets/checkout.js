@@ -26,7 +26,15 @@
     if (!cfg.paddleClientToken || !window.Paddle) return false;
     try {
       if (cfg.paddleEnvironment !== "production") window.Paddle.Environment.set("sandbox");
-      window.Paddle.Initialize({ token: cfg.paddleClientToken });
+      window.Paddle.Initialize({
+        token: cfg.paddleClientToken,
+        // the order id lets the thank-you page show this buyer's license key (kept for this tab only)
+        eventCallback: function (ev) {
+          if (ev && ev.name === "checkout.completed" && ev.data && ev.data.transaction_id) {
+            try { sessionStorage.setItem("hd_txn", ev.data.transaction_id); } catch (e) { /* storage off */ }
+          }
+        },
+      });
       return true;
     } catch (e) {
       console.error("Paddle init failed", e);

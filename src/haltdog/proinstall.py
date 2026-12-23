@@ -41,7 +41,7 @@ def installed() -> bool:
 def clean_key(key: str) -> str:
     key = "".join((key or "").split())
     if not _KEY.fullmatch(key):
-        raise ProError("That is not a Haltdog Pro license key. Copy it again from the purchase email.")
+        raise ProError("That is not a Haltdog Pro license key. Copy it again from the page shown after checkout.")
     return key
 
 
