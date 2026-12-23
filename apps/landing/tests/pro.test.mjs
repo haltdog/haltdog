@@ -130,6 +130,9 @@ test("a renewed subscription hands out its newer key, with the same license id",
   const b = (await verifyLicense(key, env)).payload;
   assert.equal(a.id, b.id);
   assert.equal(b.renews, true); // Haltdog Pro fetches the next one by itself
+  // a renewal has no thank-you page, so its key is not handed to an order id alone
+  assert.equal(await kv.get("lic-page:txn_01testorder0004"), null);
+  assert.equal((await post("/api/pro/key", { txn: "txn_01testorder0004" }, env)).status, 202);
 });
 
 test("the deployed worker routes /api/pro/*", async () => {

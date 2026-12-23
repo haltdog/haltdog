@@ -141,8 +141,12 @@ export async function issueLicense(evt, env, nowSec = Math.floor(Date.now() / 10
     to: `Order ${txn}`.slice(0, 120), iat: nowSec, exp: terms.exp };
   if (d.subscription_id) payload.renews = true; // Haltdog Pro asks /api/pro/renew for the next one by itself
   const key = await signLicense(payload, env.PRO_SIGNING_KEY);
-  const nonce = String((d.custom_data && d.custom_data.nonce) || "").slice(0, 64);
-  await kv.put(`lic-page:${txn}`, JSON.stringify({ key, nonce }), { expirationTtl: PAGE_S });
+  // a renewal charge (or a new card) has no thank-you page: Pro fetches its key from /api/pro/renew, so the key
+  // is not left where its order id alone could read it
+  if (!String(d.origin || "").startsWith("subscription_")) {
+    const nonce = String((d.custom_data && d.custom_data.nonce) || "").slice(0, 64);
+    await kv.put(`lic-page:${txn}`, JSON.stringify({ key, nonce }), { expirationTtl: PAGE_S });
+  }
   await kv.put(`lic:${txn}`, key, { expirationTtl: KEPT_S });
   if (subKey) {
     await kv.put(subKey, key, { expirationTtl: KEPT_S });
