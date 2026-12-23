@@ -50,6 +50,9 @@
 - A message that quotes the person ("…until I say.") no longer ends with a second full stop.
 - The live demo's phone alert shows the same saving as the result above it.
 - The Agents page and the agent office show your held instruction masked (phone numbers, emails, ids), as alerts do.
+- Your earlier instruction is also read when said the other way round in Chinese ("我未講之前唔好 push",
+  "我仲未批，唔好寄出"), and a Chinese go-ahead may name the action ("好，推送吧", "得，寄出去", "付款啦").
+- "咪郁" and "咪再做" stop a task like "停手" (U01); "咪做咗佢囉" ("just do it") does not.
 - **Alerts no longer call a held call a stop.** A call held by your earlier instruction (U02) or one customer over
   their daily budget (B03) does not stop the task, yet the Telegram alert said "Already stopped" and offered
   Resume, which changed nothing. It now says what happened and that the task goes on; for U02 it offers "Let it go
