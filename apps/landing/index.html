@@ -110,12 +110,15 @@
   <div>
     <h2 id="i-title">Run it on your machine.</h2>
     <p>Free and open source under Apache 2.0. The kill switch, all rules, alerts, dashboard and demo are included.</p>
-    <p>Public packages are rolling out now. Founding members get every build first.</p>
+    <p>One line starts it at login and connects Claude Code, Codex, OpenClaw, Cursor and Copilot CLI. One more takes it all out again.</p>
     <div class="row"><a class="btn primary" href="#connect">Connect an agent</a><a class="btn" data-github href="https://github.com/haltdog/haltdog">Source code on GitHub</a></div>
   </div>
-  <div class="code"><div class="code-head"><span>Python 3.11+ or Docker</span><button class="copy" type="button" data-copy="code-install">Copy</button></div><pre id="code-install"># Python 3.11+
-pipx install haltdog
-haltdog run          # dashboard: http://127.0.0.1:8787
+  <div class="code"><div class="code-head"><span>One line, Python or Docker</span><button class="copy" type="button" data-copy="code-install">Copy</button></div><pre id="code-install"># one line: runs at login and connects your agents
+npx haltdog setup    # dashboard: http://127.0.0.1:8787
+npx haltdog setup --undo
+
+# or Python 3.11+
+pipx install haltdog && haltdog run
 
 # or Docker, one container
 docker run -d --name haltdog \
@@ -143,7 +146,7 @@ haltdog demo loop</pre></div>
       <div class="kicker">Recommended</div><h3>Pro · Founder</h3>
       <div class="price" data-show="monthly">$19</div><div class="per" data-show="monthly">Per month</div><div class="price" data-show="year" hidden>$49</div><div class="per" data-show="year" hidden>Once for 12 months · no auto-renewal</div>
       <button class="btn primary block" type="button" data-show="monthly" data-buy="founderMonthly">Become a founder</button><button class="btn primary block" type="button" data-show="year" data-buy="founderFirstYear" hidden>Become a founder</button>
-      <ul><li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>Everything in Free</span></li><li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>Priority email support, reply within 1 business day</span></li><li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>Private founder channel with the team</span></li><li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>Early access to every release</span></li><li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>Haltdog Cloud (multi-machine dashboard and team alerts) included when it launches, within fair-use limits we will publish before launch</span></li></ul>
+      <ul><li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>Everything in Free</span></li><li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>Team alerts in Slack, Microsoft Teams, Discord and email</span></li><li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>Night mode: a smaller budget and quicker stops while you sleep</span></li><li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>A monthly report of spend, savings and every stop, sent to your team on the 1st</span></li><li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>A monthly audit pack your auditor can check offline</span></li><li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>Your license key by email right after purchase; it is checked on your machine, no account</span></li></ul>
     </div>
     <div class="plan">
       <div class="kicker">2 to 15 people</div><h3>Team</h3>
