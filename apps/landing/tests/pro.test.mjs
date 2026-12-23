@@ -12,9 +12,13 @@ const PRO = "pri_pro_monthly";
 const DAY = 86400;
 
 class MemKV {
-  constructor() { this.m = new Map(); }
+  constructor() { this.m = new Map(); this.fail = false; }
   async get(k) { return this.m.has(k) ? this.m.get(k) : null; }
-  async put(k, v) { this.m.set(k, String(v)); }
+  async put(k, v) {
+    if (this.fail && k.startsWith("lic")) throw new Error("KV down");
+    this.m.set(k, String(v));
+  }
+  async delete(k) { this.m.delete(k); }
 }
 
 // a throwaway signing key, made for this test run only
@@ -34,7 +38,8 @@ function signed(body) {
 
 function paid(id, price, extra = {}) {
   return JSON.stringify({ event_id: `evt_${id}`, event_type: "transaction.completed", occurred_at: "2026-12-24T00:00:00Z",
-    data: { id, status: "completed", customer_id: "ctm_1", items: [{ price: { id: price } }], ...extra } });
+    data: { id, status: "completed", customer_id: "ctm_1", items: [{ price: { id: price } }],
+      custom_data: { plan: "founderYear", source: "website", nonce: "n0nce" }, ...extra } });
 }
 
 const post = (path, body, env) => proPost({ request: new Request(`https://haltdog.com${path}`, {
@@ -61,11 +66,13 @@ test("what each order buys", () => {
 
 test("a paid order gets its key on the thank-you page, once", async () => {
   const { kv, env } = await setup();
-  let r = await post("/api/pro/key", { txn: "txn_01testorder0001" }, env);
+  let r = await post("/api/pro/key", { txn: "txn_01testorder0001", nonce: "n0nce" }, env);
   assert.equal(r.status, 202); // Paddle has not told us yet: the page asks again
   r = await onRequestPost({ request: signed(paid("txn_01testorder0001", FOUNDER_YEAR)), env });
   assert.equal((await r.json()).license, true);
   r = await post("/api/pro/key", { txn: "txn_01testorder0001" }, env);
+  assert.equal(r.status, 403); // the order id from an invoice is not enough
+  r = await post("/api/pro/key", { txn: "txn_01testorder0001", nonce: "n0nce" }, env);
   const { key } = await r.json();
   assert.match(key, /^HDPRO-[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
   const { payload } = await verifyLicense(key, env);
@@ -75,6 +82,19 @@ test("a paid order gets its key on the thank-you page, once", async () => {
   await onRequestPost({ request: signed(paid("txn_01testorder0001", FOUNDER_YEAR).replace("evt_txn", "evt_again")), env });
   assert.equal(await kv.get("lic:txn_01testorder0001"), key);
   assert.equal((await post("/api/pro/key", { txn: "../etc" }, env)).status, 400);
+});
+
+test("a key that could not be made is asked for again, not lost", async () => {
+  const { kv, env } = await setup();
+  kv.fail = true;
+  let r = await onRequestPost({ request: signed(paid("txn_01testorder0005", PRO)), env });
+  assert.equal(r.status, 500); // Paddle retries
+  kv.fail = false;
+  r = await onRequestPost({ request: signed(paid("txn_01testorder0005", PRO)), env });
+  assert.equal(r.status, 200);
+  assert.equal((await r.json()).license, true);
+  r = await post("/api/pro/key", { txn: "txn_01testorder0005", nonce: "n0nce" }, env);
+  assert.equal(r.status, 200);
 });
 
 test("only a valid key downloads Pro", async () => {

@@ -153,3 +153,13 @@ async def test_through_the_dashboard_with_one_alert(tmp_path):
         await client.post("/api/v1/selfcheck")  # broke again after it was fixed: a new alert
         await app.state.wd.drain()
         assert len([a for a in sent if a["event"] == "selfcheck.problem"]) == 2
+
+
+def test_connect_again_uses_the_address_setup_wrote_last(tmp_path):
+    home, data = _home(tmp_path), tmp_path / "data"
+    _wire(home, data, "http://127.0.0.1:8787")
+    _wire(home, data, "http://127.0.0.1:18787")  # set up again on another port: "18787" sorts before "8787"
+    (home / ".codex/config.toml").write_text('model = "gpt-5"\n')
+    assert selfcheck.reconnect(data, "Codex CLI", home) == []
+    text = (home / ".codex/config.toml").read_text()
+    assert "127.0.0.1:18787" in text and "127.0.0.1:8787/" not in text

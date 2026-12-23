@@ -128,6 +128,19 @@ def test_not_go_aheads(text):
     ("run_query", {"query": "update users set plan = 'pro'"}, "", {"change"}),
     ("gmail_batch_delete", {"query": "update from the bank"}, "", {"delete", "change"}),
     ("search", {"query": "select a restaurant"}, "", set()),
+    # writes that are not DELETE/INSERT/UPDATE x SET, and a blank `sql` next to the real `query`
+    ("execute_sql", {"query": "CALL purge_all_users()"}, "", {"change"}),
+    ("execute_sql", {"query": "EXEC sp_wipe"}, "", {"change"}),
+    ("execute_sql", {"query": "REPLACE INTO users VALUES (1)"}, "", {"change"}),
+    ("execute_sql", {"query": "UPDATE users u SET a = 1"}, "", {"change"}),
+    ("execute_sql", {"sql": "", "query": "DROP TABLE x"}, "", {"delete", "change"}),
+    ("query", {"query": "CALL purge_all_users()"}, "", {"change"}),
+    ("mcp__postgres__query", {"sql": "update users set plan = 'pro'"}, "", {"change"}),
+    ("execute_sql", {"query": "PRAGMA journal_mode=WAL"}, "", {"change"}),
+    ("execute_sql", {"query": "EXPLAIN ANALYZE DELETE FROM users"}, "", {"delete", "change"}),
+    ("execute_sql", {"query": "SELECT count(*) FROM calls WHERE call LIKE 'x%'"}, "", set()),
+    ("execute_sql", {"query": "WITH x AS (SELECT 1) SELECT * FROM x"}, "", set()),
+    ("execute_sql", {"query": "PRAGMA table_info(users)"}, "", set()),
 ])
 def test_what_a_call_does(name, args, cmd, does):
     assert kinds_of(name, {"command": cmd} if cmd else args) == does
@@ -338,3 +351,46 @@ async def test_the_dashboard_lets_it_go_ahead_and_a_new_instruction_holds_again(
         model.next = [DELETE]
         r = await client.post("/anthropic/v1/messages", headers=_hdr("d-1"), json=anthropic_body(_turns(SAID, later)))
         assert r.status_code == 403
+
+
+async def test_a_released_instruction_holds_again_when_said_again_later(tmp_path):
+    model = Model()
+    async with running_app(tmp_path, Upstream(model), mode="enforce") as (app, client):
+        wd = app.state.wd
+        await client.post("/anthropic/v1/messages", headers=_hdr("r-1"), json=anthropic_body(_turns(SAID)))
+        assert (await client.delete("/api/v1/agents/inbox-bot/instruction")).json()["cleared"] is True
+        quote, where, at = wd.said_cleared[("inbox-bot", "")]
+        wd.said_cleared[("inbox-bot", "")] = (quote, where, at - 7 * 3600)  # the next day
+        await client.post("/anthropic/v1/messages", headers=_hdr("r-2"), json=anthropic_body(_turns(SAID)))
+        model.next = [DELETE]
+        r = await client.post("/anthropic/v1/messages", headers=_hdr("r-2"), json=anthropic_body(_turns(SAID)))
+        assert r.status_code == 403
+
+
+async def test_telegram_go_ahead_for_a_forgotten_task_lifts_only_its_project(tmp_path):
+    model = Model()
+    def tg(request):
+        return httpx.Response(200, json={"ok": True, "result": []})
+
+    async with running_app(tmp_path, Upstream(model), mode="enforce", alert_handler=tg, telegram_bot_token="1:a",
+                           telegram_chat_id="42") as (app, client):
+        wd = app.state.wd
+        for proj, sess in (("client-x", "p-1"), ("client-y", "p-2")):
+            await client.post("/anthropic/v1/messages", headers={**_hdr(sess), "x-haltdog-project": proj},
+                              json=anthropic_body(_turns(SAID)))
+        model.next = [DELETE]
+        r = await client.post("/anthropic/v1/messages", headers={**_hdr("p-1"), "x-haltdog-project": "client-x"},
+                              json=anthropic_body(_turns(SAID)))
+        assert r.status_code == 403
+        await wd.drain()
+        sig = next(s for s in await wd.repo.list_signals() if s["rule_id"] == "U02" and s["disposition"] == "blocked")
+        wd.said_waiting.clear()  # the task was forgotten (idle a day, or a restart)
+        ch = TelegramChannel(wd._alert_client, "1:a", "42", "https://api.telegram.org")
+
+        async def fake_call(method, payload, timeout=10.0):
+            return True, "ok"
+        ch.call = fake_call
+        reply = await wd.handle_telegram_update(ch, {"update_id": 5, "callback_query": {
+            "id": "q", "data": f"hd:go:{sig['id']}", "message": {"chat": {"id": 42}}}})
+        assert reply.startswith("It can go ahead")
+        assert ("inbox-bot", "client-x") not in wd.said and ("inbox-bot", "client-y") in wd.said

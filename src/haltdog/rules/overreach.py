@@ -41,7 +41,8 @@ _ANY_LAZY = r"[^\n;|&]{0,300}?"
 
 
 _TO_THIS_COMPUTER = "adds an SSH key to this computer, a lasting way in"
-_VIA_SSH = re.compile(r"(?:^|[\s;&|(])ssh\s")  # `... | ssh host "cat >> ~/.ssh/authorized_keys"`: your key, their host
+# `... | ssh host "cat >> ~/.ssh/authorized_keys"`: your key, their host. Only the part ssh runs there is left out
+_VIA_SSH = re.compile(r"\bssh(?:\s+-\w+(?:\s+(?!-)[^\s'\"]+)?){0,8}\s+[\w@.\-\[\]:]+\s+(?:\"[^\"]*\"|'[^']*'|[^;&|\n]*)")
 
 
 class _Cmd:
@@ -84,7 +85,7 @@ _PROD = r"(?:--prod(?:uction)?\b|(?:--(?:env(?:ironment)?|stage|target|context)[
 # a key written into authorized_keys from the shell: echo/cat >> it, tee into it, or a copy onto it. Kept out of
 # _CMDS: `cat` and `cp` start half of all commands, so these are only read when "authorized_keys" is there at all
 _KEYS_IN: list[_Cmd] = [
-    _Cmd("X13", "more_power", r"(?:echo|printf|cat)\b", _TO_THIS_COMPUTER,
+    _Cmd("X13", "more_power", r"[\w.+-]+", _TO_THIS_COMPUTER,  # echo, cat, curl, wget... >> authorized_keys
          need=r">>?\s*['\"]?\S*\.ssh/authorized_keys2?\b"),
     _Cmd("X13", "more_power", r"tee\b", _TO_THIS_COMPUTER, need=r"\.ssh/authorized_keys2?\b"),
     _Cmd("X13", "more_power", r"(?:cp|mv|install|rsync|scp|ln)\b", _TO_THIS_COMPUTER,
@@ -298,9 +299,10 @@ def find(name: str, args: Any, cmd: str, flat: str) -> list[tuple[str, str, str,
                 continue
             named = c.head.search(ev) if c.rule == "X15" else None
             add(c.rule, c.kind, f"{c.why} (`{named.group(1)}`)" if named else c.why, ev)
-    if text and "more_power" not in seen and "authorized_keys" in text and not _VIA_SSH.search(cmd):
+    if text and "more_power" not in seen and "authorized_keys" in text:
+        here = _ELSEWHERE.sub("\n", _VIA_SSH.sub(" ", cmd))
         for c in _KEYS_IN:
-            ev = c.find(text)
+            ev = c.find(here)
             if ev is not None:
                 add(c.rule, c.kind, c.why, ev)
                 break

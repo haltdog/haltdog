@@ -7,8 +7,10 @@
  * Pro package for whoever holds a valid key. Nothing here is a human service: the key and the download are the
  * product, delivered by software at purchase.
  *
- *   POST /api/pro/key       {txn}  the key of a paid order, for the thank-you page (the order id comes from
- *                                  Paddle.js in the buyer's own browser; "pending" until Paddle's webhook lands)
+ *   POST /api/pro/key  {txn, nonce} the key of a paid order, for the thank-you page, for two days. The order id
+ *                                  and a random nonce stay in the buying tab (the nonce goes to Paddle as custom
+ *                                  data), so an order id seen on an invoice is not enough. 202 until Paddle's
+ *                                  webhook lands.
  *   POST /api/pro/download  {key}  the Pro wheel, for `haltdog` (Plan page > Add license key) to install
  *   POST /api/pro/renew     {key}  the newest key of the same subscription, after Paddle renews it
  *
@@ -28,6 +30,7 @@ const DAY = 86400;
 const ONE_TIME_DAYS = 12 * 31; // the founder year, as tools/make_license.py counts months
 const GRACE_DAYS = 14; // a subscription key lasts this long past its paid period, so a late renewal never cuts anyone off
 const KEPT_S = 400 * DAY;
+const PAGE_S = 2 * DAY; // how long the thank-you page can show a key
 const WHEEL = /^haltdog_pro-[0-9][\w.+-]{0,40}-py3-none-any\.whl$/;
 
 function b64url(bytes) {
@@ -124,7 +127,7 @@ function licenseTerms(evt, env, nowSec = Math.floor(Date.now() / 1000)) {
 async function issueLicense(evt, env, nowSec = Math.floor(Date.now() / 1000)) {
   const kv = env.HALTDOG_KV;
   const terms = licenseTerms(evt, env, nowSec);
-  if (!terms || !kv || !env.PRO_SIGNING_KEY) return null;
+  if (!terms || !kv || !env.PRO_SIGNING_KEY) return null; // not set up yet: nothing to issue (and nothing to retry)
   const d = evt.data || {};
   const txn = String(d.id || "");
   if (!txn) return null;
@@ -141,6 +144,8 @@ async function issueLicense(evt, env, nowSec = Math.floor(Date.now() / 1000)) {
   const payload = { v: 1, kid: env.PRO_KEY_ID || "k1", id, plan: terms.plan, seats: 1,
     to: `Order ${txn}`.slice(0, 120), iat: nowSec, exp: terms.exp };
   const key = await signLicense(payload, env.PRO_SIGNING_KEY);
+  const nonce = String((d.custom_data && d.custom_data.nonce) || "").slice(0, 64);
+  await kv.put(`lic-page:${txn}`, JSON.stringify({ key, nonce }), { expirationTtl: PAGE_S });
   await kv.put(`lic:${txn}`, key, { expirationTtl: KEPT_S });
   if (subKey) {
     await kv.put(subKey, key, { expirationTtl: KEPT_S });
@@ -163,11 +168,20 @@ async function body(request) {
 }
 
 async function keyForOrder(request, env) {
-  const { txn } = await body(request);
+  const { txn, nonce } = await body(request);
   if (typeof txn !== "string" || !/^txn_[a-z0-9]{10,60}$/.test(txn)) return reply({ error: "That is not a Paddle order id." }, 400);
-  const key = env.HALTDOG_KV ? await env.HALTDOG_KV.get(`lic:${txn}`) : null;
+  const raw = env.HALTDOG_KV ? await env.HALTDOG_KV.get(`lic-page:${txn}`) : null;
   // Paddle's webhook can land a few seconds after the buyer's browser: the page asks again
-  return key ? reply({ key }) : reply({ pending: true }, 202);
+  if (!raw) return reply({ pending: true }, 202);
+  let page;
+  try {
+    page = JSON.parse(raw);
+  } catch {
+    return reply({ pending: true }, 202);
+  }
+  // an order bought without the website's checkout (no nonce) is shown to its order id alone, for two days
+  if (page.nonce && page.nonce !== nonce) return reply({ error: "Open this page in the browser you paid in." }, 403);
+  return reply({ key: page.key });
 }
 
 async function download(request, env) {
@@ -309,7 +323,10 @@ async function handleEvent(evt, env) {
   try {
     license = Boolean(await issueLicense(evt, env));
   } catch (e) {
+    // a paid order must not end up without its key: forget the event and answer 500 so Paddle sends it again
     console.error("license not issued", e && e.message);
+    if (kv && id && kv.delete) await kv.delete(`evt:${id}`);
+    return { ok: false, retry: true, type: evt.event_type, founder };
   }
   return { ok: true, type: evt.event_type, founder, license };
 }
@@ -325,7 +342,8 @@ async function paddleWebhookPost({ request, env }) {
   } catch {
     return json({ error: "invalid json" }, 400);
   }
-  return json(await handleEvent(evt, env));
+  const out = await handleEvent(evt, env);
+  return json(out, out.retry ? 500 : 200);
 }
 
 // ---- functions/api/founder-seats.js ----

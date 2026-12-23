@@ -57,9 +57,17 @@
       soon();
       return;
     }
+    // a random nonce, kept in this tab, so only this browser can show the key of this order on the thank-you page
+    var nonce = "";
+    try {
+      var r = new Uint8Array(16);
+      crypto.getRandomValues(r);
+      nonce = Array.prototype.map.call(r, function (b) { return ("0" + b.toString(16)).slice(-2); }).join("");
+      sessionStorage.setItem("hd_nonce", nonce);
+    } catch (e) { /* no storage: the page shows the key to its order id alone */ }
     window.Paddle.Checkout.open({
       items: [{ priceId: priceId, quantity: 1 }],
-      customData: { plan: planKey, source: "website" },
+      customData: { plan: planKey, source: "website", nonce: nonce },
       settings: {
         displayMode: "overlay",
         theme: document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light",  // follows the page

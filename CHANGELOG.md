@@ -22,8 +22,8 @@
 - **A daily budget per customer (B03)** for support bots that say who they are talking to (OpenAI `user` or
   `safety_identifier`, Anthropic `metadata.user_id`, `x-haltdog-user`). One customer who burns through it, by
   prompt abuse or a script, gets the bot's customer reply; the bot keeps answering everyone else and is not paused
-  (these refusals do not count toward "stopped 3 times within an hour"). Set per agent, or for all with
-  `customer_daily_budget_usd`. Customer ids are kept only as hashes, in memory, so a restart starts their day again.
+  (these refusals do not count toward "stopped 3 times within an hour"). Set per agent, or for every agent with a
+  customer reply with `customer_daily_budget_usd`; coding agents, which also send a user id, are not capped by it. Customer ids are kept only as hashes, in memory, so a restart starts their day again.
 - **Self-check.** When it starts and every 6 hours, Haltdog checks that its guard still refuses what it must and
   that each agent `haltdog setup` connected on this computer (Claude Code, Codex, OpenClaw, Cursor, Copilot CLI)
   still goes through it. Something that stopped working (an address taken out, a hook removed, a settings file

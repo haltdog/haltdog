@@ -97,10 +97,11 @@ def _manifest(data_dir: Path) -> dict[str, dict[str, Any]]:
     for r in rows if isinstance(rows, list) else []:
         if not isinstance(r, dict) or r.get("tool") not in TOOLS or not r.get("file"):
             continue
-        t = out.setdefault(r["tool"], {"file": r["file"], "bases": set()})
+        t = out.setdefault(r["tool"], {"file": r["file"], "bases": set(), "last": ""})
         t["file"] = r["file"]
         if r.get("base"):
             t["bases"].add(str(r["base"]).rstrip("/"))
+            t["last"] = str(r["base"]).rstrip("/")  # rows are in the order setup wrote them
     return out
 
 
@@ -161,7 +162,7 @@ def wiring(data_dir: Path, home: Path, fix: bool = True) -> list[Item]:
     items = []
     for tool, rec in _manifest(data_dir).items():
         path, bases = Path(rec["file"]), rec["bases"]
-        base = sorted(bases)[-1] if bases else ""
+        base = rec["last"]
         if not path.exists():
             items.append(Item(tool, False, f"Its settings file is gone ({path}), so it no longer goes through Haltdog.",
                               "reconnect"))
@@ -223,6 +224,6 @@ def reconnect(data_dir: Path, tool: str, home: Path | None = None) -> list[str]:
     if slug is None or rec is None or not rec["bases"]:
         return [f"{tool} was not connected by setup on this computer; run `haltdog setup` instead."]
     home = home or Path.home()
-    w = wire.Wiring(home, data_dir, sorted(rec["bases"])[-1])
+    w = wire.Wiring(home, data_dir, rec["last"])
     w.run([slug])
     return [n for n in w.notes if not n.startswith("Ollama")]

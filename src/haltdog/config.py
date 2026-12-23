@@ -191,7 +191,7 @@ _ENV_CASTS: dict[str, Any] = {
 LIMITS: dict[str, tuple[float, float, bool, str]] = {
     "daily_budget_usd": (0, 1e9, False, "Daily budget (US$)"),  # 0 = no daily budget
     "project_daily_budget_usd": (0, 1e9, False, "Project daily budget (US$)"),
-    "customer_daily_budget_usd": (0, 1e9, False, "Daily budget per customer (US$)"),
+    "customer_daily_budget_usd": (0, 1e9, False, "Daily budget per customer of a support bot (US$)"),
     "burst_cost_usd": (0.01, 1e9, False, "Stop after wasting (US$)"),
     "spend_per_minute_usd": (0.01, 1e9, False, "Max spend per minute (US$)"),
     "burst_tokens": (1_000, 10_000_000_000, True, "Stop after wasting (tokens)"),

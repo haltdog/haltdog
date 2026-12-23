@@ -103,7 +103,10 @@ export async function handleEvent(evt, env) {
   try {
     license = Boolean(await issueLicense(evt, env));
   } catch (e) {
+    // a paid order must not end up without its key: forget the event and answer 500 so Paddle sends it again
     console.error("license not issued", e && e.message);
+    if (kv && id && kv.delete) await kv.delete(`evt:${id}`);
+    return { ok: false, retry: true, type: evt.event_type, founder };
   }
   return { ok: true, type: evt.event_type, founder, license };
 }
@@ -119,5 +122,6 @@ export async function onRequestPost({ request, env }) {
   } catch {
     return json({ error: "invalid json" }, 400);
   }
-  return json(await handleEvent(evt, env));
+  const out = await handleEvent(evt, env);
+  return json(out, out.retry ? 500 : 200);
 }

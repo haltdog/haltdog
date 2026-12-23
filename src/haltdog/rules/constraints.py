@@ -109,6 +109,7 @@ class Hold:
     kinds: frozenset[str]
     quote: str
     since: float
+    where: str = ""  # the conversation before the message that said it (proxy only): its resent copies match
 
     def covers(self, does: set[str]) -> set[str]:
         """What of ``does`` this hold covers ("change" covers every call that changes something)."""
@@ -350,7 +351,12 @@ def _command(name: str, args: Any) -> str:
 
 
 _SQL_DELETE = re.compile(r"(?i)\b(?:delete\s+from|drop\s+(?:table|database|schema|index|view|collection)|truncate)\b")
-_SQL_CHANGE = re.compile(r"(?i)\b(?:insert\s+into|update\s+\S+\s+set|alter|create|grant|revoke|merge\s+into|upsert)\b")
+_SQL_CHANGE = re.compile(r"(?i)\b(?:insert\s+into|replace\s+into|update\s+\S+(?:\s+(?:as\s+)?\w+)?\s+set|alter|create|"
+                         r"grant|revoke|merge\s+into|upsert|copy\s+\S+\s+from|vacuum)\b"
+                         r"|(?:\A|;)\s*(?:(?:--[^\n]*\n|/\*.{0,500}?\*/)\s*){0,5}(?:call|exec(?:ute)?|do)\s+\S")
+# what only reads: SELECT, WITH ... SELECT, SHOW, EXPLAIN (EXPLAIN ANALYZE DELETE is found as a delete first)
+_SQL_READ = re.compile(r"(?is)\A\s*(?:(?:--[^\n]*\n|/\*.{0,500}?\*/)\s*){0,5}\(?\s*(?:select|with|show|explain|describe|"
+                       r"desc|values|table|pragma)\b")
 # a `query` that is SQL (execute_sql, run_query), not a search tool's words
 _SQL_START = re.compile(r"(?is)\A\s*(?:(?:--[^\n]*\n|/\*.{0,500}?\*/)\s*){0,5}\(?\s*(?:select|with|show|explain|describe|desc|"
                         r"pragma|values|table|insert|update|delete|drop|truncate|alter|create|grant|revoke|merge|upsert|"
@@ -384,17 +390,19 @@ def kinds_of(name: str, args: Any, cmd: str | None = None) -> set[str]:
     out: set[str] = set()
     sql = None
     if isinstance(args, dict):
-        sql = next((args[k] for k in _SQL_KEYS if isinstance(args.get(k), str)), None)
+        sql = next((args[k] for k in _SQL_KEYS if isinstance(args.get(k), str) and args[k].strip()), None)
         q = args.get("query")
         if sql is None and isinstance(q, str) and (_SQL_START.match(q) or _SQL_DELETE.search(q)):
             sql = q
-    sql_read = False
+    sql_read = sql_writes = False
     if isinstance(sql, str):
         if _SQL_DELETE.search(sql):
             out |= {"delete", "change"}
+            sql_writes = True
         elif _SQL_CHANGE.search(sql):
             out.add("change")
-        else:
+            sql_writes = True
+        elif _SQL_READ.match(sql) and not (sql.lstrip().lower().startswith("pragma") and "=" in sql):
             sql_read = True  # SELECT: execute_sql or run_query only reads; a delete tool still deletes
     if is_file_edit(name) or codex_patch(args) is not None:
         out.add("change")
@@ -412,7 +420,7 @@ def kinds_of(name: str, args: Any, cmd: str | None = None) -> set[str]:
         out |= {"delete", "change"}
     if cmd:
         out |= _shell_kinds(cmd)
-    elif not out or (out == {"change"} and not is_file_edit(name) and any(t in _READ_FIRST for t in toks)
+    elif not out or (out == {"change"} and not sql_writes and not is_file_edit(name) and any(t in _READ_FIRST for t in toks)
                      and not any(t in _NAME_KINDS["change"] for t in toks)):
         return set()  # list_messages, get_file, search_emails, a tool with no doing word: reading
     return out

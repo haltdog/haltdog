@@ -259,8 +259,9 @@ class Watchdog:
         self.stop_seen: OrderedDict[str, str] = OrderedDict()  # task -> the user's stop message that paused it
         # (agent, project) -> the person's "don't delete until I say", kept outside the conversation (U02)
         self.said: OrderedDict[tuple[str, str], constraints.Hold] = OrderedDict()
-        # instructions a person ended in the dashboard or Telegram: the same words sent again do not hold again
-        self.said_cleared: OrderedDict[tuple[str, str], str] = OrderedDict()
+        # instructions a person ended in the dashboard or Telegram: the same message, sent again with its
+        # conversation, does not hold again (the same words in a new message do)
+        self.said_cleared: OrderedDict[tuple[str, str], tuple[str, str, float]] = OrderedDict()
         self.said_waiting: OrderedDict[str, tuple[str, str]] = OrderedDict()  # task -> the hold its last call met
         # Add-ons (Pro's night mode) tighten limits for a while: each adjuster gets (agent, its guardrails) and may
         # change them in place; each timeout adjuster maps the configured alert timeout (minutes) to the one in force
@@ -946,6 +947,9 @@ class Watchdog:
         spent = self._budget_block(ctx.actor_id, ctx.actor_name, ctx.project, ctx.guard, url, tg)
         if spent is not None:
             return spent
+        spent = self._customer_block(ctx, url, tg)
+        if spent is not None:
+            return spent
         return await self.personal_data_check(ctx)
 
     def user_stop(self, ctx: CallContext) -> Block | None:
@@ -1003,6 +1007,7 @@ class Watchdog:
                      f"for the user.", "user_stop", "U01")
 
     _SAID_KEPT = 2000
+    _CLEARED_S = 6 * 3600  # a released message resent within this long does not hold again; later, or new, it does
 
     def note_instruction(self, ctx: CallContext) -> None:
         """U02: keep the person's "don't delete anything until I say" outside the conversation, for this agent and
@@ -1029,9 +1034,11 @@ class Watchdog:
             kinds, quote = said
             if old is not None and old.quote == quote:
                 return  # the same message, sent again with the conversation
-            if old is None and self.said_cleared.get(key) == quote:
+            where = ctx.request.prefix_hash
+            cleared = self.said_cleared.get(key)
+            if old is None and cleared and cleared[:2] == (quote, where) and time.time() - cleared[2] < self._CLEARED_S:
                 return  # a person already let it go ahead
-            hold = constraints.Hold(kinds | (old.kinds if old is not None else frozenset()), quote, time.time())
+            hold = constraints.Hold(kinds | (old.kinds if old is not None else frozenset()), quote, time.time(), where)
             self.said[key] = hold
             self.said.move_to_end(key)
             while len(self.said) > self._SAID_KEPT:
@@ -1088,7 +1095,8 @@ class Watchdog:
         """A person ended the hold in the dashboard (every project of the agent when ``project`` is None)."""
         keys = [k for k in self.said if k[0] == actor_id and (project is None or k[1] == (project or ""))]
         for k in keys:
-            self.said_cleared[k] = self.said.pop(k).quote
+            h = self.said.pop(k)
+            self.said_cleared[k] = (h.quote, h.where, time.time())
             self.said_cleared.move_to_end(k)
         while len(self.said_cleared) > self._SAID_KEPT:
             self.said_cleared.popitem(last=False)
@@ -2219,6 +2227,9 @@ class Watchdog:
                     elif verb == "go" and sig.get("actor_id"):
                         # U02: the person says the agent may go ahead after all (as "Let it go ahead" in the dashboard)
                         actor, project = self.said_waiting.get(sid) or (sig["actor_id"], None)
+                        if project is None:  # forgotten (idle, restarted): the task's own project, never all
+                            sess = await self.repo.get_session(sid) or {}
+                            project = str((sess.get("meta") or {}).get("project") or "")
                         self.answered(sid)
                         if self.clear_instruction(actor, project):
                             await self.repo.audit("telegram", "instruction_cleared",

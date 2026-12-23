@@ -56,8 +56,15 @@ async def test_one_customer_reaches_their_budget_and_others_carry_on(tmp_path):
         assert (await client.post("/anthropic/v1/messages", headers=HDR, json=_body("cust_third"))).status_code == 200
 
 
+async def _own_budget(client, usd):
+    """A budget set on the agent itself (no customer reply): it holds whatever kind of agent this is."""
+    assert (await client.post("/anthropic/v1/messages", headers=HDR, json=_body("warmup"))).status_code == 200
+    assert (await client.put("/api/v1/agents/support/config", json={"customer_daily_budget_usd": usd})).status_code == 200
+
+
 async def test_without_a_reply_the_agent_gets_a_plain_refusal(tmp_path):
-    async with running_app(tmp_path, _ok(), mode="enforce", daily_budget_usd=0, customer_daily_budget_usd=1) as (app, client):
+    async with running_app(tmp_path, _ok(), mode="enforce", daily_budget_usd=0) as (app, client):
+        await _own_budget(client, 1)
         for _ in range(3):
             r = await client.post("/anthropic/v1/messages", headers=HDR, json=_body("cust_1"))
         assert r.status_code == 403 and r.headers["x-haltdog-blocked"] == "customer_budget_exhausted"
@@ -68,7 +75,8 @@ async def test_without_a_reply_the_agent_gets_a_plain_refusal(tmp_path):
 
 
 async def test_watch_only_and_calls_with_no_customer(tmp_path):
-    async with running_app(tmp_path, _ok(), mode="shadow", daily_budget_usd=0, customer_daily_budget_usd=1) as (app, client):
+    async with running_app(tmp_path, _ok(), mode="shadow", daily_budget_usd=0) as (app, client):
+        await _own_budget(client, 1)
         for _ in range(4):
             assert (await client.post("/anthropic/v1/messages", headers=HDR, json=_body("cust_1"))).status_code == 200
         await app.state.wd.drain()
@@ -91,7 +99,9 @@ async def test_openai_user_counts_and_a_shared_cache_key_does_not(tmp_path):
     def body(i, **who):
         return {"model": "gpt-5", "messages": [{"role": "user", "content": f"Where is order {i}?"}], **who}
 
-    async with running_app(tmp_path, up, mode="enforce", daily_budget_usd=0, customer_daily_budget_usd=0.5) as (app, client):
+    async with running_app(tmp_path, up, mode="enforce", daily_budget_usd=0) as (app, client):
+        assert (await client.post("/openai/v1/chat/completions", headers=hdr, json=body(0))).status_code == 200
+        await client.put("/api/v1/agents/support/config", json={"customer_daily_budget_usd": 0.5})
         # one app-wide prompt_cache_key for every customer: not a customer, so nobody is held by it
         for i in range(4):
             r = await client.post("/openai/v1/chat/completions", headers=hdr, json=body(i, prompt_cache_key="faq-v1"))
@@ -115,3 +125,32 @@ async def test_the_dashboard_shows_and_checks_it(tmp_path):
         assert bad.status_code == 400
         rules = {r["rule_id"]: r for r in (await client.get("/api/v1/rules")).json()}
         assert rules["B03"]["name"] == "Customer budget"
+
+
+async def test_the_setting_for_every_agent_is_for_support_bots(tmp_path):
+    """Claude Code sends metadata.user_id too; a global per-customer budget must not cap a coding agent's sessions."""
+    async with running_app(tmp_path, _ok(), mode="enforce", daily_budget_usd=0, customer_daily_budget_usd=1) as (app, client):
+        coder = {"x-api-key": "k", "x-haltdog-agent": "coder"}
+        for i in range(4):
+            r = await client.post("/anthropic/v1/messages", headers=coder, json=_body("user_abc_session_1", f"fix {i}"))
+            assert r.status_code == 200
+        await _setup(client)  # the support bot has a customer reply: the global budget is its
+        for i in range(4):
+            r = await client.post("/anthropic/v1/messages", headers=HDR, json=_body("cust_1", f"q {i}"))
+        assert REPLY in r.text
+        await app.state.wd.drain()
+        row = next(a for a in (await client.get("/api/v1/agents")).json() if a["id"] == "coder")
+        assert row["effective"]["customer_daily_budget_usd"] == 0
+
+
+async def test_embeddings_and_images_hold_to_it_too(tmp_path):
+    async with running_app(tmp_path, _ok(), mode="enforce", daily_budget_usd=0) as (app, client):
+        await _own_budget(client, 1)
+        for i in range(3):
+            await client.post("/anthropic/v1/messages", headers=HDR, json=_body("cust_e", f"q {i}"))
+        r = await client.post("/openai/v1/embeddings", headers={**HDR, "authorization": "Bearer k"},
+                              json={"model": "text-embedding-3-small", "input": "hello", "user": "cust_e"})
+        assert r.status_code == 403 and r.headers["x-haltdog-blocked"] == "customer_budget_exhausted"
+        r = await client.post("/openai/v1/embeddings", headers={**HDR, "authorization": "Bearer k"},
+                              json={"model": "text-embedding-3-small", "input": "hello", "user": "cust_f"})
+        assert r.status_code == 200

@@ -7,8 +7,11 @@
   var pre = document.getElementById("pro-key");
   var note = document.getElementById("key-note");
   if (!box || !pre || !note) return;
-  var txn = "";
-  try { txn = sessionStorage.getItem("hd_txn") || ""; } catch (e) { /* storage off: no key on this page */ }
+  var txn = "", nonce = "";
+  try {
+    txn = sessionStorage.getItem("hd_txn") || "";
+    nonce = sessionStorage.getItem("hd_nonce") || "";
+  } catch (e) { /* storage off: no key on this page */ }
   if (!/^txn_[a-z0-9]{10,60}$/.test(txn)) {
     note.textContent = "Your license key appears here right after checkout. Lost it? Write to support@haltdog.com with your Paddle order number and we will send it again.";
     return;
@@ -16,7 +19,7 @@
   var tries = 0;
   function ask() {
     fetch("/api/pro/key", { method: "POST", headers: { "content-type": "application/json", accept: "application/json" },
-      body: JSON.stringify({ txn: txn }) })
+      body: JSON.stringify({ txn: txn, nonce: nonce }) })
       .then(function (r) { return r.status === 200 ? r.json() : r.status === 202 ? null : Promise.reject(r.status); })
       .then(function (d) {
         if (d && d.key) {
