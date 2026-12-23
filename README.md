@@ -205,8 +205,10 @@ src/haltdog/        proxy, rules, store, alerts, demo, dashboard, report cards
 tests/              pytest suites, golden dangerous-command cases
 apps/landing/       haltdog.com: static site, legal pages, Paddle checkout and webhook (Cloudflare Pages)
 config/             example configuration
-scripts/            licence checker
+scripts/            licence and DCO checks, smoke test, SDK compatibility
 ```
+
+Pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). Commits are signed off (`git commit -s`).
 
 ## License
 

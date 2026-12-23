@@ -14,6 +14,8 @@
   wherever it comes back (earlier answers, tool calls). The table lives in memory only. It works in Protect;
   a number it cannot replace (in a JSON key) or a request it cannot read is still refused, also when the
   rest of the gate fails open. Files and images are never rewritten.
+- **CONTRIBUTING.md** and a DCO check: each commit of a pull request is signed off by its author
+  (`git commit -s`); CI names the commits that are not.
 
 ### Fixed
 - **OpenTelemetry export speaks binary protobuf**, the OTLP default, so collectors that read nothing else
