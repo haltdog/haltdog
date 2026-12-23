@@ -11,6 +11,7 @@ import time
 from typing import Any
 
 from .rules.engine import RULES
+from .rules.mask import mask
 
 IDLE_S = 300  # no call for 5 minutes: idle
 RECENT_S = 86_400  # tasks of the last day count
@@ -46,7 +47,7 @@ def task_status(wd: Any, sid: str, actor_id: str, now: float) -> tuple[str, str]
         return "paused", f"Paused: {p.reason}"
     held = getattr(wd, "said_waiting", {}).get(sid)
     if held is not None and held in wd.said:
-        quote = wd.said[held].quote if wd.settings.record_level >= 1 else ""
+        quote = mask(wd.said[held].quote, limit=160) if wd.settings.record_level >= 1 else ""
         return "waiting", "Waiting for your go-ahead" + (f": you said \u201c{quote}\u201d" if quote else "")
     waiting = wd.unanswered.get(sid)
     if waiting is not None:

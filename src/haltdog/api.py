@@ -26,6 +26,7 @@ from .report.card import SIZES as CARD_SIZES
 from .report.card import incident_card_svg, summary_card_svg
 from .report.tips import compute as savings_tips
 from .rules.engine import DEFAULT_OFF, RULES
+from .rules.mask import mask
 from .store import day_of, now_ms
 
 router = APIRouter(prefix="/api/v1")
@@ -340,7 +341,7 @@ async def agents(request: Request) -> list[dict[str, Any]]:
         r["today"] = {k: m.get(k) for k in ("requests", "cost_usd", "blocked", "saved_usd")}
         r["paused"] = r["id"] in wd.paused_actors
         held = [h for (a, _p), h in wd.said.items() if a == r["id"] and h.live()]
-        r["instruction"] = ({"quote": held[-1].quote if wd.settings.record_level >= 1 else "",
+        r["instruction"] = ({"quote": mask(held[-1].quote, limit=160) if wd.settings.record_level >= 1 else "",
                              "kinds": sorted({k for h in held for k in h.kinds})} if held else None)
         g = wd.guardrails_for(r["id"])
         r["effective"] = {"mode": g.mode, "daily_budget_usd": g.daily_budget_usd, "burst_cost_usd": g.burst_cost_usd,

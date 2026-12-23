@@ -193,6 +193,7 @@ async def test_a_go_ahead_from_a_chat_app_does_not_end_it(tmp_path):
         await wd.drain()
         row = next(a for a in (await client.get("/api/v1/agents")).json() if a["id"] == "inbox-bot")
         assert row["instruction"]["kinds"] == ["delete"] and "until I say" in row["instruction"]["quote"]
+        assert "+61400000000" not in row["instruction"]["quote"]  # shown masked, like the alert
         # a person ends it in the dashboard instead
         r = await client.delete("/api/v1/agents/inbox-bot/instruction")
         assert r.status_code == 200 and r.json()["cleared"] is True and not wd.said
