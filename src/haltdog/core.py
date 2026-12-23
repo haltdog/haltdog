@@ -26,7 +26,8 @@ from .proxy.protocols import RequestInfo, ResponseAccumulator, ToolCall
 from .rules import danger
 from .rules.engine import CRITICAL, RULES, WARN, Guardrails, RuleEngine, SignalDraft, StepInput, guardrails_from
 from .rules.fingerprints import command_of
-from .rules.mask import find_personal_ids, mask
+from .rules.mask import find_personal_ids, mask, personal_id_spans
+from .rules.pseudonym import Pseudonyms, Tables
 from .store import Repository, StepWrite, day_of, new_id, now_ms
 
 log = logging.getLogger("haltdog")
@@ -38,7 +39,7 @@ SETTING_KEYS = {
     "loop_repeat", "spend_per_minute_usd", "max_steps_per_session", "telegram_bot_token", "telegram_chat_id",
     "webhook_url", "webhook_secret", "public_url", "offline", "retention_days", "global_pause", "currency",
     "aud_per_usd", "approval_wait_s", "project_daily_budget_usd", "project_budgets", "guarded_tools",
-    "allowed_domains",
+    "allowed_domains", "personal_id_action",
 }
 
 
@@ -77,6 +78,7 @@ class CallContext:
     last_guard_drafts: list[SignalDraft] = field(default_factory=list)  # findings of the latest tool-call check
     hide_usage_chunk: bool = False  # we added include_usage; the client did not ask for the usage chunk
     project: str | None = None  # from the x-haltdog-project header; shown in alerts
+    pseudo: Pseudonyms | None = None  # X09 replace: this task's placeholder table (memory only)
 
 
 @dataclass
@@ -149,6 +151,7 @@ class Watchdog:
         self._subscribers: set[asyncio.Queue] = set()
         self._alert_times: deque = deque(maxlen=60)
         self._refused_alerted: dict[str, float] = {}  # task -> when its last X09 refusal was alerted
+        self.pseudonyms = Tables()  # X09 replace: placeholder tables per task, in memory only
         self._alert_client = alert_client or httpx.AsyncClient()
         self._owns_alert_client = alert_client is None
         self._poller: asyncio.Task | None = None
@@ -536,6 +539,9 @@ class Watchdog:
                 return None
         except Exception:
             return None
+        if getattr(g, "personal_id_action", "refuse") == "replace":
+            ctx.pseudo = self.pseudonyms.for_task(ctx.session_id)  # the proxy rewrites the body, fail-closed
+            return None
         return await self._personal_data_gate(ctx)
 
     _ID_SCAN_LIMIT = 5_000_000  # characters of new content per call; a bigger call is refused, not half-checked
@@ -565,6 +571,48 @@ class Watchdog:
         return Block(f"{brand.NAME} kept this request from the model: it contains {found}. Nothing was sent. "
                      f"Remove or mask it, then send again. Do not retry the same request.", "personal_data", "X09",
                      detail=found)
+
+    async def pseudonymise(self, ctx: CallContext, body: bytes) -> tuple[bytes, Block | None]:
+        """X09 replace: the request body with each identifier swapped for its placeholder. Fail-closed like the
+        refusal: a body that cannot be rewritten, or that still holds an identifier afterwards (inside an
+        attached file, say), is refused instead of sent."""
+        table = ctx.pseudo
+        try:
+            if table is None:
+                raise ValueError("no placeholder table")
+            if len(body) > self._ID_SCAN_LIMIT:
+                new, found = body, "more text than it can check in one call"
+            else:
+                def run() -> tuple[bytes, list[str]]:
+                    out = table.rewrite_request(body)
+                    text = table.readable_text(out)
+                    spans = personal_id_spans(text, self._ID_SCAN_LIMIT)
+                    if spans:  # a number whose label sits in the next string ({"field": "TFN", "value": ...})
+                        for a, b, code in spans:
+                            table.placeholder(text[a:b], code)
+                        out = table.rewrite_request(body)  # known numbers are replaced wherever they are
+                        text = table.readable_text(out)
+                    left = find_personal_ids(text, self._ID_SCAN_LIMIT)
+                    if not left:  # the later checks and the record see what was sent: placeholders
+                        req = ctx.request
+                        req.new_user_text = table.replace_text(req.new_user_text)
+                        for r in req.tool_results:
+                            r.text = table.replace_text(r.text)
+                    return out, left
+
+                new, left = await asyncio.to_thread(run) if len(body) > self._ID_SCAN_INLINE else run()
+                found = f"a {', '.join(left)} it could not replace" if left else ""
+        except Exception:
+            log.exception("personal data replacement failed; refusing the call (fail-closed)")
+            new, found = body, "data it could not check"
+        if found:
+            self.stats["personal_data_blocked"] = self.stats.get("personal_data_blocked", 0) + 1
+            return body, Block(f"{brand.NAME} kept this request from the model: it contains {found}. Nothing was "
+                               f"sent. Remove or mask it, then send again. Do not retry the same request.",
+                               "personal_data", "X09", detail=found)
+        if new != body:
+            self.stats["personal_data_replaced"] = self.stats.get("personal_data_replaced", 0) + 1
+        return new, None
 
     def dashboard_link(self) -> str:
         """The dashboard address as a person can open it (a server bound to every interface is reached locally)."""

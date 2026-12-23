@@ -6,6 +6,14 @@
 - **`npx haltdog`**: an npm launcher (packages/npm) that runs the PyPI package of the same version through
   uv, pipx or a private Python 3.11+ environment it makes once. It says nothing on stdout, so `npx haltdog hook`
   works too. Published from the release workflow with npm trusted publishing.
+- **Replace instead of refuse, for personal IDs** (X09, off by default): choose "Replace, then restore" for an
+  agent (or `personal_id_action: replace` in Settings, `HALTDOG_PERSONAL_ID_ACTION=replace`) and a tax file,
+  Medicare, card, IBAN, HKID, UK NI or labelled bank number goes to the model as a placeholder such as
+  `[TFN_1]`. The real number is put back in the answer, in every protocol, streamed or not, also when a
+  placeholder is cut between two stream pieces. The same number keeps its placeholder for the whole task,
+  wherever it comes back (earlier answers, tool calls). The table lives in memory only. It works in Protect;
+  a number it cannot replace (in a JSON key) or a request it cannot read is still refused, also when the
+  rest of the gate fails open. Files and images are never rewritten.
 
 ## 0.1.1 (2026-12-23)
 

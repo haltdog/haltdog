@@ -1,0 +1,312 @@
+"""Replace and restore: send placeholders such as [TFN_1] to the model instead of personal identifiers, and
+put the real values back in what the model answers (X09 with "replace" chosen; off unless a person turns it on).
+
+The table of placeholders lives only in memory, one per task, so a number keeps the same placeholder for the
+whole conversation and is never written to the database or sent anywhere. Answers are restored as they stream:
+a placeholder cut between two pieces of a stream is held back until its end arrives, then sent whole.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import threading
+import time
+from collections import OrderedDict
+from typing import Any
+
+from .mask import personal_id_spans
+
+CODES = ("TFN", "MEDICARE", "IBAN", "CARD", "NINO", "HKID", "BSB", "SORTCODE", "ACCOUNT")
+PLACEHOLDER = re.compile(r"\[(?:" + "|".join(CODES) + r")_\d{1,5}\]")
+_PARTIAL = re.compile(r"\[[A-Z]{0,8}(?:_\d{0,5})?\Z")  # the start of a placeholder at the end of a piece
+_MAX_TEXT = 5_000_000  # characters per string; the X09 check refuses bigger requests before this runs
+_CACHE_FROM = 256  # strings this long or longer are remembered once rewritten
+_CACHE_CHARS = 8_000_000  # per task
+# base64 images and files (bare or as a data: URL): never rewritten, it would corrupt them. Any other text is.
+_BLOB = re.compile(r"(?:data:[\w.+-]{1,100}/[\w.+-]{1,100}(?:;[\w.=-]{1,100}){0,5},)?[A-Za-z0-9+/=_-]{400,}")
+
+
+class Pseudonyms:
+    """One task's table: real value <-> placeholder."""
+
+    def __init__(self) -> None:
+        self.to_placeholder: dict[str, str] = {}
+        self.to_value: dict[str, str] = {}
+        self._count: dict[str, int] = {}
+        self._lock = threading.Lock()
+        self._known: re.Pattern[str] | None = None  # every value in the table, however it is spaced
+        self._known_n = 0
+        # Agents resend the whole conversation on every call: long strings already rewritten are reused while
+        # the table has not grown since.
+        self._done: OrderedDict[str, tuple[int, str]] = OrderedDict()
+        self._done_chars = 0
+
+    def placeholder(self, value: str, code: str) -> str:
+        key = re.sub(r"[\s-]", "", value).upper()  # "123 456 782" and "123456782" are the same number
+        with self._lock:
+            ph = self.to_placeholder.get(key)
+            if ph is None:
+                self._count[code] = self._count.get(code, 0) + 1
+                ph = f"[{code}_{self._count[code]}]"
+                self.to_placeholder[key] = ph
+                self.to_value[ph] = value
+            return ph
+
+    # ---------------------------------------------------------------- outgoing
+    def replace_text(self, text: str) -> str:
+        if not text or len(text) > _MAX_TEXT or _BLOB.fullmatch(text):
+            return text
+        if len(text) < _CACHE_FROM:
+            return self._replace(text)
+        with self._lock:
+            hit = self._done.get(text)
+            if hit is not None and hit[0] == len(self.to_placeholder):
+                self._done.move_to_end(text)
+                return hit[1]
+        out = self._replace(text)
+        with self._lock:
+            old = self._done.pop(text, None)
+            self._done_chars -= len(text) if old else 0
+            self._done[text] = (len(self.to_placeholder), out)
+            self._done_chars += len(text)
+            while self._done_chars > _CACHE_CHARS and self._done:
+                gone, _ = self._done.popitem(last=False)
+                self._done_chars -= len(gone)
+        return out
+
+    def _replace(self, text: str) -> str:
+        spans = personal_id_spans(text, _MAX_TEXT)
+        if spans:
+            out, last = [], 0
+            for a, b, code in spans:
+                out += [text[last:a], self.placeholder(text[a:b], code)]
+                last = b
+            out.append(text[last:])
+            text = "".join(out)
+        return self._replace_known(text)
+
+    def _replace_known(self, text: str) -> str:
+        """A value already in the table, also where nothing marks it as one: the agent sends back earlier
+        answers and tool calls that hold the restored value (``{"tfn": "123456782"}``), and the model must
+        keep seeing the placeholder there."""
+        with self._lock:
+            if self._known_n != len(self.to_placeholder):
+                keys = sorted(self.to_placeholder, key=len, reverse=True)
+                alts = (r"[\s-]?".join(re.escape(c) for c in k) for k in keys)
+                self._known = re.compile(r"(?<!\w)(?:" + "|".join(alts) + r")(?!\w)", re.IGNORECASE) if keys else None
+                self._known_n = len(self.to_placeholder)
+            known = self._known
+        if known is None:
+            return text
+        return known.sub(lambda m: self.to_placeholder.get(re.sub(r"[\s-]", "", m.group(0)).upper(), m.group(0)), text)
+
+    def replace_json(self, value: Any) -> Any:
+        """Every string in a request body (messages, tool results, system prompt), keys left alone."""
+        if isinstance(value, str):
+            return self.replace_text(value)
+        if isinstance(value, list):
+            return [self.replace_json(v) for v in value]
+        if isinstance(value, dict):
+            return {k: self.replace_json(v) for k, v in value.items()}
+        return value
+
+    def rewrite_request(self, body: bytes) -> bytes:
+        """The request body with identifiers replaced; raises ValueError if it is not JSON (the caller refuses
+        the call then: X09 is fail-closed)."""
+        data = json.loads(body)
+        new = self.replace_json(data)
+        return body if new == data else json.dumps(new, ensure_ascii=False).encode("utf-8")
+
+    @staticmethod
+    def readable_text(body: bytes) -> str:
+        """Every key and string of a request body that a person or model reads (files and images left out),
+        for the check that nothing was missed."""
+        parts: list[str] = []
+
+        def walk(value: Any) -> None:
+            if isinstance(value, str):
+                if not _BLOB.fullmatch(value):
+                    parts.append(value)
+            elif isinstance(value, list):
+                for v in value:
+                    walk(v)
+            elif isinstance(value, dict):
+                for k, v in value.items():
+                    parts.append(k)
+                    walk(v)
+
+        walk(json.loads(body))
+        return "\n".join(parts)
+
+    # ---------------------------------------------------------------- incoming
+    def restore_text(self, text: str) -> str:
+        if not self.to_value or "[" not in text:
+            return text
+        return PLACEHOLDER.sub(lambda m: self.to_value.get(m.group(0), m.group(0)), text)
+
+    def restore_json(self, value: Any) -> Any:
+        if isinstance(value, str):
+            return self.restore_text(value)
+        if isinstance(value, list):
+            return [self.restore_json(v) for v in value]
+        if isinstance(value, dict):
+            return {k: self.restore_json(v) for k, v in value.items()}
+        return value
+
+    def restore_body(self, raw: bytes) -> bytes:
+        """A whole (buffered) answer. JSON is restored string by string; other text as text."""
+        if not self.to_value or b"[" not in raw:
+            return raw
+        try:
+            data = json.loads(raw)
+        except (ValueError, RecursionError):
+            return self.restore_text(raw.decode("utf-8", "replace")).encode("utf-8")
+        new = self.restore_json(data)
+        return raw if new == data else json.dumps(new, ensure_ascii=False).encode("utf-8")
+
+    def holds(self, tail: str) -> bool:
+        """Could this end of a piece be the start of one of our placeholders?"""
+        return any(ph.startswith(tail) for ph in self.to_value)
+
+
+class Tables:
+    """The tables of recent tasks, in memory only, dropped after a day without use or beyond ``size`` tasks."""
+
+    def __init__(self, size: int = 2000, ttl_s: float = 86_400) -> None:
+        self._tables: OrderedDict[str, tuple[float, Pseudonyms]] = OrderedDict()
+        self._size, self._ttl = size, ttl_s
+        self._lock = threading.Lock()
+
+    def for_task(self, key: str) -> Pseudonyms:
+        now = time.monotonic()
+        with self._lock:
+            found = self._tables.pop(key, None)
+            table = found[1] if found and now - found[0] < self._ttl else Pseudonyms()
+            self._tables[key] = (now, table)
+            while len(self._tables) > self._size:
+                self._tables.popitem(last=False)
+            return table
+
+
+# ---------------------------------------------------------------------------------------------- streams
+# Where each protocol streams text in pieces. A placeholder cut between two pieces is held back until its end
+# arrives (or the piece's block ends), then sent whole.
+def _delta_fields(protocol: str, event: str | None, data: dict[str, Any]) -> list[tuple[Any, dict[str, Any], str]]:
+    """(carry key, the dict holding the piece, field name) for every streamed piece in this event."""
+    out: list[tuple[Any, dict[str, Any], str]] = []
+    kind = data.get("type")
+    if kind == "content_block_delta" and isinstance(data.get("delta"), dict):  # Anthropic
+        delta = data["delta"]
+        for name in ("text", "partial_json", "thinking"):
+            if isinstance(delta.get(name), str):
+                out.append((("a", data.get("index"), name), delta, name))
+    elif isinstance(kind, str) and kind.startswith("response.") and kind.endswith(".delta") \
+            and isinstance(data.get("delta"), str):  # OpenAI Responses
+        out.append((("r", kind, data.get("item_id"), data.get("output_index"), data.get("content_index")), data, "delta"))
+    for choice in data.get("choices") or [] if isinstance(data.get("choices"), list) else []:  # Chat Completions
+        if not isinstance(choice, dict) or not isinstance(choice.get("delta"), dict):
+            continue
+        delta, i = choice["delta"], choice.get("index", 0)
+        for name in ("content", "reasoning_content", "reasoning"):
+            if isinstance(delta.get(name), str):
+                out.append((("c", i, name), delta, name))
+        for call in delta.get("tool_calls") or [] if isinstance(delta.get("tool_calls"), list) else []:
+            fn = call.get("function") if isinstance(call, dict) else None
+            if isinstance(fn, dict) and isinstance(fn.get("arguments"), str):
+                out.append((("c", i, "tool", call.get("index", 0)), fn, "arguments"))
+    for i, cand in enumerate(data.get("candidates") or [] if isinstance(data.get("candidates"), list) else []):
+        parts = (cand.get("content") or {}).get("parts") if isinstance(cand, dict) else None  # Gemini
+        for part in parts or [] if isinstance(parts, list) else []:
+            if isinstance(part, dict) and isinstance(part.get("text"), str):
+                out.append((("g", i, "thought" if part.get("thought") else "text"), part, "text"))
+    if protocol == "ollama":
+        msg = data.get("message")
+        if isinstance(msg, dict):
+            for name in ("content", "thinking"):
+                if isinstance(msg.get(name), str):
+                    out.append((("o", name), msg, name))
+        if isinstance(data.get("response"), str):
+            out.append((("o", "response"), data, "response"))
+    return out
+
+
+def _ends_block(protocol: str, event: str | None, data: dict[str, Any]) -> bool:
+    """After this event no more pieces come for what was held: send it now."""
+    kind = data.get("type")
+    if kind in ("content_block_stop", "message_delta", "message_stop"):
+        return True
+    if isinstance(kind, str) and kind.startswith("response.") and (kind.endswith(".done") or kind in (
+            "response.completed", "response.incomplete", "response.failed")):
+        return True
+    choices = data.get("choices")
+    if isinstance(choices, list) and any(isinstance(c, dict) and c.get("finish_reason") for c in choices):
+        return True
+    cands = data.get("candidates")
+    if isinstance(cands, list) and any(isinstance(c, dict) and c.get("finishReason") for c in cands):
+        return True
+    return data.get("done") is True
+
+
+class StreamRestorer:
+    """Restores a stream event by event, for one answer."""
+
+    def __init__(self, table: Pseudonyms, protocol: str) -> None:
+        self.table, self.protocol = table, protocol
+        self.carry: dict[Any, str] = {}  # piece key -> text held back
+        self.last_piece: dict[Any, tuple[str | None, dict[str, Any]]] = {}  # key -> an event to resend it in
+
+    def restore_event(self, event: str | None, data: Any) -> list[tuple[str | None, Any]]:
+        """The event(s) to send instead of ``(event, data)``: the restored event, preceded by a made-up
+        piece carrying held-back text when this event ends its block."""
+        if not isinstance(data, dict):
+            return [(event, self.table.restore_json(data) if isinstance(data, (list, str)) else data)]
+        out: list[tuple[str | None, Any]] = []
+        fields = _delta_fields(self.protocol, event, data)
+        seen = {key for key, _, _ in fields}
+        ending = _ends_block(self.protocol, event, data)
+        for key, holder, name in fields:
+            text = self.carry.pop(key, "") + holder[name]
+            text = self.table.restore_text(text)
+            tail = _PARTIAL.search(text[-16:]) if not ending else None
+            if tail and self.table.holds(tail.group(0)):
+                self.carry[key] = tail.group(0)
+                text = text[: len(text) - len(tail.group(0))]
+            holder[name] = text
+            self.last_piece[key] = (event, data)
+        if ending:
+            for key in [k for k in self.carry if k not in seen]:
+                out.append(self._piece(key, self.carry.pop(key)))
+        out.append((event, self._restore_rest(data, fields)))
+        return out
+
+    def flush(self) -> list[tuple[str | None, Any]]:
+        """Anything still held when the stream ends."""
+        return [self._piece(key, self.carry.pop(key)) for key in list(self.carry)]
+
+    def _restore_rest(self, data: dict[str, Any], fields: list[tuple[Any, dict[str, Any], str]]) -> dict[str, Any]:
+        """Whole strings (done events, final answers, tool inputs sent whole) restored in place."""
+        skip = {(id(holder), name) for _, holder, name in fields}
+
+        def walk(v: Any, parent: Any = None, key: Any = None) -> Any:
+            if isinstance(v, str):
+                return v if (id(parent), key) in skip else self.table.restore_text(v)
+            if isinstance(v, list):
+                return [walk(x, v, i) for i, x in enumerate(v)]
+            if isinstance(v, dict):
+                return {k: walk(x, v, k) for k, x in v.items()}
+            return v
+
+        return walk(data)
+
+    def _piece(self, key: Any, text: str) -> tuple[str | None, Any]:
+        """A made-up event that carries ``text`` as one more piece of ``key``, shaped like the last real one."""
+        event, last = self.last_piece.get(key, (None, {}))
+        new = json.loads(json.dumps(last))  # a copy with every streamed piece emptied, then ours filled in
+        for k, holder, name in _delta_fields(self.protocol, event, new):
+            holder[name] = text if k == key else ""
+        for choice in new.get("choices") or [] if isinstance(new.get("choices"), list) else []:
+            if isinstance(choice, dict):
+                choice["finish_reason"] = None
+        new.pop("usage", None)
+        return event, new

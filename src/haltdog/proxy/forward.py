@@ -42,6 +42,7 @@ from .protocols import (
     sse_error_event,
 )
 from .reply import customer_reply
+from .restore import restore_ndjson, restore_raw, restore_sse
 from .sse import SSEFramer, Unparsed, parse_block
 
 log = logging.getLogger("haltdog.proxy")
@@ -248,6 +249,7 @@ class Forwarder:
     async def handle(self, request: Request, provider_name: str, provider: ProviderConfig, path: str) -> Response:
         t_start = time.perf_counter()
         body = await request.body()
+        open_pseudo = None  # X09 replace when the rest of the gate failed open: answers are still restored
         query = request.url.query
         protocol = effective_protocol(provider.protocol, path)
         ctx: CallContext | None = None
@@ -268,6 +270,11 @@ class Forwarder:
                 if block:
                     self.wd.record_block(ctx, block)
                     return stopped_response(ctx, block, body, query)
+                if ctx.pseudo is not None:  # X09 replace: placeholders go out, never the identifiers
+                    body, block = await self.wd.pseudonymise(ctx, body)
+                    if block:
+                        self.wd.record_block(ctx, block)
+                        return stopped_response(ctx, block, body, query)
         except Exception:
             self.wd.stats["fail_open"] += 1
             log.exception("watchdog pre-check failed; forwarding anyway (fail-open)")
@@ -282,6 +289,9 @@ class Forwarder:
                 return stopped_response(ctx, stop, body, query)
             # The personal-ID guard is fail-closed: it still runs (it needs no database) before anything is sent.
             strict = await self.wd.personal_data_check(ctx) if ctx is not None else None
+            if strict is None and ctx is not None and ctx.pseudo is not None:
+                body, strict = await self.wd.pseudonymise(ctx, body)
+                open_pseudo = ctx.pseudo
             if strict:
                 self.wd.record_block(ctx, strict)
                 return stopped_response(ctx, strict, body, query)
@@ -312,15 +322,24 @@ class Forwarder:
         ctype = resp.headers.get("content-type", "")
         encoding = resp.headers.get("content-encoding", "identity").lower()
         if ctx is None:
-            return StreamingResponse(self._raw(resp), status_code=resp.status_code, headers=_response_headers(resp))
+            stream = self._raw(resp)
+            if open_pseudo is not None and encoding in ("identity", ""):
+                stream = restore_raw(open_pseudo, protocol, stream, ctype)
+            return StreamingResponse(stream, status_code=resp.status_code, headers=_response_headers(resp))
         if ctx.protocol == "ollama" and "ndjson" in ctype and encoding in ("identity", ""):
             headers = _response_headers(resp)
             headers[OVERHEAD_HEADER] = f"{ctx.gate_ms:.2f}"
-            return StreamingResponse(self._ndjson(ctx, resp, t_start), status_code=resp.status_code, headers=headers)
+            lines = self._ndjson(ctx, resp, t_start)
+            if ctx.pseudo is not None:
+                lines = restore_ndjson(ctx.pseudo, ctx.protocol, lines)
+            return StreamingResponse(lines, status_code=resp.status_code, headers=headers)
         if "text/event-stream" in ctype and encoding in ("identity", ""):
             headers = _response_headers(resp)
             headers[OVERHEAD_HEADER] = f"{ctx.gate_ms:.2f}"  # checks before the stream; per-event work is not counted
-            return StreamingResponse(self._sse(ctx, resp, t_start), status_code=resp.status_code, headers=headers)
+            frames = self._sse(ctx, resp, t_start)
+            if ctx.pseudo is not None:
+                frames = restore_sse(ctx.pseudo, ctx.protocol, frames)
+            return StreamingResponse(frames, status_code=resp.status_code, headers=headers)
         return await self._buffered(ctx, resp, t_start, encoding)
 
     # ------------------------------------------------------------------ helpers
@@ -381,6 +400,8 @@ class Forwarder:
             return stopped_response(ctx, block)
         headers = _response_headers(resp)
         headers.pop("content-encoding", None)  # the body is sent decoded (an upstream that ignored identity)
+        if ctx.pseudo is not None:
+            raw = ctx.pseudo.restore_body(raw)
         headers[OVERHEAD_HEADER] = f"{ctx.gate_ms + (time.perf_counter() - t_end) * 1000:.2f}"
         return Response(content=raw, status_code=resp.status_code, headers=headers)
 

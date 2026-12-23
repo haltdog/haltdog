@@ -84,6 +84,7 @@ class Guardrails:
     rule_modes: dict[str, str] = field(default_factory=dict)  # rule_id -> shadow | alert | enforce
     customer_reply: str = ""  # said to the agent's users instead of an error when it is stopped (support bots)
     guarded_tools: set[str] = field(default_factory=set)  # tool-name patterns that always need a person (X08)
+    personal_id_action: str = "refuse"  # X09: refuse the call, or "replace" IDs with placeholders and restore them
 
     def version(self) -> str:
         """Short fingerprint of this policy (limits, rule modes and Haltdog's version), written into the audit
@@ -632,6 +633,8 @@ def guardrails_from(settings: Any, actor_config: dict[str, Any] | None, rule_con
         allowed_domains={str(d).strip().lower() for d in [*(getattr(settings, "allowed_domains", None) or []),
                                                           *(cfg.get("allowed_domains") or [])] if str(d).strip()},
         customer_reply=str(cfg.get("customer_reply") or ""),
+        personal_id_action="replace" if (cfg.get("personal_id_action") or getattr(
+            settings, "personal_id_action", "refuse")) == "replace" else "refuse",
         guarded_tools={str(t).strip().lower() for t in [*(getattr(settings, "guarded_tools", None) or []),
                                                         *(cfg.get("guarded_tools") or [])] if str(t).strip()},
     )

@@ -42,6 +42,9 @@ operating-system boundary: run agents in a container or as another user.
   Haltdog never takes your agents down. The exception: a tool call that a crude backup scan still finds
   destructive is held back.
 - **X09 fails closed.** When the personal-ID check is on and cannot check a call, the call is refused.
+  With `personal_id_action: replace`, a call it cannot rewrite, or that still holds a number after the
+  rewrite, is refused the same way. The placeholder table is kept in memory only, per task, and forgotten
+  after a day without use or once 2,000 newer tasks have one.
 - A stop is answered with a non-retryable error (`x-should-retry: false`), so SDKs do not retry into it.
 
 ## Data

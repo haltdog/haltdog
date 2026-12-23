@@ -230,6 +230,54 @@ def _scan_ids(text: str) -> list[str]:
     return found
 
 
+
+def personal_id_spans(text: str, limit: int = _MAX_SCAN) -> list[tuple[int, int, str]]:
+    """Where the identifiers ``find_personal_ids`` counts are: (start, end, code) with the same rules, for
+    replacing them with placeholders. Codes: TFN, MEDICARE, IBAN, CARD, NINO, HKID, BSB, SORTCODE, ACCOUNT.
+    A labelled bank number covers only its digits, so the label stays readable."""
+    text = (text or "")[:limit]
+    if not _ID_CANDIDATE.search(text):
+        return []
+    found: list[tuple[int, int, str]] = []
+    for m in _TFN.finditer(text):
+        if _tfn_ok(_digits(m.group(0))) and _labelled(text, m, _TFN_LABEL) and not _company_number(text, m):
+            found.append((m.start(), m.end(), "TFN"))
+    for m in _MEDICARE.finditer(text):
+        if _medicare_ok(_digits(m.group(0))) and _labelled(text, m, _MEDICARE_LABEL):
+            found.append((m.start(), m.end(), "MEDICARE"))
+    ibans = [m.span() for m in _IBAN.finditer(text) if _iban_ok(m.group(0))]
+    found += [(a, b, "IBAN") for a, b in ibans]
+    for m in _CARD.finditer(text):
+        if _card_like(_digits(m.group(0))) and not any(a <= m.start() < b for a, b in ibans):
+            a, b = m.span()
+            while b > a and not text[b - 1].isdigit():  # the pattern may take a trailing space or dash
+                b -= 1
+            found.append((a, b, "CARD"))
+    for m in _NINO.finditer(text):
+        if _labelled(text, m, _NINO_LABEL):
+            found.append((m.start(), m.end(), "NINO"))
+    for m in _HKID.finditer(text):
+        if _hkid_ok(m) and ("(" in m.group(0) or bool(_HKID_LABEL.search(text, max(0, m.start() - 40), m.start()))):
+            found.append((m.start(), m.end(), "HKID"))
+    codes = {"bsb": "BSB", "sort_code": "SORTCODE", "account_number": "ACCOUNT"}
+    for name, rx in _BANK_LABELLED:
+        for m in rx.finditer(text):
+            if name == "account_number" and not _BANK_CONTEXT.search(text, max(0, m.start() - 80), m.end() + 80):
+                continue
+            number = _TRAILING_NUMBER.search(m.group(0))
+            if number:
+                found.append((m.start() + number.start(), m.start() + number.end(), codes[name]))
+    found.sort(key=lambda s: (s[0], -(s[1] - s[0])))
+    spans: list[tuple[int, int, str]] = []
+    for span in found:  # keep the first and longest of overlapping finds
+        if not spans or span[0] >= spans[-1][1]:
+            spans.append(span)
+    return spans
+
+
+_TRAILING_NUMBER = re.compile(r"\d[\d -]*\d$")
+
+
 def mask(text: str, *, pii: bool = True, limit: int | None = 400) -> str:
     if not text:
         return ""

@@ -73,6 +73,9 @@ class Settings(BaseModel):
     guarded_tools: list[str] = Field(default_factory=list)
     # hosts your agents may send keys and credential files to (your own APIs); others are X06
     allowed_domains: list[str] = Field(default_factory=list)
+    # X09 (personal IDs, opt-in): "refuse" the call, or "replace" each ID with a placeholder such as [TFN_1]
+    # before it is sent and put the real value back in the answer. The table stays in memory only.
+    personal_id_action: str = "refuse"
     # Blast radius: a project (x-haltdog-project) can have its own daily budget, so one client's runaway job
     # stops that project only. 0 = no project budget; project_budgets overrides it per project name.
     project_daily_budget_usd: float = 0.0
@@ -155,6 +158,7 @@ _ENV_CASTS: dict[str, Any] = {
     "project_budgets": json.loads,
     "guarded_tools": lambda v: [t.strip() for t in v.split(",") if t.strip()],  # HALTDOG_GUARDED_TOOLS=a,b*
     "allowed_domains": lambda v: [t.strip() for t in re.split(r"[\s,]+", v) if t.strip()],  # HALTDOG_ALLOWED_DOMAINS
+    "personal_id_action": lambda v: "replace" if v.strip().lower() == "replace" else "refuse",
 }
 
 

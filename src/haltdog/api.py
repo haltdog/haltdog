@@ -206,7 +206,7 @@ async def agents(request: Request) -> list[dict[str, Any]]:
                           "drift_steps": g.drift_steps, "loop_repeat": g.loop_repeat,
                           "spend_per_minute_usd": g.spend_per_minute_usd, "max_steps_per_session": g.max_steps_per_session,
                           "allowed_domains": sorted(g.allowed_domains), "customer_reply": g.customer_reply,
-                          "guarded_tools": sorted(g.guarded_tools),
+                          "guarded_tools": sorted(g.guarded_tools), "personal_id_action": g.personal_id_action,
                           "opt_in_rules_on": sorted(DEFAULT_OFF - g.disabled_rules)}
     return rows
 
@@ -269,6 +269,7 @@ class AgentConfig(BaseModel):
     enabled_rules: list[str] | None = None  # opt-in rules (DEFAULT_OFF) turned on for this agent only
     customer_reply: str | None = None
     guarded_tools: list[str] | None = None
+    personal_id_action: str | None = None  # X09: refuse | replace
 
 
 CUSTOMER_REPLY_MAX = 1000
@@ -303,6 +304,8 @@ async def agent_config(actor_id: str, body: AgentConfig, request: Request) -> di
     cfg = {k: v for k, v in body.model_dump().items() if v not in (None, "", "inherit")}
     if cfg.get("mode") and cfg["mode"] not in ("shadow", "enforce"):
         raise HTTPException(400, "mode must be shadow or enforce")
+    if cfg.get("personal_id_action") and cfg["personal_id_action"] not in ("refuse", "replace"):
+        raise HTTPException(400, "personal_id_action must be refuse or replace")
     for k in [k for k in cfg if k in LIMITS]:
         cfg[k] = _number(k, cfg[k])
     if "customer_reply" in cfg:
@@ -459,6 +462,8 @@ async def put_settings(body: dict[str, Any], request: Request) -> dict[str, Any]
         raise HTTPException(400, "mode must be shadow or enforce")
     if "currency" in clean and clean["currency"] not in ("USD", "AUD"):
         raise HTTPException(400, "currency must be USD or AUD")
+    if "personal_id_action" in clean and clean["personal_id_action"] not in ("refuse", "replace"):
+        raise HTTPException(400, "personal_id_action must be refuse or replace")
     if "guarded_tools" in clean:
         clean["guarded_tools"] = _tool_patterns(clean["guarded_tools"])
     if "allowed_domains" in clean:

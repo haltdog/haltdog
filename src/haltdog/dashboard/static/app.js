@@ -506,7 +506,7 @@
           <div class="line">${a.paused ? status("red", "Paused") : fresh ? status("green", "Connected") : status("grey", "Idle")}${a.effective.mode === "enforce" ? pill("", "Protect") : pill("orange", "Watch only")}</div>
           <div class="line"><span class="spend">${money(used)} today</span><span class="muted">${b ? "of " + money(b) : "no budget"}</span></div>
           <div class="meter" role="progressbar" aria-label="Daily budget used" aria-valuenow="${pct.toFixed(0)}" aria-valuemin="0" aria-valuemax="100"><i class="${pct >= 100 ? "red" : pct >= 80 ? "orange" : ""}" style="width:${pct.toFixed(1)}%"></i></div>
-          <div class="facts">${plural(a.today.requests, "call")} · ${num(a.today.blocked)} blocked · ${ago(a.last_seen_ms)}<br>${num(a.effective.max_steps_per_session)} calls per task${a.effective.customer_reply ? " · customer reply on" : ""}${(a.effective.opt_in_rules_on || []).includes("X09") ? " · personal IDs kept back" : ""} · <span class="mono">${esc(a.id)}</span></div>
+          <div class="facts">${plural(a.today.requests, "call")} · ${num(a.today.blocked)} blocked · ${ago(a.last_seen_ms)}<br>${num(a.effective.max_steps_per_session)} calls per task${a.effective.customer_reply ? " · customer reply on" : ""}${(a.effective.opt_in_rules_on || []).includes("X09") ? (a.effective.personal_id_action === "replace" ? " · personal IDs replaced" : " · personal IDs kept back") : ""} · <span class="mono">${esc(a.id)}</span></div>
           <div class="foot">${a.paused ? `<button class="btn primary" type="button" data-aresume="${esc(a.id)}">Resume</button>` : `<button class="btn" type="button" data-apause="${esc(a.id)}">Pause</button>`}<button class="link-btn" type="button" data-edit="${esc(a.id)}">Edit rules</button></div></div>`;
       }).join("")}</div>` + (projects.length ? `<div class="section-head" style="margin-top:28px"><h2>Projects</h2><span class="muted">One project running away stops only that project.</span></div>
       <div class="card"><div class="table-wrap narrow"><table><thead><tr><th>Project</th><th class="num">Today</th><th class="num">Daily budget</th><th>Status</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>${projects.map((p) => {
@@ -543,6 +543,7 @@
       <p class="hint">Added to the ones in Settings. * as a wildcard.</p>
       <div class="f" style="margin-top:18px">Extra checks for this agent</div>
       ${optIn("X09", "Keep personal IDs from the model", "Tax file, Medicare, card, IBAN, HKID and UK NI numbers are refused before they are sent. For accounting, health and finance agents.")}
+      <div class="field-row stack"><label class="t" for="f-pid"><b>When one is found</b><small>Replace sends [TFN_1] instead of the number and puts the real one back in the answer. Works in Protect; the table stays in memory on this computer.</small></label><select id="f-pid" name="personal_id_action"><option value="">Use Settings (${e.personal_id_action === "replace" ? "replace" : "refuse"})</option><option value="refuse"${c.personal_id_action === "refuse" ? " selected" : ""}>Refuse the call</option><option value="replace"${c.personal_id_action === "replace" ? " selected" : ""}>Replace, then restore</option></select></div>
       ${optIn("X07", "Flag refund or discount promises", "A reply that promises money or goods is flagged. For support bots.")}
       <label class="f" for="f-reply" style="margin-top:18px">Reply to customers when stopped</label><textarea id="f-reply" name="customer_reply" rows="3" maxlength="1000" placeholder="Thanks for waiting! A colleague will reply to you here shortly.">${esc(c.customer_reply || "")}</textarea>
       <p class="hint">For support bots. When this agent is stopped, its users get this text as a normal reply instead of an error. Blank keeps the error.</p>`, async (f) => {
@@ -550,7 +551,7 @@
       for (const [k, v] of new FormData(f).entries()) {
         if (v.trim() === "") continue;
         if (k === "enabled_rules") { (body.enabled_rules = body.enabled_rules || []).push(v); continue; }
-        body[k] = k === "allowed_domains" || k === "guarded_tools" ? v.split(/[\s,]+/).filter(Boolean) : k === "mode" || k === "customer_reply" ? v : Number(v);
+        body[k] = k === "allowed_domains" || k === "guarded_tools" ? v.split(/[\s,]+/).filter(Boolean) : k === "mode" || k === "customer_reply" || k === "personal_id_action" ? v : Number(v);
       }
       await api(`/agents/${encodeURIComponent(a.id)}/config`, { method: "PUT", body });
       toast("Saved. New limits apply to the next request."); render(true);

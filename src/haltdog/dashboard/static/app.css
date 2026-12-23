@@ -342,6 +342,8 @@ select { padding-right: 40px; cursor: pointer; background-image: url("data:image
 .field-row .t b { display: block; font-weight: 600; font-size: 15px; }
 .field-row .t small { display: block; font-size: 13px; color: var(--text-2); margin-top: 2px; }
 .field-row input[type="number"] { width: 74px; flex: none; text-align: left; }
+.field-row.stack { display: block; }
+.field-row.stack .t { display: block; margin-bottom: 10px; }
 .radio-row { display: flex; gap: 14px; align-items: flex-start; padding: 12px 0; cursor: pointer; }
 .radio-row input { width: 20px; height: 20px; margin: 2px 0 0; accent-color: var(--blue); flex: none; }
 .radio-row b { display: block; font-weight: 600; }

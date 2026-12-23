@@ -93,7 +93,7 @@ your code can still tell from the `x-haltdog-blocked` response header.
 | Dangerous action | destructive file/database/git commands, cloud wipes (`terraform destroy -auto-approve`, `kubectl delete namespace`, `aws s3 rm --recursive`, `prisma migrate reset`), pipe-to-shell, secret exfiltration (also through WebFetch, fetch, HTTP and browser tools, and keys posted to Slack, email, issues or gists), payments; also when the command is a list (`["rm", "-rf", "/"]`) | block the tool call before the agent sees it |
 | Guarded tool | any call to a tool you name in `guarded_tools` (for example `deploy_prod`, `send_email`, `post_*`), globally or per agent | block it, or hold it for **Allow once** |
 | Fake completion, lazy shortcuts | claims “done” without tool use, after an error or without testing its last edit; results on random or mock data; placeholder output | flag (suspected) |
-| Personal ID in prompt (off by default, for accounting, health and finance; can be on for one agent only) | tax file number, Medicare, card, IBAN, HKID, UK NI number or labelled bank account in new content going to the model; numbers need a valid check digit | refuse the request before it is sent; a request it cannot check is refused too |
+| Personal ID in prompt (off by default, for accounting, health and finance; can be on for one agent only) | tax file number, Medicare, card, IBAN, HKID, UK NI number or labelled bank account in new content going to the model; numbers need a valid check digit | refuse the request before it is sent, or with `personal_id_action: replace` send `[TFN_1]` instead and put the real number back in the answer; a request it cannot check is refused too |
 | Unapproved promise (off by default, for support bots; can be on for one agent only) | a reply that promises a refund, credit, discount or compensation; refusals and policy statements do not count | alert (suspected) |
 
 Two global modes: **Watch only** (record what would have been stopped) and **Protect** (stop critical
@@ -158,7 +158,8 @@ Most settings can also be changed in the dashboard and are written to a hash-cha
 
 Each agent can have its own limits, mode and rules on the Agents page, or with
 `PUT /api/v1/agents/{agent}/config` (the same limits as Settings, plus `guarded_tools`, `allowed_domains`,
-`customer_reply`, `disabled_rules`, and `enabled_rules` to turn on X07 or X09 for that agent only).
+`customer_reply`, `disabled_rules`, `enabled_rules` to turn on X07 or X09 for that agent only, and
+`personal_id_action`: `refuse` or `replace`).
 The body replaces that agent's settings; an agent that has never connected is a 404.
 
 `allowed_domains` (Settings > Hosts that may receive keys, `haltdog.yaml` or `HALTDOG_ALLOWED_DOMAINS=api.mycorp.com`)

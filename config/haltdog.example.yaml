@@ -15,6 +15,7 @@ loop_repeat: 3             # identical tool call + identical result this many ti
 drift_steps: 6             # steps without progress before a warning (stop at 2x)
 max_steps_per_session: 300
 # guarded_tools: [deploy_prod, send_email, "post_*"]   # tools that always need a person (blocked or Allow once)
+# personal_id_action: replace   # X09: send [TFN_1] instead of a personal ID and restore it in the answer (default refuse)
 # allowed_domains: [api.mycorp.com, acme.supabase.co]   # hosts your agents may send keys to (your own APIs,
 #                                                      # servers and projects on shared hosts); others are blocked (X06)
 
