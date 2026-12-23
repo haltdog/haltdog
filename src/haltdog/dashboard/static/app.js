@@ -31,9 +31,10 @@
   const state = { ov: null };
 
   async function api(path, opts = {}) {
-    const init = { method: opts.method || (opts.body !== undefined ? "POST" : "GET"), headers: { "content-type": "application/json" } };
+    const init = { method: opts.method || (opts.body !== undefined ? "POST" : "GET"), headers: { "content-type": "application/json", "x-haltdog-token": window.HD.token || "" } };
     if (opts.body !== undefined) init.body = JSON.stringify(opts.body);
     const r = await fetch("/api/v1" + path, init);
+    if (r.status === 401 && !window.HD.token) throw new Error("Reload this page to make changes.");
     const ct = r.headers.get("content-type") || "";
     const data = ct.includes("json") ? await r.json() : await r.text();
     if (!r.ok) throw new Error((data && data.detail) || r.statusText);

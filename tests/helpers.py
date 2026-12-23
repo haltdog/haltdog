@@ -41,7 +41,8 @@ async def running_app(tmp_path: Path, upstream: Upstream | None = None, alert_ha
     alert_transport = httpx.MockTransport(alert_handler) if alert_handler else None
     app = create_app(settings, upstream_transport=transport, alert_transport=alert_transport)
     async with app.router.lifespan_context(app):
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://hd") as client:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://hd",
+                                     headers={"x-haltdog-token": app.state.api_token}) as client:
             yield app, client
 
 

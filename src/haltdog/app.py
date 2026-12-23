@@ -14,7 +14,7 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 
-from . import __version__, brand
+from . import __version__, apikey, brand
 from .config import ProviderConfig, Settings, load_settings
 from .core import Watchdog
 from .demo.fake_upstream import create_fake_app
@@ -214,6 +214,8 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
     guard = LocalGuard(settings, set(settings.providers) | (set(DEMO_PROVIDERS) if settings.demo else set()))
     lan = LanAccess(settings.data_dir) if settings.lan else None
     app.state.lan = lan
+    api_key = apikey.load_or_make(settings.data_dir)
+    app.state.api_token = api_key
 
     @app.middleware("http")
     async def local_only(request: Request, call_next):  # type: ignore[no-untyped-def]
@@ -228,6 +230,11 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
                 if path.startswith("/api/") or request.method not in ("GET", "HEAD"):
                     return JSONResponse({"detail": "Sign in first: open this address in a browser."}, status_code=401)
                 return RedirectResponse(f"/login?next={quote(path)}", status_code=303)
+        if apikey.write_refused(request, api_key):
+            return JSONResponse({"detail": f"{brand.NAME} only takes changes from its dashboard. Reload the page in "
+                                           f"your browser; a script sends the key kept in {apikey.FILE} in the data "
+                                           f"folder as {apikey.HEADER}.", "code": "api_key_needed"},
+                                status_code=401)
         return await call_next(request)
 
     def _next(value: str) -> str:

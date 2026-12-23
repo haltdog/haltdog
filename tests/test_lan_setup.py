@@ -43,7 +43,9 @@ async def test_other_computers_need_the_password_for_the_dashboard_not_for_their
             assert r.status_code == 303 and r.headers["location"] == "/office"
             assert (await remote.get("/api/v1/office")).status_code == 200  # the cookie is kept by the client
             assert (await remote.get("/api/v1/lan")).json()["password"] is None  # shown on this computer only
-            assert (await remote.post("/api/v1/lan/password")).status_code == 403
+            assert (await remote.post("/api/v1/lan/password")).status_code == 401  # no key: not the dashboard
+            key = {"x-haltdog-token": app.state.api_token}  # a signed-in browser's page carries the key
+            assert (await remote.post("/api/v1/lan/password", headers=key)).status_code == 403
             new = (await local.post("/api/v1/lan/password")).json()["password"]
             assert new != password
             assert (await remote.get("/api/v1/office")).status_code == 401  # everyone signs in again

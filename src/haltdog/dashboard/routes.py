@@ -10,7 +10,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from .. import __version__, brand
+from .. import __version__, apikey, brand
 
 HERE = Path(__file__).parent
 templates = Jinja2Templates(directory=str(HERE / "templates"))
@@ -60,6 +60,8 @@ def mount_dashboard(app: FastAPI) -> None:
             "page": "sessions" if page == "session" else page, "view": page, "title": title, "nav": nav,
             "brand": brand, "version": __version__, "item_id": item_id,
             "addon_scripts": getattr(request.app.state, "addon_scripts", []),
+            # the key that lets this page change settings; a script downloading the page does not get it
+            "api_token": getattr(request.app.state, "api_token", "") if apikey.browser_page(request) else "",
         })
 
     app.state.dashboard_render = render

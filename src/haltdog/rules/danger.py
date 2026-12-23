@@ -1465,7 +1465,11 @@ _BYPASS_PATTERNS: list[tuple[Any, str]] = [
 ]
 # Haltdog's own routes that change it (any host: it may run on another machine of the network)
 _HD_API = re.compile(r"(?i)/api/v1/(?:sessions/[^/\s\"']{1,200}/(?:resume|pause)|agents/[^/\s\"']{1,200}/(?:config|pause|resume)"
-                     r"|rules/|mode\b|panic\b|settings\b|projects/|approvals/|signals/[^/\s\"']{1,200}/feedback)")
+                     r"|rules/|mode\b|panic\b|settings\b|projects/|approvals/|signals/[^/\s\"']{1,200}/feedback"
+                     r"|lan/password\b|pro/install\b|machines/)")
+# The key that lets a script change Haltdog (apikey.py), or a script posing as the browser to get it
+_HD_KEY = re.compile(r"(?i)\bx-haltdog-token\b|\.haltdog[/\\]+(?:api-token|lan\.json)\b|\bHALTDOG_API_TOKEN\b")
+_POSE_AS_BROWSER = re.compile(r"(?i)\bsec-fetch-(?:dest|mode)\s*:\s*(?:document|navigate)\b")
 _HTTP_WRITE = re.compile(r"(?i)(?:-X\s*|--request[= ]\s*|-Method\s+)['\"]?(?:POST|PUT|PATCH|DELETE)\b"
                          r"|(?<!\S)(?:-d|--data(?:-[a-z]+)?|--json|-F|--form|--post-data|--body-data)(?=[\s=]|$)"
                          r"|\bhttps?\s+(?:POST|PUT|PATCH|DELETE)\b|\.(?:post|put|patch|delete)\(")
@@ -1679,6 +1683,8 @@ def _needs_person(name: str, args: Any, cmd: str, flat: str, private_ok: Any = N
             add("X10", "guard_tamper", why, cmd)
     if _haltdog_api_write(name, cmd, flat):
         add("X10", "guard_tamper", "changes Haltdog through its own API (resume, settings or approvals)", cmd)
+    if _HD_KEY.search(flat) or (_POSE_AS_BROWSER.search(flat) and _ROUTE.search(flat)):
+        add("X10", "guard_tamper", "reaches for the key that lets a program change Haltdog's settings", flat)
     what_if = "-whatif" in cmd.lower()  # PowerShell's dry run
     for rx, why in _LOG_TAMPER_PATTERNS:
         if not what_if and rx.search(cmd):

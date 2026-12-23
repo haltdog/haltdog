@@ -88,6 +88,27 @@
 - **CONTRIBUTING.md** and a DCO check: each commit of a pull request is signed off by its author
   (`git commit -s`); CI names the commits that are not.
 
+### Security
+
+Found by a white-box review of the code (audit round 1); each has a test that failed before the fix.
+
+- **Embeddings, images, completions and batches obey stops and budgets** (AUD-01). Only chat calls were checked
+  before: a paused or over-budget agent could keep calling the others, and X09 never read them.
+- **Renaming no longer escapes a stop** (AUD-02). A conversation renamed to an agent that existed before stays
+  tied to the paused or over-budget original; an end-user id splits conversations only for customer-reply agents;
+  `Billing` and `billing` are one project.
+- **Calls at once cannot spend far past a budget** (AUD-03). Twenty calls sent together on the last dollar of a
+  US$1 budget all passed (US$15). Each call on its way now holds its likely cost (its input and the output it asks
+  for, at the model's price) until it is counted, so at most the call that crosses the budget goes through.
+- **Changing Haltdog through its API needs a key** (AUD-04). The dashboard has no login on its own computer, so
+  any program there, an agent included, could post to `/api/v1` to resume itself, allow its own held call or raise
+  a budget. Changes now need the key kept in `api-token` in the data folder (owner only), sent as
+  `X-Haltdog-Token` or `Authorization: Bearer`. The dashboard sends it for you: a page opened in a browser carries
+  it, a script downloading the page does not. Reading needs no key, and neither does `join`. An agent that reads
+  the key, or sends that header, is asked about first (X10).
+- **X09 reads the whole request** (AUD-05): the system text, earlier messages and tool results, not only the last
+  message.
+
 ### Fixed
 - **Loops that change a word each time are caught** (W03). An agent retrying the same failing call with a new
   number, id or phrasing, or hitting the same error five times in a row, now stops like an exact repeat; a fix

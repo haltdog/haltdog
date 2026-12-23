@@ -163,7 +163,7 @@ alert channel nothing is paused. Watch only never pauses.
 
 **Ask me first** (optional, Settings or `HALTDOG_APPROVAL_WAIT_S=30`): instead of blocking a dangerous tool call
 at once, Haltdog holds it and asks you, in Telegram (**Allow once** / **Deny**), on any dashboard page, or through
-`POST /api/v1/approvals/{id}`. The stream stays open while it waits. Each answer is single-use and tied to that exact
+`POST /api/v1/approvals/{id}` (with the API key, below). The stream stays open while it waits. Each answer is single-use and tied to that exact
 call; nobody answering in time means it is not run, exactly as before. Off by default.
 
 Support bots: send a per-customer id (OpenAI `user` or `safety_identifier`, Anthropic `metadata.user_id`, or an
@@ -229,6 +229,12 @@ Each agent can have its own limits, mode and rules on the Agents page, or with
 `customer_reply`, `disabled_rules`, `enabled_rules` to turn on X07 or X09 for that agent only, and
 `personal_id_action`: `refuse` or `replace`).
 The body replaces that agent's settings; an agent that has never connected is a 404.
+
+**API key.** Reading the API needs nothing; changing anything (`POST`, `PUT`, `DELETE` under `/api/v1`) needs the
+key Haltdog keeps in `api-token` in its data folder (`~/.haltdog/api-token`, readable by you only), so that an agent
+on the same computer cannot resume itself or allow its own held call. The dashboard sends it for you. From a script:
+`curl -H "X-Haltdog-Token: $(cat ~/.haltdog/api-token)" -X POST http://127.0.0.1:8787/api/v1/panic -d '{"on":true}'`.
+An agent that reads that file, or sends that header, is asked about first (X10).
 
 `allowed_domains` (Settings > Hosts that may receive keys, `haltdog.yaml` or `HALTDOG_ALLOWED_DOMAINS=api.mycorp.com`)
 lists your own APIs and servers: keys and credential files may be sent there (by `curl`, `scp`, `ssh` and the rest)

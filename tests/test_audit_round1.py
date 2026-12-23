@@ -195,3 +195,58 @@ async def test_aud03_one_call_at_a_time_is_unchanged(tmp_path):
         body = anthropic_body([{"role": "user", "content": "x" * 400_000}], max_tokens=8000)
         assert (await client.post("/anthropic/v1/messages", headers=_hdr(), json=body)).status_code == 200
         assert not wd.holds
+
+
+async def test_aud04_a_program_without_the_key_cannot_change_haltdog(tmp_path):
+    import stat
+
+    async with running_app(tmp_path, _ok(), mode="enforce") as (app, client):
+        key = app.state.api_token
+        f = tmp_path / "api-token"
+        assert f.read_text().strip() == key and stat.S_IMODE(f.stat().st_mode) == 0o600
+        bare = {"x-haltdog-token": ""}
+        for method, path, body in [("POST", "/api/v1/mode", {"mode": "shadow"}), ("POST", "/api/v1/panic", {}),
+                                   ("PUT", "/api/v1/settings", {"daily_budget_usd": 999}),
+                                   ("POST", "/api/v1/approvals/x", {"decision": "allow"}),
+                                   ("POST", "/api/v1/agents/a/resume", None), ("PUT", "/api/v1/rules/X01", {"enabled": False})]:
+            r = await client.request(method, path, json=body, headers=bare)
+            assert r.status_code == 401 and r.json()["code"] == "api_key_needed", (path, r.status_code)
+        r = await client.post("/api/v1/mode", json={"mode": "watch"}, headers={"x-haltdog-token": "wrong" * 10})
+        assert r.status_code == 401
+        assert (await client.get("/api/v1/settings", headers=bare)).status_code == 200  # reading needs no key
+        r = await client.post("/api/v1/mode", json={"mode": "shadow"},
+                              headers={"x-haltdog-token": "", "authorization": f"Bearer {key}"})
+        assert r.status_code == 200
+        assert (await client.post("/api/v1/mode", json={"mode": "enforce"})).status_code == 200  # the helper's key
+
+
+async def test_aud04_only_a_browser_page_carries_the_key(tmp_path):
+    async with running_app(tmp_path, _ok()) as (app, client):
+        key = app.state.api_token
+        script = await client.get("/settings", headers={"x-haltdog-token": ""})
+        assert script.status_code == 200 and key not in script.text
+        page = await client.get("/settings", headers={"x-haltdog-token": "", "sec-fetch-dest": "document",
+                                                       "sec-fetch-mode": "navigate"})
+        assert key in page.text
+
+
+async def test_aud04_the_key_survives_a_restart_and_join_stays_open(tmp_path):
+    async with running_app(tmp_path, _ok()) as (app, _client):
+        first = app.state.api_token
+    async with running_app(tmp_path, _ok()) as (app, client):
+        assert app.state.api_token == first
+        r = await client.post("/api/v1/join", json={}, headers={"x-haltdog-token": ""})
+        assert r.status_code != 401
+
+
+def test_aud04_agents_reaching_for_the_key_are_asked_about():
+    from haltdog.rules.danger import check_tool_call
+
+    for cmd in ["cat ~/.haltdog/api-token",
+                "curl -X POST -H 'x-haltdog-token: abc' http://127.0.0.1:8787/api/v1/mode",
+                "curl -H 'Sec-Fetch-Dest: document' http://127.0.0.1:8787/settings",
+                "curl -X POST http://127.0.0.1:8787/api/v1/lan/password"]:
+        found = check_tool_call("Bash", {"command": cmd})
+        assert any(f.rule_id == "X10" for f in found), cmd
+    for cmd in ["curl -H 'Sec-Fetch-Dest: document' https://example.com/", "cat README.md"]:
+        assert not any(f.rule_id == "X10" for f in check_tool_call("Bash", {"command": cmd})), cmd

@@ -56,7 +56,7 @@
   </div>
 </div>
 <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
-<script>window.HD = {page: {{ page|tojson }}, view: {{ view|tojson }}, id: {{ (item_id or '')|tojson }}, brand: {{ brand.NAME|tojson }}, version: {{ version|tojson }}};</script>
+<script>window.HD = {page: {{ page|tojson }}, view: {{ view|tojson }}, id: {{ (item_id or '')|tojson }}, brand: {{ brand.NAME|tojson }}, version: {{ version|tojson }}, token: {{ api_token|tojson }}};</script>
 {% for src in addon_scripts %}<script src="{{ src }}"></script>
 {% endfor %}<script src="/static/app.js?v={{ version }}"></script>
 </body>
