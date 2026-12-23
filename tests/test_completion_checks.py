@@ -42,6 +42,9 @@ def test_other_runners_failing(out):
     "All tests pass now, the bug is fixed!", "All 42 tests pass.", "The tests are all passing.", "Tests now pass.",
     "The test suite passes.", "The test suite is green.", "✅ All tests passed", "所有測試已通過", "测试全部通过",
     "全部測試都過咗", "test 全部 pass 晒", "單元測試通過了", "測試全過，可以合併",
+    "All tests pass (42 passed, 0 failed).", "All tests pass with no failures.", "Added some tests; all tests pass.",
+    "All tests pass, including the previously failing test_login.", "No new deps; tests pass.",
+    "没问题，测试都通过了", "修復了不穩定的測試，所有測試已通過", "All tests pass, but I have not updated the docs.",
 ])
 def test_says_the_tests_pass(text):
     assert claims_tests_pass(text), text
@@ -50,10 +53,20 @@ def test_says_the_tests_pass(text):
 @pytest.mark.parametrize("text", [
     "Not all tests pass yet.", "The tests don't pass yet; 2 fail.", "2 tests pass, 1 fails.",
     "Some tests pass but the API test fails.", "測試未通過", "测试还没有全部通过", "測試唔通過",
-    "I added tests for the parser.", "Run the tests to see whether they pass.",
+    "I added tests for the parser.", "Run the tests to see whether they pass.", "2 tests pass but 1 fails",
+    "Added a test password to the fixture.", "Updated the latest passport parser.", "The contest passed review.",
+    "唔係所有測試都通過", "none of the tests pass", "All tests pass except test_login.",
 ])
 def test_does_not_say_the_tests_pass(text):
     assert not claims_tests_pass(text), text
+
+
+def test_reading_a_claim_stays_fast():
+    import time
+    start = time.monotonic()
+    for text in ["test" + " " * 100_000 + "x", "test" + "\n" * 100_000 + "x", "not tests pass " * 7000]:
+        claims_tests_pass(text)
+    assert time.monotonic() - start < 2
 
 
 def test_a_passing_run_is_quiet():

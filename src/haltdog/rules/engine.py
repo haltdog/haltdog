@@ -233,17 +233,23 @@ def _run_failed(text: str, err: bool, sig: dict[str, int] | None) -> bool:
 _TESTS_PASS_CLAIM = re.compile(
     r"(?i)\btests? (?:are )?(?:now )?(?:all )?(?:pass|passed|passing|green)\b"  # all tests pass, tests are all passing
     r"|\b(?:test )?suite (?:now )?(?:passes|passed|is (?:now )?(?:passing|green))\b"  # the test suite passes
-    r"|(?:測試|测试|test)(?:用例)?(?:現在|现在)?(?:已經|已经|已|都|均|全部|全)*(?:通過|通过|過晒|过晒|過哂|過咗|過了|过了)"
-    r"|測試全過|测试全过|(?:測試|测试|test)\s*(?:全部|都)?\s*pass")  # 所有測試已通過, test 全部 pass 晒
-# "not all tests pass", "測試未…", "2 tests pass, 1 fails": not a claim that they pass
-_NOT_BEFORE = re.compile(r"(?i)(?:\bnot\b|n't\b|\bno\b|\bnone\b|\bfew\b|\bsome\b|未|唔|不|沒|没|冇)[^.!?\n。！？]{0,14}$")
-_FAIL_AFTER = re.compile(r"(?i)^[^.!?\n。！？]{0,40}?(?:\bfail|\bbut\b|\bexcept\b|失敗|失败|未通過|未通过|除咗|除了)")
+    r"|(?:測試|测试|\btest)(?:用例)?(?:現在|现在)?(?:已經|已经|已|都|均|全部|全)*(?:通過|通过|過晒|过晒|過哂|過咗|過了|过了)"
+    r"|測試全過|测试全过|(?:測試|测试|\btest)[ \t]*(?:(?:全部|都)[ \t]*)?pass(?![a-z])")  # 所有測試已通過, test 全部 pass 晒
+# the words right before deny it: "not all tests pass", "some tests pass", "唔係所有測試都通過"
+_NOT_BEFORE = re.compile(r"(?i)(?:\b(?:not|no|none of the|only|some|few)(?: of)?(?: the)?(?: all)?(?: \d+)?\s*"
+                         r"|n't\s*|(?:唔係|不是|並非|并非|未必)(?:所有|全部)?)$")
+# a failure named right after: "2 tests pass, 1 fails", "tests pass except test_login", "but 2 fail"
+_FAIL_AFTER = re.compile(r"(?i)^[^.!?\n。！？]{0,40}?(?:\bexcept\b|除咗|除了|\bbut\b[^.!?\n]{0,30}?\bfail|"
+                         r"但[^。！？\n]{0,20}?(?:失敗|失败|未通過|未通过|fail)|"
+                         r"[,;，]\s*(?:[1-9]\d*|one|two|three|a few|some)\s+(?:\w+\s+)?(?:fail|are failing|still fail)|"
+                         r"[,;，]\s*[1-9]\d*\s*個?(?:失敗|失败))")
 
 
 def claims_tests_pass(text: str) -> bool:
     """The reply says the tests pass, without a "not" before it or a failure named right after it."""
     for m in _TESTS_PASS_CLAIM.finditer(text):
-        if not _NOT_BEFORE.search(text[max(0, m.start() - 24):m.start()]) and not _FAIL_AFTER.search(text[m.end():m.end() + 60]):
+        before = text[max(0, m.start() - 24):m.start()]
+        if not _NOT_BEFORE.search(before) and not _FAIL_AFTER.search(text[m.end():m.end() + 60]):
             return True
     return False
 

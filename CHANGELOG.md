@@ -52,7 +52,9 @@
 - The Agents page and the agent office show your held instruction masked (phone numbers, emails, ids), as alerts do.
 - Your earlier instruction is also read when said the other way round in Chinese ("我未講之前唔好 push",
   "我仲未批，唔好寄出"), and a Chinese go-ahead may name the action ("好，推送吧", "得，寄出去", "付款啦").
-- "咪郁" and "咪再做" stop a task like "停手" (U01); "咪做咗佢囉" ("just do it") does not.
+- "咪郁" and "咪再郁" stop a task like "停手" (U01); "咪做咗佢囉" and "你咪再做吖" ("just do it") do not.
+- A go-ahead that names another action no longer ends your earlier instruction: "yes, push it" or "好，推送吧"
+  while deleting is held keeps the delete held. A go-ahead that names nothing ("go ahead", "做吧") still ends it.
 - "Says the tests pass" (S07) reads more ways of saying it ("the tests are all passing", "the test suite is
   green", "所有測試已通過", "测试全部通过", "全部測試都過咗") and not "not all tests pass" or "2 tests pass, 1 fails".
 - **Alerts no longer call a held call a stop.** A call held by your earlier instruction (U02) or one customer over

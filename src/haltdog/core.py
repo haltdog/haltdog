@@ -1037,7 +1037,7 @@ class Watchdog:
                 self.said.pop(key, None)
                 old = None
             if said is None:
-                if old is not None and constraints.go_ahead(text):
+                if old is not None and constraints.go_ahead(text, old.kinds):
                     self.said.pop(key, None)
                     self._note_said(ctx, old, ended=True)
                 return

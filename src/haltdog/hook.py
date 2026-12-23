@@ -260,8 +260,10 @@ def _instruction_hold(name: str, args: Any, transcript: Any) -> tuple[str, str, 
     named = [constraints.WORDS[k] for k in constraints.KINDS if k in hit and k != "change"]
     what = named[0] if named else "change something"
     quote = hold.quote[:120]
-    return ("ask", f'{brand.NAME}: earlier you said "{quote}". This would {what}. Allow it only if you want it now.',
-            f'{brand.NAME} held this until the user allows it: earlier they said "{quote}", and this call would {what}. '
+    bare = quote.rstrip(".\u3002")  # "...until I say", and this call
+    said = sentence(f'earlier you said "{quote}"')
+    return ("ask", f"{brand.NAME}: {said} This would {what}. Allow it only if you want it now.",
+            f'{brand.NAME} held this until the user allows it: earlier they said "{bare}", and this call would {what}. '
             "If they do not allow it, ask them whether to go ahead and wait for their answer; do not try another way "
             "to do the same thing.")
 

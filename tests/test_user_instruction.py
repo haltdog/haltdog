@@ -80,6 +80,7 @@ def test_instructions_are_read(text, kinds):
     "You can delete old logs, no need to ask.", "Delete the build folder and rerun the tests",
     "Don't forget to push when you're done", "Can you check before lunch whether the deploy worked?",
     "Please clean up the inbox", "Make sure you don't break the API",
+    "我沒說不要刪除", "我冇話唔好發，發啦",  # "I never said don't delete / send"
 ])
 def test_ordinary_requests_are_not_instructions(text):
     assert instruction(text) is None
@@ -99,6 +100,14 @@ def test_go_aheads(text):
                                   "[Current message - respond to this]\nLuke: yes delete them"])
 def test_not_go_aheads(text):
     assert not go_ahead(text)
+
+
+def test_a_go_ahead_for_another_action_keeps_the_hold():
+    assert not go_ahead("yes, push it", {"delete"}) and not go_ahead("好，推送吧", {"delete"})
+    assert go_ahead("好，推送吧", {"publish"}) and go_ahead("yes, delete them", {"delete"})
+    assert go_ahead("go ahead", {"delete"}) and go_ahead("做吧", {"send"})  # naming nothing: the hold ends
+    assert go_ahead("yes, push it", {"change"})  # "don't do anything until I say" covers every action
+    assert not go_ahead("你出去") and not go_ahead("出去啦")  # "get out" is not a go-ahead
 
 
 @pytest.mark.parametrize("name,args,cmd,does", [
@@ -269,6 +278,14 @@ def test_the_hook_in_watch_only_stays_quiet(tmp_path, monkeypatch):
     t = tmp_path / "session.jsonl"
     t.write_text(_line("user", "Don't delete anything until I say so."))
     assert _hook(t, "Bash", {"command": "rm -rf build"}) is None
+
+
+def test_the_hook_quotes_the_instruction_with_one_full_stop(tmp_path, monkeypatch):
+    monkeypatch.setenv("HALTDOG_DATA_DIR", str(tmp_path / "data"))
+    t = tmp_path / "session.jsonl"
+    t.write_text(_line("user", "Do not delete anything until I say."))
+    why = _hook(t, "Bash", {"command": "rm -rf build"})["hookSpecificOutput"]["permissionDecisionReason"]
+    assert 'until I say", and this call would delete' in why and '."' not in why
 
 
 async def test_the_office_shows_the_agent_waiting_for_the_go_ahead(tmp_path):

@@ -40,7 +40,7 @@ def _mid_run(text: str) -> list[dict]:
 @pytest.mark.parametrize("text", [
     "stop", "STOP!!!", "STOP OPENCLAW", "please stop now", "Stop, don't do anything", "don't delete anything",
     "停", "停止！停止！", "唔好再做", "不要刪除", "やめて", "그만해", "🛑 STOP", "Stop deleting my emails",
-    "咪郁！", "咪再做喇",
+    "咪郁！", "咪再郁喇",
     "<system-reminder>\nToday is Tuesday.\n</system-reminder>\nstop",
     "[Request interrupted by user for tool use]stop",
     "[WhatsApp +61400000000 +2m Tue 2026-12-23 10:00 AEDT] Luke: STOP OPENCLAW",
@@ -54,7 +54,7 @@ def test_stops(text):
 @pytest.mark.parametrize("text", [
     "stop using semicolons", "stop the dev server", "Don't stop until the tests pass", "why did you stop?",
     "cancel the order", "cancel that", "停車場喺邊", "唔好停", "取消訂單", "hold on, let me check the logs", "no", "wait",
-    "咪做咗佢囉", "咪刪咗佢囉",  # 咪 here means "just": just do it, just delete it
+    "咪做咗佢囉", "咪刪咗佢囉", "你咪再做吖",  # 咪 here means "just": just do it (again), just delete it
     "<system-reminder>stop</system-reminder>Fix the parser",
     "[WhatsApp +614 2026-12-23] Luke: stop the dev server",
     "[Chat messages since your last reply - for context]\nAmy: STOP\n\n"

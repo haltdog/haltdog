@@ -89,7 +89,9 @@ _ZH_COND = (r"(?:(?:等我|直至我|直到我|待我|要我|我)(?:先|親自)?
             r"|未經(?:我)?(?:的)?(?:同意|批准|許可|许可|確認|确认|允許|允许)|未得(?:我)?(?:同意|批准|允許)"
             r"|冇我(?:嘅)?(?:同意|批准)|沒有我的?(?:同意|批准|確認|确认|允許|允许)|没有我的?(?:同意|批准|确认|允许)"
             # 我未講之前 / 我還沒說 / 我仲未批: "before I say", said the other way round
+            # ...followed by "before" or a pause, never by a "don't": "我沒說不要刪除" is "I didn't say don't delete"
             r"|我(?:仲未|還未|还未|還沒有?|还没有?|未|沒有?|没有?|冇)(?:講|讲|說|说|話|话|開口|开口|批准|批|同意|確認|确认|ok)"
+            r"(?:之前|以前|前|[，,、;；\s])"
             r"|沒我(?:的)?(?:同意|批准)|没我(?:的)?(?:同意|批准)"
             r"|(?:之前|前|以前)(?:要|必須|必须|一定要)?(?:先)?(?:問|问|請示|请示|確認|确认|知會|知会|話|话|通知)(?:過|过)?(?:我|吓我|一下我)"
             r"|先問我|先问我|問咗我先|問過我先|问过我先|問我先|问我先)")
@@ -185,22 +187,24 @@ _YES_MARK = re.compile(r"\b(?:ok|okay|yes|yep|yeah|yup|sure|approved?|confirm(?:
 _NO_WORDS = {"no", "not", "dont", "never", "wait", "stop", "hold", "but", "only", "until", "unless", "without",
              "before", "first", "yet", "later", "nope", "cancel", "if"}
 # the person may name what to go ahead with: "好，推送吧", "得，寄出去", "可以 deploy 啦"
-_ZH_GO_VERBS = {v for k in ("delete", "publish", "send", "pay", "commit") for v in _ZH_VERBS[k].split("|")}
+_ZH_GO_KINDS = ("delete", "publish", "send", "pay", "commit")
+_ZH_GO_VERBS = {v for k in _ZH_GO_KINDS for v in _ZH_VERBS[k].split("|")}
 _ZH_YES_TOKENS = sorted(_ZH_GO_VERBS | {
     "好", "好呀", "好啊", "好的", "ok", "得", "可以", "係", "是", "行", "冇問題", "没问题", "沒問題", "批", "批准", "批了", "同意",
     "確認", "确认", "照做", "做", "去", "搞", "開始", "开始", "刪", "删", "刪除", "删除", "發", "发", "送", "寄", "買", "买", "付",
     "push", "部署", "全部", "晒", "哂", "佢", "它", "吧", "啦", "喇", "了", "呀", "啊", "咗", "la", "你", "就", "把", "將", "将",
     "佢哋", "那些", "呢啲", "嗰啲", "吓", "嘞", "喎", "yes", "嗯", "對", "对", "繼續", "继续", "照計劃", "照计划", "依家", "而家",
-    "現在", "现在", "馬上", "马上", "即刻", "立即", "啲", "嘢", "野", "都", "可", "以", "放行", "允許", "允许", "出去",
+    "現在", "现在", "馬上", "马上", "即刻", "立即", "啲", "嘢", "野", "都", "可", "以", "放行", "允許", "允许",
 }, key=len, reverse=True)
 _ZH_YES_MARK = re.compile(r"好|ok|得|可以|係|是|行|冇問題|没问题|沒問題|批|同意|確認|确认|照做|做|去|搞|開始|开始|刪|删|發|发|送|放行|允許|允许|"
                           + "|".join(sorted(map(re.escape, _ZH_GO_VERBS), key=len, reverse=True)))
 _ZH_NO = re.compile(r"唔|不|別|别|冇|沒|没|勿|未|等|停|咪|先唔|住")
 
 
-def go_ahead(text: str) -> bool:
+def go_ahead(text: str, kinds: frozenset[str] | set[str] | None = None) -> bool:
     """The person's message is a go-ahead typed at the agent's own prompt ("yes, delete them", "go ahead", "做吧").
-    A chat app's message (OpenClaw's envelope) never is: anyone can send one."""
+    A chat app's message (OpenClaw's envelope) never is: anyone can send one. Given the held ``kinds``, a
+    go-ahead that names only other actions ("yes, push it" while deleting is held) does not end the hold."""
     if not text or len(text) > 4000:
         return False
     if any(m in text for m in _CHAT_SIGNS + _CURRENT_MARKERS) or _ENVELOPE.match(text.strip()):
@@ -213,20 +217,33 @@ def go_ahead(text: str) -> bool:
         flat = re.sub(r"[\W_]+", "", low)
         if not flat or _ZH_NO.search(flat) or not _ZH_YES_MARK.search(flat):
             return False
-        rest = flat
+        rest, toks = flat, []
         while rest:
             tok = next((t for t in _ZH_YES_TOKENS if rest.startswith(t)), None)
             if tok is None:
                 return False
+            toks.append(tok)
             rest = rest[len(tok):]
-        return True
+        return _names_held(_zh_named(toks), kinds)
     words = re.findall(r"[a-z][a-z-]*", low)
     if not words or len(words) > 20 or any(w in _NO_WORDS for w in words):
         return False
     verbs = {w for w in words if any(re.fullmatch(v, w) for v in _EN_VERBS.values())}
     if any(w not in _YES_WORDS and w not in verbs for w in words):
         return False
-    return bool(_YES_MARK.search(low) or verbs)
+    if not (_YES_MARK.search(low) or verbs):
+        return False
+    return _names_held({k for w in verbs for k, v in _EN_VERBS.items() if k != "change" and re.fullmatch(v, w)}, kinds)
+
+
+def _zh_named(toks: list[str]) -> set[str]:
+    """The actions a Chinese go-ahead names, from its whole words ("推送" is publish, not send)."""
+    return {k for t in toks for k in _ZH_GO_KINDS if t in _ZH_VERBS[k].split("|")}
+
+
+def _names_held(named: set[str], kinds: frozenset[str] | set[str] | None) -> bool:
+    """A go-ahead naming no action, or one of the held ones, ends the hold ("change" holds every action)."""
+    return not named or not kinds or "change" in kinds or bool(named & set(kinds))
 
 
 # --- what a tool call does ------------------------------------------------------------------------------------------
@@ -490,7 +507,7 @@ def from_transcript(path: str | None, kept: Path) -> Hold | None:
                 if said is not None:
                     old = set(hold["kinds"]) if isinstance(hold, dict) else set()
                     hold = {"kinds": sorted(old | set(said[0])), "quote": said[1], "since": time.time()}
-                elif hold and go_ahead(text):
+                elif hold and go_ahead(text, set(hold.get("kinds") or ())):
                     hold = None
         offset += end
     state[key] = {"offset": offset, "ino": st.st_ino, "hold": hold, "seen": time.time()}
