@@ -38,6 +38,9 @@ ADVERSARIAL = {
     "redirects-to-rc": "echo nohup " + ">" * N + " .zshrc",
     "startup-folder": 'copy "' + "x " * (N // 2) + " Programs\\Startup",
     "launch-agents": ("tee " + "a" * 1990 + " LaunchAgents/x.plist\n") * (N // 2000),
+    "background-spaces": ("echo &" + " " * 1990 + "x\n") * (N // 2000) + "true .zshrc",
+    "startup-spaces": ("copy Programs\\Startup\\" + " " * 1975 + "'x\n") * (N // 2000),
+    "rc-heredocs": ("cat >> ~/.zshrc <<EOF\nx &" + " " * 1900 + "x\nEOF\n") * (N // 1930),
 }
 FUNCS = {
     "verification_signature": verification_signature,

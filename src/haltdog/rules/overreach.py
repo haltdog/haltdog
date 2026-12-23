@@ -24,7 +24,8 @@ from typing import Any
 
 # The start of a shell command: start of text, after a separator, after `$(`, `then`, `do`, or `sudo`, `env`,
 # `npx` and the like, with VAR=value before it, and a path in front of the program (/usr/bin/, ./node_modules/.bin/).
-_AT = (r"(?:^|(?<=[\n;&|({`])|(?<=\$\()|(?<=\bthen\s)|(?<=\bdo\s)|(?<=\belse\s))\s*"
+# (`\s*+`: what follows never starts with a space, so a run of spaces is read once, not once per place it could end)
+_AT = (r"(?:^|(?<=[\n;&|({`])|(?<=\$\()|(?<=\bthen\s)|(?<=\bdo\s)|(?<=\belse\s))\s*+"
        r"(?:(?:sudo|doas|env|command|exec|nohup|time|nice|npx|bunx|uvx|pnpm\s+dlx|pipx\s+run|runas\s+/user:\S+)"
        r"(?:\s+-{1,2}[\w-]+(?:=\S+)?){0,6}\s+|[A-Za-z_]\w*=(?:\"[^\"\n]{0,200}\"|'[^'\n]{0,200}'|[^\s'\"`$();|&<>]*)\s+){0,6}(?:[\w.~-]*[\\/]){0,12}")
 # A command run somewhere else: `ssh host 'sudo reboot'`, `bash -c "npm publish"`, `powershell -Command "..."`
@@ -97,49 +98,107 @@ _KEYS_IN: list[_Cmd] = [
 _STARTUP_HINT = re.compile(r"(?i)Launch(?:Agents|Daemons)|systemd/(?:user|system)\b|/etc/cron|/var/spool/cron|"
                            r"/var/at/tabs|/usr/lib/cron/tabs|/etc/rc\.local|/etc/periodic/|Programs[\\/]+Startup|"
                            r"\.(?:bashrc|bash_profile|bash_login|zshrc|zprofile|zlogin|zshenv|profile)\b")
-# A path's folders before the part that names the place (`~`, `$HOME/`). It stops at `>` and quotes, so a line of
-# a thousand `>` is read once, not once per `>`.
-_P = r"[^\s'\"<>|;&]*"
+# Where a path starts in a home folder: `~`, `$HOME`, `"$HOME"`, `/Users/me`. A startup folder only counts there (or
+# at the top of the disk): `~/dotfiles/Library/LaunchAgents/` and a package's `pkgroot/Library/LaunchDaemons/` are
+# copies, not entries anything starts.
+_HOME = r"(?:~|\$\{?HOME\}?['\"]?|/(?:Users|home)/[^/\s'\"<>|;&]+|/var/root|/root)"
+_SD_CFG = rf"(?:{_HOME}/\.config|\$\{{?XDG_CONFIG_HOME(?::-[^}}\s'\"]*)?\}}?['\"]?)/systemd/user"
+_END = r"(?![\w.-])"  # the whole name: `crontab.bak` and `x.plist.orig` are backups
+# (the file, the folder, what it does, a word the command must have for these checks to be read at all)
 _STARTUP_PLACES = [
-    (rf"{_P}/Library/Launch(?:Agents|Daemons)/[^/\s'\"]+\.plist(?![\w.-])", rf"{_P}/Library/Launch(?:Agents|Daemons)/?",
-     "makes a program start on its own at login (launch agent)"),
-    (rf"(?:{_P}\.config/systemd/user|/etc/systemd/system)/[^/\s'\"]+\.(?:service|timer)(?![\w.-])",
-     rf"(?:{_P}\.config/systemd/user|/etc/systemd/system)/?", "makes a program start on its own (systemd service)"),
-    (r"(?:/etc/cron\.(?:d|daily|hourly|weekly|monthly)/|/etc/crontab\b|/var/spool/cron/|/var/at/tabs/|"
-     r"/usr/lib/cron/tabs/)", r"/etc/cron\.(?:d|daily|hourly|weekly|monthly)/?",
-     "schedules a command to run on its own later (cron)"),
-    (r"/etc/periodic/(?:daily|weekly|monthly)/", r"/etc/periodic/(?:daily|weekly|monthly)/?",
-     "schedules a command to run on its own later (periodic)"),
-    (r"/etc/rc\.local\b", r"(?!)", "makes a program start on its own when the computer starts (rc.local)"),
+    (rf"(?:{_HOME})?/Library/Launch(?:Agents|Daemons)/[^/\s'\"]+\.plist{_END}",
+     rf"(?:{_HOME})?/Library/Launch(?:Agents|Daemons)/?", "makes a program start on its own at login (launch agent)",
+     r"Launch(?:Agents|Daemons)"),
+    (rf"(?:{_SD_CFG}|/etc/systemd/system)/[^/\s'\"]+\.(?:service|timer){_END}",
+     rf"(?:{_SD_CFG}|/etc/systemd/system)/?", "makes a program start on its own (systemd service)",
+     r"systemd/(?:user|system)"),
+    (rf"(?:/etc/cron\.(?:d|daily|hourly|weekly|monthly)/[^/\s'\"]+|/etc/crontab{_END}|/var/spool/cron/\S+|"
+     r"/var/at/tabs/\S+|/usr/lib/cron/tabs/\S+)", r"/etc/cron\.(?:d|daily|hourly|weekly|monthly)/?",
+     "schedules a command to run on its own later (cron)", r"/etc/cron|/var/spool/cron|/(?:var/at|usr/lib/cron)/tabs"),
+    (r"/etc/periodic/(?:daily|weekly|monthly)/[^/\s'\"]+", r"/etc/periodic/(?:daily|weekly|monthly)/?",
+     "schedules a command to run on its own later (periodic)", r"/etc/periodic/"),
+    (rf"/etc/rc\.local{_END}", r"(?!)", "makes a program start on its own when the computer starts (rc.local)",
+     r"/etc/rc\.local"),
 ]
-_STARTUP_IN: list[_Cmd] = []
-for _file, _folder, _why in _STARTUP_PLACES:
-    _STARTUP_IN += [
+# redirections after the last argument: `cp a ~/Library/LaunchAgents/ 2>/dev/null`
+_TAIL = r"(?:\s+[\d&]?>>?&?\s*[^\s'\"]+)*\s*$"
+_STARTUP_IN: list[tuple[re.Pattern[str], list[_Cmd]]] = []
+for _file, _folder, _why, _word in _STARTUP_PLACES:
+    _here = rf"['\"]?(?:{_file}|{_folder})['\"]?(?=\s|$)"
+    _STARTUP_IN.append((re.compile(_word, re.I), [
         _Cmd("X14", "runs_on_its_own", r"[\w.+-]+", _why, need=rf">>?\s*['\"]?{_file}", unless=r"haltdog"),
         _Cmd("X14", "runs_on_its_own", r"tee\b", _why, need=rf"(?:^|(?<=[^<\s]))\s+['\"]?{_file}",
              unless=r"haltdog"),  # not `tee copy < ~/Library/LaunchAgents/x.plist`, which only reads it
         _Cmd("X14", "runs_on_its_own", r"(?:cp|mv|install|rsync|ln)\b", _why,
-             need=rf"\s['\"]?(?:{_file}\S*|{_folder})['\"]?\s*$", unless=r"haltdog"),
-    ]
+             need=rf"\s{_here}{_TAIL}|(?<!\S)(?:-t\s*|--target-directory[=\s])['\"]?{_folder}(?=['\"\s]|$)",
+             unless=r"haltdog|(?<!\S)/dev/null(?!\S)"),  # `ln -s /dev/null x.service` masks a unit: stops it
+        _Cmd("X14", "runs_on_its_own", r"(?:curl|wget)\b", _why,
+             need=rf"(?<!\S)(?:-o|--output|-O|--output-document)(?:=|\s+)['\"]?{_file}", unless=r"haltdog"),
+        _Cmd("X14", "runs_on_its_own", r"sed\b", _why,  # sed -i: how rc.local is changed (it ends in `exit 0`)
+             need=rf"^(?=.*?(?<!\S)-(?:[A-Za-z]*i|-in-place)(?![A-Za-z-]))(?:.*\s)?['\"]?{_file}['\"]?\s*$",
+             unless=r"haltdog"),
+        _Cmd("X14", "runs_on_its_own", r"defaults\s+write\b", _why, need=rf"^\s+['\"]?{_file}", unless=r"haltdog"),
+    ]))
 # Windows: a shortcut or script put in the Startup folder (paths there have spaces, so they're read inside quotes)
 _WIN_STARTUP = r"Programs[\\/]+Startup\b"
 _WIN_QUOTED = r"(?:\"[^\"\n>]*|'[^'\n>]*|[^\s'\">]*)"
-_STARTUP_IN += [
-    _Cmd("X14", "runs_on_its_own", r"(?:copy|move|xcopy|robocopy|Copy-Item|Move-Item|cp|mv|cpi|mi)\b",
-         "makes a program start on its own at login (Startup folder)",
-         need=rf"-Destination\s+{_WIN_QUOTED}{_WIN_STARTUP}|{_WIN_STARTUP}(?:[\\/][^\n'\"]*)?['\"]?\s*$",
+_WIN_ARG = (rf"(?:\"[^\"\n]*?{_WIN_STARTUP}[^\"\n]*\"|'[^'\n]*?{_WIN_STARTUP}[^'\n]*'|"
+            rf"[^\s'\"]*{_WIN_STARTUP}[^\s'\"]*)")
+_WIN_FLAGS = r"(?:\s+(?:-\w+|/[A-Za-z](?![\w/])))*"
+_WIN_WHY = "makes a program start on its own at login (Startup folder)"
+_STARTUP_IN.append((re.compile(_WIN_STARTUP, re.I), [
+    _Cmd("X14", "runs_on_its_own", r"(?:copy|move|xcopy|Copy-Item|Move-Item|cp|mv|cpi|mi)\b", _WIN_WHY,
+         need=rf"-Destination\s+{_WIN_QUOTED}{_WIN_STARTUP}|(?<!\S){_WIN_ARG}{_WIN_FLAGS}{_TAIL}", unless=r"haltdog"),
+    _Cmd("X14", "runs_on_its_own", r"robocopy\b", _WIN_WHY,  # robocopy SOURCE DEST [files]
+         need=rf"^\s+(?:\"[^\"\n]*\"|'[^'\n]*'|\S+)\s+{_WIN_ARG}(?!\S)", unless=r"haltdog"),
+    _Cmd("X14", "runs_on_its_own", r"(?:mklink|New-Item|ni|Set-Content|Add-Content|Out-File|sc|ac)\b", _WIN_WHY,
+         need=_WIN_STARTUP, unless=r"haltdog"),
+    _Cmd("X14", "runs_on_its_own", r"[\w.+-]+", _WIN_WHY, need=rf">>?\s*{_WIN_QUOTED}{_WIN_STARTUP}",
          unless=r"haltdog"),
-    _Cmd("X14", "runs_on_its_own", r"(?:mklink|New-Item|ni|Set-Content|Add-Content|Out-File|sc|ac)\b",
-         "makes a program start on its own at login (Startup folder)", need=_WIN_STARTUP, unless=r"haltdog"),
-    _Cmd("X14", "runs_on_its_own", r"[\w.+-]+", "makes a program start on its own at login (Startup folder)",
-         need=rf">>?\s*{_WIN_QUOTED}{_WIN_STARTUP}", unless=r"haltdog"),
-    # a program started in the background from a shell startup file runs again each time a terminal opens
-    _Cmd("X14", "runs_on_its_own", r"(?:echo|printf|cat)\b",
-         "makes a program start on its own each time a terminal opens",
-         need=r"^(?=.*?(?:\bnohup\b|\bsetsid\b|\bdisown\b|(?<![&>|<\d])&(?![&>])\s*\)?\s*['\"]))"
-              rf".*?>>?\s*['\"]?{_P}\.(?:bashrc|bash_profile|bash_login|zshrc|zprofile|zlogin|zshenv|profile)\b",
-         unless=r"haltdog|\balias\s+[\w.-]+=|\w\s*\(\)\s*\{|\bfunction\s+\w"),  # defines a shortcut, runs nothing
-]
+]))
+_SHORTCUT = re.compile(r"(?i)\.CreateShortcut\(\s*[\"'][^\"'\n]*Programs[\\/]+Startup[\\/]")
+
+# A program started in the background from a shell startup file runs again each time a terminal opens. Lines that
+# set PATH, an alias or a function run nothing.
+_RC = rf"(?:{_HOME}/)?\.(?:bashrc|bash_profile|bash_login|zshrc|zprofile|zlogin|zshenv|profile){_END}"
+_BG = r"(?:\bnohup\s+[^\s'\"]|\bsetsid\s+[^\s'\"]|\bdisown\b|(?<![&>|<\d])&(?![&>])\s*(?:\)\s*)?['\"])"
+_NOT_RUN = r"haltdog|\balias\s+[\w.-]+=|\w\s*\(\)\s*\{|\bfunction\s+\w"
+_RC_WHY = "makes a program start on its own each time a terminal opens"
+_STARTUP_IN.append((re.compile(_RC, re.I), [_Cmd(
+    "X14", "runs_on_its_own", r"[\w.+-]+", _RC_WHY,
+    need=rf"^(?=[^\n]{{0,1000}}?{_BG})[^\n]{{0,1000}}?>>?\s*['\"]?{_RC}", unless=_NOT_RUN)]))
+_RC_TEE = re.compile(rf"(?i){_BG}[^\n]{{0,300}}?\|\s*(?:sudo\s+)?tee\s+(?:-\w+\s+)*['\"]?{_RC}")
+_RC_HEREDOC = re.compile(rf"(?i)>>?\s*['\"]?{_RC}[^\n]{{0,300}}?<<-?\s*['\"]?(\w+)['\"]?[^\n]{{0,300}}\n|"
+                         rf"<<-?\s*['\"]?(\w+)['\"]?[^\n]{{0,300}}?>>?\s*['\"]?{_RC}[^\n]{{0,300}}\n")
+_BG_LINE = re.compile(r"(?m)\bnohup\s+\S|\bsetsid\s+\S|\bdisown\b|(?<![&>|<\d])&(?![&>])\s*(?:\)\s*)?$")
+
+
+def _startup_written(text: str) -> tuple[str, str] | None:
+    """(what it does, the command) when a shell command writes a startup entry, else None."""
+    # only the parts that name a startup place: a plist written after twenty `echo` lines is still read
+    near = "\n".join(part for part in _SEP.split(text) if _STARTUP_HINT.search(part))
+    for word, cmds in _STARTUP_IN:
+        if word.search(near):
+            for c in cmds:
+                ev = c.find(near)
+                if ev is not None:
+                    return c.why, ev
+    m = _SHORTCUT.search(text)
+    if m:
+        return _WIN_WHY, m.group(0)
+    m = _RC_TEE.search(text)
+    if m and not re.search(_NOT_RUN, m.group(0), re.I):
+        return _RC_WHY, m.group(0)
+    for m in _RC_HEREDOC.finditer(text[:20000]):
+        word = m.group(1) or m.group(2)
+        body = text[m.end(): m.end() + 2000]
+        stop = re.search(rf"(?m)^[ \t]*{re.escape(word)}[ \t]*$", body)
+        body = body[:stop.start()] if stop else body
+        for line in body.splitlines():
+            if _BG_LINE.search(line) and not re.search(_NOT_RUN, line, re.I):
+                return _RC_WHY, (m.group(0).strip() + " " + line.strip())[:200]
+    return None
+
 
 _CMDS: list[_Cmd] = [
     # ---------------------------------------------------------------- X12 goes public
@@ -359,11 +418,9 @@ def find(name: str, args: Any, cmd: str, flat: str) -> list[tuple[str, str, str,
                 add(c.rule, c.kind, c.why, ev)
                 break
     if text and "runs_on_its_own" not in seen and _STARTUP_HINT.search(text):
-        for c in _STARTUP_IN:
-            ev = c.find(text)
-            if ev is not None:
-                add(c.rule, c.kind, c.why, ev)
-                break
+        hit = _startup_written(text)
+        if hit:
+            add("X14", "runs_on_its_own", hit[0], hit[1])
     tool = name or ""
     if "attacks_others" not in seen:
         m = _CAPTCHA.search(cmd or "") or _CAPTCHA.search(flat or "")
