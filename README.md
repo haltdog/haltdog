@@ -237,6 +237,15 @@ an API Gateway or Lambda URL) is not that service itself, so list yours.
 Storage is SQLite in `~/.haltdog/` by default. For Postgres:
 `uv sync --extra postgres` and `HALTDOG_DATABASE_URL=postgresql+asyncpg://user:pass@host/haltdog`.
 
+## Haltdog Pro
+
+Haltdog Pro is an add-on for teams: alerts in Slack, Microsoft Teams, Discord and email, a monthly report of
+spend, savings and every stop (made on the 1st and sent to your team), and a monthly audit pack an auditor can
+check offline. Paste the license key from your purchase email on the **Plan** page, or run
+`npx haltdog pro install`: Haltdog downloads Pro from haltdog.com once, installs it next to itself and restarts.
+That download is the only time Haltdog contacts haltdog.com, and only when you ask. Everything in this README
+stays free.
+
 ## Privacy
 
 - Record level 0 stores numbers only; level 1 (default) adds short snippets with keys, card numbers,
@@ -245,7 +254,10 @@ Storage is SQLite in `~/.haltdog/` by default. For Postgres:
 - History is kept until you choose otherwise: Settings > Data > Keep task history (or `HALTDOG_RETENTION_DAYS=30`)
   deletes older finished tasks. Daily totals and the audit log stay.
 - Report cards are de-identified: no prompts, paths, commands or agent names unless you opt in.
-- The dashboard has no login: it trusts whoever can reach it, so it listens on 127.0.0.1 by default. Web pages
+- No telemetry, no update checks. Haltdog contacts nothing but your providers and alert channels, and haltdog.com
+  only when you ask it to install Haltdog Pro.
+- The dashboard has no login on this computer: it trusts whoever can reach it, so it listens on 127.0.0.1 by
+  default; with `--lan`, other computers need the password from Settings > Other computers. Web pages
   cannot use it through your browser: requests from other sites and DNS-rebinding host names are refused (set
   `HALTDOG_PUBLIC_URL` if you open it under your own domain). A program running as you can still use the API,
   including **Allow once**; for a hard line between agents and approvals, approve in Telegram and run agents in a

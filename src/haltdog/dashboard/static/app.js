@@ -904,18 +904,34 @@
         <div class="seg" role="group" aria-label="Billing"><button type="button" data-bill="monthly" aria-pressed="${!yr}">Monthly</button><button type="button" data-bill="year" aria-pressed="${yr}">12 months</button></div></div>
       <div class="plans">
         <div class="plan"><div class="kicker">Self-hosted</div><h3>Free</h3><div class="price">$0</div><div class="per">Forever</div><button class="btn quiet" type="button" disabled>Current plan</button>${li(["Kill switch and every rule", "Telegram and webhook alerts", "Dashboard, demo and report cards", "Unlimited local traffic", "Community support on GitHub"])}</div>
-        <div class="plan rec"><div class="kicker">Recommended</div><h3>Pro · Founder</h3><div class="price">${yr ? "$49" : "$19"}</div><div class="per">${yr ? "Once for 12 months" : "Per month"}</div><button class="btn primary" type="button" id="founder-btn">Become a founder</button>${li(["Everything in Free", "Priority email support, reply within 1 business day", "Private founder channel with the team", "Early access to every release", "Haltdog Cloud (multi-machine dashboard and team alerts) included when it launches"])}</div>
+        <div class="plan rec"><div class="kicker">Recommended</div><h3>Pro · Founder</h3><div class="price">${yr ? "$49" : "$19"}</div><div class="per">${yr ? "Once for 12 months" : "Per month"}</div><button class="btn primary" type="button" id="founder-btn">Become a founder</button>${li(["Everything in Free", "Alerts in Slack, Microsoft Teams, Discord and email", "A monthly report of spend, savings and every stop, sent to your team", "A monthly audit pack your auditor can check offline", "Turns on from your license key, on your own computer"])}</div>
         <div class="plan"><div class="kicker">2 to 15 people</div><h3>Team</h3><div class="price">$59</div><div class="per">Per month · flat price</div><a class="btn" href="mailto:support@haltdog.com?subject=Haltdog%20Team%20waitlist">Join the waitlist</a>${li(["Everything in Pro", "Up to 15 machines", "Roles: admin, member, read-only", "Shared budgets across projects", "Two-person approval for resumes"])}</div>
         <div class="plan"><div class="kicker">Annual agreement</div><h3>Enterprise</h3><div class="price">Custom</div><div class="per">Private deployment</div><a class="btn" href="mailto:support@haltdog.com?subject=Haltdog%20Enterprise">Talk to us</a>${li(["Private deployment", "Single sign-on", "Compliance report packs", "Dedicated support and onboarding"])}</div>
       </div>
       <p style="margin-top:18px;font-size:14px"><b>Pro · Founder</b>&nbsp;&nbsp; ${yr ? "US$49 once for 12 months, with no automatic renewal. Before it ends, continue at US$19/month." : "US$19/month for as long as you stay subscribed, or US$49 once for 12 months."} Standard Pro is US$39/month after the founder seats.</p>
       <p class="fine" style="margin-top:8px">Prices in US dollars. Sales tax, VAT or GST is calculated at checkout. 14-day money-back guarantee, see the <a href="https://haltdog.com/refund" target="_blank" rel="noopener">refund policy</a>. Our order process is conducted by our online reseller Paddle.com. Paddle.com is the Merchant of Record for all our orders.</p>
-      <div class="card" style="margin-top:8px"><h2>License key</h2><p class="muted" style="margin-top:6px">When cloud features launch, use the key in your purchase email to link this machine.</p>
-        <div class="row nowrap" style="margin-top:16px"><input type="text" placeholder="HD-XXXX-XXXX-XXXX" aria-label="License key" id="lic"><button class="btn quiet" type="button" id="lic-btn">Activate</button></div>${addonRows}</div>`;
+      <div class="card" style="margin-top:8px"><h2>License key</h2><p class="muted" style="margin-top:6px">Paste the key from your purchase email. ${esc(window.HD.brand)} downloads Haltdog Pro from haltdog.com once, installs it next to itself and restarts. Nothing else is sent, then or later.</p>
+        <div class="row nowrap" style="margin-top:16px"><input type="text" placeholder="HDPRO-…" aria-label="License key" id="lic" spellcheck="false" autocomplete="off"><button class="btn quiet" type="button" id="lic-btn">Turn on Pro</button></div>${addonRows}</div>`;
     $$("[data-bill]").forEach((b) => b.onclick = () => { billing = b.dataset.bill; render(); });
     $("#founder-btn").onclick = () => infoBox("Checkout opens soon", yr ? "Pro · Founder · US$49 once for 12 months, no automatic renewal." : "Pro · Founder · US$19 per month, locked for as long as you stay subscribed.",
       `<a class="btn" href="https://haltdog.com/#pricing" target="_blank" rel="noopener">Open haltdog.com</a>`);
-    $("#lic-btn").onclick = () => toast("License keys arrive with the first founder cohort.");
+    $("#lic-btn").onclick = async () => {
+      const b = $("#lic-btn"), key = $("#lic").value.trim();
+      if (!key) { toast("Paste the key from your purchase email first."); return; }
+      b.disabled = true; b.textContent = "Installing…";
+      try {
+        const r = await api("/pro/install", { method: "POST", body: { key } });
+        if (r.loaded) { toast("Haltdog Pro is on."); location.href = "/pro"; return; }
+        if (r.restarting) {
+          toast("Haltdog Pro is installed. Restarting…");
+          for (let i = 0; i < 40; i++) {
+            await new Promise((ok) => setTimeout(ok, 1500));
+            try { const h = await fetch("/api/v1/addons"); if (h.ok && (await h.json()).some((a) => a.name === "Haltdog Pro")) { location.href = "/pro"; return; } } catch (_) { }
+          }
+        }
+        toast(r.next || r.said); render();
+      } catch (e) { toast(e.message); b.disabled = false; b.textContent = "Turn on Pro"; }
+    };
   };
 
   // ---------------- settings

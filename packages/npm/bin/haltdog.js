@@ -93,7 +93,7 @@ function installedHere(binDir) {
   return out && out.trim().endsWith(` ${VERSION}`) ? exe : null;
 }
 
-// `setup`, `join` and `service` leave Haltdog running after this command ends (agent hooks, start at login), so
+// `setup`, `join`, `service` and `pro` leave Haltdog running after this command ends (hooks, start at login), so
 // they install it for good: `uv tool install` (uv brings its own Python), else `pipx install`, else our venv.
 function lastingRunner() {
   const tools = {
@@ -124,7 +124,7 @@ function lastingRunner() {
   return tools.uv() || tools.pipx() || tools.venv();
 }
 
-const LASTING = new Set(["setup", "join", "service"]);
+const LASTING = new Set(["setup", "join", "service", "pro"]);
 
 function chooseRunner() {
   if (LASTING.has(process.argv[2])) return lastingRunner();

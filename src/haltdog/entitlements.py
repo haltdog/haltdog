@@ -1,9 +1,9 @@
 """Single entry point for plans and feature limits.
 
 The open-source core allows every local feature, forever: kill switch, all rules, alerts,
-dashboard, demo, exports. Paid plans add cloud features (multi-machine dashboard, hosted
-audits, team roles, long retention) that live in a separate private module; that module
-replaces ``current_plan`` and ``allowed`` at install time. Nothing in the core is locked.
+dashboard, demo, exports. Haltdog Pro is a separate add-on (see addons.py), installed from its
+license key, that adds team alerts, the monthly report and the audit pack; it replaces
+``current_plan`` while its key is valid. Nothing in the core is locked.
 """
 
 from __future__ import annotations

@@ -49,6 +49,11 @@ def launchd_plist(cmd: list[str], data_dir: Path) -> str:
   <key>ProgramArguments</key>
   <array>{args}
   </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HALTDOG_SERVICE</key>
+    <string>1</string>
+  </dict>
   <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
@@ -73,6 +78,7 @@ After=network-online.target
 
 [Service]
 ExecStart={" ".join(q(a) for a in cmd)}
+Environment=HALTDOG_SERVICE=1
 Restart=always
 RestartSec=5
 

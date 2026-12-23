@@ -14,6 +14,11 @@
   computer never asks. Ten wrong tries wait ten minutes.
 - `/as/<agent>/<provider>/...` addresses name the agent for tools that cannot send a header (OpenClaw, Codex CLI).
 - `haltdog service install|uninstall|status`.
+- Haltdog Pro turns on from its license key: paste it on the Plan page (or `haltdog pro install KEY`).
+  Haltdog keeps the key, downloads Haltdog Pro from haltdog.com once (the key in the HTTPS body, never in an
+  address; nothing else is sent, then or later), installs it next to itself and, when it runs as a service,
+  restarts so Pro loads. The Plan page lists what Pro really adds: team alerts in Slack, Microsoft Teams, Discord
+  and email, the monthly report and the monthly audit pack.
 - Add-ons: an installed package with a `haltdog.addons` entry point (Haltdog Pro is one) can add alert
   channels, API routes, background jobs and dashboard pages. A broken add-on never stops Haltdog from starting, one failing alert
   channel never stops the others, `GET /api/v1/addons` and the Plan page show what loaded, and

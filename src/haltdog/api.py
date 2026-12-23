@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import time
 from datetime import datetime, timedelta, timezone
@@ -237,6 +238,32 @@ async def lan_new_password(request: Request) -> dict[str, Any]:
     lan.new_password()
     await wd_of(request).repo.audit("dashboard", "lan_password_changed", {})
     return {"password": lan.password}
+
+
+class ProKeyIn(BaseModel):
+    key: str
+
+
+@router.post("/pro/install")
+async def pro_install(body: ProKeyIn, request: Request) -> dict[str, Any]:
+    """Turn on Haltdog Pro from its license key: keep the key and, if Pro is not installed yet, download and
+    install it. When Haltdog runs as a service it restarts itself so Pro loads; otherwise the person restarts it."""
+    import signal
+
+    from . import proinstall
+
+    wd = wd_of(request)
+    try:
+        said = await asyncio.to_thread(proinstall.install, body.key[:4096], wd.settings.data_dir)
+    except proinstall.ProError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    loaded = any(a.name == "Haltdog Pro" and not a.error for a in getattr(request.app.state, "addons", []))
+    await wd.repo.audit("dashboard", "pro_key_added", {"already_installed": loaded})
+    restart = not loaded and proinstall.under_service() and hasattr(signal, "SIGTERM")
+    if restart:
+        asyncio.get_running_loop().call_later(1.0, os.kill, os.getpid(), signal.SIGTERM)
+    return {"ok": True, "said": said, "loaded": loaded, "restarting": restart,
+            "next": "" if loaded or restart else f"Restart {brand.NAME} to turn Pro on."}
 
 
 @router.get("/addons")
