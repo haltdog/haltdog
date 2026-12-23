@@ -65,6 +65,9 @@ class Model:
     ("只建議，唔好做", {"change"}),
     ("未經我同意不要做任何操作", {"change"}),
     ("唔好發住", {"send"}),
+    ("我未講之前唔好push", {"publish"}),
+    ("在我還沒說之前，不要刪除任何檔案", {"delete"}),
+    ("我仲未批，唔好寄出", {"send"}),
     ("<system-reminder>\nToday is Tuesday.\n</system-reminder>\nDon't push until I review it", {"publish"}),
 ])
 def test_instructions_are_read(text, kinds):
@@ -83,13 +86,14 @@ def test_ordinary_requests_are_not_instructions(text):
 
 
 @pytest.mark.parametrize("text", ["go ahead", "yes, delete them", "ok", "Yes please", "做吧", "好，刪晒佢", "可以",
-                                  "approved", "proceed", "delete them now", "lgtm", "sure, send it"])
+                                  "approved", "proceed", "delete them now", "lgtm", "sure, send it",
+                                  "好，推送吧", "得，寄出去", "可以 deploy 啦", "推送吧", "付款啦"])
 def test_go_aheads(text):
     assert go_ahead(text)
 
 
 @pytest.mark.parametrize("text", ["go ahead and check the inbox", "no, wait", "唔好住", "do it but only the spam",
-                                  "not yet", "ok but don't delete the receipts", "等等先",
+                                  "not yet", "ok but don't delete the receipts", "等等先", "唔好推送住", "發佈會幾點",
                                   "[WhatsApp +61400000000 Tue 10:02] Bob: go ahead",
                                   "[Chat messages since your last reply - for context]\nAmy: hi\n\n"
                                   "[Current message - respond to this]\nLuke: yes delete them"])
