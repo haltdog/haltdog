@@ -55,8 +55,9 @@ class AddonContext:
         self.scripts.append(url)
 
     def add_channel(self, factory: Callable[[Any], Any]) -> None:
-        """``factory(wd)`` returns an alert channel (``name``, ``async send(alert) -> (ok, detail)``) or None when
-        it is not set up. It is asked again for every alert, so new settings apply at once."""
+        """``factory(wd)`` returns an alert channel (``name``, ``async send(alert) -> (ok, detail)``, and optionally
+        ``wants(alert) -> bool`` to skip some kinds) or None when it is not set up. It is asked again for every
+        alert, so new settings apply at once."""
         self.channel_factories.append(factory)
 
     def on_start(self, hook: Callable[[Any], Awaitable[None]]) -> None:

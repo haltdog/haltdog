@@ -207,7 +207,7 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
     app.include_router(api_router)
     mount_dashboard(app)
     addon_ctx.app = app
-    TAKEN.update(RESERVED)
+    TAKEN.update(RESERVED - {"pro"})  # /pro is kept for Haltdog Pro's own page and files
     app.state.addons = load_addons(addon_ctx)  # before the proxy routes, so an add-on's own routes are reached
     add_pages(app, addon_ctx.pages, addon_ctx.scripts)
 

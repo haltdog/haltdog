@@ -151,3 +151,32 @@ async def test_an_add_on_cannot_take_haltdogs_own_addresses(tmp_path, monkeypatc
     async with running_app(tmp_path, _ok()) as (app, client):
         assert (await client.get("/api/v1/addons")).json()[0]["ok"] is False
         assert "pro.js" not in (await client.get("/settings")).text  # nothing half-registered
+
+
+async def test_a_channel_can_skip_kinds_of_alert(tmp_path, monkeypatch):
+    sent = []
+
+    class Picky(_Slack):
+        def wants(self, alert):
+            return alert.kind == "blocked"
+
+    def setup(ctx):
+        ctx.add_channel(lambda wd: Picky(sent))
+
+    monkeypatch.setattr(addons, "_entry_points",
+                        lambda: [_EP("pro", types.SimpleNamespace(name="P", version="1", setup=setup))])
+    async with running_app(tmp_path, _ok()) as (app, client):
+        assert await app.state.wd.send_alert(_alert()) == [] and sent == []
+        blocked = _alert()
+        blocked.kind = "blocked"
+        assert await app.state.wd.send_alert(blocked) == [("slack", True, "200")]
+
+
+async def test_pro_may_have_the_pro_page(tmp_path, monkeypatch):
+    def setup(ctx):
+        ctx.add_page("pro", "Pro", icon="zap")
+
+    monkeypatch.setattr(addons, "_entry_points",
+                        lambda: [_EP("pro", types.SimpleNamespace(name="Haltdog Pro", version="1", setup=setup))])
+    async with running_app(tmp_path, _ok()) as (app, client):
+        assert 'href="/pro"' in (await client.get("/pro")).text

@@ -1694,6 +1694,9 @@ class Watchdog:
             self._alert_times.append(now)
         results = []
         for ch in self.channels():
+            wants = getattr(ch, "wants", None)
+            if callable(wants) and not wants(alert):  # an add-on channel set to skip this kind of alert
+                continue
             name = "telegram" if isinstance(ch, TelegramChannel) else \
                 "webhook" if isinstance(ch, WebhookChannel) else str(getattr(ch, "name", "add-on"))[:40]
             try:
