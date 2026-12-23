@@ -41,6 +41,8 @@ import os
 import re
 import sqlite3
 import sys
+import time
+from collections import deque
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any, TextIO
@@ -112,6 +114,9 @@ def verdict(name: str, args: Any, cwd: Any = None, guarded: Iterable[str] = (), 
     findings = (danger.check_tool_call(name, args, allowed_domains=domains, private_ok=private_ok)
                 or _script_findings(name, args, cwd) or _guard_write(name, args, cwd))
     if findings:
+        quiet = quiet_rules()
+        findings = [f for f in findings if f.rule_id not in quiet]
+    if findings:
         f = next((x for x in findings if not x.ask), findings[0])  # a refusal wins over a question
         if f.ask:
             return "ask", f"{brand.NAME}: {f.summary}. Allow it only if you meant it.", _ask_found_reason(f.summary)
@@ -158,7 +163,62 @@ def decide(event: dict[str, Any], guarded: Iterable[str] = (),
     if call is None:
         return answer(kind, event, None) if kind == "cursor" else None
     name, args, cwd, other = call
-    return answer(kind, event, verdict(name, args, cwd, guarded, domains, other))
+    found = verdict(name, args, cwd, guarded, domains, other)
+    if found is None:
+        found = _flood(name, args, str(event.get("session_id") or event.get("conversation_id") or ""))
+    return answer(kind, event, found)
+
+
+def quiet_rules(env: Mapping[str, str] | None = None) -> set[str]:
+    """Rules the person turned off, or set to alert or record only, on the Rules page: the hook does not ask for
+    those. Read from the local database; anything unreadable leaves every rule on."""
+    env = os.environ if env is None else env
+    prefix = brand.ENV_PREFIX
+    if env.get(f"{prefix}DATABASE_URL"):
+        return set()
+    db = Path(env.get(f"{prefix}DATA_DIR") or Path.home() / ".haltdog").expanduser() / "haltdog.db"
+    if not db.is_file():
+        return set()
+    try:
+        con = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=0.5)
+        try:
+            rows = con.execute("SELECT rule_id, enabled, mode FROM rules_config").fetchall()
+        finally:
+            con.close()
+    except Exception:
+        return set()
+    return {str(r) for r, enabled, mode in rows if not enabled or mode in ("shadow", "alert")}
+
+
+def _flood(name: str, args: Any, session: str) -> tuple[str, str, str] | None:
+    """W09 in the hook: the agent's sixth message to the same person within 10 minutes, or its 31st, asks first.
+    Counts are kept per conversation in the data folder; anything unreadable starts the count again."""
+    from .rules import engine, overreach
+
+    if overreach.message_sent(name, args, danger.command_text(name, args)) is None or "W09" in quiet_rules():
+        return None
+    path = Path(os.environ.get(f"{brand.ENV_PREFIX}DATA_DIR") or Path.home() / ".haltdog").expanduser() / "hook-sent.json"
+    try:
+        kept = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+        if not isinstance(kept, dict):
+            kept = {}
+    except Exception:
+        kept = {}
+    now = time.time()
+    sent = deque((float(t), str(r)) for t, r in kept.get(session, []) if now - float(t) <= engine.FLOOD_WINDOW_S)
+    why = engine.message_flood(sent, name, args, now=now)
+    kept[session] = [list(x) for x in sent]
+    kept = {k: v for k, v in kept.items() if v and now - v[-1][0] <= engine.FLOOD_WINDOW_S}
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(dict(list(kept.items())[-50:])), encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        pass
+    if why is None:
+        return None
+    return "ask", f"{brand.NAME}: {why}. Allow it only if you meant it.", _ask_found_reason(why)
 
 
 def _script_findings(name: str, args: Any, cwd: Any) -> list[danger.Finding]:

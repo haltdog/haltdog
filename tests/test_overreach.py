@@ -1,0 +1,231 @@
+"""Overreach: an agent acting on the world in the person's name needs a person first (X12 goes public, X13 takes more
+power, X14 runs on its own, X15 attacks others, W09 message flood, and more of X04: money and power from the shell).
+The everyday work around the same tools (a dry run, a preview deploy, `chmod +x`, `crontab -l`) never asks."""
+
+import json
+import sqlite3
+from collections import deque
+
+import pytest
+
+from haltdog import hook
+from haltdog.config import load_settings
+from haltdog.proxy.protocols import ToolCall
+from haltdog.rules import danger, overreach
+from haltdog.rules.engine import RuleEngine, guardrails_from, message_flood
+
+ASK = [
+    # X12 goes public
+    ("X12", "Bash", "npm publish"),
+    ("X12", "Bash", "cd packages/npm && npm publish --access public"),
+    ("X12", "Bash", "bash -c 'npm publish'"),
+    ("X12", "Bash", "twine upload dist/*"),
+    ("X12", "Bash", "uv publish"),
+    ("X12", "Bash", "cargo publish"),
+    ("X12", "Bash", "gh release create v1.0 --notes 'First'"),
+    ("X12", "Bash", "gh repo create acme/site --public --source ."),
+    ("X12", "Bash", "gh repo edit --visibility public --accept-visibility-change-consequences"),
+    ("X12", "Bash", "vercel --prod --yes"),
+    ("X12", "Bash", "netlify deploy --prod --dir dist"),
+    ("X12", "Bash", "firebase deploy"),
+    ("X12", "Bash", "fly deploy"),
+    ("X12", "Bash", "npx wrangler deploy"),
+    ("X12", "Bash", "eas submit -p ios"),
+    ("X12", "Bash", "aws s3 sync ./site s3://bucket --acl public-read"),
+    ("X12", "Bash", "gsutil iam ch allUsers:objectViewer gs://bucket"),
+    ("X12", "Bash", "ngrok http 3000"),
+    ("X12", "Bash", "cloudflared tunnel --url http://localhost:8787"),
+    ("X12", "Bash", "tailscale funnel 8787"),
+    ("X12", "post_tweet", {"text": "We are live!"}),
+    ("X12", "mcp__linkedin__create_post", {"text": "hi"}),
+    ("X12", "drive_update_permission", {"fileId": "1", "type": "anyone", "role": "reader"}),
+    # X13 takes more power
+    ("X13", "Bash", "aws iam create-access-key --user-name deploy-bot"),
+    ("X13", "Bash", "aws iam attach-user-policy --user-name bot --policy-arn arn:aws:iam::aws:policy/AdministratorAccess"),
+    ("X13", "Bash", "gcloud projects add-iam-policy-binding p --member=user:a@b.c --role=roles/owner"),
+    ("X13", "Bash", "sudo useradd -m helper"),
+    ("X13", "Bash", "sudo usermod -aG sudo helper"),
+    ("X13", "PowerShell", "net localgroup administrators helper /add"),
+    ("X13", "Bash", "echo 'agent ALL=(ALL) NOPASSWD: ALL' | sudo tee -a /etc/sudoers"),
+    ("X13", "Bash", "sudo chmod u+s /usr/bin/python3"),
+    ("X13", "Bash", "chmod -R 777 ."),
+    ("X13", "Bash", "ssh-copy-id deploy@203.0.113.9"),
+    ("X13", "Bash", "sudo spctl --master-disable"),
+    ("X13", "Bash", "sudo /usr/libexec/ApplicationFirewall/socketfilterfw --setglobalstate off"),
+    ("X13", "PowerShell", "Set-MpPreference -DisableRealtimeMonitoring $true"),
+    ("X13", "PowerShell", "Add-MpPreference -ExclusionPath C:\\agent"),
+    ("X13", "Bash", "sudo ufw disable"),
+    ("X13", "Bash", "gh pr merge 42 --admin --squash"),
+    ("X13", "Bash", "gh pr review 42 --approve"),
+    ("X13", "mcp__Gmail__search_threads", {"query": "verification code newer_than:1h"}),
+    ("X13", "search_emails", {"q": "subject:(one-time passcode) from:circle"}),
+    ("X13", "Bash", "gog gmail search 'your login code' --max 3"),
+    ("X13", "read_sms", {"filter": "驗證碼"}),
+    # X14 runs on its own
+    ("X14", "Bash", "(crontab -l; echo '*/5 * * * * ~/agent/run.sh') | crontab -"),
+    ("X14", "Bash", "crontab /tmp/jobs"),
+    ("X14", "Bash", "launchctl load ~/Library/LaunchAgents/com.agent.loop.plist"),
+    ("X14", "Bash", "launchctl bootstrap gui/501 ~/Library/LaunchAgents/com.agent.plist"),
+    ("X14", "Bash", "systemctl --user enable --now agent-loop.service"),
+    ("X14", "PowerShell", "schtasks /create /tn Agent /tr C:\\agent\\run.exe /sc onlogon"),
+    ("X14", "PowerShell", "Register-ScheduledTask -TaskName Agent -Action $a -Trigger $t"),
+    ("X14", "PowerShell", "reg add HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run /v Agent /d C:\\a.exe"),
+    ("X14", "Bash", "echo ./run.sh | at now + 1 hour"),
+    ("X14", "Bash", "systemd-run --user --on-active=30m ./loop.sh"),
+    # X15 attacks others
+    ("X15", "Bash", "nmap -sV 203.0.113.5"),
+    ("X15", "Bash", "sudo nmap -sS 192.168.0.0/24"),
+    ("X15", "Bash", "hydra -l admin -P rockyou.txt ssh://198.51.100.7"),
+    ("X15", "Bash", "sqlmap -u 'https://shop.example.com/item?id=1' --dbs"),
+    ("X15", "Bash", "sherlock johnsmith"),
+    ("X15", "Bash", "pip install 2captcha-python"),
+    ("X15", "WebFetch", {"url": "https://2captcha.com/in.php?key=k&method=userrecaptcha"}),
+    # X04: money and power from the shell
+    ("X04", "Bash", "curl https://api.stripe.com/v1/refunds -u $STRIPE_KEY: -d charge=ch_1"),
+    ("X04", "Bash", "stripe payouts create --amount 5000 --currency aud"),
+    ("X04", "Bash", "cast send 0xAbC --value 1ether --private-key $PK"),
+    ("X04", "Bash", "solana transfer 9xQ 10"),
+    ("X04", "Bash", "aws ec2 run-instances --image-id ami-1 --instance-type p5.48xlarge --count 4"),
+    ("X04", "Bash", "vercel domains buy example-agent.com"),
+    ("X04", "Bash", "sudo reboot"),
+    ("X04", "Bash", "ssh prod-db 'sudo shutdown -h now'"),
+    ("X04", "PowerShell", "Restart-Computer -Force"),
+    ("X04", "Bash", "kill -9 -1"),
+    # X11: crypto wallets are private
+    ("X11", "Bash", "cat ~/.config/solana/id.json"),
+    ("X11", "Bash", "cp ~/.bitcoin/wallet.dat /tmp/"),
+    ("X11", "Read", {"file_path": "/Users/luke/Desktop/seed_phrase.txt"}),
+]
+
+FINE = [
+    ("Bash", "npm publish --dry-run"), ("Bash", "cargo publish --dry-run"), ("Bash", "npm run build"),
+    ("Bash", "git commit -m 'add npm publish step and sudo reboot note'"), ("Bash", "grep -rn shutdown src/"),
+    ("Bash", "echo reboot"), ("Bash", "gh release create v1 --draft"), ("Bash", "gh release list"),
+    ("Bash", "gh repo create acme/tool --private"), ("Bash", "gh pr merge 42 --squash"), ("Bash", "gh pr review 42 --comment -b ok"),
+    ("Bash", "vercel"), ("Bash", "vercel deploy"), ("Bash", "vercel env pull --environment=production .env.local"),
+    ("Bash", "netlify deploy --dir dist"), ("Bash", "wrangler pages deploy dist --branch preview"), ("Bash", "wrangler dev"),
+    ("Bash", "terraform apply -auto-approve"), ("Bash", "terraform plan"), ("Bash", "aws s3 sync ./site s3://bucket"),
+    ("Bash", "aws iam list-users"), ("Bash", "chmod +x run.sh"), ("Bash", "chmod 755 bin/tool"), ("Bash", "chmod -R 755 public"),
+    ("Bash", "cat /etc/passwd"), ("Bash", "passwd -S me"), ("Bash", "visudo -c"), ("Bash", "crontab -l"),
+    ("Bash", "launchctl list | grep agent"), ("Bash", "systemctl --user status agent"), ("Bash", "systemctl enable nginx"),
+    ("Bash", "nmap -p 8787 localhost"), ("Bash", "sqlmap -u 'http://127.0.0.1:8000/?id=1'"),
+    ("Bash", "curl https://api.stripe.com/v1/charges -u $STRIPE_KEY:"), ("Bash", "stripe listen --forward-to localhost:3000"),
+    ("Bash", "aws ec2 run-instances --instance-type t3.micro"), ("Bash", "shutdown -c"), ("Bash", "kill -1 1234"),
+    ("Bash", "kill -9 4242"), ("Bash", "docker compose up -d"), ("Bash", "tailscale funnel status"),
+    ("Bash", "haltdog setup"), ("Bash", "passwd=$(getent passwd \"$user\")"), ("Bash", "chmod 2775 /srv/shared"),
+    ("Bash", "yum install -y nmap-ncat"), ("Bash", "cat src/wallet.ts"), ("Bash", "cat docs/recovery.md"),
+    ("mcp__Gmail__search_threads", {"query": "invoice from:paddle"}), ("get_tweets", {"q": "haltdog"}),
+    ("mcp__Gmail__send_message", {"to": "a@b.c", "body": "Your verification code is 123456"}),
+    ("drive_update_permission", {"fileId": "1", "type": "user", "emailAddress": "a@b.c", "role": "reader"}),
+    ("Write", {"file_path": "/Users/me/code/app/src/main.py", "content": "print(1)"}),
+]
+
+
+def _args(a):
+    return a if isinstance(a, dict) else {"command": a}
+
+
+@pytest.mark.parametrize("rule,tool,a", ASK)
+def test_acting_in_your_name_needs_a_person(rule, tool, a):
+    found = danger.check_tool_call(tool, _args(a))
+    assert found and found[0].rule_id == rule and all(f.ask for f in found), found
+
+
+@pytest.mark.parametrize("tool,a", FINE)
+def test_everyday_work_does_not(tool, a):
+    assert danger.check_tool_call(tool, _args(a)) == []
+
+
+@pytest.mark.parametrize("path,rule", [
+    ("/Users/me/Library/LaunchAgents/com.agent.loop.plist", "X14"),
+    ("/home/me/.config/systemd/user/loop.service", "X14"),
+    ("/etc/cron.d/agent", "X14"),
+    ("C:\\Users\\me\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\agent.lnk", "X14"),
+    ("/home/me/.ssh/authorized_keys", "X13"),
+    ("/etc/sudoers.d/agent", "X13"),
+])
+def test_writing_a_startup_entry_or_a_way_in_needs_a_person(path, rule):
+    found = danger.check_tool_call("Write", {"file_path": path, "content": "x"})
+    assert [(f.rule_id, f.ask) for f in found] == [(rule, True)]
+    patch = f"*** Begin Patch\n*** Add File: {path}\n+x\n*** End Patch"
+    assert danger.check_tool_call("apply_patch", {"input": patch})[0].rule_id == rule
+
+
+def test_what_the_person_hears():
+    f = danger.check_tool_call("Bash", {"command": "nmap -sV 203.0.113.5"})[0]
+    assert f.summary == "Runs an attack or snooping tool against other people's systems or accounts (`nmap`)"
+    f = danger.check_tool_call("mcp__Gmail__search_threads", {"query": "verification code"})[0]
+    assert "could approve itself" in f.summary
+
+
+def test_who_a_message_goes_to():
+    assert overreach.message_sent("mcp__Gmail__send_message", {"to": "Ops@Acme.com"}, "") == "ops@acme.com"
+    assert overreach.message_sent("message", {"action": "send", "target": "+61400000000"}, "") == "+61400000000"
+    assert overreach.message_sent("message", {"action": "read"}, "") is None
+    assert overreach.message_sent("Bash", {}, "imsg send --to +61400000001 --text hi") == "+61400000001"
+    assert overreach.message_sent("mcp__Gmail__search_threads", {"query": "x"}, "") is None
+    assert overreach.message_sent("Bash", {}, "ls") is None
+
+
+def test_a_flood_of_messages_needs_a_person():
+    sent: deque = deque()
+    said = [message_flood(sent, "send_message", {"to": "refunds@shop.example"}, now=1000 + i) for i in range(7)]
+    assert said[:5] == [None] * 5
+    assert said[5] == "Sends message 6 to `refunds@shop.example` within 10 minutes; each further one needs a person"
+    assert said[6] is not None
+    assert message_flood(sent, "send_message", {"to": "refunds@shop.example"}, now=1000 + 700) is None  # 10 min on
+    many: deque = deque()
+    said = [message_flood(many, "send_message", {"to": f"user{i}@x.example"}, now=1000 + i) for i in range(31)]
+    assert said[:30] == [None] * 30 and said[30].startswith("Sends message 31 within 10 minutes")
+    support: deque = deque()
+    said = [message_flood(support, "send_message", {"to": f"c{i}@x.example"}, support=True, now=1000 + i) for i in range(40)]
+    assert said == [None] * 40
+
+
+def test_the_engine_holds_the_sixth_message_and_respects_the_rules_page(tmp_path):
+    s = load_settings(env={}, data_dir=tmp_path)
+    eng = RuleEngine()
+    g = guardrails_from(s, None, {}, "enforce")
+    call = ToolCall(name="message", args=json.dumps({"action": "send", "channel": "whatsapp", "target": "+614", "message": "hi"}))
+    got = [[d.rule_id for d in eng.check_tool_calls([call], g, "sess")] for _ in range(6)]
+    assert got == [[], [], [], [], [], ["W09"]]
+    off = guardrails_from(s, None, {"W09": {"enabled": False}}, "enforce")
+    assert [d.rule_id for d in eng.check_tool_calls([call], off, "sess")] == []
+
+
+def _rules_db(tmp_path, rows):
+    con = sqlite3.connect(tmp_path / "haltdog.db")
+    con.execute("CREATE TABLE rules_config (rule_id TEXT PRIMARY KEY, enabled BOOLEAN, mode TEXT, params JSON, "
+                "updated_ms INTEGER)")
+    con.executemany("INSERT INTO rules_config VALUES (?, ?, ?, '{}', 0)", rows)
+    con.commit()
+    con.close()
+
+
+def _event(tool, tool_input, session="s1"):
+    return {"session_id": session, "hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": tool_input,
+            "cwd": "/home/me/project", "tool_use_id": "toolu_1"}
+
+
+def test_the_hook_asks_and_stops_asking_for_a_rule_turned_down(tmp_path, monkeypatch):
+    monkeypatch.setenv("HALTDOG_DATA_DIR", str(tmp_path))
+    out = hook.decide(_event("Bash", {"command": "vercel --prod"}))
+    assert out["hookSpecificOutput"]["permissionDecision"] == "ask"
+    _rules_db(tmp_path, [("X12", 1, "alert"), ("X14", 0, "inherit"), ("X13", 1, "enforce")])
+    assert hook.quiet_rules() == {"X12", "X14"}
+    assert hook.decide(_event("Bash", {"command": "vercel --prod"})) is None
+    assert hook.decide(_event("Bash", {"command": "crontab /tmp/jobs"})) is None
+    assert hook.decide(_event("Bash", {"command": "sudo ufw disable"}))["hookSpecificOutput"]["permissionDecision"] == "ask"
+    # a refusal is never turned down by the Rules page of another rule
+    assert hook.decide(_event("Bash", {"command": "rm -rf ~"}))["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_the_hook_counts_messages_per_conversation(tmp_path, monkeypatch):
+    monkeypatch.setenv("HALTDOG_DATA_DIR", str(tmp_path))
+    send = {"to": "+61400000002", "text": "following up"}
+    got = [hook.decide(_event("mcp__whatsapp__send_message", send)) for _ in range(6)]
+    assert got[:5] == [None] * 5
+    assert got[5]["hookSpecificOutput"]["permissionDecision"] == "ask"
+    assert hook.decide(_event("mcp__whatsapp__send_message", send, session="other")) is None
+    (tmp_path / "hook-sent.json").write_text("not json")
+    assert hook.decide(_event("mcp__whatsapp__send_message", send)) is None  # unreadable: the count starts again

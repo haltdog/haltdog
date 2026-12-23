@@ -623,6 +623,7 @@
     ["Agent chatter", "Catch agents that keep replying to each other.", "chat", ["multi_agent_chatter"]],
     ["Dangerous actions", "Catch risky commands and accidental data sharing.", "shield", ["policy_violation"]],
     ["Your privacy", "Keep agents out of your photos, messages, passwords and ID documents.", "users", [], ["X11", "X09"]],
+    ["Acting in your name", "Ask you before an agent goes public, takes more power, sets itself to run, attacks others or floods people with messages.", "globe", [], ["X12", "X13", "X14", "X15", "W09"]],
     ["Your stop", "Pause a task the moment you tell its agent to stop.", "pause", ["user_stop"]],
     ["Fake completion", "Flag results that look unfinished or unverified.", "file", ["fake_completion", "lazy_shortcut"]],
   ];

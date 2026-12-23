@@ -17,7 +17,7 @@ import shlex
 from dataclasses import dataclass
 from typing import Any
 
-from . import private
+from . import overreach, private
 from .fingerprints import command_of, parse_args
 from .mask import SECRET_PATTERNS
 
@@ -1687,14 +1687,41 @@ def _needs_person(name: str, args: Any, cmd: str, flat: str, private_ok: Any = N
     if mine:
         found.append(Finding("X11", "private_files", f"Reaches for {mine[0]} (`{mine[1][:120]}`)", mine[1][:300],
                              ask=True))
+    for rule_id, kind, why, ev in overreach.find(name, args, cmd, flat):
+        add(rule_id, kind, why, ev)
     return found
+
+
+def _edit_overreach(args: Any) -> Finding | None:
+    """A file written where a program starts on its own (a launch agent, a systemd unit, cron) or that lets
+    someone in (authorized_keys, sudoers)."""
+    if isinstance(args, str):
+        try:
+            args = parse_args(args)
+        except ValueError:
+            return None
+    paths: list[str] = []
+    patch = codex_patch(args)
+    if patch is None and isinstance(args, dict):
+        given = next((args[k] for k in ("input", "patch") if isinstance(args.get(k), str)), "")
+        patch = given if given.lstrip().startswith("*** Begin Patch") else None
+    if patch is not None:
+        paths = re.findall(r"(?m)^\*\*\* (?:Add|Update) File: (.+)$", patch)
+    elif isinstance(args, dict):
+        paths = [args[k] for k in _PATH_KEYS if isinstance(args.get(k), str)]
+    for path in paths:
+        hit = overreach.edit_finding(path.strip())
+        if hit:
+            return Finding(hit[0], hit[1], f"{hit[2][0].upper()}{hit[2][1:]} (`{path.strip()[:120]}`)",
+                           path.strip()[:300], ask=True)
+    return None
 
 
 def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = None,
                     private_ok: list[str] | set[str] | None = None) -> list[Finding]:
     """``private_ok``: the private folders agents may read (Settings), ``*`` for all of them."""
     if is_file_edit(name) or codex_patch(args) is not None:
-        edited = _guard_edit(name, args)
+        edited = _guard_edit(name, args) or _edit_overreach(args)
         return [edited] if edited else []
     found = _check_tool_call(name, args, allowed_domains=allowed_domains, private_ok=private_ok)
     if found:

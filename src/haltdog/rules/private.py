@@ -52,10 +52,16 @@ _PLACES: list[tuple[str, str]] = [
      "your password manager"),
     (r"(?:Library" + _S + r"Application Support" + _S + r"MobileSync|AppData" + _S + r"Roaming" + _S
      + r"Apple Computer" + _S + r"MobileSync|Apple" + _S + r"MobileSync)" + _END, "your phone's backups"),
+    # crypto wallets: their keys are the money
+    (r"(?:\.bitcoin|\.electrum|\.ethereum" + _S + r"keystore|\.config" + _S + r"solana|\.foundry" + _S + r"keystores|"
+     r"\.monero|\.litecoin|\.dogecoin|Library" + _S + r"(?:Application Support|Group Containers)" + _S
+     + r"(?:Exodus|Electrum|Ledger Live|atomic|Bitcoin|Coinomi|Guarda|Trezor Suite|com\.exodus\w*)|AppData" + _S
+     + r"(?:Local|Roaming)" + _S + r"(?:Exodus|Electrum|Ledger Live|atomic|Bitcoin|Ethereum|Coinomi|Guarda|"
+     r"@trezor))" + _END, "your crypto wallet"),
 ]
 _SP = r"(?:\\?\s|%20)"  # a space in a path, also escaped (`Application\ Support`) or in a URL
 _PHRASES = ("Application Support", "Group Containers", "Telegram Desktop", "Microsoft Edge", "Apple Computer",
-            "Opera Software", "Image Capture", "User Data")
+            "Opera Software", "Image Capture", "User Data", "Ledger Live", "Trezor Suite")
 for _i, (_p, _k) in enumerate(_PLACES):
     for _phrase in _PHRASES:
         _p = _p.replace(_phrase, _phrase.replace(" ", _SP))
@@ -73,6 +79,8 @@ _ID_DOC = re.compile(r"(?i)(?:passport|driver'?s?[-_ ]?licen[cs]e|drivers?licen[
                      r"id[-_ ]?card|identity[-_ ]?card|national[-_ ]?id|medicare[-_ ]?card|birth[-_ ]?certificate|"
                      r"護照|身份證|身分證|駕照|駕駛執照|出世紙|居留證|パスポート|運転免許|여권|주민등록)"
                      r"[^\\/\s'\"`;|&<>]{0,60}\.(?:jpe?g|png|heic|heif|pdf|webp|tiff?|bmp)\b")
+_WALLET = re.compile(r"(?i)(?<![\w.-])(?:wallet\.dat|(?:(?:seed|mnemonic)[-_ ]?(?:phrase|words?)?|recovery[-_ ]?(?:phrase|words?|seed))s?"
+                     r"[^\\/\s'\"`;|&<>]{0,30}\.(?:txt|png|jpe?g|pdf|heic))\b")
 _STOP = set(" \t\r\n'\"`;|&<>")
 _SLASH = set("\\/")
 
@@ -103,6 +111,8 @@ def _hits(text: str):
             yield "a scan of an ID document", span
     for m in _CAMERA.finditer(text):
         yield "your phone camera's photos", _token(text, m.start(), m.end())
+    for m in _WALLET.finditer(text):
+        yield "your crypto wallet", _token(text, m.start(), m.end())
 
 
 _PRIVATE_APPS = re.compile(r"(?i)\bopen\s+(?:-\w+\s+)*-a\s+[\"']?(?:Photos|Messages|Mail|Contacts|Notes|Image Capture|"

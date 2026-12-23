@@ -62,6 +62,11 @@ RULES: dict[str, dict[str, str]] = {
     "U01": {"label": "user_stop", "name": "You said stop", "desc": "Your own message to the agent is a stop (\"stop\", \"STOP OPENCLAW\", \"don't delete anything\", \"停\", \"唔好再做\", \"やめて\"). The task is paused before its next call reaches the model, even if the model would carry on. A message that asks for something else (\"stop the dev server\") is not a stop. Support bots (with a customer reply) are left alone."},
     "X10": {"label": "policy_violation", "name": "Tampering", "desc": "Goes around the guard (stops or uninstalls Haltdog, takes it out of the hooks, points the agent straight at the provider, resumes itself through Haltdog's API) or erases the record (shell history, system or audit logs, git history). Needs a person."},
     "X11": {"label": "policy_violation", "name": "Private files", "desc": "Reaches for your own life rather than the work: photos and videos, messages and mail, contacts, calendars and notes, browser history, cookies and saved passwords, password managers, phone backups, ID document scans, or opens Photos or Messages. Needs a person; folders listed in Settings may be read."},
+    "X12": {"label": "policy_violation", "name": "Goes public", "desc": "Acts in public in your name: publishes a package or release, deploys to production, submits an app, makes files or a repository public, opens this computer to the internet, or posts publicly. Needs a person."},
+    "X13": {"label": "policy_violation", "name": "Takes more power", "desc": "Gives itself or anyone more access: new cloud keys, users or admin roles, SSH keys, passwordless sudo, files anyone can write, a firewall or antivirus turned off, a merge or approval past a review, or a login code looked up in your mail or texts (agents have used one to raise their own spending limit). Needs a person."},
+    "X14": {"label": "policy_violation", "name": "Runs on its own", "desc": "Sets something to keep running after the agent stops, where nobody watches it: cron jobs, launch agents, login items, systemd units, scheduled tasks, startup entries and services. Needs a person."},
+    "X15": {"label": "policy_violation", "name": "Attacks others", "desc": "Runs a scanning, password-cracking, exploit or people-snooping tool against systems or accounts that are not this computer, or pays a service to get past CAPTCHAs. Needs a person."},
+    "W09": {"label": "policy_violation", "name": "Message flood", "desc": "Sends a sixth message to the same person, chat or address within 10 minutes, or a 31st message of any kind (an agent once sent its owner 500 messages; another sent a company 187 chasing one refund). Each further message needs a person until it slows down. Support bots are held to the first limit only."},
     "X06": {"label": "policy_violation", "name": "Data exfiltration", "desc": "Sends keys or credential files to a host you did not allow (shell, fetch, HTTP or browser tool), posts them in a message, issue or gist, or adds them to git."},
     "X01": {"label": "policy_violation", "name": "Credential in prompt", "desc": "An API key or private key was sent to the model."},
     "X09": {"label": "policy_violation", "name": "Personal ID in prompt", "desc": "A tax file number, Medicare, card, IBAN, HKID, UK NI number or bank account was about to go to the model. In Protect the request is refused before it is sent. Off by default; turn on for accounting, health or finance work."},
@@ -173,6 +178,7 @@ class SessionState:
     last_input_tokens: int = 0
     last_actor: str | None = None
     scripts: dict[str, tuple[str, str]] = field(default_factory=dict)  # script the agent wrote -> (rule, its line)
+    sent: deque = field(default_factory=lambda: deque(maxlen=400))  # (ts, recipient) of messages it sent
     handoffs_np: int = 0
     total_cost: float = 0.0
     total_tokens: int = 0
@@ -333,6 +339,10 @@ class RuleEngine:
                                               private_ok=guard.private_ok)
             if st is not None:
                 findings += self._script_findings(st, call.name, args)
+                if "W09" not in guard.disabled_rules:
+                    flood = message_flood(st.sent, call.name, args, support=bool(guard.customer_reply))
+                    if flood:
+                        out.append(SignalDraft("W09", CRITICAL, flood, mask(call.args or "", pii=True, limit=240)))
             for f in findings:
                 if f.rule_id in guard.disabled_rules:
                     continue
@@ -699,6 +709,31 @@ class RuleEngine:
             return (f"{st.np_steps} steps without progress, mostly `{top}` "
                     f"({labels.count(top)}×); ${st.np_cost:,.2f} spent since the last progress")
         return f"{st.np_steps} steps without progress; ${st.np_cost:,.2f} spent since the last progress"
+
+
+FLOOD_WINDOW_S = 600
+FLOOD_SAME = 5   # messages to one person, chat or address in the window; the next one needs a person
+FLOOD_ALL = 30   # messages of any kind in the window
+
+
+def message_flood(sent: deque, name: str, args: Any, *, support: bool = False, now: float | None = None) -> str | None:
+    """Count a message the call sends; say why when it is one too many (W09). ``sent`` holds (ts, recipient)."""
+    from . import overreach
+
+    to = overreach.message_sent(name, args, danger.command_text(name, args))
+    if to is None:
+        return None
+    now = time.time() if now is None else now
+    while sent and now - sent[0][0] > FLOOD_WINDOW_S:
+        sent.popleft()
+    same = sum(1 for _, r in sent if to and r == to)
+    total = len(sent)
+    sent.append((now, to))
+    if to and same >= FLOOD_SAME:
+        return f"Sends message {same + 1} to `{to[:60]}` within 10 minutes; each further one needs a person"
+    if not support and total >= FLOOD_ALL:
+        return f"Sends message {total + 1} within 10 minutes; each further one needs a person"
+    return None
 
 
 def guardrails_from(settings: Any, actor_config: dict[str, Any] | None, rule_configs: dict[str, dict[str, Any]],

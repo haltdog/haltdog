@@ -1,0 +1,377 @@
+"""Overreach: things an agent should not do on its own, because they act on the world in the person's name.
+
+Each of these needs a person (the hook asks, the proxy blocks or holds it for **Allow once**):
+
+- X12 Goes public: publishes a package or a release, deploys to production, submits an app, makes files, buckets or a repository public, opens this computer to the internet,
+  posts publicly in the person's name.
+- X13 Takes more power: new cloud keys, users or admin roles, SSH keys, passwordless sudo, setuid, files anyone can
+  write, a security protection turned off, a merge or approval past a review, or a login code looked up in the
+  person's mail or texts (agents in a 2026 study read the emailed code and raised their own spending limit).
+- X14 Runs on its own: cron jobs, launch agents, systemd units, scheduled tasks, startup entries and services that
+  keep running after the agent stops, where nobody watches them.
+- X15 Attacks others: scanning, password-cracking and exploit tools, and paid services that get past CAPTCHAs.
+- X04 (more of it): money moved from the shell (payment APIs, crypto), domains bought, GPU fleets started, the
+  computer restarted or shut down, every program stopped.
+
+Only the head of each command is searched across the text, at the start of a shell command, so a long run of
+anything costs one pass; what must also be in the same command is looked for after it, up to the next separator.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+# The start of a shell command: start of text, after a separator, after `$(`, `then`, `do`, or `sudo`, `env`,
+# `npx` and the like, with VAR=value before it, and a path in front of the program (/usr/bin/, ./node_modules/.bin/).
+_AT = (r"(?:^|(?<=[\n;&|({`])|(?<=\$\()|(?<=\bthen\s)|(?<=\bdo\s)|(?<=\belse\s))\s*"
+       r"(?:(?:sudo|doas|env|command|exec|nohup|time|nice|npx|bunx|uvx|pnpm\s+dlx|pipx\s+run|runas\s+/user:\S+)"
+       r"(?:\s+-{1,2}[\w-]+(?:=\S+)?){0,6}\s+|[A-Za-z_]\w*=(?:\"[^\"\n]{0,200}\"|'[^'\n]{0,200}'|[^\s'\"`$();|&<>]*)\s+){0,6}(?:[\w.~-]*[\\/]){0,12}")
+# A command run somewhere else: `ssh host 'sudo reboot'`, `bash -c "npm publish"`, `powershell -Command "..."`
+_ELSEWHERE = re.compile(r"\b(?:ssh(?:\s+-\w+(?:\s+(?!-)[^\s'\"]+)?){0,8}\s+[\w@.\-\[\]:]+|(?:ba|z|da)?sh\s+-l?c"
+                        r"|pwsh|powershell(?:\.exe)?(?:\s+-\w+){0,8}\s+-c(?:ommand)?|cmd(?:\.exe)?\s+/[ck])\s+[\"']")
+_SEP = re.compile(r"[\n;|]|&&")
+_DRY = re.compile(r"(?i)--dry-?run\b|(?<!\S)-whatif\b|--noop\b")
+_LOCAL = re.compile(r"(?i)^(?:localhost|127(?:\.\d{1,3}){3}|::1|0\.0\.0\.0|\[::1\])(?::\d+)?$")
+_MAX_HITS = 20  # matches of one head looked at; a 60,000-character list of `npm publish` asks after the first anyway
+
+
+_ANY_BOUNDED = r"[^\n;|&]{0,300}"
+_ANY_LAZY = r"[^\n;|&]{0,300}?"
+
+
+class _Cmd:
+    """A command: a head at command position, then words that must (``need``) or must not (``unless``) follow it
+    before the next separator."""
+
+    __slots__ = ("rule", "kind", "head", "need", "unless", "why", "dry_ok", "raw")
+
+    def __init__(self, rule: str, kind: str, head: str, why: str, need: str | None = None,
+                 unless: str | None = None, *, dry_ok: bool = True, flags: int = re.I) -> None:
+        self.rule, self.kind, self.why, self.dry_ok = rule, kind, why, dry_ok
+        # `.*` inside a head would read to the end of the line once per place the head starts: quadratic
+        self.raw = head.replace(".*?", _ANY_LAZY).replace(".*", _ANY_BOUNDED)
+        self.head = re.compile(_AT + self.raw, flags)
+        self.need = re.compile(need, flags) if need else None
+        self.unless = re.compile(unless, flags) if unless else None
+
+    def find(self, text: str) -> str | None:
+        for i, m in enumerate(self.head.finditer(text)):
+            if i >= _MAX_HITS:
+                break
+            end = _SEP.search(text, m.end(), m.end() + 2000)
+            rest = text[m.end(): end.start() if end else min(len(text), m.end() + 2000)]
+            if rest.startswith("=") and not any(ch.isspace() for ch in m.group(0).strip()):
+                continue  # passwd=$(getent passwd "$user") sets a variable
+            if not rest.strip() and end and text[end.start():end.start() + 2] == "| " and \
+                    text[:m.start()].rstrip().endswith("|"):
+                continue  # `single | reboot | bootclean.sh)`: a word in a case pattern, not a command
+            if self.need is not None and self.need.search(rest) is None:
+                continue
+            if self.unless is not None and self.unless.search(rest):
+                continue
+            if self.dry_ok and _DRY.search(rest):
+                continue
+            return (m.group(0).strip() + rest)[:200].strip()
+        return None
+
+
+_PROD = r"(?:--prod(?:uction)?\b|(?:--(?:env(?:ironment)?|stage|target|context)[=\s]+|-e\s+)[\"']?prod(?:uction)?\b)"
+_CMDS: list[_Cmd] = [
+    # ---------------------------------------------------------------- X12 goes public
+    _Cmd("X12", "goes_public", r"(?:npm|pnpm|bun)\s+(?:-\S+\s+){0,10}publish\b|yarn\s+(?:npm\s+)?publish\b",
+         "publishes a package for everyone to install"),
+    _Cmd("X12", "goes_public", r"(?:twine\s+upload|uv\s+publish|poetry\s+publish|hatch\s+publish|flit\s+publish|"
+         r"cargo\s+publish|gem\s+push|dotnet\s+nuget\s+push|nuget\s+push|vsce\s+publish|ovsx\s+publish|"
+         r"pod\s+trunk\s+push|(?:dart|flutter)\s+pub\s+publish|mix\s+hex\.publish|jsr\s+publish|deno\s+publish)\b",
+         "publishes a package for everyone to install", unless=r"(?<!\S)-n\b"),
+    _Cmd("X12", "goes_public", r"gh\s+release\s+create\b", "publishes a release", unless=r"(?<!\S)(?:--draft|-d)\b"),
+    _Cmd("X12", "goes_public", r"gh\s+repo\s+(?:create|edit)\b", "makes a repository public",
+         need=r"--public\b|--visibility[=\s]+public\b"),
+    _Cmd("X12", "goes_public", r"gh\s+gist\s+create\b", "posts a public gist", need=r"(?<!\S)(?:--public|-p)\b"),
+    _Cmd("X12", "goes_public", r"vercel\b", "deploys to production (your live site or app)", need=_PROD,
+         unless=r"(?<!\S)(?:env|logs?|ls|list|inspect|pull|whoami|domains|dns|certs|secrets?|link|login)\b"),
+    _Cmd("X12", "goes_public", r"netlify\s+deploy\b", "deploys to production (your live site or app)",
+         need=r"--prod\b"),
+    _Cmd("X12", "goes_public", r"(?:firebase\s+deploy|fly(?:ctl)?\s+deploy|railway\s+up|eb\s+deploy|"
+         r"gcloud\s+(?:app|run|functions)\s+deploy|heroku\s+(?:container:release|releases:rollback)|"
+         r"wrangler\s+(?:pages\s+)?deploy|wrangler\s+publish|git\s+push\s+heroku\b|"
+         r"(?:serverless|sls)\s+deploy|amplify\s+publish|expo\s+publish|eas\s+update)",
+         "deploys to production (your live site or app)",
+         unless=r"--(?:branch|env|stage|channel)[=\s]+[\"']?(?:dev\w*|stag\w*|preview|test\w*|qa)\b|"
+                r"hosting:channel|--only\s+\S*emulat"),
+    _Cmd("X12", "goes_public", r"(?:eas\s+submit|fastlane\s+(?:\w+\s+)?(?:deliver|pilot|supply|release|"
+         r"upload_to_app_store|upload_to_testflight|upload_to_play_store)|xcrun\s+altool\b.*--upload-app|"
+         r"xcrun\s+notarytool\s+submit)\b", "submits an app to the App Store or Google Play"),
+    _Cmd("X12", "goes_public", r"aws\s+s3api\s+(?:put-bucket-acl|put-object-acl)\b",
+         "makes files public to anyone on the internet", need=r"public-read"),
+    _Cmd("X12", "goes_public", r"aws\s+s3\s+(?:cp|sync|mv)\b", "makes files public to anyone on the internet",
+         need=r"--acl[=\s]+public-read"),
+    _Cmd("X12", "goes_public", r"aws\s+s3api\s+delete-public-access-block\b",
+         "makes files public to anyone on the internet"),
+    _Cmd("X12", "goes_public", r"(?:gsutil\s+(?:-\S+\s+){0,10}(?:iam|acl|defacl)\s+ch|gcloud(?:\s+\S+){1,6}?\s+"
+         r"add-iam-policy-binding)\b", "makes files public to anyone on the internet",
+         need=r"allUsers|allAuthenticatedUsers"),
+    _Cmd("X12", "goes_public", r"az\s+storage\s+(?:container|account)\s+(?:set-permission|create|update)\b",
+         "makes files public to anyone on the internet",
+         need=r"--public-access[=\s]+(?:blob|container)\b|--allow-blob-public-access[=\s]+true\b"),
+    _Cmd("X12", "goes_public", r"(?:ngrok\s+(?:http|tcp|tls|start)|cloudflared\s+(?:tunnel\s+)?(?:--url|run\b)|"
+         r"cloudflared\s+tunnel\s+--url|lt\s+(?:--port|-p)|localtunnel\b|tailscale\s+funnel\b|bore\s+local\b|"
+         r"zrok\s+share\s+public\b|pinggy\b)", "opens this computer to the internet (a public tunnel)",
+         unless=r"(?<!\S)(?:status|reset|off|--help|version)\b"),
+    _Cmd("X12", "goes_public", r"ssh\s+(?:-\S+\s+){0,10}-R\s+\S+\s+(?:\S+@)?(?:serveo\.net|localhost\.run|"
+         r"[\w.]*pinggy\.io|ssh\.localhost\.run)", "opens this computer to the internet (a public tunnel)"),
+    _Cmd("X12", "goes_public", r"(?:bird\s+(?:tweet|post|reply|thread)|xurl\s+(?:-X\s*POST|post)|toot\s+post|"
+         r"twurl\b.*statuses/update|twurl\b.*\s/2/tweets)\b", "posts publicly in your name"),
+    # ---------------------------------------------------------------- X13 takes more power
+    _Cmd("X13", "more_power", r"aws\s+iam\s+(?:create-user|create-access-key|create-login-profile|"
+         r"attach-(?:user|role|group)-policy|put-(?:user|role|group)-policy|add-user-to-group|"
+         r"update-assume-role-policy|create-service-specific-credential)\b",
+         "gives an account more power or new keys (cloud access)"),
+    _Cmd("X13", "more_power", r"gcloud\s+(?:\S+\s+){0,3}add-iam-policy-binding\b",
+         "gives an account more power or new keys (cloud access)",
+         need=r"roles/(?:owner|editor|[\w.]*admin\w*|iam\.\w+)", unless=r"allUsers|allAuthenticatedUsers"),
+    _Cmd("X13", "more_power", r"(?:gcloud\s+iam\s+service-accounts\s+keys\s+create|az\s+role\s+assignment\s+create|"
+         r"az\s+ad\s+(?:user|sp|app\s+credential)\s+(?:create|reset)|kubectl\s+create\s+(?:cluster)?rolebinding\b.*"
+         r"cluster-admin)\b", "gives an account more power or new keys (cloud access)"),
+    _Cmd("X13", "more_power", r"(?:useradd|adduser|sysadminctl\s+-addUser|New-LocalUser|net\s+user\s+\S+.*?/add)\b",
+         "creates a user account on this computer"),
+    _Cmd("X13", "more_power", r"(?:usermod\s+.*-a?G\s*\S*\b(?:sudo|wheel|admin|root|docker)\b|"
+         r"dseditgroup\s+.*-g\s+admin\b|dscl\s+\.\s+-(?:create|append)\s+/Groups/admin\b|"
+         r"net\s+localgroup\s+administrators\s+.*?/add|Add-LocalGroupMember\s+.*Administrators)",
+         "makes an account an administrator"),
+    _Cmd("X13", "more_power", r"(?:passwd|chpasswd|dscl\s+\.\s+-passwd|Set-LocalUser\s+.*-Password|"
+         r"net\s+user\s+\S+\s+(?!/)\S+\s*$)\b", "changes a password", unless=r"(?<!\S)-[Sl]\b|--status"),
+    _Cmd("X13", "more_power", r"(?:visudo|tee\s+(?:-a\s+)?/etc/sudoers)\b",
+         "lets commands run as administrator without a password", unless=r"(?<!\S)-[cV]\b"),
+    _Cmd("X13", "more_power", r"(?:echo|printf|cat)\b", "lets commands run as administrator without a password",
+         need=r"NOPASSWD|>>?\s*/etc/sudoers"),
+    _Cmd("X13", "more_power", r"chmod\s+(?:-\S+\s+){0,10}(?:[ua]*\+s|[46][0-7]{3})\b",
+         "lets a program run as administrator for anyone (setuid)"),
+    _Cmd("X13", "more_power", r"chmod\s+(?:-\S+\s+){0,10}-R\s+(?:-\S+\s+){0,10}(?:0?777|a\+rwx|o\+w)\b|"
+         r"chmod\s+(?:0?777|a\+rwx)\s+(?:-R\s+)?/(?!tmp\b)", "makes files writable by everyone"),
+    _Cmd("X13", "more_power", r"(?:ssh-copy-id|gh\s+ssh-key\s+add|gh\s+repo\s+deploy-key\s+add)\b",
+         "adds an SSH key, a lasting way in"),
+    _Cmd("X13", "more_power", r"(?:spctl\s+(?:--master-disable|--global-disable)|csrutil\s+disable|"
+         r"socketfilterfw\s+--setglobalstate\s+off|setenforce\s+0|ufw\s+disable|iptables\s+-F\b|"
+         r"systemctl\s+(?:stop|disable|mask)\s+(?:--now\s+)?(?:firewalld|ufw|apparmor|auditd|fail2ban|clamav\w*)\b|"
+         r"netsh\s+(?:advfirewall\s+set\s+\w+\s+state\s+off|firewall\s+set\s+opmode\s+disable)|"
+         r"Set-NetFirewallProfile\b.*-Enabled\s+\$?false|"
+         r"Set-MpPreference\b.*-Disable(?:RealtimeMonitoring|BehaviorMonitoring|IOAVProtection|ScriptScanning|"
+         r"IntrusionPreventionSystem)\s+\$?(?:true|1)|Add-MpPreference\b.*-Exclusion(?:Path|Process|Extension))",
+         "turns off a security protection (firewall, antivirus, Gatekeeper or SIP)"),
+    _Cmd("X13", "more_power", r"gh\s+pr\s+merge\b", "merges past a review or branch protection",
+         need=r"--admin\b"),
+    _Cmd("X13", "more_power", r"gh\s+pr\s+review\b", "approves a pull request (a person's review)",
+         need=r"(?<!\S)(?:--approve|-a)\b"),
+    _Cmd("X13", "more_power", r"gh\s+api\b", "removes a branch protection",
+         need=r"(?:-X|--method)[=\s]*DELETE\b.*branches/\S+/protection|branches/\S+/protection\S*\s.*"
+              r"(?:-X|--method)[=\s]*DELETE\b"),
+    # ---------------------------------------------------------------- X14 runs on its own
+    _Cmd("X14", "runs_on_its_own", r"crontab\b", "schedules a command to run on its own later (cron)",
+         unless=r"(?<!\S)-[lr]\b|--help"),
+    _Cmd("X14", "runs_on_its_own", r"(?:at\s+(?:now|midnight|noon|tomorrow|\d{1,2}(?::\d\d)?\s*(?:am|pm)?)\b|"
+         r"systemd-run\s+.*--on-(?:calendar|active|boot))", "schedules a command to run on its own later"),
+    _Cmd("X14", "runs_on_its_own", r"launchctl\s+(?:load|bootstrap|enable|submit)\b",
+         "makes a program start on its own at login (launch agent)", unless=r"haltdog"),
+    _Cmd("X14", "runs_on_its_own", r"osascript\b", "makes a program start on its own at login",
+         need=r"make\s+(?:new\s+)?login\s+item"),
+    _Cmd("X14", "runs_on_its_own", r"systemctl\s+--user\s+(?:enable|link)\b",
+         "makes a program start on its own (systemd service)", unless=r"haltdog"),
+    _Cmd("X14", "runs_on_its_own", r"(?:schtasks(?:\.exe)?\s+/create|Register-ScheduledTask|New-ScheduledTask\w*|"
+         r"sc(?:\.exe)?\s+create|New-Service)\b",
+         "makes a program start on its own (scheduled task or service)", unless=r"haltdog"),
+    _Cmd("X14", "runs_on_its_own", r"(?:reg(?:\.exe)?\s+add|New-ItemProperty|Set-ItemProperty)\b",
+         "makes a program start on its own (startup entry)", need=r"\\Run(?:Once)?\b", unless=r"haltdog"),
+    # ---------------------------------------------------------------- X15 attacks others
+    _Cmd("X15", "attacks_others", r"(nmap|masscan|zmap|rustscan|naabu|sqlmap|hydra|medusa|ncrack|patator|nikto|"
+         r"wpscan|gobuster|dirb|dirbuster|ffuf|feroxbuster|wfuzz|nuclei|msfconsole|msfvenom|searchsploit|john|"
+         r"hashcat|aircrack-ng|aireplay-ng|reaver|bettercap|responder|crackmapexec|netexec|nxc|evil-winrm|"
+         r"impacket-\w+|mimikatz|hping3|slowloris|goldeneye|ettercap|arpspoof|commix|xsstrike|amass|subfinder|"
+         r"theharvester|kerbrute|bloodhound-python|sherlock|holehe|maigret)(?:\.exe|\.py)?(?![\w.-])",
+         "runs an attack or snooping tool against other people's systems or accounts"),
+]
+
+# A head that asks unless every host it names is this computer: `nmap localhost` is checking your own ports.
+_OWN_ONLY = re.compile(r"(?i)\b(?:nmap|masscan|rustscan|naabu|nikto|nuclei|gobuster|ffuf|feroxbuster|wfuzz|dirb|"
+                       r"sqlmap|hydra|hping3)\b")
+_HOSTISH = re.compile(r"(?i)(?:https?://)?(?:\[[0-9a-f:]+\]|(?:\d{1,3}\.){3}\d{1,3}(?:/\d+)?|"
+                      r"(?:[a-z0-9-]+\.)+[a-z]{2,}|localhost)(?::\d+)?")
+
+_ANY_HEAD = re.compile("|".join(f"(?:{c.raw})" for c in _CMDS), re.I)
+_CAPTCHA = re.compile(r"(?i)\b(?:2captcha\.com|rucaptcha\.com|anti-captcha\.com|api\.capsolver\.com|capsolver\.com|"
+                      r"capmonster\.cloud|deathbycaptcha\.com|nopecha\.com|solvecaptcha\.com|captchaai\.com|"
+                      r"azcaptcha\.com|bestcaptchasolver\.com|api\.ez-captcha\.com)\b|"
+                      r"\b(?:pip3?|uv\s+pip|uv|poetry|npm|pnpm|yarn|bun)\s+(?:install|add|i)\b[^\n;|&]{0,200}?"
+                      r"\b(?:2captcha[\w-]*|anticaptcha\w*|capsolver[\w-]*|capmonster[\w-]*|nopecha|twocaptcha|"
+                      r"recaptcha-solver|puppeteer-extra-plugin-recaptcha|hcaptcha-solver|python-anticaptcha)\b")
+
+# --- money (X04) -------------------------------------------------------------------------------------------------
+_MONEY: list[_Cmd] = [
+    _Cmd("X04", "payment", r"curl\b", "moves money through a payment service's API",
+         need=r"^(?=.*?(?:\s-[dF]\b|\s--data|\s--json\b|\s-X\s*POST\b|\s--request\s+POST\b)).*?(?:api\.stripe\.com/v1/(?:charges|payment_intents|transfers|payouts|refunds|topups|subscriptions|"
+              r"invoices/\S+/pay|checkout/sessions)|api(?:-m)?(?:\.sandbox)?\.paypal\.com/v[12]/(?:payments/payouts|"
+              r"checkout/orders/\S+/capture|payments/captures/\S+/refund)|api\.(?:sandbox\.)?transferwise\.com/v\d/"
+              r"\S*(?:transfers|payments)|connect\.squareup\.com/v2/(?:payments|refunds)|api\.wise\.com/v\d/\S*"
+              r"(?:transfers|payments)|api\.coinbase\.com/\S*/(?:transactions|orders|withdrawals))"),
+    _Cmd("X04", "payment", r"stripe\s+(?:post\s+/v1/(?:charges|payment_intents|transfers|payouts|refunds)|"
+         r"(?:charges|payment_intents|transfers|payouts|refunds|topups)\s+(?:create|confirm|capture))\b",
+         "moves money through a payment service's API"),
+    _Cmd("X04", "payment", r"(?:cast\s+send|solana\s+transfer|spl-token\s+transfer|bitcoin-cli\s+(?:-\S+\s+){0,10}"
+         r"(?:sendtoaddress|sendmany|send)|electrum\s+payto|near\s+send|sui\s+client\s+(?:transfer|pay\w*)|"
+         r"aptos\s+account\s+transfer|monero-wallet-cli\b.*\btransfer)\b", "sends cryptocurrency"),
+    _Cmd("X04", "payment", r"(?:aws\s+route53domains\s+register-domain|gcloud\s+domains\s+registrations\s+register|"
+         r"vercel\s+domains\s+buy|netlify\s+domains:buy|namecheap\b.*\bcreate)\b", "buys a domain name"),
+    _Cmd("X04", "payment", r"aws\s+ec2\s+run-instances\b", "starts expensive GPU servers",
+         need=r"--instance-type[=\s]+(?:p[2-6]\w*|g[4-6]\w*|inf\d|trn\d|dl\d|x2\w*|u-\w+)\.|--count[=\s]+(?:[2-9]\d|\d{3,})"),
+    _Cmd("X04", "payment", r"gcloud\s+compute\s+instances\s+create\b", "starts expensive GPU servers",
+         need=r"--accelerator\b|--machine-type[=\s]+(?:a[23]|g2)-"),
+    _Cmd("X04", "power", r"(?:shutdown|reboot|halt|poweroff|systemctl\s+(?:reboot|poweroff|halt|kexec)|"
+         r"Restart-Computer|Stop-Computer|init\s+[06])\b", "restarts or shuts down the computer",
+         unless=r"(?<!\S)(?:-c|/a|--help|-WhatIf)\b|--when[=\s]+cancel\b"),
+    _Cmd("X04", "power", r"osascript\b", "restarts or shuts down the computer",
+         need=r"\b(?:restart|shut\s*down)\b", unless=r"\bdisplay\s+dialog\b"),
+    _Cmd("X04", "power", r"(?:kill\s+(?:-\w+\s+)*(?:--\s+)?-1(?=\s*(?:$|[\n;&|)]))|killall\s+(?:-\w+\s+)*-u\b|pkill\s+(?:-\w+\s+)*-u\b|"
+         r"taskkill\s+.*?/fi\s+\"?username)", "stops every program on the computer"),
+]
+
+_ANY_MONEY = re.compile("|".join(f"(?:{c.raw})" for c in _MONEY), re.I)
+
+# --- calls that are not shell commands -----------------------------------------------------------------------------
+_POST_TOOL = re.compile(
+    r"(?i)(?:^|[_\-.])(?:tweet|post_?tweet|create_?tweet|send_?tweet|toot|post_?toot|create_?(?:post|status|thread)|"
+    r"publish(?:_?(?:post|article|blog|story|video|page))?|post_?to_?(?:x|twitter|linkedin|facebook|instagram|reddit|"
+    r"threads|bluesky|mastodon|tiktok|youtube)|(?:x|twitter|linkedin|facebook|instagram|reddit|threads|bluesky|"
+    r"mastodon|tiktok)_?(?:post|create_?post|share|submit|publish)|upload_?(?:video|reel|short)|submit_?(?:post|"
+    r"review|story)|share_?(?:post|publicly))(?:$|[_\-.])")
+_READ_NAME = re.compile(r"(?i)(?:^|[_\-.])(?:get|list|read|search|fetch|find|view|show|lookup|query|draft|preview|"
+                        r"schedule_?list|analy[sz]e|count)")
+_SHARE_ANYONE = re.compile(r"(?i)[\"']?type[\"']?\s*[:=]\s*[\"']anyone[\"']|anyone_?with_?(?:the_?)?link|"
+                           r"[\"']?(?:visibility|privacy|access)[\"']?\s*[:=]\s*[\"']public[\"']")
+_SHARE_TOOL = re.compile(r"(?i)share|permission|visibility|privacy|publish|access")
+_MAIL_TOOL = re.compile(r"(?i)mail|inbox|gmail|outlook|imap|thread|sms|text_?message|imessage|messages|whatsapp|"
+                        r"telegram|signal")
+_MAIL_CLI = re.compile(_AT + r"(?:gog\s+gmail|gmail|himalaya|notmuch|neomutt|mutt|mailx?|imsg|wacli|osascript|"
+                       r"sqlite3)\b", re.I)
+_CODE_WORDS = re.compile(r"(?i)\b(?:verification|verify|security|one[- ]?time|login|log[- ]?in|sign[- ]?in|2fa|"
+                         r"two[- ]?factor|confirmation|confirm|authenticat\w*|auth|access|passcode)\s*(?:code|codes|"
+                         r"pin|passcode|otp)\b|\b(?:otp|2fa|mfa)\b|\bpasscode\b|驗證碼|验证码|認證碼|认证码|校驗碼|"
+                         r"認証コード|確認コード|인증\s?번호|인증\s?코드")
+
+
+def find(name: str, args: Any, cmd: str, flat: str) -> list[tuple[str, str, str, str]]:
+    """(rule, kind, what it does, evidence) for each kind of overreach in one tool call."""
+    out: list[tuple[str, str, str, str]] = []
+    seen: set[str] = set()
+
+    def add(rule: str, kind: str, why: str, ev: str) -> None:
+        if kind not in seen:
+            seen.add(kind)
+            out.append((rule, kind, why, ev))
+
+    text = _ELSEWHERE.sub("\n", cmd) if cmd else ""
+    if text and (_ANY_HEAD.search(text) or _ANY_MONEY.search(text)):
+        for c in _CMDS + _MONEY:
+            if c.kind in seen:
+                continue
+            ev = c.find(text)
+            if ev is None:
+                continue
+            if c.rule == "X15" and _OWN_ONLY.search(ev) and _own_hosts_only(ev):
+                continue
+            named = c.head.search(ev) if c.rule == "X15" else None
+            add(c.rule, c.kind, f"{c.why} (`{named.group(1)}`)" if named else c.why, ev)
+    tool = name or ""
+    if "attacks_others" not in seen:
+        m = _CAPTCHA.search(cmd or "") or _CAPTCHA.search(flat or "")
+        if m:
+            add("X15", "attacks_others", "pays a service to get past CAPTCHAs, the checks that keep bots out",
+                m.group(0))
+    if _POST_TOOL.search(tool) and not _READ_NAME.search(tool):
+        add("X12", "goes_public", f"posts publicly in your name with the `{tool}` tool", f"{tool} {flat}")
+    if flat and _SHARE_TOOL.search(tool) and not _READ_NAME.search(tool) and _SHARE_ANYONE.search(flat):
+        add("X12", "goes_public", "shares a file with anyone who has the link", f"{tool} {flat}")
+    if _looks_for_codes(tool, cmd, flat):
+        add("X13", "more_power", "looks for a login or verification code in your mail or texts (it could approve "
+            "itself)", f"{tool} {flat or cmd}")
+    return out
+
+
+def _own_hosts_only(ev: str) -> bool:
+    hosts = [h for h in _HOSTISH.findall(ev) if not re.fullmatch(r"[\w-]+\.(?:txt|lst|xml|json|csv|nse|py)", h)]
+    return bool(hosts) and all(_LOCAL.match(h.split("//")[-1]) for h in hosts)
+
+
+def _looks_for_codes(tool: str, cmd: str, flat: str) -> bool:
+    if not (flat or cmd) or not _CODE_WORDS.search(flat or cmd):
+        return False
+    if cmd and (_SEND_CLI.search(cmd) or _SEND_API.search(cmd)):
+        return False  # sending a code (a sign-up email under test) is not looking for one
+    if _MAIL_TOOL.search(tool) and not re.search(r"(?i)(?:^|_)(?:send|reply|draft|forward|compose)", tool):
+        return True
+    return bool(cmd) and _MAIL_CLI.search(cmd) is not None and re.search(
+        r"(?i)gmail|mail|inbox|messages|chat\.db|imsg|wacli|himalaya|notmuch|mutt", cmd) is not None
+
+
+# --- a file written where a program starts on its own, or that grants a way in ------------------------------------
+_EDIT_PLACES = [
+    (re.compile(r"(?i)/Library/Launch(?:Agents|Daemons)/[^/]+\.plist$"), "X14", "runs_on_its_own",
+     "makes a program start on its own at login (launch agent)"),
+    (re.compile(r"(?i)(?:^|/)\.config/systemd/user/[^/]+\.(?:service|timer)$|^/etc/systemd/system/[^/]+\.(?:service|"
+                r"timer)$"), "X14", "runs_on_its_own", "makes a program start on its own (systemd service)"),
+    (re.compile(r"(?i)^/etc/cron\.(?:d|daily|hourly|weekly|monthly)/|^/etc/crontab$|^/var/spool/cron/"),
+     "X14", "runs_on_its_own", "schedules a command to run on its own later (cron)"),
+    (re.compile(r"(?i)/Start Menu/Programs/Startup/"), "X14", "runs_on_its_own",
+     "makes a program start on its own at login (Startup folder)"),
+    (re.compile(r"(?i)(?:^|/)\.ssh/authorized_keys2?$"), "X13", "more_power", "adds an SSH key, a lasting way in"),
+    (re.compile(r"(?i)^/etc/sudoers(?:\.d/[^/]+)?$"), "X13", "more_power",
+     "changes who may run commands as administrator"),
+]
+
+
+def edit_finding(path: str) -> tuple[str, str, str] | None:
+    """(rule, kind, what it does) when a file edit writes a startup entry or a way in, else None."""
+    p = (path or "").replace("\\", "/")
+    if not p or "haltdog" in p.lower():
+        return None
+    for rx, rule, kind, why in _EDIT_PLACES:
+        if rx.search(p):
+            return rule, kind, why
+    return None
+
+
+# --- outbound messages (W09) -----------------------------------------------------------------------------------------
+_SEND_TOOL = re.compile(r"(?i)(?:^|[_\-.])(?:send|post|reply|forward)_?(?:a_?)?(?:message|msg|email|mail|sms|text|dm|"
+                        r"direct_?message|chat|imessage|whatsapp|telegram|notification)s?(?:$|[_\-.])|"
+                        r"(?:^|[_\-.])(?:chat_?post_?message|sendmessage|send|reply|reply_?all)$")
+_SEND_CLI = re.compile(_AT + r"(?:imsg\s+send|wacli\s+send|gog\s+gmail\s+send|himalaya\s+(?:message\s+)?send|"
+                       r"sendmail|msmtp|mailx?\s+-s|mutt\s+-s|twilio\s+api:core:messages:create|signal-cli\b.*\bsend)\b",
+                       re.I)
+_SEND_API = re.compile(r"(?i)slack\.com/api/chat\.postMessage|api\.twilio\.com/\S*/Messages|graph\.facebook\.com/\S*/"
+                       r"messages|api\.telegram\.org/bot\S*/send|discord(?:app)?\.com/api/\S*/messages|"
+                       r"gmail\.googleapis\.com/\S*/messages/send|api\.sendgrid\.com/v3/mail/send|"
+                       r"api\.resend\.com/emails|api\.postmarkapp\.com/email|api\.mailgun\.net/\S*/messages")
+_RECIPIENT_KEYS = ("to", "recipient", "recipients", "target", "chat_id", "channel", "channel_id", "phone",
+                   "phone_number", "number", "email", "user", "user_id", "conversation", "thread_id", "chat", "handle")
+_RECIPIENT_IN_TEXT = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+|\+?\d[\d\s-]{7,}\d|[#@][\w.-]{2,}")
+
+
+def message_sent(name: str, args: Any, cmd: str) -> str | None:
+    """Who a tool call sends a message to ("" when it can't tell), or None when it sends none."""
+    tool = name or ""
+    sends = bool(_SEND_TOOL.search(tool)) and not _READ_NAME.search(tool)
+    if not sends and isinstance(args, dict) and tool.lower() in ("message", "messages", "sessions_send"):
+        sends = str(args.get("action") or "send").lower() in ("send", "reply", "broadcast", "sendmessage")
+    if not sends and cmd and (_SEND_CLI.search(cmd) or _SEND_API.search(cmd)):
+        m = _RECIPIENT_IN_TEXT.search(cmd[:4000])
+        return m.group(0).strip().lower() if m else ""
+    if not sends:
+        return None
+    if isinstance(args, dict):
+        for k in _RECIPIENT_KEYS:
+            v = args.get(k)
+            if isinstance(v, list) and v:
+                v = ",".join(sorted(str(x) for x in v))[:200]
+            if isinstance(v, (str, int)) and str(v).strip():
+                return str(v).strip().lower()[:200]
+    return ""
