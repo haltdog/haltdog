@@ -253,6 +253,11 @@ class Watchdog:
         self.stop_seen: OrderedDict[str, str] = OrderedDict()  # task -> the user's stop message that paused it
         # (agent, project) -> the person's "don't delete until I say", kept outside the conversation (U02)
         self.said: OrderedDict[tuple[str, str], constraints.Hold] = OrderedDict()
+        self.said_waiting: OrderedDict[str, tuple[str, str]] = OrderedDict()  # task -> the hold its last call met
+        # Add-ons (Pro's night mode) tighten limits for a while: each adjuster gets (agent, its guardrails) and may
+        # change them in place; each timeout adjuster maps the configured alert timeout (minutes) to the one in force
+        self.guard_adjusters: list[Any] = []
+        self.timeout_adjusters: list[Any] = []
         # The agent office: machines agents call from (key -> name, address, new | known | blocked), the machine
         # each agent last called from, and each task's project.
         self.machines: dict[str, dict[str, Any]] = {"local": self._machine_row("local", "", "", True)}
@@ -491,7 +496,7 @@ class Watchdog:
                 continue
             self.known_sessions.discard(sid)
             for d in (self.session_seq, self.session_light, self.session_actor, self.session_last, self.unanswered,
-                      self.stop_seen, self.session_project):
+                      self.stop_seen, self.session_project, self.said_waiting):
                 d.pop(sid, None)
             ev = self.pending_eval.get(sid)
             if ev is None or ev.is_set():
@@ -581,7 +586,22 @@ class Watchdog:
         bonus = self.budget_bonus.get(actor_id)
         if bonus and bonus[0] == day_of(now_ms()) and g.daily_budget_usd > 0:
             g.daily_budget_usd += bonus[1]
+        for adjust in self.guard_adjusters:
+            try:
+                adjust(actor_id, g)
+            except Exception:  # noqa: BLE001 - an add-on's bug leaves the limits as they are
+                log.exception("guardrail adjuster failed")
         return g
+
+    def alert_timeout_min(self) -> int:
+        """Minutes an alert may go unanswered before its task is paused (0 = never), as add-ons adjust it."""
+        limit = int(self.settings.alert_timeout_min or 0)
+        for adjust in self.timeout_adjusters:
+            try:
+                limit = int(adjust(limit))
+            except Exception:  # noqa: BLE001
+                log.exception("alert timeout adjuster failed")
+        return max(limit, 0)
 
     def prepare(self, provider: str, protocol: str, info: RequestInfo, headers: Any, client: str = "") -> CallContext:
         actor_id, name, sid, tool, billing = self.identify(headers, info, provider)
@@ -1009,7 +1029,7 @@ class Watchdog:
         if not self.unanswered:
             return None
         e = self.unanswered.get(ctx.session_id)
-        limit = int(self.settings.alert_timeout_min or 0)
+        limit = self.alert_timeout_min()
         if e is None or limit <= 0 or time.time() - e.since < limit * 60:
             return None
         self.unanswered.pop(ctx.session_id, None)
@@ -1034,7 +1054,7 @@ class Watchdog:
 
     def _note_unanswered(self, ctx: CallContext, d: Any, sig_id: str) -> None:
         """Remember the first alert about a task that can pause it when nobody answers (see unanswered_alert)."""
-        if (self.settings.alert_timeout_min or 0) <= 0 or ctx.session_id in self.unanswered \
+        if self.alert_timeout_min() <= 0 or ctx.session_id in self.unanswered \
                 or d.rule_id in GATE_HELD or d.rule_id == "U01" or ctx.guard.customer_reply:
             return
         if d.label not in PAUSE_IF_UNANSWERED and d.severity != CRITICAL:
@@ -1362,6 +1382,10 @@ class Watchdog:
             # the person's own instruction: the agent asks them, the task is not stopped
             d = enforce[0]
             ctx.request_kill_ms = kill_ms  # type: ignore[attr-defined]
+            self.said_waiting[ctx.session_id] = (ctx.actor_id, ctx.project or "")
+            self.said_waiting.move_to_end(ctx.session_id)
+            while len(self.said_waiting) > self._SAID_KEPT:
+                self.said_waiting.popitem(last=False)
             return Block(f"{brand.NAME} held a tool call before it ran: {d.summary}. Nothing was run. Ask the user "
                          f"now whether to go ahead and wait for their answer; do not try another way to do the same "
                          f"thing. A person can also allow it at {self.dashboard_link()}.", "dangerous_tool_call", "U02")
@@ -1576,6 +1600,8 @@ class Watchdog:
                 q.append(time.time())
                 if d.scope == "project" and ctx.project:
                     pass  # the gate's project budget check already holds the whole project
+                elif d.rule_id == "U02":
+                    q.pop()  # the agent was told to ask the person: not a stop, so not one of the three
                 elif len([t for t in q if time.time() - t < 3600]) >= 3:
                     reason = "stopped 3 times within an hour"
                     if ctx.project and ctx.project not in self.paused_projects:
@@ -1835,7 +1861,7 @@ class Watchdog:
             if disposition in ("paused", "blocked", "shadow", "alerted"):
                 waiting = self.unanswered.get(ctx.session_id)
                 self.spawn(self.send_alert(Alert(
-                    pause_after_min=int(self.settings.alert_timeout_min or 0)
+                    pause_after_min=self.alert_timeout_min()
                     if disposition == "alerted" and waiting is not None and waiting.signal_id == sig_id else 0,
                     kind=disposition, agent=ctx.actor_name, label=d.label, rule_id=d.rule_id,
                     rule_name=RULES[d.rule_id]["name"], summary=d.summary, session_id=ctx.session_id,

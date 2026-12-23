@@ -44,6 +44,10 @@ def task_status(wd: Any, sid: str, actor_id: str, now: float) -> tuple[str, str]
         if p.rule_id == "U01":
             return "paused", "Stopped because you said stop"
         return "paused", f"Paused: {p.reason}"
+    held = getattr(wd, "said_waiting", {}).get(sid)
+    if held is not None and held in wd.said:
+        quote = wd.said[held].quote if wd.settings.record_level >= 1 else ""
+        return "waiting", "Waiting for your go-ahead" + (f": you said \u201c{quote}\u201d" if quote else "")
     waiting = wd.unanswered.get(sid)
     if waiting is not None:
         return "waiting", f"Needs a look: {waiting.summary}"

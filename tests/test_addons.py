@@ -180,3 +180,31 @@ async def test_pro_may_have_the_pro_page(tmp_path, monkeypatch):
                         lambda: [_EP("pro", types.SimpleNamespace(name="Haltdog Pro", version="1", setup=setup))])
     async with running_app(tmp_path, _ok()) as (app, client):
         assert 'href="/pro"' in (await client.get("/pro")).text
+
+
+async def test_an_add_on_can_tighten_limits_for_a_while(tmp_path):
+    """Pro's night mode: an adjuster lowers an agent's budget and the alert timeout; a broken one changes nothing."""
+    up = Upstream(lambda r: httpx.Response(200, json=anthropic_json([{"type": "text", "text": "ok"}])))
+    async with running_app(tmp_path, up, mode="enforce", daily_budget_usd=10.0, alert_timeout_min=30) as (app, client):
+        wd = app.state.wd
+        night = {"on": False}
+
+        def tighten(agent, g):
+            if night["on"]:
+                g.daily_budget_usd = 0.01
+
+        def broken(agent, g):
+            raise RuntimeError("add-on bug")
+
+        wd.guard_adjusters += [broken, tighten]
+        wd.timeout_adjusters.append(lambda m: min(m, 5) if night["on"] else m)
+        hdr = {"x-api-key": "k", "x-haltdog-agent": "nightly"}
+        assert wd.guardrails_for("nightly").daily_budget_usd == 10.0 and wd.alert_timeout_min() == 30
+        night["on"] = True
+        assert wd.guardrails_for("nightly").daily_budget_usd == 0.01 and wd.alert_timeout_min() == 5
+        assert (await client.post("/anthropic/v1/messages", headers=hdr, json=anthropic_body())).status_code == 200
+        wd.cost_today["nightly"] = 0.02
+        r = await client.post("/anthropic/v1/messages", headers=hdr, json=anthropic_body())
+        assert r.status_code == 403 and r.headers["x-haltdog-blocked"] == "budget_exhausted"
+        night["on"] = False
+        assert (await client.post("/anthropic/v1/messages", headers=hdr, json=anthropic_body())).status_code == 200

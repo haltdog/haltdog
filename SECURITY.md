@@ -6,7 +6,7 @@ Email **support@haltdog.com** with "Security" in the subject. Please include the
 how to reproduce it, and what an attacker gains. Do not open a public issue for a vulnerability. We will
 acknowledge your report, keep you updated, and credit you in the release notes if you wish.
 
-Supported versions: the latest 0.1.x release.
+Supported versions: the latest release (0.2.x). Fixes go into the next release; there are no back-ports.
 
 ## What Haltdog protects, and what it does not
 
@@ -74,5 +74,10 @@ operating-system boundary: run agents in a container or as another user.
 - Everything stays in the data folder (`~/.haltdog` by default). There is no telemetry. `offline: true`
   refuses every outbound host that is not a configured provider or alert channel.
 - The dashboard listens on 127.0.0.1 and refuses requests from other web sites and DNS-rebinding host names.
+  With `--lan` it also listens on the network, and other computers need the password from Settings > Other
+  computers.
+- Every change through the API (`/api/v1/...` other than reading) needs the key in the data folder's `api-token`
+  file, sent as `X-Haltdog-Token` or `Authorization: Bearer`. The dashboard's own pages carry it; scripts read it
+  from the file. This keeps web pages and other users out; a program running as you can still read the file.
 - Settings changes, stops and approvals go into a hash-chained audit log that anyone can verify offline with
   `haltdog audit verify FILE`.

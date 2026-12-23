@@ -9,7 +9,7 @@ everyday work that it used to let through.
 ```bash
 git clone https://github.com/haltdog/haltdog && cd haltdog
 uv sync --extra postgres      # Python 3.11+
-uv run pytest                 # about a minute
+uv run pytest                 # a few minutes
 uv run haltdog demo loop      # the 20-second demo, no API key
 ```
 

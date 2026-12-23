@@ -351,6 +351,12 @@ def _command(name: str, args: Any) -> str:
 
 _SQL_DELETE = re.compile(r"(?i)\b(?:delete\s+from|drop\s+(?:table|database|schema|index|view|collection)|truncate)\b")
 _SQL_CHANGE = re.compile(r"(?i)\b(?:insert\s+into|update\s+\S+\s+set|alter|create|grant|revoke|merge\s+into|upsert)\b")
+# a `query` that is SQL (execute_sql, run_query), not a search tool's words
+_SQL_START = re.compile(r"(?is)\A\s*(?:(?:--[^\n]*\n|/\*.{0,500}?\*/)\s*){0,5}\(?\s*(?:select|with|show|explain|describe|desc|"
+                        r"pragma|values|table|insert|update|delete|drop|truncate|alter|create|grant|revoke|merge|upsert|"
+                        r"replace|vacuum|analyze|begin|commit|copy|call|exec)\b")
+_SQL_KEYS = ("sql", "statement", "sql_query", "sqlQuery")
+_RUN_WORDS = {"run", "exec", "execute", "query", "sql", "statement", "batch"}  # a read statement makes these read
 # the agent's own notes and plans change nothing of the person's
 _AGENT_OWN = {"todowrite", "todoread", "updateplan", "think", "task", "exitplanmode", "enterplanmode", "askuserquestion",
               "notebookread", "sessionsspawn", "agent"}
@@ -376,20 +382,27 @@ def kinds_of(name: str, args: Any, cmd: str | None = None) -> set[str]:
     if re.sub(r"[\W_]+", "", low) in _AGENT_OWN:
         return set()
     out: set[str] = set()
-    sql = args.get("sql") or (args.get("query") if isinstance(args.get("query"), str) and _SQL_DELETE.search(
-        args.get("query")) else None) if isinstance(args, dict) else None
+    sql = None
+    if isinstance(args, dict):
+        sql = next((args[k] for k in _SQL_KEYS if isinstance(args.get(k), str)), None)
+        q = args.get("query")
+        if sql is None and isinstance(q, str) and (_SQL_START.match(q) or _SQL_DELETE.search(q)):
+            sql = q
+    sql_read = False
     if isinstance(sql, str):
         if _SQL_DELETE.search(sql):
             out |= {"delete", "change"}
         elif _SQL_CHANGE.search(sql):
             out.add("change")
         else:
-            return set()  # SELECT
+            sql_read = True  # SELECT: execute_sql or run_query only reads; a delete tool still deletes
     if is_file_edit(name) or codex_patch(args) is not None:
         out.add("change")
     if message_sent(name, args, "") is not None:
         out |= {"send", "change"}
     toks = [t.lower() for t in _TOKEN.findall(tool)] or [low]
+    if sql_read:
+        toks = [t for t in toks if t not in _RUN_WORDS] or ["query"]
     joined = "".join(toks)
     for kind, words in _NAME_KINDS.items():
         if any(t in words for t in toks) or joined in words:

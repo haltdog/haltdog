@@ -12,12 +12,18 @@
   instruction (an OpenClaw agent deleted an inbox that way); with the proxy the instruction stays with the agent,
   and the Claude Code hook reads it from the session's own transcript, which keeps every message after /compact.
   Your go-ahead typed at the agent's prompt ("go ahead", "yes, delete them", "做吧") ends it. A go-ahead sent through
-  a chat app does not, as anyone can message the agent there; end it from the dashboard (Agents) instead. Reading,
-  tests and the agent's own notes are never held, the task is not stopped (the agent is told to ask you), and the
-  switch is in Settings > Protections.
+  a chat app does not, as anyone can message the agent there; end it from the dashboard (Agents) instead. Reading
+  (a SELECT through `execute_sql` too), tests and the agent's own notes are never held, the task is not stopped (the
+  agent is told to ask you, and a held call does not count toward "stopped 3 times within an hour"), and the switch
+  is in Settings > Protections.
 - **Says the tests pass, but they failed (S07).** The agent's claim is checked against the output of the last test,
   build or lint run it made (pytest, Jest, Vitest, Mocha, Go, Cargo, npm and others), so a failed run followed by
   something else (`git status`) and "all tests pass" is reported. An alert, not a stop.
+- **Add-ons can tighten limits for a while.** `wd.guard_adjusters` (called with each agent's guardrails as they
+  are worked out) and `wd.timeout_adjusters` (the minutes an unanswered alert waits) let an add-on lower a budget
+  or shorten the wait, for example at night. An adjuster that fails changes nothing.
+- **The agent office shows an agent waiting for your go-ahead** after your earlier instruction held a call (U02),
+  with your words, instead of "working".
 - **Weakened the tests (S08).** An edit to a test file that skips tests (`@pytest.mark.skip`, `it.skip`, `xit`,
   `t.Skip`, `@Disabled`, `#[ignore]` and others), makes an assertion always hold (`assert True`,
   `expect(true).toBe(true)`) or takes assertions out is reported, as agents do this to make a run go green. Only
@@ -25,6 +31,9 @@
 
 ### Fixed
 
+- **`haltdog join` says what to do when it finds no Haltdog.** It now suggests `haltdog join 192.168.1.20` with
+  the address shown in Settings > Other computers, and on a Mac points to System Settings > Privacy & Security >
+  Local Network, where macOS can keep the terminal from looking on the network. A bare address is enough.
 - **`haltdog setup --undo` keeps what you changed after setup.** A settings file changed since setup (a command
   you allowed in Claude Code, a new Codex profile, another hook) used to go back to its copy from before setup,
   losing those changes. Now only what Haltdog put in is taken out (its address, where you had one before that comes

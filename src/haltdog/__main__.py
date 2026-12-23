@@ -271,6 +271,15 @@ def _setup(args: argparse.Namespace) -> None:
     _report(f"{brand.NAME} is set up on this computer.", lines)
 
 
+def _none_found(platform: str) -> str:
+    mac = ("\n  On a Mac, the first search may need your OK: if it asked to find devices on your local network, "
+           "allow it (System Settings > Privacy & Security > Local Network) and run this again."
+           if platform == "darwin" else "")
+    return (f"  No {brand.NAME} found on this network. On the computer that runs it, start it with "
+            f"`{brand.SLUG} setup --lan` (or `{brand.SLUG} run --lan`), then run this again. Or give its "
+            f"address: `{brand.SLUG} join 192.168.1.20` (shown on that computer in Settings > Other computers).{mac}")
+
+
 def _join(args: argparse.Namespace) -> None:
     """Another computer: find the Haltdog on the network and send this computer's agents through it."""
     from . import join, wire
@@ -287,8 +296,7 @@ def _join(args: argparse.Namespace) -> None:
         print(f"  Looking for {brand.NAME} on your network…", flush=True)
         found = join.find(args.port)
         if not found:
-            sys.exit(f"  No {brand.NAME} found on this network. On the computer that runs it, start it with "
-                     f"`{brand.SLUG} setup --lan` (or `{brand.SLUG} run --lan`), then run this again.")
+            sys.exit(_none_found(sys.platform))
         url, info = found[0]
         if len(found) > 1:
             print(f"  Found {len(found)}; using {info.get('name')} at {url} (choose another: {brand.SLUG} join URL)")

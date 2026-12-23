@@ -180,3 +180,31 @@ def test_undo_with_nothing_recorded(tmp_path):
     assert wire.undo(tmp_path) == []
     (tmp_path / wire.MANIFEST).write_text("{}")
     assert wire.undo(tmp_path) == []
+
+
+def test_join_that_finds_nothing_says_how_to_go_on(monkeypatch, tmp_path):
+    import argparse
+
+    from haltdog import __main__ as cli
+    from haltdog import join
+
+    monkeypatch.setenv("HALTDOG_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(join, "find", lambda port=8787, timeout=0.6: [])
+    with pytest.raises(SystemExit) as e:
+        cli._join(argparse.Namespace(undo=False, url=None, port=8787))
+    assert "setup --lan" in str(e.value) and "join 192.168.1.20" in str(e.value)
+    assert "Local Network" in cli._none_found("darwin") and "Local Network" not in cli._none_found("linux")
+
+
+def test_join_with_a_bare_address_adds_the_port(monkeypatch, tmp_path):
+    import argparse
+
+    from haltdog import __main__ as cli
+    from haltdog import join
+
+    seen = []
+    monkeypatch.setenv("HALTDOG_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(join, "probe", lambda url, timeout=0.6: seen.append(url))
+    with pytest.raises(SystemExit) as e:
+        cli._join(argparse.Namespace(undo=False, url="192.168.0.33", port=8787))
+    assert seen == ["http://192.168.0.33:8787"] and "this computer can reach" in str(e.value)

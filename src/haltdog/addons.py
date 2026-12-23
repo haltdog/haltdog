@@ -11,6 +11,11 @@ An add-on is an entry point in the group ``haltdog.addons`` that names an object
 
 ``setup`` runs once while the app is built, before the proxy routes, so its routes under ``/api/v1/addons/<name>``
 or ``/pro`` are reached. ``HALTDOG_ADDONS=off`` loads none.
+
+A start hook gets the Watchdog. To tighten limits for a while (Pro's night mode), append to
+``wd.guard_adjusters`` a function ``(agent_id, guardrails) -> None`` that changes the guardrails in place, and to
+``wd.timeout_adjusters`` one that maps the configured alert timeout in minutes to the one in force. Each is called
+for every call, so it must be quick; an exception in one leaves the limits as they were.
 """
 
 from __future__ import annotations

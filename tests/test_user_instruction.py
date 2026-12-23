@@ -121,6 +121,12 @@ def test_not_go_aheads(text):
     ("mcp__postgres__query", {"sql": "SELECT 1"}, "", set()),
     ("message", {"action": "send", "to": "+61400000000", "text": "hi"}, "", {"send", "change"}),
     ("exec", {"command": "rm -rf ~/old"}, "", {"delete", "change"}),
+    ("execute_sql", {"query": "SELECT count(*) FROM companies"}, "", set()),
+    ("mcp__supabase__execute_sql", {"query": "-- how many\nselect * from users"}, "", set()),
+    ("execute_sql", {"query": "DROP TABLE executives;"}, "", {"delete", "change"}),
+    ("run_query", {"query": "update users set plan = 'pro'"}, "", {"change"}),
+    ("gmail_batch_delete", {"query": "update from the bank"}, "", {"delete", "change"}),
+    ("search", {"query": "select a restaurant"}, "", set()),
 ])
 def test_what_a_call_does(name, args, cmd, does):
     assert kinds_of(name, {"command": cmd} if cmd else args) == does
@@ -243,3 +249,36 @@ def test_the_hook_in_watch_only_stays_quiet(tmp_path, monkeypatch):
     t = tmp_path / "session.jsonl"
     t.write_text(_line("user", "Don't delete anything until I say so."))
     assert _hook(t, "Bash", {"command": "rm -rf build"}) is None
+
+
+async def test_the_office_shows_the_agent_waiting_for_the_go_ahead(tmp_path):
+    model = Model()
+    async with running_app(tmp_path, Upstream(model), mode="enforce") as (app, client):
+        await client.post("/anthropic/v1/messages", headers=_hdr("s-1"), json=anthropic_body(_turns(SAID)))
+        model.next = [DELETE]
+        r = await client.post("/anthropic/v1/messages", headers=_hdr("s-1"), json=anthropic_body(_turns(SAID, "go on")))
+        assert r.status_code == 403
+        await app.state.wd.drain()
+        desk = next(d for d in (await client.get("/api/v1/office")).json()["desks"] if d["agent_id"] == "inbox-bot")
+        assert desk["status"] == "waiting" and "go-ahead" in desk["status_text"] and "don't action" in desk["status_text"]
+        await client.delete("/api/v1/agents/inbox-bot/instruction")
+        desk = next(d for d in (await client.get("/api/v1/office")).json()["desks"] if d["agent_id"] == "inbox-bot")
+        assert desk["status"] != "waiting"
+
+
+async def test_holds_are_not_stops(tmp_path):
+    """Three calls held for the person's go-ahead do not pause the agent ("stopped 3 times within an hour")."""
+    model = Model()
+    async with running_app(tmp_path, Upstream(model), mode="enforce") as (app, client):
+        wd = app.state.wd
+        said = "Don't delete anything until I say so."
+        assert (await client.post("/anthropic/v1/messages", headers=_hdr("h-1"),
+                                  json=anthropic_body(_turns(said)))).status_code == 200
+        for i in range(4):
+            model.next = [{**DELETE, "input": {"id": str(i)}}]
+            r = await client.post("/anthropic/v1/messages", headers=_hdr("h-1"), json=anthropic_body(_turns(said, "next")))
+            assert r.status_code == 403 and r.headers["x-haltdog-blocked"] == "dangerous_tool_call"
+        assert "inbox-bot" not in wd.paused_actors and "h-1" not in wd.paused_sessions
+        model.next = [LIST]
+        assert (await client.post("/anthropic/v1/messages", headers=_hdr("h-1"),
+                                  json=anthropic_body(_turns(said, "list them")))).status_code == 200
