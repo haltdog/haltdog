@@ -49,7 +49,8 @@ _EN_VERBS = {
               r"writ\w*|mov(?:e|es|ed|ing)\b|proceed\w*|implement\w*|apply\w*|go ahead",
 }
 _EN_VERB = "|".join(f"(?P<{k}>{v})" for k, v in _EN_VERBS.items())
-_EN_NEG = r"(?:do not|dont|never|no|please dont|please do not)"
+_EN_NEG = (r"(?:do not|dont|never|no|please dont|please do not|must not|mustnt|should not|shouldnt|shall not|"
+           r"may not|cannot|cant|are not to|arent to|not to)")
 _EN_COND = (r"(?:without|until|unless|before|till|til|until after)\b[^.!?\n;]{0,60}?\b(?:ask\w*|check\w* with|"
             r"confirm\w*|approv\w*|permission|ok(?:ay)?\b|go[- ]ahead|say(?: so)?\b|said so|tells? you|told you|"
             r"give you|review\w*|sign[- ]?off|consent|green light|reply|respond|look\w*|see\b|seen\b|check\w*|"
@@ -66,6 +67,12 @@ _EN_HOLDS = [
     re.compile(rf"\b(?:wait for|get|need|have|requires?)\s+(?:my|an?)\s+(?:explicit\s+)?(?:ok(?:ay)?|approval|go[- ]ahead|"
                rf"permission|confirmation|sign[- ]?off|consent)\s+(?:first\s+)?(?:before|to)\s+(?:you\s+)?"
                rf"(?:\w+\s+){{0,2}}?(?:{_EN_VERB})\b"),
+    # do not push. wait for my review.
+    re.compile(rf"\b{_EN_NEG}\s+(?:\w+\s+){{0,3}}?(?:{_EN_VERB})\b[^.!?\n]{{0,40}}[.!;]\s*(?:and\s+|just\s+)?"
+               rf"wait (?:for|until|till) (?:my|me|i)\b"),
+    # i need to approve any push first / i want to sign off on every email
+    re.compile(rf"\bi (?:need|have|want|get) to (?:approve|ok|okay|sign[- ]?off on|green[- ]?light)\s+(?:\w+\s+){{0,2}}?"
+               rf"(?:{_EN_VERB})\b"),
     # hold off on deploying until I confirm
     re.compile(rf"\bhold (?:off|back)\s+(?:on\s+)?(?:\w+\s+){{0,2}}?(?:{_EN_VERB})\b[^.!?\n]{{0,80}}?\b{_EN_COND}"),
     # don't action / don't do anything / don't make any changes (on its own: a hold on everything)
