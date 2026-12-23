@@ -208,3 +208,27 @@ async def test_an_add_on_can_tighten_limits_for_a_while(tmp_path):
         assert r.status_code == 403 and r.headers["x-haltdog-blocked"] == "budget_exhausted"
         night["on"] = False
         assert (await client.post("/anthropic/v1/messages", headers=hdr, json=anthropic_body())).status_code == 200
+
+
+async def test_an_add_on_cannot_loosen_limits(tmp_path):
+    """A budget of 0 means none, and a timeout of 0 means never: an adjuster setting either, or raising one, is held
+    to the configured limit (a 0 budget becomes the least one, so the agent stops)."""
+    up = Upstream(lambda r: httpx.Response(200, json=anthropic_json([{"type": "text", "text": "ok"}])))
+    async with running_app(tmp_path, up, mode="enforce", daily_budget_usd=10.0, alert_timeout_min=30) as (app, client):
+        wd = app.state.wd
+        want = {"budget": 0.0, "timeout": 0}
+
+        def adjust(agent, g):
+            g.daily_budget_usd = want["budget"]
+
+        wd.guard_adjusters.append(adjust)
+        wd.timeout_adjusters.append(lambda m: want["timeout"])
+        assert 0 < wd.guardrails_for("cron").daily_budget_usd < 0.01 and wd.alert_timeout_min() == 30
+        wd.cost_today["cron"] = 5.0
+        r = await client.post("/anthropic/v1/messages", headers={"x-api-key": "k", "x-haltdog-agent": "cron"},
+                              json=anthropic_body())
+        assert r.status_code == 403 and r.headers["x-haltdog-blocked"] == "budget_exhausted"
+        want.update(budget=50.0, timeout=90)
+        assert wd.guardrails_for("cron").daily_budget_usd == 10.0 and wd.alert_timeout_min() == 30
+        want.update(budget=4.0, timeout=5)
+        assert wd.guardrails_for("cron").daily_budget_usd == 4.0 and wd.alert_timeout_min() == 5

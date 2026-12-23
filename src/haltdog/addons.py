@@ -15,7 +15,9 @@ or ``/pro`` are reached. ``HALTDOG_ADDONS=off`` loads none.
 A start hook gets the Watchdog. To tighten limits for a while (Pro's night mode), append to
 ``wd.guard_adjusters`` a function ``(agent_id, guardrails) -> None`` that changes the guardrails in place, and to
 ``wd.timeout_adjusters`` one that maps the configured alert timeout in minutes to the one in force. Each is called
-for every call, so it must be quick; an exception in one leaves the limits as they were.
+for every call, so it must be quick; an exception in one leaves the limits as they were. Haltdog keeps only
+what tightens: a budget that would grow stays as it was and one set to 0 (which means no budget) becomes
+US$0.0001; an alert timeout that would grow, or become 0 (never), stays as it was.
 """
 
 from __future__ import annotations

@@ -646,26 +646,36 @@ class Watchdog:
         billing = "subscription" if "sk-ant-oat" in auth else ("local" if is_local else "metered")
         return actor_id, name, sid, tool, billing
 
+    _LEAST_BUDGET = 0.0001  # what an add-on's budget of 0 becomes (0 means no budget)
+
     def guardrails_for(self, actor_id: str) -> Guardrails:
         g = guardrails_from(self.settings, self.actor_cfg.get(actor_id), self.rule_configs, self.settings.mode)
         bonus = self.budget_bonus.get(actor_id)
         if bonus and bonus[0] == day_of(now_ms()) and g.daily_budget_usd > 0:
             g.daily_budget_usd += bonus[1]
         for adjust in self.guard_adjusters:
+            before = g.daily_budget_usd
             try:
                 adjust(actor_id, g)
             except Exception:  # noqa: BLE001 - an add-on's bug leaves the limits as they are
                 log.exception("guardrail adjuster failed")
+            # an add-on only tightens: a budget never grows, and never becomes 0, which means no budget at all
+            if before > 0 and not 0 < g.daily_budget_usd <= before:
+                g.daily_budget_usd = before if g.daily_budget_usd > before else min(before, self._LEAST_BUDGET)
         return g
 
     def alert_timeout_min(self) -> int:
         """Minutes an alert may go unanswered before its task is paused (0 = never), as add-ons adjust it."""
         limit = int(self.settings.alert_timeout_min or 0)
         for adjust in self.timeout_adjusters:
+            before = limit
             try:
                 limit = int(adjust(limit))
             except Exception:  # noqa: BLE001
                 log.exception("alert timeout adjuster failed")
+                limit = before
+            if before > 0 and not 0 < limit <= before:  # only sooner: 0 would mean never
+                limit = before
         return max(limit, 0)
 
     def prepare(self, provider: str, protocol: str, info: RequestInfo, headers: Any, client: str = "") -> CallContext:
