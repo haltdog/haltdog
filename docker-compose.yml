@@ -3,7 +3,7 @@
 services:
   haltdog:
     build: .
-    image: haltdog:0.1.1
+    image: haltdog:0.2.0
     container_name: haltdog
     restart: unless-stopped
     ports:

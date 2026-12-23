@@ -62,9 +62,13 @@ class FakeModel(BaseHTTPRequestHandler):
         self.wfile.write(b)
 
 
+API_KEY = ""  # changes through Haltdog's API need the key it keeps in its data folder (api-token)
+
+
 def http(method, url, data=None, headers=None, timeout=10):
+    key = {"x-haltdog-token": API_KEY} if API_KEY and "/api/v1/" in url else {}
     req = urllib.request.Request(url, method=method, data=None if data is None else json.dumps(data).encode(),
-                                 headers={"content-type": "application/json", **(headers or {})})
+                                 headers={"content-type": "application/json", **key, **(headers or {})})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return r.status, dict(r.headers), r.read()
@@ -142,6 +146,8 @@ def main():
         if not health:
             raise SystemExit(1)
 
+        global API_KEY
+        API_KEY = (data_dir / "api-token").read_text(encoding="utf-8").strip()
         c, h, b = http("GET", f"{BASE}/")
         check("dashboard page loads", c == 200 and b"Haltdog" in b, {"http": c, "bytes": len(b)})
 
