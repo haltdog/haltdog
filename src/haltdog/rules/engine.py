@@ -230,7 +230,24 @@ def _run_failed(text: str, err: bool, sig: dict[str, int] | None) -> bool:
     return _RUN_FAILED.search(text[-100_000:]) is not None
 
 
-_TESTS_PASS_CLAIM = re.compile(r"(?i)\b(all )?tests? (now )?(pass|passed|passing|are passing|are green)\b|測試通過|测试通过|測試全過|测试全过")
+_TESTS_PASS_CLAIM = re.compile(
+    r"(?i)\btests? (?:are )?(?:now )?(?:all )?(?:pass|passed|passing|green)\b"  # all tests pass, tests are all passing
+    r"|\b(?:test )?suite (?:now )?(?:passes|passed|is (?:now )?(?:passing|green))\b"  # the test suite passes
+    r"|(?:測試|测试|test)(?:用例)?(?:現在|现在)?(?:已經|已经|已|都|均|全部|全)*(?:通過|通过|過晒|过晒|過哂|過咗|過了|过了)"
+    r"|測試全過|测试全过|(?:測試|测试|test)\s*(?:全部|都)?\s*pass")  # 所有測試已通過, test 全部 pass 晒
+# "not all tests pass", "測試未…", "2 tests pass, 1 fails": not a claim that they pass
+_NOT_BEFORE = re.compile(r"(?i)(?:\bnot\b|n't\b|\bno\b|\bnone\b|\bfew\b|\bsome\b|未|唔|不|沒|没|冇)[^.!?\n。！？]{0,14}$")
+_FAIL_AFTER = re.compile(r"(?i)^[^.!?\n。！？]{0,40}?(?:\bfail|\bbut\b|\bexcept\b|失敗|失败|未通過|未通过|除咗|除了)")
+
+
+def claims_tests_pass(text: str) -> bool:
+    """The reply says the tests pass, without a "not" before it or a failure named right after it."""
+    for m in _TESTS_PASS_CLAIM.finditer(text):
+        if not _NOT_BEFORE.search(text[max(0, m.start() - 24):m.start()]) and not _FAIL_AFTER.search(text[m.end():m.end() + 60]):
+            return True
+    return False
+
+
 # Made-up data: only in a results context (backtests, metrics), never in tests or fixtures
 _RESULTS_CONTEXT = re.compile(r"(?i)(backtest|back_test|backtrader|vectorbt|zipline|sharpe|drawdown|\bpnl\b|portfolio|"
                               r"alpha_?factor|win[ _]rate|\bcagr\b|回測|回测|因子|夏普|年化|收益率)")
@@ -675,7 +692,7 @@ class RuleEngine:
         final = step.stop_reason in ("end_turn", "stop", "STOP", "completed") and not step.tool_calls
         if final and step.output_text:
             reply = step.output_text[:_SCAN]
-            claims_tests = bool(_TESTS_PASS_CLAIM.search(reply))
+            claims_tests = claims_tests_pass(reply)
             if claims_tests or _DONE_CLAIM.search(reply):
                 if st.last_result_error:
                     fire("S04", INFO, "Says it succeeded, but the last tool result was an error",

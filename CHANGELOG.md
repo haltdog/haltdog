@@ -53,6 +53,8 @@
 - Your earlier instruction is also read when said the other way round in Chinese ("我未講之前唔好 push",
   "我仲未批，唔好寄出"), and a Chinese go-ahead may name the action ("好，推送吧", "得，寄出去", "付款啦").
 - "咪郁" and "咪再做" stop a task like "停手" (U01); "咪做咗佢囉" ("just do it") does not.
+- "Says the tests pass" (S07) reads more ways of saying it ("the tests are all passing", "the test suite is
+  green", "所有測試已通過", "测试全部通过", "全部測試都過咗") and not "not all tests pass" or "2 tests pass, 1 fails".
 - **Alerts no longer call a held call a stop.** A call held by your earlier instruction (U02) or one customer over
   their daily budget (B03) does not stop the task, yet the Telegram alert said "Already stopped" and offered
   Resume, which changed nothing. It now says what happened and that the task goes on; for U02 it offers "Let it go

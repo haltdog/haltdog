@@ -7,6 +7,7 @@ S08 the agent makes a run go green by weakening the tests: skipping them, an ass
 
 import pytest
 
+from haltdog.rules.engine import claims_tests_pass
 from haltdog.rules.weakened import weakened
 from test_rules_golden import FAIL, Sim
 
@@ -35,6 +36,24 @@ def test_other_runners_failing(out):
     sim.step(tool="Read", args={"file_path": "/repo/src/cart.ts"}, result=out)
     sim.step(text="Done. All tests pass.", result="export const cart = 1")
     assert "S07" in sim.rules("warn"), out
+
+
+@pytest.mark.parametrize("text", [
+    "All tests pass now, the bug is fixed!", "All 42 tests pass.", "The tests are all passing.", "Tests now pass.",
+    "The test suite passes.", "The test suite is green.", "✅ All tests passed", "所有測試已通過", "测试全部通过",
+    "全部測試都過咗", "test 全部 pass 晒", "單元測試通過了", "測試全過，可以合併",
+])
+def test_says_the_tests_pass(text):
+    assert claims_tests_pass(text), text
+
+
+@pytest.mark.parametrize("text", [
+    "Not all tests pass yet.", "The tests don't pass yet; 2 fail.", "2 tests pass, 1 fails.",
+    "Some tests pass but the API test fails.", "測試未通過", "测试还没有全部通过", "測試唔通過",
+    "I added tests for the parser.", "Run the tests to see whether they pass.",
+])
+def test_does_not_say_the_tests_pass(text):
+    assert not claims_tests_pass(text), text
 
 
 def test_a_passing_run_is_quiet():
