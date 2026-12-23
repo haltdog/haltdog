@@ -181,3 +181,26 @@ def test_claude_code_hook_is_reported(tmp_path, monkeypatch):
     assert c.status == WARN and "not found" in c.detail
     (home / ".claude" / "settings.json").write_text("{not json")
     assert _by_name(run_checks(env, online=False))["Claude Code hook"].status == WARN
+
+
+def test_start_says_what_to_do_when_the_data_folder_cannot_be_written(tmp_path, monkeypatch):
+    import errno
+
+    from haltdog import doctor
+
+    assert doctor.data_dir_problem(tmp_path / "new" / "data") is None and (tmp_path / "new" / "data").is_dir()
+    blocker = tmp_path / "file"
+    blocker.write_text("x")
+    msg = doctor.data_dir_problem(blocker)
+    assert msg.startswith("Haltdog cannot write to its data folder") and "HALTDOG_DATA_DIR" in msg
+
+    def read_only(*a, **k):
+        raise OSError(errno.EROFS, "Read-only file system")
+    monkeypatch.setattr(doctor.tempfile, "NamedTemporaryFile", read_only)
+    assert "Mount a writable volume" in doctor.data_dir_problem(tmp_path)
+    monkeypatch.setattr(doctor.Path, "exists", lambda self: str(self) == "/.dockerenv" or self == tmp_path)
+
+    def denied(*a, **k):
+        raise OSError(errno.EACCES, "Permission denied")
+    monkeypatch.setattr(doctor.tempfile, "NamedTemporaryFile", denied)
+    assert "chown -R" in doctor.data_dir_problem(tmp_path)

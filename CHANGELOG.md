@@ -32,6 +32,13 @@
   could fill both. Now the first five refusals of a task in a minute are listed, the rest become one line
   ("37 more refused calls..."), and from the fourth refusal each answer waits longer (0.5 s, 1 s, 2 s, up to
   `retry_slowdown_s`, 8 s by default; 0 turns it off). Customer replies are never slowed.
+- **Ollama from the Docker image.** The container looked for Ollama on itself (127.0.0.1), so `/ollama` calls
+  failed. Haltdog now reads Ollama's own `OLLAMA_HOST` (0.0.0.0 means this machine); the image and the compose
+  file set it to `http://host.docker.internal:11434`. A `providers` entry in `haltdog.yaml` still wins. The
+  README says how to let a container reach Ollama on Windows or WSL, which only listens to its own machine.
+- **A data folder Haltdog cannot write** (a bind mount owned by another user, a read-only file system) now
+  stops `haltdog run` with one line on what to do (`sudo chown -R 10001 <folder>`, or a named volume) instead
+  of a database traceback. `haltdog doctor` gives the same advice.
 - **Agent names in Chinese, Japanese or other scripts** each get their own id (會計 and 客服 were both "agent"),
   and names sent as UTF-8 header bytes are read as UTF-8.
 - **OpenTelemetry export speaks binary protobuf**, the OTLP default, so collectors that read nothing else

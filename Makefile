@@ -1,4 +1,4 @@
-IMAGE ?= haltdog:0.1.0
+IMAGE ?= haltdog:0.1.1
 
 .PHONY: install test test-web run demo lock licenses docker-build docker-run landing-serve release
 
@@ -28,7 +28,7 @@ docker-build:
 	docker build -t $(IMAGE) .
 
 docker-run:       ## one container, port published on 127.0.0.1 only
-	docker run -d --name haltdog --restart unless-stopped \
+	docker run -d --name haltdog --restart unless-stopped --add-host=host.docker.internal:host-gateway \
 	  -p 127.0.0.1:8787:8787 -v haltdog-data:/data $(IMAGE)
 
 landing-serve:    ## preview the website at http://127.0.0.1:8090

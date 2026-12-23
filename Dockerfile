@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # Haltdog in one container: proxy + rules + dashboard + embedded SQLite.
 #   docker build -t haltdog:0.1.1 .
-#   docker run -d --name haltdog --restart unless-stopped \
+#   docker run -d --name haltdog --restart unless-stopped --add-host=host.docker.internal:host-gateway \
 #     -p 127.0.0.1:8787:8787 -v haltdog-data:/data haltdog:0.1.1
 # Smaller image (about a third of the size) on Alpine:
 #   docker build --build-arg PYTHON_IMAGE=python:3.13-alpine -t haltdog:0.1.1-alpine .
@@ -28,7 +28,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     HALTDOG_HOST=0.0.0.0 \
     HALTDOG_PORT=8787 \
-    HALTDOG_DATA_DIR=/data
+    HALTDOG_DATA_DIR=/data \
+    OLLAMA_HOST=http://host.docker.internal:11434
 # Exact versions with SHA-256 hashes (generated from uv.lock): a tampered package fails the install.
 COPY requirements.lock.txt /tmp/requirements.lock.txt
 RUN --mount=type=secret,id=ca,required=false \

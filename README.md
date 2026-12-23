@@ -62,6 +62,11 @@ kill switch, side by side.
 | OpenClaw | a `models.providers` entry with `baseUrl: "http://127.0.0.1:8787/anthropic"`, `api: "anthropic-messages"` |
 | Anything else | set the tool's base URL for its provider to the matching Haltdog path above |
 
+Haltdog finds Ollama at `OLLAMA_HOST`, Ollama's own variable (default `127.0.0.1:11434`; in the Docker image
+`http://host.docker.internal:11434`, which needs `--add-host=host.docker.internal:host-gateway` on Linux). Ollama
+on Windows or in WSL only listens to its own machine: for a container to reach it, start Ollama with
+`OLLAMA_HOST=0.0.0.0:11434` and allow port 11434 in the firewall for your local network only.
+
 Local models (Ollama, or any provider you mark `local: true`) cost $0 in the dashboard: tokens are
 counted and the loop, token and danger rules still apply. Reasoning text (DeepSeek `reasoning_content`,
 `<think>` blocks) never counts as a repeated answer.

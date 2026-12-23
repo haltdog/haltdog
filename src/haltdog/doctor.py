@@ -6,6 +6,7 @@ request body, no API key) and can be skipped with ``--offline``.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shutil
@@ -87,6 +88,31 @@ def _saved(settings) -> dict:
     return out
 
 
+def _fix_hint(path: Path, exc: OSError | None = None) -> str:
+    """What a person does when the data folder cannot be written, for a plain install or a container."""
+    uid = os.getuid() if hasattr(os, "getuid") else None
+    if exc is not None and exc.errno == errno.EROFS:
+        return (f"The file system is read-only. Mount a writable volume there (docker run -v haltdog-data:{path}) "
+                f"or point {brand.ENV_PREFIX}DATA_DIR at a writable folder.")
+    if uid is not None and (str(path) == "/data" or Path("/.dockerenv").exists()):
+        return (f"In Docker, the folder mounted at {path} must belong to user {uid}: run "
+                f"`sudo chown -R {uid} <the folder on the host>`, or use a named volume (-v haltdog-data:{path}).")
+    return f"Make it writable by you, or point {brand.ENV_PREFIX}DATA_DIR at a folder you can write to."
+
+
+def data_dir_problem(path: Path) -> str | None:
+    """None when Haltdog can create its data folder and write in it; otherwise one line on what is wrong and
+    what to do. Checked before start, so a bind mount owned by the wrong user does not end in a database
+    traceback ("unable to open database file")."""
+    try:
+        path.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with tempfile.NamedTemporaryFile(dir=path, prefix=".start-", delete=True):
+            pass
+    except OSError as exc:
+        return f"{brand.NAME} cannot write to its data folder {path} ({exc.strerror or exc}). {_fix_hint(path, exc)}"
+    return None
+
+
 def _data_dir(path: Path) -> list[Check]:
     out: list[Check] = []
     if not path.exists():
@@ -102,8 +128,7 @@ def _data_dir(path: Path) -> list[Check]:
             pass
         out.append(Check("Data folder", OK, f"{path} is writable"))
     except OSError as exc:
-        return [Check("Data folder", FAIL, f"{path}: {exc.strerror or exc}",
-                      f"Make it writable or point {brand.ENV_PREFIX}DATA_DIR somewhere else.")]
+        return [Check("Data folder", FAIL, f"{path}: {exc.strerror or exc}", _fix_hint(path, exc))]
     if os.name == "posix":
         mode = stat.S_IMODE(path.stat().st_mode)
         if mode & 0o077:

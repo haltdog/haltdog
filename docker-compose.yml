@@ -14,6 +14,7 @@ services:
       - "host.docker.internal:host-gateway"   # lets the container reach Ollama on the host
     environment:
       HALTDOG_MODE: enforce      # or "shadow" to watch without stopping anything
+      OLLAMA_HOST: http://host.docker.internal:11434   # Ollama on this machine (the image's default too)
       # HALTDOG_TELEGRAM_BOT_TOKEN: ""   # better: set these on the Alerts page
       # HALTDOG_TELEGRAM_CHAT_ID: ""
 volumes:

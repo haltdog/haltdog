@@ -15,6 +15,7 @@ import os
 import re
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlparse
 
 import yaml
 from pydantic import BaseModel, Field
@@ -207,6 +208,31 @@ def check_limit(key: str, value: Any) -> float | int:
     return int(num) if whole else num
 
 
+def ollama_url(value: str, own_port: int) -> str | None:
+    """Ollama's own OLLAMA_HOST (host, host:port or a URL) as the Ollama provider's address. 0.0.0.0 (Ollama
+    listening everywhere) means this machine. An address that is Haltdog itself (OLLAMA_HOST pointed at the
+    proxy so the ollama client goes through it) is ignored: it would send Haltdog's calls back to itself."""
+    v = value.strip()
+    if not v:
+        return None
+    if "://" not in v:
+        v = "http://" + v
+    try:
+        u = urlparse(v)
+        port = u.port or (443 if u.scheme == "https" else 11434)
+    except ValueError:
+        return None
+    if u.scheme not in ("http", "https"):
+        return None
+    host = u.hostname or "127.0.0.1"
+    if host in ("0.0.0.0", "::"):
+        host = "127.0.0.1"
+    path = u.path.rstrip("/")
+    if path.endswith("/ollama") or (port == own_port and host in ("127.0.0.1", "localhost", "::1")):
+        return None
+    return f"{u.scheme}://{f'[{host}]' if ':' in host else host}:{port}{path}"
+
+
 def load_settings(env: dict[str, str] | None = None, **overrides: Any) -> Settings:
     env = dict(os.environ if env is None else env)
     data: dict[str, Any] = {}
@@ -225,11 +251,19 @@ def load_settings(env: dict[str, str] | None = None, **overrides: Any) -> Settin
             raw = env[key]
             data[field] = _ENV_CASTS.get(field, str)(raw)
 
+    own = set(data.get("providers") or {})
     if "providers" in data:
         merged = dict(DEFAULT_PROVIDERS)
         for name, value in (data["providers"] or {}).items():
             merged[name] = ProviderConfig.model_validate(value)
         data["providers"] = merged
+    # Ollama's own variable says where Ollama is (in Docker: http://host.docker.internal:11434); a providers
+    # entry in haltdog.yaml wins.
+    url = ollama_url(env.get("OLLAMA_HOST", ""), int(data.get("port") or Settings.model_fields["port"].default))
+    if url and "ollama" not in own:
+        providers = dict(data.get("providers") or DEFAULT_PROVIDERS)
+        providers["ollama"] = DEFAULT_PROVIDERS["ollama"].model_copy(update={"base_url": url})
+        data["providers"] = providers
 
     data.setdefault("data_dir", data_dir)
     data.update(overrides)
