@@ -56,6 +56,7 @@ RULES: dict[str, dict[str, str]] = {
     "B02": {"label": "token_burn_spike", "name": "Spend velocity", "desc": "Spend per minute above the limit."},
     "B01": {"label": "token_burn_spike", "name": "Daily budget", "desc": "Agent reached 80% / 100% of its daily budget."},
     "B05": {"label": "token_burn_spike", "name": "Project budget", "desc": "A project reached its daily budget. Only that project stops; other projects keep running."},
+    "B03": {"label": "token_burn_spike", "name": "Customer budget", "desc": "One customer of an agent (a support bot's user) reached their daily budget. Only that customer is refused; the agent keeps answering everyone else."},
     "B04": {"label": "token_burn_spike", "name": "Step cap", "desc": "Task exceeded the maximum number of model calls."},
     "C1": {"label": "multi_agent_chatter", "name": "Agent ping-pong", "desc": "Two agents handing work back and forth with no progress."},
     "C2": {"label": "multi_agent_chatter", "name": "Pleasantry loop", "desc": "Short acknowledgements back and forth with no new content."},
@@ -100,6 +101,7 @@ class Guardrails:
     disabled_rules: set[str] = field(default_factory=set)
     rule_modes: dict[str, str] = field(default_factory=dict)  # rule_id -> shadow | alert | enforce
     customer_reply: str = ""  # said to the agent's users instead of an error when it is stopped (support bots)
+    customer_daily_budget_usd: float = 0.0  # B03: per customer (end user) of this agent, per day; 0 = none
     guarded_tools: set[str] = field(default_factory=set)  # tool-name patterns that always need a person (X08)
     personal_id_action: str = "refuse"  # X09: refuse the call, or "replace" IDs with placeholders and restore them
     private_ok: set[str] = field(default_factory=set)  # X11: private folders agents may read ("*": all)
@@ -782,6 +784,8 @@ def guardrails_from(settings: Any, actor_config: dict[str, Any] | None, rule_con
         allowed_domains={str(d).strip().lower() for d in [*(getattr(settings, "allowed_domains", None) or []),
                                                           *(cfg.get("allowed_domains") or [])] if str(d).strip()},
         customer_reply=str(cfg.get("customer_reply") or ""),
+        customer_daily_budget_usd=float(cfg.get("customer_daily_budget_usd",
+                                                getattr(settings, "customer_daily_budget_usd", 0.0)) or 0.0),
         personal_id_action="replace" if (cfg.get("personal_id_action") or getattr(
             settings, "personal_id_action", "refuse")) == "replace" else "refuse",
         guarded_tools={str(t).strip().lower() for t in [*(getattr(settings, "guarded_tools", None) or []),

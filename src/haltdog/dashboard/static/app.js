@@ -553,7 +553,9 @@
       <div class="field-row stack"><label class="t" for="f-pid"><b>When one is found</b><small>Replace sends [TFN_1] instead of the number and puts the real one back in the answer. Works in Protect; the table stays in memory on this computer.</small></label><select id="f-pid" name="personal_id_action"><option value="">Use Settings (${e.personal_id_action === "replace" ? "replace" : "refuse"})</option><option value="refuse"${c.personal_id_action === "refuse" ? " selected" : ""}>Refuse the call</option><option value="replace"${c.personal_id_action === "replace" ? " selected" : ""}>Replace, then restore</option></select></div>
       ${optIn("X07", "Flag refund or discount promises", "A reply that promises money or goods is flagged. For support bots.")}
       <label class="f" for="f-reply" style="margin-top:18px">Reply to customers when stopped</label><textarea id="f-reply" name="customer_reply" rows="3" maxlength="1000" placeholder="Thanks for waiting! A colleague will reply to you here shortly.">${esc(c.customer_reply || "")}</textarea>
-      <p class="hint">For support bots. When this agent is stopped, its users get this text as a normal reply instead of an error. Blank keeps the error.</p>`, async (f) => {
+      <p class="hint">For support bots. When this agent is stopped, its users get this text as a normal reply instead of an error. Blank keeps the error.</p>
+      ${row("customer_daily_budget_usd", "Daily budget per customer (US$)")}
+      <p class="hint">For support bots that say who they are talking to (OpenAI <code>user</code> or <code>safety_identifier</code>, Anthropic <code>metadata.user_id</code>, or <code>x-haltdog-user</code>). A customer who reaches it gets the reply above; everyone else carries on. 0 = no limit.</p>`, async (f) => {
       const body = c.disabled_rules ? { disabled_rules: c.disabled_rules } : {};  // set through the API; keep it
       for (const [k, v] of new FormData(f).entries()) {
         if (v.trim() === "") continue;

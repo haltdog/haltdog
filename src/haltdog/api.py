@@ -346,6 +346,7 @@ async def agents(request: Request) -> list[dict[str, Any]]:
                           "drift_steps": g.drift_steps, "loop_repeat": g.loop_repeat,
                           "spend_per_minute_usd": g.spend_per_minute_usd, "max_steps_per_session": g.max_steps_per_session,
                           "allowed_domains": sorted(g.allowed_domains), "customer_reply": g.customer_reply,
+                          "customer_daily_budget_usd": g.customer_daily_budget_usd,
                           "guarded_tools": sorted(g.guarded_tools), "personal_id_action": g.personal_id_action,
                           "opt_in_rules_on": sorted(DEFAULT_OFF - g.disabled_rules)}
     return rows
@@ -429,6 +430,7 @@ class AgentConfig(BaseModel):
     disabled_rules: list[str] | None = None
     enabled_rules: list[str] | None = None  # opt-in rules (DEFAULT_OFF) turned on for this agent only
     customer_reply: str | None = None
+    customer_daily_budget_usd: float | None = None
     guarded_tools: list[str] | None = None
     personal_id_action: str | None = None  # X09: refuse | replace
 

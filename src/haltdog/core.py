@@ -61,7 +61,7 @@ SETTING_KEYS = {
     "mode", "fail_open", "record_level", "daily_budget_usd", "burst_cost_usd", "burst_tokens", "drift_steps",
     "loop_repeat", "spend_per_minute_usd", "max_steps_per_session", "telegram_bot_token", "telegram_chat_id",
     "webhook_url", "webhook_secret", "public_url", "offline", "retention_days", "global_pause", "currency",
-    "aud_per_usd", "approval_wait_s", "project_daily_budget_usd", "project_budgets", "guarded_tools", "private_folders_ok",
+    "aud_per_usd", "approval_wait_s", "project_daily_budget_usd", "customer_daily_budget_usd", "project_budgets", "guarded_tools", "private_folders_ok",
     "allowed_domains", "personal_id_action", "allowed_agents", "allowed_projects", "alert_timeout_min",
 }
 
@@ -73,7 +73,7 @@ WRITE_BATCH = 500  # most calls per transaction
 WRITE_QUEUE_MAX = 20_000  # plain steps beyond this are dropped (counted, logged); stops and alerts never are
 # Budget stops are held by the gate's budget check, which lifts at midnight UTC or when a person raises the
 # budget. Pausing the agent or task as well would keep it stopped after that, until someone resumed it by hand.
-GATE_HELD = frozenset({"B01", "B05"})
+GATE_HELD = frozenset({"B01", "B03", "B05"})
 # Alerts that pause their task when nobody answers them within settings.alert_timeout_min while it keeps going:
 # a runaway the person was told about while asleep. A critical signal in Alert only counts too. Budgets have
 # their own hold; quality hints (fake completion, shortcuts) never pause.
@@ -230,6 +230,7 @@ class Watchdog:
         self.pending_eval: dict[str, asyncio.Event] = {}
         self._tasks: set[asyncio.Task] = set()
         self.selfcheck: Any = None  # selfcheck.Report of the last run
+        self.cost_today_customer: dict[tuple[str, str], float] = {}  # (agent, hashed end user) -> US$ today
         self.selfcheck_home: Path | None = None  # whose agent settings to check (tests set it)
         self._checker: asyncio.Task | None = None
         self._subscribers: set[asyncio.Queue] = set()
@@ -440,6 +441,7 @@ class Watchdog:
             if self.cost_today[a] > 0:
                 self.counted.add(a)  # this agent's calls already have a cost today
         self.cost_today_project = {}
+        self.cost_today_customer = {}  # kept in memory only: a restart starts each customer's day again
         midnight = int(datetime.strptime(self.today, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp() * 1000)
         self.cost_today_project = await self.repo.cost_by_project_since(midnight)
 
@@ -920,6 +922,8 @@ class Watchdog:
             if spent is not None:
                 spent.message = (f"{spent.message} This conversation started under that name; a new agent or "
                                  f"project name does not reset a budget.")
+        if spent is None:
+            spent = self._customer_block(ctx, url, tg)
         if spent is not None:
             return spent
         return await self.personal_data_check(ctx)
@@ -1285,6 +1289,43 @@ class Watchdog:
             if turn is not None:
                 turn.set()  # calls of this agent waiting for its first to be counted look again
 
+    _CUSTOMERS_KEPT = 50_000
+
+    @staticmethod
+    def _customer(ctx: CallContext) -> str | None:
+        """Who the agent is talking to, hashed: the id itself is never kept."""
+        who = getattr(ctx.request, "end_user", "") or ""
+        return sha(f"{ctx.actor_id}|{who}", 16) if who else None
+
+    def _count_customer(self, ctx: CallContext, cost: float) -> SignalDraft | None:
+        budget = ctx.guard.customer_daily_budget_usd
+        who = self._customer(ctx)
+        if who is None or (budget <= 0 and not self.cost_today_customer):
+            return None
+        key = (ctx.actor_id, who)
+        before = self.cost_today_customer.get(key, 0.0)
+        self.cost_today_customer[key] = before + cost
+        while len(self.cost_today_customer) > self._CUSTOMERS_KEPT:
+            self.cost_today_customer.pop(next(iter(self.cost_today_customer)))
+        if budget > 0 and before < budget <= before + cost:
+            return SignalDraft("B03", CRITICAL, f"One customer of '{ctx.actor_name}' reached their daily budget of "
+                               f"${budget:,.2f}; only that customer is refused, the agent keeps answering others",
+                               scope="customer")
+        return None
+
+    def _customer_block(self, ctx: CallContext, url: str, tg: str) -> Block | None:
+        g = ctx.guard
+        budget = g.customer_daily_budget_usd
+        if budget <= 0 or "B03" in g.disabled_rules or self._mode(g, "B03") != "enforce":
+            return None
+        who = self._customer(ctx)
+        if who is None or self.cost_today_customer.get((ctx.actor_id, who), 0.0) < budget:
+            return None
+        return Block(f"{brand.NAME}: this customer reached their daily budget of ${budget:,.2f} with agent "
+                     f"'{ctx.actor_name}'. The agent keeps answering other customers. It starts again at midnight "
+                     f"UTC, or a person can raise it at {url}/agents{tg}. Do not retry.",
+                     "customer_budget_exhausted", "B03")
+
     def _budget_block(self, actor_id: str, actor_name: str, project: str | None, g: Guardrails, url: str,
                       tg: str) -> Block | None:
         if project:
@@ -1576,6 +1617,7 @@ class Watchdog:
             if budget > 0 and before < budget <= before + cost:
                 project_over = SignalDraft("B05", CRITICAL, f"Project '{ctx.project}' reached its daily budget of "
                                            f"${budget:,.2f}; only this project is stopped", scope="project")
+        customer_over = self._count_customer(ctx, cost)
         seq = self.session_seq.get(ctx.session_id, 0) + 1
         self.session_seq[ctx.session_id] = seq
         self.session_last[ctx.session_id] = time.time()
@@ -1595,6 +1637,8 @@ class Watchdog:
             drafts.extend(more)
         if project_over is not None and "B05" not in ctx.guard.disabled_rules:
             drafts.append(project_over)
+        if customer_over is not None and "B03" not in ctx.guard.disabled_rules:
+            drafts.append(customer_over)
         rule_ms = (time.perf_counter() - t0) * 1000
         self.stats["rule_ms_max"] = max(self.stats["rule_ms_max"], rule_ms)
         self.stats["requests"] += 1
@@ -1658,8 +1702,8 @@ class Watchdog:
                 q.append(time.time())
                 if d.scope == "project" and ctx.project:
                     pass  # the gate's project budget check already holds the whole project
-                elif d.rule_id == "U02":
-                    q.pop()  # the agent was told to ask the person: not a stop, so not one of the three
+                elif d.rule_id in ("U02", "B03"):
+                    q.pop()  # the agent asks the person, or one customer is held: not a stop of the agent
                 elif len([t for t in q if time.time() - t < 3600]) >= 3:
                     reason = "stopped 3 times within an hour"
                     if ctx.project and ctx.project not in self.paused_projects:
