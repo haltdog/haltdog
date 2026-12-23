@@ -65,11 +65,12 @@ class Alert:
             "resumed": "▶️ Agent resumed",
             "approval": f"✋ {brand.NAME} needs your OK",
             "refused": f"🔒 {brand.NAME} kept personal data from a model",
+            "machine": "🖥 A new machine is using your agents' guard",
         }.get(self.kind, brand.NAME)
 
     def as_dict(self) -> dict[str, Any]:
         return {
-            "event": f"signal.{self.kind}",
+            "event": "machine.new" if self.kind == "machine" else f"signal.{self.kind}",
             "agent": self.agent,
             "signal": self.label,
             "rule_id": self.rule_id,
@@ -113,6 +114,12 @@ class TelegramChannel:
             return "\n".join(lines), {"inline_keyboard": [[
                 {"text": "✅ Allow once", "callback_data": f"hd:al:{aid}"},
                 {"text": "❌ Deny", "callback_data": f"hd:dn:{aid}"}]]}
+        if alert.kind == "machine":
+            lines = [f"<b>{e(alert.title)}</b>", "", e(alert.summary), f"First agent: <b>{e(alert.agent)}</b>", "",
+                     "It works as usual. If you do not know this machine, block it in the agent office."]
+            if alert.dashboard_url.startswith("https://"):
+                lines.append(f'<a href="{e(alert.dashboard_url)}">Open the agent office</a>')
+            return "\n".join(lines), None
         if alert.kind == "refused":
             lines = [f"<b>{e(alert.title)}</b>", ""]
             if alert.project:

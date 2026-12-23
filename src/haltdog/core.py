@@ -61,6 +61,8 @@ GATE_HELD = frozenset({"B01", "B05"})
 PAUSE_IF_UNANSWERED = frozenset({"stuck_in_loop", "token_burn_spike", "multi_agent_chatter"})
 _UNANSWERED_KEPT = 10_000
 _STOPS_KEPT = 10_000
+_MACHINES_KEPT = 1_000
+_LOOPBACK = ("127.", "::1", "localhost", "testclient")
 IDLE_FORGET_S = 86_400  # a task idle this long leaves memory (rule state, counters); it is recalled if it returns
 
 
@@ -123,6 +125,7 @@ class CallContext:
     # (actor id, agent name, project, task id): a pause or a spent budget there still holds.
     renamed_from: tuple[str, str, str | None, str] | None = None
     refusals: int = 0  # refused calls of this task in the current minute, this one included
+    machine: str = "local"  # the machine the call came from (x-haltdog-machine, else its address)
 
 
 @dataclass
@@ -229,6 +232,11 @@ class Watchdog:
         self.approvals: dict[str, Approval] = {}
         self.unanswered: OrderedDict[str, Unanswered] = OrderedDict()  # task -> its oldest unanswered alert
         self.stop_seen: OrderedDict[str, str] = OrderedDict()  # task -> the user's stop message that paused it
+        # The agent office: machines agents call from (key -> name, address, new | known | blocked), the machine
+        # each agent last called from, and each task's project.
+        self.machines: dict[str, dict[str, Any]] = {"local": self._machine_row("local", "", "", True)}
+        self.actor_machine: dict[str, str] = {}
+        self.session_project: dict[str, str] = {}
         self.paused_projects: dict[str, PauseInfo] = {}
         self.cost_today_project: dict[str, float] = {}
         self.stats = {"requests": 0, "gate_ms_total": 0.0, "rule_ms_max": 0.0, "fail_open": 0}
@@ -246,6 +254,8 @@ class Watchdog:
             self.known_actors.add(a["id"])
             if a.get("paused"):
                 self.paused_actors[a["id"]] = PauseInfo(a.get("pause_reason") or "paused", "restore", None, now_ms())
+            if a.get("machine") and a["machine"] in self.machines:
+                self.actor_machine[a["id"]] = a["machine"]
         for s in await self.repo.list_sessions(status="paused", limit=500):
             self.paused_sessions[s["id"]] = PauseInfo((s.get("meta") or {}).get("pause_reason", "paused"),
                                                       "restore", None, s["last_ms"])
@@ -390,6 +400,12 @@ class Watchdog:
     async def _apply_saved_settings(self) -> None:
         saved = await self.repo.get_settings()
         for key, value in saved.items():
+            if key == "machines":
+                for k, m in (value or {}).items():
+                    if isinstance(m, dict) and k != "local":
+                        self.machines[k] = {**self._machine_row(k, m.get("name") or k, m.get("ip") or "", False),
+                                            **{f: m[f] for f in ("status", "first_seen_ms", "last_seen_ms") if f in m}}
+                continue
             if key == "paused_projects":
                 for name, p in (value or {}).items():
                     self.paused_projects[name] = PauseInfo(p.get("reason", "paused"), p.get("by", "rule"),
@@ -443,7 +459,7 @@ class Watchdog:
                 continue
             self.known_sessions.discard(sid)
             for d in (self.session_seq, self.session_light, self.session_actor, self.session_last, self.unanswered,
-                      self.stop_seen):
+                      self.stop_seen, self.session_project):
                 d.pop(sid, None)
             ev = self.pending_eval.get(sid)
             if ev is None or ev.is_set():
@@ -492,8 +508,17 @@ class Watchdog:
         ua = headers.get("user-agent", "")
         agent = headers.get(f"{brand.HEADER_PREFIX}agent")
         tool, default = "api", f"{provider.capitalize()} agent"
-        if "claude-cli" in ua or "claude-code" in ua.lower() or headers.get("x-claude-code-session-id"):
+        low = ua.lower()
+        if "claude-cli" in ua or "claude-code" in low or headers.get("x-claude-code-session-id"):
             tool, default = "claude-code", "Claude Code"
+        elif "openclaw" in low or "clawdbot" in low or "moltbot" in low:
+            tool, default = "openclaw", "OpenClaw"
+        elif "codex" in low or headers.get("originator", "").startswith("codex"):
+            tool, default = "codex", "Codex CLI"
+        elif "aider" in low:
+            tool, default = "aider", "Aider"
+        elif low.startswith(("ollama-python", "ollama-js", "ollama/")):
+            tool, default = "ollama-client", "Ollama client"
         elif ua.startswith("OpenAI/"):
             tool, default = "openai-sdk", "OpenAI SDK agent"
         elif ua.lower().startswith("anthropic/"):
@@ -525,18 +550,88 @@ class Watchdog:
             g.daily_budget_usd += bonus[1]
         return g
 
-    def prepare(self, provider: str, protocol: str, info: RequestInfo, headers: Any) -> CallContext:
+    def prepare(self, provider: str, protocol: str, info: RequestInfo, headers: Any, client: str = "") -> CallContext:
         actor_id, name, sid, tool, billing = self.identify(headers, info, provider)
         self.actor_names.setdefault(actor_id, name)
         project = clean_name(headers.get(f"{brand.HEADER_PREFIX}project")) or None
         ctx = CallContext(provider=provider, protocol=protocol, request=info, actor_id=actor_id, actor_name=name,
                           session_id=sid, tool=tool, billing=billing, guard=self.guardrails_for(actor_id),
                           project=project)
+        if project:
+            self.session_project[sid] = project
+        try:
+            self._see_machine(ctx, client, clean_name(headers.get(f"{brand.HEADER_PREFIX}machine")))
+        except Exception:  # noqa: BLE001 - bookkeeping must never stop a call
+            log.exception("machine bookkeeping failed")
         try:
             ctx.renamed_from = self._conversation_owner(ctx)
         except Exception:  # noqa: BLE001 - bookkeeping must never stop a call
             log.exception("conversation owner check failed")
         return ctx
+
+    # ------------------------------------------------------------------ machines (the agent office)
+    @staticmethod
+    def _machine_row(key: str, name: str, ip: str, local: bool) -> dict[str, Any]:
+        now = now_ms()
+        return {"key": key, "name": name or ("This computer" if local else ip or key), "ip": ip,
+                "status": "known" if local else "new", "local": local, "first_seen_ms": now, "last_seen_ms": now}
+
+    def _see_machine(self, ctx: CallContext, client: str, named: str) -> None:
+        """Which machine the call came from: the name `haltdog env` or `haltdog join` put in x-haltdog-machine,
+        else its address; calls from this computer are "local". A machine seen for the first time is new: it
+        works, and a person is told so (Mac mini set up last night? Here it is)."""
+        ip = (client or "").strip()
+        local = not ip or ip.startswith(_LOOPBACK)
+        key = "local" if local and not named else (slug(named) if named else ip)
+        m = self.machines.get(key)
+        if m is None:
+            while len(self.machines) >= _MACHINES_KEPT:
+                old = min((k for k, v in self.machines.items() if k != "local" and v.get("status") != "blocked"),
+                          key=lambda k: self.machines[k].get("last_seen_ms") or 0, default=None)
+                if old is None:
+                    break
+                self.machines.pop(old)
+            m = self.machines[key] = self._machine_row(key, named or ("" if local else ip), "" if local else ip,
+                                                       local and not named)
+            if not m["local"]:
+                self.spawn(self._new_machine(dict(m), ctx.actor_name, ctx.session_id))
+        m["last_seen_ms"] = now_ms()
+        if ip and not local and m.get("ip") != ip:
+            m["ip"] = ip
+        ctx.machine = key
+        if self.actor_machine.get(ctx.actor_id) != key:
+            self.actor_machine[ctx.actor_id] = key
+            if ctx.actor_id in self.known_actors:
+                self.spawn(self.repo.update_actor(ctx.actor_id, machine=key))
+
+    async def _save_machines(self) -> None:
+        await self.repo.set_settings({"machines": {
+            k: {f: m.get(f) for f in ("name", "ip", "status", "first_seen_ms", "last_seen_ms")}
+            for k, m in self.machines.items() if k != "local"}})
+
+    async def _new_machine(self, m: dict[str, Any], agent: str, session_id: str) -> None:
+        await self._save_machines()
+        await self.repo.audit("system", "machine_seen", {"machine": m["name"], "address": m["ip"], "agent": agent})
+        self.publish({"type": "machine", "key": m["key"], "name": m["name"]})
+        where = f"{m['name']} ({m['ip']})" if m["ip"] and m["ip"] != m["name"] else m["name"]
+        await self.send_alert(Alert(
+            kind="machine", agent=agent, label="new_machine", rule_id="", rule_name="New machine",
+            summary=f"A new machine is calling through {brand.NAME}: {where}", session_id=session_id,
+            signal_id=None, spent_usd=0.0, saved_usd=0.0, kill_ms=None,
+            dashboard_url=f"{self.settings.dashboard_url}/office"))
+
+    async def set_machine(self, key: str, by: str, *, status: str | None = None, name: str | None = None) -> bool:
+        m = self.machines.get(key)
+        if m is None:
+            return False
+        if status in ("known", "blocked") and not (key == "local" and status == "blocked"):
+            m["status"] = status
+        if name:
+            m["name"] = clean_name(name)[:80] or m["name"]
+        await self._save_machines()
+        await self.repo.audit(by, "machine_changed", {"machine": m["name"], "status": m["status"]})
+        self.publish({"type": "machine", "key": key, "name": m["name"]})
+        return True
 
     def _first_seen(self, key: str, now: int) -> int:
         seen = self.name_first_seen.get(key)
@@ -624,6 +719,10 @@ class Watchdog:
                          f"until a person resumes them at {url}{tg}. Do not retry.", "all_paused")
         if ctx is None:
             return None
+        m = self.machines.get(ctx.machine)
+        if m is not None and m.get("status") == "blocked":
+            return Block(f"{brand.NAME}: calls from {m['name']} are blocked. A person can allow that machine again "
+                         f"in the agent office at {url}/office. Do not retry.", "machine_blocked")
         p = self.paused_actors.get(ctx.actor_id)
         if p:
             return Block(f"{brand.NAME} paused agent '{ctx.actor_name}': {p.reason}. It costs nothing while paused. "
@@ -1334,7 +1433,8 @@ class Watchdog:
     # ------------------------------------------------------------------ persistence
     async def _ensure_actor_session(self, ctx: CallContext) -> None:
         if ctx.actor_id not in self.known_actors:
-            await self.repo.upsert_actor(ctx.actor_id, ctx.actor_name, tool=ctx.tool, billing=ctx.billing)
+            await self.repo.upsert_actor(ctx.actor_id, ctx.actor_name, tool=ctx.tool, billing=ctx.billing,
+                                         machine=ctx.machine)
             self.known_actors.add(ctx.actor_id)
         if ctx.session_id not in self.known_sessions:
             title = (mask(ctx.request.first_user_text, limit=90).strip() or None) if self.settings.record_level >= 1 else None
@@ -1351,7 +1451,8 @@ class Watchdog:
         written in one transaction (with the agent and task the first time they are seen)."""
         item = StepWrite(step=record, actor_id=ctx.actor_id, light=light)
         if ctx.actor_id not in self.known_actors:
-            item.actor = {"actor_id": ctx.actor_id, "name": ctx.actor_name, "tool": ctx.tool, "billing": ctx.billing}
+            item.actor = {"actor_id": ctx.actor_id, "name": ctx.actor_name, "tool": ctx.tool, "billing": ctx.billing,
+                          "machine": ctx.machine}
             self.known_actors.add(ctx.actor_id)
         if ctx.session_id not in self.known_sessions:
             title = (mask(ctx.request.first_user_text, limit=90).strip() or None) if self.settings.record_level >= 1 else None

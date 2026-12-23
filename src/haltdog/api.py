@@ -18,6 +18,7 @@ from . import __version__, auditlog, brand, entitlements, pricing
 from .alerts.channels import Alert, TelegramChannel
 from .config import LIMITS, check_limit
 from .core import SETTING_KEYS, Watchdog
+from .office import office
 from .report.card import SIZES as CARD_SIZES
 from .report.card import incident_card_svg, summary_card_svg
 from .report.tips import compute as savings_tips
@@ -188,6 +189,28 @@ async def pause_session(session_id: str, request: Request) -> dict[str, Any]:
 @router.post("/sessions/{session_id}/resume")
 async def resume_session(session_id: str, request: Request, body: ResumeBody | None = None) -> dict[str, Any]:
     await wd_of(request).resume_session(session_id, "dashboard", extend_steps=(body.steps if body else 10))
+    return {"ok": True}
+
+
+@router.get("/office")
+async def office_view(request: Request) -> dict[str, Any]:
+    """The agent office: each agent's desk on its machine, and what it is doing now."""
+    return await office(wd_of(request))
+
+
+class MachineIn(BaseModel):
+    status: str | None = None  # known | blocked
+    name: str | None = None
+
+
+@router.put("/machines/{key}")
+async def put_machine(key: str, body: MachineIn, request: Request) -> dict[str, Any]:
+    if body.status is not None and body.status not in ("known", "blocked"):
+        raise HTTPException(400, "status must be known or blocked")
+    if key == "local" and body.status == "blocked":
+        raise HTTPException(400, "this computer cannot be blocked; pause its agents instead")
+    if not await wd_of(request).set_machine(key, "dashboard", status=body.status, name=body.name):
+        raise HTTPException(404, "no such machine")
     return {"ok": True}
 
 

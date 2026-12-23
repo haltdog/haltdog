@@ -17,6 +17,7 @@ templates = Jinja2Templates(directory=str(HERE / "templates"))
 
 NAV = [
     {"key": "overview", "href": "/", "icon": "grid", "label": "Command center"},
+    {"key": "office", "href": "/office", "icon": "office", "label": "Agent office"},
     {"key": "sessions", "href": "/sessions", "icon": "tasks", "label": "Tasks"},
     {"key": "agents", "href": "/agents", "icon": "users", "label": "Agents"},
     {"key": "rules", "href": "/rules", "icon": "shield", "label": "Rules & modes"},
@@ -33,6 +34,7 @@ NAV = [
 
 PAGES = {
     "overview": "Command center",
+    "office": "Agent office",
     "sessions": "Tasks",
     "session": "Task detail",
     "agents": "Agents",
@@ -68,7 +70,7 @@ def mount_dashboard(app: FastAPI) -> None:
     async def session(request: Request, session_id: str):
         return render(request, "session", session_id)
 
-    for key in ("agents", "rules", "providers", "alerts", "reports", "demo", "connect", "plan", "settings"):
+    for key in ("office", "agents", "rules", "providers", "alerts", "reports", "demo", "connect", "plan", "settings"):
         def make(k: str):
             async def handler(request: Request):
                 return render(request, k)

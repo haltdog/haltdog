@@ -25,7 +25,7 @@
   const dayLabel = (d) => new Date(d + "T00:00:00").toLocaleDateString("en-AU", { day: "numeric", month: "short" });
   const LIGHT = { red: ["red", "Needs you"], yellow: ["orange", "Keep an eye"], green: ["green", "Healthy"] };
   const PROVIDERS = { anthropic: "Claude", openai: "OpenAI", gemini: "Gemini", deepseek: "DeepSeek", ollama: "Ollama", "demo-anthropic": "Demo" };
-  const TOOLS = { "claude-code": "Claude Code", claude_code: "Claude Code", anthropic: "Anthropic SDK", openai: "OpenAI SDK", langgraph: "LangGraph", crewai: "CrewAI", autogen: "AutoGen", gemini: "Gemini", deepseek: "DeepSeek", ollama: "Ollama", api: "API", demo: "Demo" };
+  const TOOLS = { "claude-code": "Claude Code", claude_code: "Claude Code", anthropic: "Anthropic SDK", openai: "OpenAI SDK", langgraph: "LangGraph", crewai: "CrewAI", autogen: "AutoGen", gemini: "Gemini", deepseek: "DeepSeek", ollama: "Ollama", api: "API", demo: "Demo", openclaw: "OpenClaw", codex: "Codex CLI", aider: "Aider", "ollama-client": "Ollama client", "openai-sdk": "OpenAI SDK", "anthropic-sdk": "Anthropic SDK", "gemini-sdk": "Gemini SDK" };
   const view = window.HD.view;
   const root = $("#page");
   const state = { ov: null };
@@ -248,7 +248,7 @@
       if (ev.type === "demo") { if (view === "demo") demoEvent(ev); return; }
       if (ev.type === "approval" || ev.type === "approval_done") { showApprovals(); return; }
       if (ev.type === "signal" && view !== "demo" && (ev.disposition === "paused" || ev.disposition === "blocked")) toast(`${ev.agent || "An agent"} ${ev.disposition === "paused" ? "stopped" : "blocked"}: ${ev.summary || ""}`);
-      if (["overview", "sessions", "session", "agents", "providers", "connect"].includes(view)) {
+      if (["overview", "office", "sessions", "session", "agents", "providers", "connect"].includes(view)) {
         clearTimeout(pending); pending = setTimeout(() => { state.ov = null; render(true); refreshTop(); }, 500);
       }
     };
@@ -557,6 +557,60 @@
       toast("Saved. New limits apply to the next request."); render(true);
     });
   }
+
+  // ---------------- agent office
+  // Each agent at its desk on the machine it runs on: really working (making progress), going round in circles,
+  // waiting for you, paused or idle. Refreshed live, and every 20 s so "idle" and "min ago" stay true.
+  const DESK = { waiting: ["blue", "Needs you"], paused: ["red", "Paused"], looping: ["orange", "Looping"], check: ["orange", "Check its work"], stuck: ["orange", "No progress"], working: ["green", "Working"], idle: ["grey", "Idle"] };
+  let officeTimer = null;
+  PAGES.office = async () => {
+    const d = await api("/office");
+    clearTimeout(officeTimer);
+    officeTimer = setTimeout(() => { if (view === "office") render(true); }, 20000);
+    if (!d.desks.length) {
+      root.innerHTML = pageHead("Nobody at their desk yet.", "Every agent that calls through Haltdog gets a desk here, on the machine it runs on.") + `<div class="card"><div class="empty">${icon("office", "ic-big")}<h2>No agents yet</h2><p>Agents on this computer and on other machines appear after their first request.</p><div class="row"><a class="btn primary" href="/connect">Connect an agent</a></div></div></div>`;
+      return;
+    }
+    const c = d.counts, parts = [];
+    if (c.working) parts.push(`${word(c.working)} working`);
+    if (c.waiting) parts.push(`${word(c.waiting)} need${c.waiting === 1 ? "s" : ""} you`);
+    if (c.looping + c.stuck + c.check) parts.push(`${word(c.looping + c.stuck + c.check)} not getting anywhere`);
+    if (c.paused) parts.push(`${word(c.paused)} paused`);
+    if (c.idle) parts.push(`${word(c.idle)} idle`);
+    const title = c.waiting ? `${cap(word(c.waiting))} agent${c.waiting === 1 ? " needs" : "s need"} you.` : (c.looping + c.stuck + c.check) ? "Some agents are not getting anywhere." : c.paused ? `${cap(word(c.paused))} agent${c.paused === 1 ? " is" : "s are"} paused.` : c.working ? "Your agents are at work." : "Everyone is resting.";
+    const desk = (a, i) => {
+      const [cls, label] = DESK[a.status] || DESK.idle;
+      const task = a.task && a.task.id ? `<a class="task-link" href="/sessions/${encodeURIComponent(a.task.id)}">Open task</a>` : "";
+      const more = Object.entries(a.tasks || {}).filter(([k]) => k !== a.status).map(([k, n]) => `${num(n)} ${DESK[k][1].toLowerCase()}`).join(" · ");
+      const btn = a.agent_paused ? `<button class="btn primary" type="button" data-aresume="${esc(a.agent_id)}">Resume</button>`
+        : a.status === "paused" && a.task ? `<button class="btn primary" type="button" data-resume="${esc(a.task.id)}">Resume</button>`
+          : `<button class="btn" type="button" data-apause="${esc(a.agent_id)}">Pause</button>`;
+      return `<div class="card agent desk ${cls}"><div class="head">${avatar(a.agent, i)}<div><b>${esc(a.agent)}</b><small>${esc(TOOLS[a.tool] || cap(String(a.tool || "API")))}</small></div></div>
+        <div class="line">${status(cls, label)}<span class="muted">${ago(a.last_ms)}</span></div>
+        <p class="doing">${esc(a.status_text)}</p>
+        <div class="facts">${plural(a.calls_10m, "call")} in the last 10 min · ${money(a.cost_today_usd)} today${a.task && a.task.steps ? `<br>This task: ${plural(a.task.steps, "call")}, ${money(a.task.cost_usd)}` : ""}${more ? `<br>Other tasks: ${esc(more)}` : ""}</div>
+        <div class="foot">${btn}${task}</div></div>`;
+    };
+    const machine = (m) => {
+      const list = d.desks.filter((x) => x.machine === m.key);
+      const where = m.local ? `This computer (${esc(d.this_computer)})` : esc(m.ip || "");
+      const badge = m.status === "new" ? pill("blue", "New") : m.status === "blocked" ? pill("red", "Blocked") : "";
+      const acts = m.local || !m.key ? "" : m.status === "blocked" ? `<button class="btn primary" type="button" data-mallow="${esc(m.key)}">Allow again</button>`
+        : `${m.status === "new" ? `<button class="btn" type="button" data-mknown="${esc(m.key)}">I know it</button>` : ""}<button class="link-btn" type="button" data-mrename="${esc(m.key)}" data-mname="${esc(m.name)}">Rename</button><button class="link-btn danger" type="button" data-mblock="${esc(m.key)}" data-mname="${esc(m.name)}">Block</button>`;
+      return `<div class="section-head machine-head"><h2>${icon(m.local ? "office" : "grid")} ${esc(m.local ? "This computer" : m.name)}</h2>${badge}<span class="aside">${[m.local ? "" : where, plural(list.length, "agent"), m.last_seen_ms ? ago(m.last_seen_ms) : ""].filter(Boolean).join(" · ")}</span>${acts}</div>
+        ${list.length ? `<div class="agents">${list.map(desk).join("")}</div>` : `<div class="card tight"><p class="muted">${m.status === "blocked" ? "Calls from this machine are refused." : "No agent has called from here recently."}</p></div>`}`;
+    };
+    root.innerHTML = pageHead(title, cap(parts.join(" · ")) + ".") + d.machines.map(machine).join("");
+    const mput = async (key, body, msg) => { await api(`/machines/${encodeURIComponent(key)}`, { method: "PUT", body }); toast(msg); render(true); };
+    $$("[data-mknown]").forEach((b) => b.onclick = () => mput(b.dataset.mknown, { status: "known" }, "Marked as one of yours."));
+    $$("[data-mallow]").forEach((b) => b.onclick = () => mput(b.dataset.mallow, { status: "known" }, "Calls from this machine work again."));
+    $$("[data-mblock]").forEach((b) => b.onclick = async () => {
+      if (await confirmBox({ title: `Block ${b.dataset.mname}?`, body: "Every agent call from that machine is refused until you allow it again.", ok: "Block" })) mput(b.dataset.mblock, { status: "blocked" }, "Blocked.");
+    });
+    $$("[data-mrename]").forEach((b) => b.onclick = () => sheet(`Rename ${b.dataset.mname}`, `<label class="f" for="f-mn">Name</label><input id="f-mn" name="name" type="text" maxlength="80" value="${esc(b.dataset.mname)}">`, async (f) => mput(b.dataset.mrename, { name: f.name.value }, "Renamed.")));
+    $$("[data-apause]").forEach((b) => b.onclick = async () => { await api(`/agents/${encodeURIComponent(b.dataset.apause)}/pause`, { body: {} }); toast("Agent paused."); render(true); });
+    $$("[data-aresume]").forEach((b) => b.onclick = async () => { await api(`/agents/${encodeURIComponent(b.dataset.aresume)}/resume`, { body: {} }); toast("Agent resumed."); render(true); });
+  };
 
   // ---------------- rules & modes
   const GROUPS = [

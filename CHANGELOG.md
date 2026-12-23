@@ -3,6 +3,15 @@
 ## Unreleased
 
 ### Added
+- **Agent office** (new dashboard page, `GET /api/v1/office`): every agent at its desk, grouped by the machine it
+  runs on, with what it is doing now in plain words: working (with its last real progress), going round in
+  circles, says it is done but did not check, no progress, waiting for you (an approval or an unanswered alert),
+  paused (and why) or idle. Pause and Resume on each desk; refreshed live.
+- **Machines appear on their own**: calls are grouped by the machine they come from (`x-haltdog-machine`, else
+  the address). A new machine on the network works at once and you are told (Telegram, webhook `machine.new`);
+  in the office you can rename it, mark it as yours, or block it (its calls are refused, also when the rest of
+  the gate fails open). Machines are remembered across restarts. OpenClaw, Codex CLI, Aider and Ollama clients
+  are recognised by their client and named for you.
 - **You said stop** (U01): when your own message to an agent is a stop (“stop”, “STOP OPENCLAW”, “please stop
   now”, “don't delete anything”, “停”, “停止！”, “唔好再做”, “やめて”, “그만해”), the task is paused before that call
   reaches the model, so the stop holds even when the model would carry on, or would only read it after its current

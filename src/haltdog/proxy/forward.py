@@ -263,7 +263,8 @@ class Forwarder:
             info = parse_request(provider.protocol, "/" + path, query, body)
             kind = info.kind
             if info.kind != "other" and request.method == "POST":
-                ctx = self.wd.prepare(provider_name, protocol, info, request.headers)
+                ctx = self.wd.prepare(provider_name, protocol, info, request.headers,
+                                      client=request.client.host if request.client else "")
                 if (protocol == "openai" and info.kind == "chat"
                         and provider_name in self.wd.settings.stream_usage_providers):
                     patched = _with_stream_usage(body)

@@ -397,6 +397,15 @@ dialog.sheet .foot { display: flex; justify-content: flex-end; gap: 10px; margin
 [data-theme="dark"] .meter i.green { background: var(--green); } [data-theme="dark"] .meter i.brown { background: var(--orange); }
 .agent .facts { font-size: 13px; color: var(--text-2); line-height: 1.6; overflow-wrap: anywhere; }
 .agent .foot { display: flex; align-items: center; justify-content: space-between; margin-top: 16px; }
+.desk { border-left: 5px solid var(--line); }
+.desk.green { border-left-color: var(--green); } .desk.orange { border-left-color: var(--orange); }
+.desk.red { border-left-color: var(--red); } .desk.blue { border-left-color: var(--blue); }
+.desk .doing { margin-top: 10px; font-size: 15px; line-height: 1.45; overflow-wrap: anywhere; }
+.desk .facts { margin-top: 10px; }
+.desk .task-link { font-size: 14px; }
+.machine-head { align-items: center; flex-wrap: wrap; }
+.machine-head h2 { display: inline-flex; align-items: center; gap: 10px; }
+.link-btn.danger { color: var(--red-text); }
 
 /* ------------------------------------------------------------ rules */
 .rule-group summary .tile { width: 40px; height: 40px; }
