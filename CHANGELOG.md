@@ -25,6 +25,11 @@
   gone) is alerted once, and Settings > Self-check has **Connect again**. A hook naming a Haltdog program that has
   moved, which would let every command through unchecked, is pointed at this Haltdog by itself, and undo still
   takes it out. `GET/POST /api/v1/selfcheck`, `POST /api/v1/selfcheck/reconnect`; alert event `selfcheck.problem`.
+- **Takes more power (X13) asks about three more ways in:** an SSH key written into `authorized_keys` from the
+  shell (`echo … >> ~/.ssh/authorized_keys`, `tee -a`, a copy onto it; a key sent to another host over `ssh` stays
+  fine), giving someone access to a GitHub repository or organisation through `gh api … PUT`, and a tool that
+  changes the bank account payouts go to. Checked against the 33,520 tldr examples and 1,021 system scripts with no
+  new alarms.
 - **Add-ons can tighten limits for a while.** `wd.guard_adjusters` (called with each agent's guardrails as they
   are worked out) and `wd.timeout_adjusters` (the minutes an unanswered alert waits) let an add-on lower a budget
   or shorten the wait, for example at night. An adjuster that fails changes nothing.

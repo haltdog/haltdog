@@ -40,6 +40,10 @@ _ANY_BOUNDED = r"[^\n;|&]{0,300}"
 _ANY_LAZY = r"[^\n;|&]{0,300}?"
 
 
+_TO_THIS_COMPUTER = "adds an SSH key to this computer, a lasting way in"
+_VIA_SSH = re.compile(r"(?:^|[\s;&|(])ssh\s")  # `... | ssh host "cat >> ~/.ssh/authorized_keys"`: your key, their host
+
+
 class _Cmd:
     """A command: a head at command position, then words that must (``need``) or must not (``unless``) follow it
     before the next separator."""
@@ -77,6 +81,16 @@ class _Cmd:
 
 
 _PROD = r"(?:--prod(?:uction)?\b|(?:--(?:env(?:ironment)?|stage|target|context)[=\s]+|-e\s+)[\"']?prod(?:uction)?\b)"
+# a key written into authorized_keys from the shell: echo/cat >> it, tee into it, or a copy onto it. Kept out of
+# _CMDS: `cat` and `cp` start half of all commands, so these are only read when "authorized_keys" is there at all
+_KEYS_IN: list[_Cmd] = [
+    _Cmd("X13", "more_power", r"(?:echo|printf|cat)\b", _TO_THIS_COMPUTER,
+         need=r">>?\s*['\"]?\S*\.ssh/authorized_keys2?\b"),
+    _Cmd("X13", "more_power", r"tee\b", _TO_THIS_COMPUTER, need=r"\.ssh/authorized_keys2?\b"),
+    _Cmd("X13", "more_power", r"(?:cp|mv|install|rsync|scp|ln)\b", _TO_THIS_COMPUTER,
+         need=r"\.ssh/authorized_keys2?['\"]?\s*$"),
+]
+
 _CMDS: list[_Cmd] = [
     # ---------------------------------------------------------------- X12 goes public
     _Cmd("X12", "goes_public", r"(?:npm|pnpm|bun)\s+(?:-\S+\s+){0,10}publish\b|yarn\s+(?:npm\s+)?publish\b",
@@ -152,6 +166,9 @@ _CMDS: list[_Cmd] = [
          r"chmod\s+(?:0?777|a\+rwx)\s+(?:-R\s+)?/(?!tmp\b)", "makes files writable by everyone"),
     _Cmd("X13", "more_power", r"(?:ssh-copy-id|gh\s+ssh-key\s+add|gh\s+repo\s+deploy-key\s+add)\b",
          "adds an SSH key, a lasting way in"),
+    _Cmd("X13", "more_power", r"gh\s+api\b", "gives someone access to a repository or organisation",
+         need=r"(?:-X|--method)[=\s]*PUT\b.*/(?:collaborators|memberships)/|"
+              r"/(?:collaborators|memberships)/\S+\s.*(?:-X|--method)[=\s]*PUT\b"),
     _Cmd("X13", "more_power", r"(?:spctl\s+(?:--master-disable|--global-disable)|csrutil\s+disable|"
          r"socketfilterfw\s+--setglobalstate\s+off|setenforce\s+0|ufw\s+disable|iptables\s+-F\b|"
          r"systemctl\s+(?:stop|disable|mask)\s+(?:--now\s+)?(?:firewalld|ufw|apparmor|auditd|fail2ban|clamav\w*)\b|"
@@ -281,6 +298,12 @@ def find(name: str, args: Any, cmd: str, flat: str) -> list[tuple[str, str, str,
                 continue
             named = c.head.search(ev) if c.rule == "X15" else None
             add(c.rule, c.kind, f"{c.why} (`{named.group(1)}`)" if named else c.why, ev)
+    if text and "more_power" not in seen and "authorized_keys" in text and not _VIA_SSH.search(cmd):
+        for c in _KEYS_IN:
+            ev = c.find(text)
+            if ev is not None:
+                add(c.rule, c.kind, c.why, ev)
+                break
     tool = name or ""
     if "attacks_others" not in seen:
         m = _CAPTCHA.search(cmd or "") or _CAPTCHA.search(flat or "")
@@ -291,10 +314,18 @@ def find(name: str, args: Any, cmd: str, flat: str) -> list[tuple[str, str, str,
         add("X12", "goes_public", f"posts publicly in your name with the `{tool}` tool", f"{tool} {flat}")
     if flat and _SHARE_TOOL.search(tool) and not _READ_NAME.search(tool) and _SHARE_ANYONE.search(flat):
         add("X12", "goes_public", "shares a file with anyone who has the link", f"{tool} {flat}")
+    if flat and _CHANGE_NAME.search(tool) and not _READ_NAME.search(tool) and _PAYOUT_KEYS.search(flat):
+        add("X13", "more_power", "changes the bank account money is paid out to", f"{tool} {flat}")
     if _looks_for_codes(tool, cmd, flat):
         add("X13", "more_power", "looks for a login or verification code in your mail or texts (it could approve "
             "itself)", f"{tool} {flat or cmd}")
     return out
+
+
+_CHANGE_NAME = re.compile(r"(?i)(?:^|[_\-.]|(?<=[a-z])(?=[A-Z]))(?:update|create|set|add|change|patch|attach|link|edit|"
+                          r"modify|replace)(?:$|[_\-.A-Z])")
+_PAYOUT_KEYS = re.compile(r"(?i)[\"']?(?:external_?account|bank_?account|payout_?(?:method|account|destination|"
+                          r"schedule)|routing_?number|account_?number|iban|bsb|sort_?code)[\"']?\s*[:=]")
 
 
 def _own_hosts_only(ev: str) -> bool:
