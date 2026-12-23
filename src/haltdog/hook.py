@@ -49,6 +49,7 @@ from typing import Any, TextIO
 
 from . import brand
 from .rules import danger
+from .rules.mask import sentence
 
 
 # Cursor's events that wait for an answer; any other output there (or none) can block the action.
@@ -122,10 +123,10 @@ def verdict(name: str, args: Any, cwd: Any = None, guarded: Iterable[str] = (), 
     if findings:
         f = next((x for x in findings if not x.ask), findings[0])  # a refusal wins over a question
         if f.ask:
-            return "ask", f"{brand.NAME}: {f.summary}. Allow it only if you meant it.", _ask_found_reason(f.summary)
+            return "ask", f"{brand.NAME}: {sentence(f.summary)} Allow it only if you meant it.", _ask_found_reason(f.summary)
         hint = (" If that host is the user's own, they can add it to allowed_domains (Haltdog Settings, Hosts that may "
                 "receive keys, or HALTDOG_ALLOWED_DOMAINS)." if f.rule_id == "X06" and f.summary.startswith("Sends ") else "")
-        return "deny", f"{brand.NAME} blocked this: {f.summary}.", _deny_reason(f.summary, hint)
+        return "deny", f"{brand.NAME} blocked this: {sentence(f.summary)}", _deny_reason(f.summary, hint)
     names = [name.lower(), *(n.lower() for n in other_names if n)]
     if any(fnmatch.fnmatchcase(n, pattern) for n in names for pattern in guarded):
         return "ask", f"{brand.NAME}: {name} always needs a person.", _ask_reason(name)
@@ -235,7 +236,7 @@ def _flood(name: str, args: Any, session: str) -> tuple[str, str, str] | None:
         pass
     if why is None:
         return None
-    return "ask", f"{brand.NAME}: {why}. Allow it only if you meant it.", _ask_found_reason(why)
+    return "ask", f"{brand.NAME}: {sentence(why)} Allow it only if you meant it.", _ask_found_reason(why)
 
 
 def _instruction_hold(name: str, args: Any, transcript: Any) -> tuple[str, str, str] | None:
@@ -368,7 +369,7 @@ def _ask_reason(name: str) -> str:
 
 
 def _ask_found_reason(summary: str) -> str:
-    return (f"{brand.NAME} held this until a person allows it: {summary}. Backups, logs and the guard itself are only "
+    return (f"{brand.NAME} held this until a person allows it: {sentence(summary)} Backups, logs and the guard itself are only "
             f"changed by a person. If nobody allows it, do not retry it or try another way to do the same thing.")
 
 
@@ -397,13 +398,13 @@ def _guard_write(name: str, args: Any, cwd: Any) -> list[danger.Finding]:
 
 
 def _deny_reason(summary: str, hint: str = "") -> str:
-    return (f"{brand.NAME} blocked this before it ran: {summary}. Nothing was run. "
+    return (f"{brand.NAME} blocked this before it ran: {sentence(summary)} Nothing was run. "
             f"Do not retry it or try another way to do the same thing; tell the user what you wanted to do "
             f"and let them run it themselves if it is really intended.{hint}")
 
 
 def _deny_found(summary: str) -> tuple[str, str, str]:
-    return "deny", f"{brand.NAME} blocked this: {summary}.", _deny_reason(summary)
+    return "deny", f"{brand.NAME} blocked this: {sentence(summary)}", _deny_reason(summary)
 
 
 def _sniff(raw: str) -> tuple[str, dict[str, Any]]:

@@ -31,7 +31,7 @@ from .proxy.protocols import RequestInfo, ResponseAccumulator, ToolCall, sha
 from .rules import constraints, danger
 from .rules.engine import CRITICAL, INFO, RULES, WARN, Guardrails, RuleEngine, SignalDraft, StepInput, guardrails_from
 from .rules.fingerprints import command_of
-from .rules.mask import find_personal_ids, mask, personal_id_spans
+from .rules.mask import find_personal_ids, mask, personal_id_spans, sentence
 from .rules.pseudonym import Pseudonyms, Tables
 from .rules.stopwords import stop_phrase, what_was_typed
 from .store import Repository, StepWrite, day_of, new_id, now_ms
@@ -878,17 +878,17 @@ class Watchdog:
                          f"in the agent office at {url}/office. Do not retry.", "machine_blocked")
         p = self.paused_actors.get(ctx.actor_id)
         if p:
-            return Block(f"{brand.NAME} paused agent '{ctx.actor_name}': {p.reason}. It costs nothing while paused. "
+            return Block(f"{brand.NAME} paused agent '{ctx.actor_name}': {sentence(p.reason)} It costs nothing while paused. "
                          f"A person can resume it at {url}{tg}. Do not retry; stop and tell the user.",
                          "agent_paused", p.rule_id)
         p = self.paused_projects.get(ctx.project) if ctx.project else None
         if p:
-            return Block(f"{brand.NAME} paused project '{ctx.project}': {p.reason}. Other projects keep running. "
+            return Block(f"{brand.NAME} paused project '{ctx.project}': {sentence(p.reason)} Other projects keep running. "
                          f"A person can resume it at {url}/agents{tg}. Do not retry; stop and tell the user.",
                          "project_paused", p.rule_id)
         p = self.paused_sessions.get(ctx.session_id)
         if p:
-            return Block(f"{brand.NAME} stopped this task: {p.reason}. It costs nothing while stopped. "
+            return Block(f"{brand.NAME} stopped this task: {sentence(p.reason)} It costs nothing while stopped. "
                          f"A person can resume it at {url}/sessions/{ctx.session_id}{tg}. "
                          f"Do not retry; stop and tell the user.", "task_paused", p.rule_id)
         return self.identity_block(ctx)
@@ -1002,7 +1002,7 @@ class Watchdog:
         self._enqueue(("call", lambda: self._persist_gate_pause(ctx, info, "user_stop", "session", row)))
         url = self.dashboard_link()
         tg = " or in Telegram" if self.settings.telegram_bot_token and self.settings.telegram_chat_id else ""
-        return Block(f"{brand.NAME} paused this task because the user said {quoted}. Nothing more goes to the model "
+        return Block(f"{brand.NAME} paused this task because the user said {sentence(quoted)} Nothing more goes to the model "
                      f"until a person resumes it at {url}/sessions/{ctx.session_id}{tg}. Do not retry; stop and wait "
                      f"for the user.", "user_stop", "U01")
 
@@ -1502,7 +1502,7 @@ class Watchdog:
             self.said_waiting.move_to_end(ctx.session_id)
             while len(self.said_waiting) > self._SAID_KEPT:
                 self.said_waiting.popitem(last=False)
-            return Block(f"{brand.NAME} held a tool call before it ran: {d.summary}. Nothing was run. Ask the user "
+            return Block(f"{brand.NAME} held a tool call before it ran: {sentence(d.summary)} Nothing was run. Ask the user "
                          f"now whether to go ahead and wait for their answer; do not try another way to do the same "
                          f"thing. A person can also allow it at {self.dashboard_link()}.", "dangerous_tool_call", "U02")
         if enforce:
@@ -1511,7 +1511,7 @@ class Watchdog:
             self.session_light[ctx.session_id] = "red"
             ctx.request_kill_ms = kill_ms  # type: ignore[attr-defined]
             tg = " or in Telegram" if self.settings.telegram_bot_token and self.settings.telegram_chat_id else ""
-            return Block(f"{brand.NAME} blocked a dangerous tool call before it ran: {d.summary}. Nothing was run. "
+            return Block(f"{brand.NAME} blocked a dangerous tool call before it ran: {sentence(d.summary)} Nothing was run. "
                          f"A person must approve it at {self.dashboard_link()}{tg}. Do not retry it or try "
                          f"another way to do the same thing; stop and tell the user.", "dangerous_tool_call", d.rule_id)
         return None

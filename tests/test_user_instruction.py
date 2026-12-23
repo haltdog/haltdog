@@ -161,6 +161,7 @@ async def test_the_instruction_holds_after_the_conversation_is_compacted(tmp_pat
         assert r.status_code == 403 and r.headers["x-haltdog-blocked"] == "dangerous_tool_call"
         msg = r.json()["error"]["message"]
         assert "don't action until I tell you" in msg and "Ask the user" in msg
+        assert 'tell you to." Nothing was run.' in msg  # the quote ends the sentence: no second full stop
         assert "s-2" not in wd.paused_sessions  # nothing stopped: the agent asks the person
         # reading still works
         model.next = [LIST]

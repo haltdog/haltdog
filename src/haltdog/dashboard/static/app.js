@@ -863,7 +863,7 @@
     res.innerHTML = `<div class="card result"><div><h2>${esc(head)}</h2><p class="muted" style="margin-top:10px">${esc(text)}</p>
       <div class="row" style="margin-top:22px">${ev.session_id ? `<a class="btn" href="/sessions/${encodeURIComponent(ev.session_id)}">Open the trace</a>` : ""}${stopped ? `<a class="btn" href="/reports">Get the report card</a>` : ""}</div>
       <div class="row" style="margin-top:18px"><button class="btn primary" type="button" id="demo-again">Run again</button></div></div>
-      ${stopped ? `<div>${phone({ agent: "Demo agent", summary: R.summary || R.text, spent: R.cost, saved: R.saved_usd || saved, killms: R.kill_ms }, true)}</div>` : ""}</div>`;
+      ${stopped ? `<div>${phone({ agent: "Demo agent", summary: R.summary || R.text, spent: R.cost, saved: saved || R.saved_usd, killms: R.kill_ms }, true)}</div>` : ""}</div>`;
     res.hidden = false; $("#run-row").hidden = true;
     $("#demo-again").onclick = runDemo;
   }

@@ -1,7 +1,7 @@
 """Key kinds beyond the big three: GitLab, Hugging Face, npm and PyPI tokens. Built from pieces so no scanner
 mistakes them for real ones."""
 
-from haltdog.rules.mask import find_secrets, mask
+from haltdog.rules.mask import find_secrets, mask, sentence
 
 
 def test_gitlab_hugging_face_npm_and_pypi_tokens_are_masked():
@@ -39,3 +39,12 @@ def test_login_billing_and_webhook_secrets_are_masked():
     for name, token in tokens.items():
         assert mask(f"set {token} now") == f"set [{name}] now"
     assert find_secrets("https://hooks.slack.com/services/ ya29. GOCSPX- whsec_ pdl_live_apikey_") == []
+
+
+def test_a_sentence_gets_one_full_stop():
+    assert sentence("Recursive delete of `~/`") == "Recursive delete of `~/`."
+    assert sentence('the user said "wait until I say."') == 'the user said "wait until I say."'
+    assert sentence('the user said "Stop!"') == 'the user said "Stop!"'
+    assert sentence("用戶話「唔好刪。」") == "用戶話「唔好刪。」"
+    assert sentence('the user said "stop"') == 'the user said "stop".'
+    assert sentence("deletes a file (rm)") == "deletes a file (rm)."

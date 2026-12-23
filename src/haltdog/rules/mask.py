@@ -360,6 +360,13 @@ def _mask_hidden(text: str) -> str:
     return text
 
 
+def sentence(text: str) -> str:
+    """The text with a full stop after it, unless it already ends a sentence (a quote can end in its own)."""
+    t = text.rstrip()
+    core = t.rstrip("\"'\u201d\u2019\u300d\u300f)")
+    return t if core.endswith((".", "!", "?", "\u3002", "\uff01", "\uff1f")) else t + "."
+
+
 def mask(text: str, *, pii: bool = True, limit: int | None = 400) -> str:
     if not text:
         return ""
