@@ -230,3 +230,23 @@ def test_cursor_and_copilot_hooks_and_wsl_are_reported(tmp_path, monkeypatch):
     assert doctor.in_wsl({"WSL_DISTRO_NAME": "Haltdog-Ubuntu"})
     c = doctor._reach("ollama", "http://127.0.0.1:1", {})
     assert c.status == WARN and "mirrored" in c.fix
+
+
+def test_doctor_runs_the_self_check_without_fixing_anything(tmp_path):
+    from haltdog import wire
+
+    home, data = tmp_path / "home", tmp_path / "data"
+    (home / ".claude").mkdir(parents=True)
+    (home / ".claude" / "settings.json").write_text(json.dumps({"permissions": {}}))
+    wire.Wiring(home, data, "http://127.0.0.1:8787").run(["claude-code"])
+    f = home / ".claude" / "settings.json"
+    d = json.loads(f.read_text())
+    d["env"].pop("ANTHROPIC_BASE_URL")
+    f.write_text(json.dumps(d))
+    before = f.read_text()
+    c = _by_name(run_checks({"HALTDOG_DATA_DIR": str(data), "HOME": str(home), "HALTDOG_PORT": str(_free_port())},
+                            online=False))
+    assert c["Guard self-test"].status == OK and "refused 4" in c["Guard self-test"].detail
+    assert c["Connected: Claude Code"].status == WARN and "address was taken out" in c["Connected: Claude Code"].detail
+    assert "Connect again" in c["Connected: Claude Code"].fix
+    assert f.read_text() == before  # read-only

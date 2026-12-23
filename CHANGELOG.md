@@ -4,6 +4,8 @@
 
 ### Added
 
+- **`haltdog doctor` runs the self-check too** (read-only): the guard's test commands, and whether each agent
+  `haltdog setup` connected still goes through Haltdog, with what to do when one does not.
 - **Your earlier instruction (U02).** When you tell an agent to hold off until you say so ("don't delete
   anything until I say", "ask me before you push", "don't send it yet", "唔好刪住，等我確認先", "未經我同意不要發送"),
   Haltdog keeps that outside the conversation, for the agent and project, and asks you before a call it covers

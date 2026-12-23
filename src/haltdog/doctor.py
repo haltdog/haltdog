@@ -283,6 +283,27 @@ def _agent_env(settings, env: dict[str, str]) -> list[Check]:
     return out
 
 
+def _selfcheck(settings, env: dict[str, str]) -> list[Check]:
+    """What Haltdog checks itself every 6 hours: the guard answers its test commands, and each agent `haltdog setup`
+    connected still goes through it. Read-only here: nothing is put right."""
+    from . import selfcheck
+
+    g = selfcheck.guard()
+    out = [Check("Guard self-test", OK if g.ok else FAIL, g.detail,
+                 "" if g.ok else "Reinstall Haltdog (npx haltdog setup) and run doctor again.")]
+    home = env.get("HOME") or env.get("USERPROFILE")
+    if not home:
+        return out
+    try:
+        items = selfcheck.wiring(Path(settings.data_dir), Path(home), fix=False)
+    except Exception as exc:  # noqa: BLE001 - doctor reports, it never fails on one check
+        return out + [Check("Connected agents", WARN, f"could not be checked ({exc.__class__.__name__})")]
+    for item in items:
+        out.append(Check(f"Connected: {item.name}", OK if item.ok else WARN, item.detail, "" if item.ok else
+                         "Open Settings > Self-check and press Connect again, or run: haltdog setup"))
+    return out
+
+
 def _claude_hook(env: dict[str, str]) -> Check | None:
     """Whether Claude Code runs `haltdog hook` (optional: it also checks tool calls that never pass the proxy)."""
     home = env.get("HOME") or env.get("USERPROFILE")
@@ -392,6 +413,7 @@ def run_checks(env: dict[str, str] | None = None, *, online: bool = True) -> lis
     if online:
         for name, p in settings.providers.items():
             checks.append(_reach(name, p.base_url, env))
+    checks += _selfcheck(settings, env)
     checks += _agent_env(settings, env)
     hook = _claude_hook(env)
     if hook:
