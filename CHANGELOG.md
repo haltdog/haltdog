@@ -88,6 +88,11 @@
 - An add-on can only tighten an agent's limits. A daily budget it sets to 0 (which means no budget) becomes
   US$0.0001, so the agent stops; a budget or alert timeout it would raise, or a timeout it would set to 0
   (never), stays as configured.
+- **A cron job or launch agent written from the shell asks too** (X14). `echo '@reboot ...' >>
+  /var/spool/cron/crontabs/me`, `... | sudo tee /etc/cron.d/agent`, a heredoc into
+  `~/Library/LaunchAgents/x.plist`, or a copy into `/etc/cron.daily/` or `~/.config/systemd/user/` made a
+  program run on its own without `crontab` or `launchctl`, so nothing asked. Reading or backing up those files
+  still never asks; no new alarms in the 33,520 tldr examples or 1,021 system scripts.
 - **Budgets hold when calls do not say how much they may write** (audit AUD-03, second part). Twenty calls at
   once without `max_tokens` and with a short prompt went through on a US$1.00 budget and spent US$15.06, because
   the estimate made from the request was far too small. A call that does not say now counts as up to 32,000

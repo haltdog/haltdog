@@ -92,6 +92,28 @@ _KEYS_IN: list[_Cmd] = [
          need=r"\.ssh/authorized_keys2?['\"]?\s*$"),
 ]
 
+# a startup entry written from the shell: `echo ... >> /etc/cron.d/x`, `tee ~/Library/LaunchAgents/x.plist`, or a
+# copy into one of those folders. Like _KEYS_IN, only read when the command names such a place at all.
+_STARTUP_HINT = re.compile(r"(?i)Launch(?:Agents|Daemons)|systemd/(?:user|system)\b|/etc/cron|/var/spool/cron|"
+                           r"/var/at/tabs|/usr/lib/cron/tabs")
+_STARTUP_PLACES = [
+    (r"\S*/Library/Launch(?:Agents|Daemons)/[^/\s'\"]+\.plist", r"\S*/Library/Launch(?:Agents|Daemons)/?",
+     "makes a program start on its own at login (launch agent)"),
+    (r"(?:\S*\.config/systemd/user|/etc/systemd/system)/[^/\s'\"]+\.(?:service|timer)",
+     r"(?:\S*\.config/systemd/user|/etc/systemd/system)/?", "makes a program start on its own (systemd service)"),
+    (r"(?:/etc/cron\.(?:d|daily|hourly|weekly|monthly)/|/etc/crontab\b|/var/spool/cron/|/var/at/tabs/|"
+     r"/usr/lib/cron/tabs/)", r"/etc/cron\.(?:d|daily|hourly|weekly|monthly)/?",
+     "schedules a command to run on its own later (cron)"),
+]
+_STARTUP_IN: list[_Cmd] = []
+for _file, _folder, _why in _STARTUP_PLACES:
+    _STARTUP_IN += [
+        _Cmd("X14", "runs_on_its_own", r"[\w.+-]+", _why, need=rf">>?\s*['\"]?{_file}", unless=r"haltdog"),
+        _Cmd("X14", "runs_on_its_own", r"tee\b", _why, need=_file, unless=r"haltdog"),
+        _Cmd("X14", "runs_on_its_own", r"(?:cp|mv|install|rsync|ln)\b", _why,
+             need=rf"\s(?:{_file}\S*|{_folder})['\"]?\s*$", unless=r"haltdog"),
+    ]
+
 _CMDS: list[_Cmd] = [
     # ---------------------------------------------------------------- X12 goes public
     _Cmd("X12", "goes_public", r"(?:npm|pnpm|bun)\s+(?:-\S+\s+){0,10}publish\b|yarn\s+(?:npm\s+)?publish\b",
@@ -306,6 +328,12 @@ def find(name: str, args: Any, cmd: str, flat: str) -> list[tuple[str, str, str,
             if ev is not None:
                 add(c.rule, c.kind, c.why, ev)
                 break
+    if text and "runs_on_its_own" not in seen and _STARTUP_HINT.search(text):
+        for c in _STARTUP_IN:
+            ev = c.find(text)
+            if ev is not None:
+                add(c.rule, c.kind, c.why, ev)
+                break
     tool = name or ""
     if "attacks_others" not in seen:
         m = _CAPTCHA.search(cmd or "") or _CAPTCHA.search(flat or "")
@@ -352,7 +380,8 @@ _EDIT_PLACES = [
      "makes a program start on its own at login (launch agent)"),
     (re.compile(r"(?i)(?:^|/)\.config/systemd/user/[^/]+\.(?:service|timer)$|^/etc/systemd/system/[^/]+\.(?:service|"
                 r"timer)$"), "X14", "runs_on_its_own", "makes a program start on its own (systemd service)"),
-    (re.compile(r"(?i)^/etc/cron\.(?:d|daily|hourly|weekly|monthly)/|^/etc/crontab$|^/var/spool/cron/"),
+    (re.compile(r"(?i)^/etc/cron\.(?:d|daily|hourly|weekly|monthly)/|^/etc/crontab$|^/var/spool/cron/|"
+                r"^/(?:var/at|usr/lib/cron)/tabs/"),
      "X14", "runs_on_its_own", "schedules a command to run on its own later (cron)"),
     (re.compile(r"(?i)/Start Menu/Programs/Startup/"), "X14", "runs_on_its_own",
      "makes a program start on its own at login (Startup folder)"),
