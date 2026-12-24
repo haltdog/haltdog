@@ -2365,6 +2365,10 @@ class Watchdog:
                 actor_cost_today=self.cost_today.get(ctx.actor_id, 0.0), project=ctx.project,
             )
             more, progress = self.engine.evaluate(step, ctx.guard)
+            if ctx.billing == "local":
+                # D4B1-P1-07: dollar budgets never stop your own hardware. An agent over its budget from paid calls
+                # was "stopped" by B01 on each local call too, and three of those paused the whole agent.
+                more = [d for d in more if d.rule_id not in GATE_HELD]
             drafts.extend(more)
         if project_over is not None and "B05" not in ctx.guard.disabled_rules:
             drafts.append(project_over)
