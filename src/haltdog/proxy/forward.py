@@ -108,7 +108,11 @@ class _Stopped(Exception):
 
 class _Watched:
     """The upstream's chunks, looking for a stop a person made while the answer streams in (D3-P1-01): between
-    chunks, and every STOP_POLL_S while the provider sends nothing (a model thinking for a minute)."""
+    chunks, and every STOP_POLL_S while the provider sends nothing (a model thinking for a minute).
+
+    D4B1-P1-03: each chunk is read in the stream's own task, with a timer, not a new task per chunk (thousands of
+    chunks in hundreds of streams at once). When the timer finds a stop, it cuts the read by cancelling that task,
+    and the cancel is turned back into the stop."""
 
     def __init__(self, chunks: AsyncIterator[bytes], wd: Watchdog, ctx: CallContext) -> None:
         self.chunks = chunks
@@ -117,36 +121,49 @@ class _Watched:
         # D4B1-P1-01: the stops as the call was sent, not as the first byte came: a pause while the provider thinks
         # before answering is a person's stop too
         self.before = ctx.stops_before if ctx.stops_before is not None else wd.stop_marks(ctx)
-        self.task: asyncio.Future[bytes] | None = None
+        self._cut: Block | None = None
 
     def rebase(self) -> None:
         """The guard just ran on this answer and let it go on: a stop it made and lifted is not a person's."""
         self.before = self.wd.stop_marks(self.ctx)
 
+    def _tick(self, task: asyncio.Task[Any], loop: asyncio.AbstractEventLoop) -> None:
+        if self._handle is None:
+            return
+        block = self.wd.stopped_mid_answer(self.ctx, self.before)
+        if block is not None:
+            self._cut = block
+            self._handle = None
+            task.cancel()
+        else:
+            self._handle = loop.call_later(STOP_POLL_S, self._tick, task, loop)
+
     async def next(self) -> bytes:
-        if self.task is None:
-            self.task = asyncio.ensure_future(anext(self.chunks))
-        while True:
-            done, _ = await asyncio.wait({self.task}, timeout=STOP_POLL_S)
-            block = self.wd.stopped_mid_answer(self.ctx, self.before)
-            if block is not None:
-                raise _Stopped(block)
-            if done:
-                task, self.task = self.task, None
-                return task.result()  # raises StopAsyncIteration at the end
+        task = asyncio.current_task()
+        loop = asyncio.get_running_loop()
+        self._cut = None
+        self._handle: asyncio.TimerHandle | None = None
+        if task is not None:
+            self._handle = loop.call_later(STOP_POLL_S, self._tick, task, loop)
+        try:
+            chunk = await anext(self.chunks)  # raises StopAsyncIteration at the end
+        except asyncio.CancelledError:
+            cut, self._cut = self._cut, None
+            if cut is None or task is None or task.uncancel() > 0:
+                raise  # the client hung up (or something else cancelled it too): not our stop
+            raise _Stopped(cut) from None
+        finally:
+            if self._handle is not None:
+                self._handle.cancel()
+                self._handle = None
+        block = self.wd.stopped_mid_answer(self.ctx, self.before)
+        if block is not None:
+            raise _Stopped(block)
+        return chunk
 
     async def close(self) -> None:
-        task, self.task = self.task, None
-        if task is None:
-            return
-        if not task.done():
-            task.cancel()
-            try:
-                await task
-            except BaseException:  # noqa: BLE001 - the upstream read was cut on purpose
-                pass
-        elif not task.cancelled():
-            task.exception()  # the read ended (StopAsyncIteration) as the stop came: read it, so it is not reported
+        """Nothing runs on its own between reads any more; kept so callers need not change."""
+        return None
 
 
 def _response_headers(resp: httpx.Response) -> dict[str, str]:

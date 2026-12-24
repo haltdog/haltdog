@@ -30,6 +30,7 @@ from .proxy.forward import Forwarder
 from .store import SqlRepository
 
 log = logging.getLogger("haltdog")
+UPSTREAM_CONNECTIONS = 500  # open connections to providers at once
 
 RESERVED = {"api", "static", "healthz", "sessions", "agents", "rules", "providers", "alerts", "reports", "demo",
             "connect", "plan", "settings", "audit", "favicon.ico", "docs", "openapi.json", "redoc", "office", "login",
@@ -150,7 +151,9 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
             wd.otel.offline_check = lambda: wd.settings.offline
             wd.otel.start()
             log.info("exporting traces to %s", wd.otel.url)
-        limits = httpx.Limits(max_connections=200, max_keepalive_connections=50)
+        # D4B1-P1-03: hundreds of agents streaming at once; a call that finds every connection in use waits at most
+        # POOL_WAIT_S (5 s) and is then told the provider is busy (D3-P1-10)
+        limits = httpx.Limits(max_connections=UPSTREAM_CONNECTIONS, max_keepalive_connections=100)
         upstream = httpx.AsyncClient(transport=upstream_transport, limits=limits, http2=False) \
             if upstream_transport else httpx.AsyncClient(limits=limits)
         extra: dict[str, httpx.AsyncClient] = {}
