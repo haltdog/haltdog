@@ -16,7 +16,7 @@
 <meta property="og:url" content="https://haltdog.com/">
 <meta property="og:image" content="https://haltdog.com/assets/og.png">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="stylesheet" href="/assets/site.css?v=20261223a">
+<link rel="stylesheet" href="/assets/site.css?v=20261225c">
 <script src="/assets/theme.js?v=20261223a"></script>
 </head>
 <body>
@@ -38,11 +38,12 @@
   <div class="wrap">
     <h1 id="hero-title">Sleep-safe kill switch<br>for AI agents.</h1>
     <p class="lede">Haltdog stops runaway tasks on your machine and alerts your phone.</p>
-    <a class="btn primary lg" href="#install">Start free</a>
+    <div class="hero-ctas"><a class="btn primary lg" href="#install">Start free</a><a class="btn lg" href="#problem" data-demo-jump>Watch the 9-second 3&nbsp;a.m. demo</a></div>
+    <p class="trust-badge"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg>Non-destructive setup · one command undoes it: <code>haltdog setup --undo</code></p>
   </div>
   <div class="preview-band"><div class="wrap">
     <div class="pv" id="preview" role="region" aria-label="Interactive preview of the Haltdog command center, with sample data">
-      <aside class="pv-side"><span class="brand"><span class="logo" aria-hidden="true"><i></i><i></i></span>Haltdog</span><a href="#preview" class="on" aria-current="page"><svg class="ic" aria-hidden="true"><use href="#i-grid"/></svg>Command center<em>1</em></a><a href="#preview" class=""><svg class="ic" aria-hidden="true"><use href="#i-tasks"/></svg>Tasks</a><a href="#preview" class=""><svg class="ic" aria-hidden="true"><use href="#i-users"/></svg>Agents</a><a href="#preview" class=""><svg class="ic" aria-hidden="true"><use href="#i-shield"/></svg>Rules &amp; modes</a><a href="#preview" class=""><svg class="ic" aria-hidden="true"><use href="#i-activity"/></svg>Provider health</a><div class="sep"></div><a href="#preview" class=""><svg class="ic" aria-hidden="true"><use href="#i-bell"/></svg>Alerts</a><a href="#preview" class=""><svg class="ic" aria-hidden="true"><use href="#i-chart"/></svg>Report cards</a><a href="#preview" class=""><svg class="ic" aria-hidden="true"><use href="#i-play"/></svg>Live demo</a><a href="#preview" class=""><svg class="ic" aria-hidden="true"><use href="#i-plug"/></svg>Connect an agent</a><div class="sep"></div><a href="#preview" class=""><svg class="ic" aria-hidden="true"><use href="#i-card"/></svg>Plan</a><a href="#preview" class=""><svg class="ic" aria-hidden="true"><use href="#i-sliders"/></svg>Settings</a></aside>
+      <aside class="pv-side"><span class="brand"><span class="logo" aria-hidden="true"><i></i><i></i></span>Haltdog</span><a href="#preview" data-view="center" class="on" aria-current="page"><svg class="ic" aria-hidden="true"><use href="#i-grid"/></svg>Command center<em>1</em></a><a href="#preview" data-view="tasks" class=""><svg class="ic" aria-hidden="true"><use href="#i-tasks"/></svg>Tasks</a><a href="#preview" data-view="agents" class=""><svg class="ic" aria-hidden="true"><use href="#i-users"/></svg>Agents</a><a href="#preview" data-view="rules" class=""><svg class="ic" aria-hidden="true"><use href="#i-shield"/></svg>Rules &amp; modes</a><a href="#preview" data-view="health" class=""><svg class="ic" aria-hidden="true"><use href="#i-activity"/></svg>Provider health</a><div class="sep"></div><a href="#preview" data-view="alerts" class=""><svg class="ic" aria-hidden="true"><use href="#i-bell"/></svg>Alerts</a><a href="#preview" data-view="reports" class=""><svg class="ic" aria-hidden="true"><use href="#i-chart"/></svg>Report cards</a><a href="#preview" data-view="demo" class=""><svg class="ic" aria-hidden="true"><use href="#i-play"/></svg>Live demo</a><a href="#preview" data-view="connect" class=""><svg class="ic" aria-hidden="true"><use href="#i-plug"/></svg>Connect an agent</a><div class="sep"></div><a href="#preview" data-view="plan" class=""><svg class="ic" aria-hidden="true"><use href="#i-card"/></svg>Plan</a><a href="#preview" data-view="settings" class=""><svg class="ic" aria-hidden="true"><use href="#i-sliders"/></svg>Settings</a></aside>
       <div class="pv-main">
         <div class="pv-top"><svg class="ic" aria-hidden="true"><use href="#i-sidebar"/></svg><span class="t">Command center</span>
           <div class="pv-seg" role="group" aria-label="Mode"><button type="button" data-mode="shadow" aria-pressed="false">Watch only</button><button type="button" data-mode="enforce" aria-pressed="true">Protect</button></div>
@@ -68,11 +69,13 @@
 <section id="problem" class="center" aria-labelledby="p-title"><div class="wrap">
   <h2 class="h-sec" id="p-title">What happens at 3&nbsp;a.m.?</h2>
   <div class="pains"><div><svg class="ic" aria-hidden="true"><use href="#i-repeat"/></svg><h3>Stuck loops</h3><p>The same failing test, run again and again, each turn re-sending a 100k-token context.</p></div><div><svg class="ic" aria-hidden="true"><use href="#i-zap"/></svg><h3>Token burns</h3><p>A whole log file pulled into every turn. Spend per minute climbs while the task goes nowhere.</p></div><div><svg class="ic" aria-hidden="true"><use href="#i-chat"/></svg><h3>Agent chatter</h3><p>Two agents thanking each other politely, forever, at frontier‑model prices.</p></div><div><svg class="ic" aria-hidden="true"><use href="#i-shield"/></svg><h3>Dangerous actions</h3><p>rm -rf ~/, DROP TABLE, force‑push to main, secrets sent to a random host.</p></div></div>
+  <div class="seg demo-span" role="group" aria-label="How long the stuck agent runs"><button type="button" data-span="30" aria-pressed="true">30 minutes</button><button type="button" data-span="480" aria-pressed="false">Overnight · 8 hours</button></div>
   <div class="vs" aria-live="polite">
-    <div class="card"><div class="lbl"><svg class="ic" aria-hidden="true"><use href="#i-activity"/></svg>Without Haltdog</div><div class="big" id="wo-cost">$27.00</div><div class="state" id="wo-state">Running</div><div class="meter"><i class="brown" id="wo-bar" style="width:96%"></i></div><div class="facts" id="wo-facts">90 calls · 1.35M tokens · 30 sim min</div></div>
-    <div class="card with"><div class="lbl"><svg class="ic" aria-hidden="true"><use href="#i-shield"/></svg>With Haltdog</div><div class="big" id="wi-cost">$0.90</div><div class="state" id="wi-state">Stopped in 0.4 ms</div><div class="meter"><i class="green" id="wi-bar" style="width:10%"></i></div><div class="facts" id="wi-facts">3 calls · 45k tokens · 3 sim min</div></div>
+    <div class="card"><div class="lbl"><svg class="ic" aria-hidden="true"><use href="#i-activity"/></svg>Without Haltdog</div><div class="big" id="wo-cost">$0.00</div><div class="state" id="wo-state">Not started</div><div class="meter"><i class="brown" id="wo-bar" style="width:0%"></i></div><div class="facts" id="wo-facts">0 calls · 0 tokens · 0 sim min</div></div>
+    <div class="card with"><div class="lbl"><svg class="ic" aria-hidden="true"><use href="#i-shield"/></svg>With Haltdog</div><div class="big" id="wi-cost">$0.00</div><div class="state" id="wi-state">Not started</div><div class="meter"><i class="green" id="wi-bar" style="width:0%"></i></div><div class="facts" id="wi-facts">0 calls · 0 tokens · 0 sim min</div></div>
   </div>
-  <button class="btn" type="button" data-demo style="margin-top:22px">Play the 9-second demo</button>
+  <div class="demo-result" id="demo-result" hidden><b id="demo-saved"></b><span>A stuck agent: the same failing test, $0.30 a call, three calls a minute. Simulated.</span><button class="btn" type="button" data-demo-share>Copy one line for your boss or engineer</button></div>
+  <button class="btn primary" type="button" data-demo style="margin-top:22px">Play the 9-second demo</button>
 </div></section>
 
 <section id="how" class="band" aria-labelledby="how-title"><div class="wrap">
@@ -189,6 +192,6 @@ haltdog demo loop</pre></div>
 </div></footer>
 <script src="/assets/config.js?v=20261223a"></script>
 <script src="/assets/checkout.js?v=20261224a"></script>
-<script src="/assets/site.js?v=20261223a"></script>
+<script src="/assets/site.js?v=20261225c"></script>
 </body>
 </html>

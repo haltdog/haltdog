@@ -335,3 +335,37 @@ dialog.confirm .x { position: absolute; top: 12px; right: 12px; }
   html { scroll-behavior: auto; }
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+/* R2-02: hero's second button and undo badge; the demo's length switch and result; preview pages */
+.hero-ctas { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; margin-top: 34px; }
+.hero .hero-ctas .btn.lg { margin-top: 0; }
+.trust-badge { display: inline-flex; align-items: center; gap: 8px; margin-top: 16px; font-size: 14px; color: var(--text-2); }
+.trust-badge .ic { color: var(--green); }
+.trust-badge code { font-size: 13px; }
+.demo-span { margin-top: 40px; }
+.vs { margin-top: 28px; }
+.demo-result { display: flex; flex-direction: column; align-items: center; gap: 8px; margin-top: 26px; }
+.demo-result b { font-size: 26px; color: var(--green-text); }
+.demo-result span { font-size: 14px; color: var(--text-2); }
+.pv-dim { font-weight: 400; font-size: 11px; color: var(--text-2); }
+.pv-table { padding: 4px 12px; overflow-x: auto; }
+.pv-table table { width: 100%; border-collapse: collapse; font-size: 11px; text-align: left; }
+.pv-table th { font-weight: 600; color: var(--text-2); padding: 8px 6px; border-bottom: 1px solid var(--line); }
+.pv-table td { padding: 8px 6px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+.pv-table tr:last-child td { border-bottom: 0; }
+.pv-tag { display: inline-block; font-size: 10px; font-weight: 600; padding: 2px 8px; border-radius: 99px; background: var(--grey-tint); color: var(--text-2); }
+.pv-tag.red { background: var(--red-tint); color: var(--red-text); }
+.pv-tag.green { background: var(--green-tint); color: var(--green-text); }
+.pv-tag.orange { background: var(--orange-tint); color: var(--orange-text, #9A5B00); }
+.pv-tag.blue { background: var(--blue-tint); color: var(--blue-text); }
+.pv-tag.violet { background: color-mix(in srgb, #8B5CF6 16%, transparent); color: #6D3FD8; }
+.pv-meter { display: inline-block; width: 46px; height: 5px; border-radius: 3px; background: var(--grey-tint); margin-right: 6px; vertical-align: middle; overflow: hidden; }
+.pv-meter i { display: block; height: 100%; background: var(--blue); }
+.pv-meter i.hot { background: var(--red); }
+.pv-plans { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.pv-plan { padding: 10px 12px; font-size: 11px; }
+.pv-plan p { margin: 6px 0 0; color: var(--text-2); }
+.pv-report { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding: 12px; }
+.pv-report small { display: block; font-size: 10.5px; color: var(--text-2); }
+.pv-report b { font-size: 18px; }
+.pv-report b.g { color: var(--green-text); }
+.pv-more { font-size: 11px; color: var(--text-2); margin: 2px 0 0; }
