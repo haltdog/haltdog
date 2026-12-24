@@ -103,10 +103,16 @@ counted and the loop, token and danger rules still apply. Reasoning text (DeepSe
 `eval "$(haltdog env)"` prints the two variables for the shell you are in (`--shell powershell` or `cmd` on
 Windows). For Claude Code it also sets `ANTHROPIC_CUSTOM_HEADERS` so every call carries the project: the
 `project` (and optional `agent`) in a `.haltdog.json` in the folder or a parent, else the name of the git
-`origin` repository; your own custom headers are kept. If Haltdog itself might not be running, `eval "$(haltdog env --fail-open)"` checks for 150 ms and,
-when nothing answers, clears them so the agent talks to the provider directly instead of failing; in code,
-`haltdog.failopen.pick_base_url(proxy_url, direct_url)` does the same (standard library only). While Haltdog
-is down nothing is watched, which is why this is opt-in.
+`origin` repository; your own custom headers are kept. If Haltdog itself might not be running, `eval "$(haltdog env --fail-open)"` checks its health
+(150 ms to connect, 500 ms to answer) and, when it does not answer, clears them so the agent talks to the provider
+directly instead of failing; in code, `haltdog.failopen.pick_base_url(proxy_url, direct_url)` does the same
+(standard library only). For an agent that runs for hours, `haltdog.failopen.Switch(proxy_url,
+direct_url).transport()` is an httpx transport that goes direct as soon as a call can't reach Haltdog and back
+once it answers again. While Haltdog is down nothing is watched, which is why this is opt-in.
+
+How much time Haltdog adds: `python scripts/bench_overhead.py` runs one Haltdog in front of a stand-in provider and
+100 agents calling it at once. On a 4-core cloud machine its own checks took 1.5 ms at the 95th percentile, and
+one worker took about 590 calls a second when the provider answered at once.
 
 Optional headers: `x-haltdog-agent: <name>` names the agent, `x-haltdog-session: <id>` (or `x-haltdog-run`, for
 example a LangGraph run id) groups calls into one task, `x-haltdog-project: <name>` shows the project in alerts and

@@ -2236,8 +2236,9 @@ class Watchdog:
         tps = None
         if stream and ttft_ms is not None and u.output_tokens and latency_ms > ttft_ms:
             tps = round(u.output_tokens / ((latency_ms - ttft_ms) / 1000), 1)
-        self.health.record(ctx.provider, model, status, ttft_ms=ttft_ms, latency_ms=latency_ms,
-                           tokens_per_s=tps, error_kind=error_kind)
+        if error_kind != "busy":  # Haltdog's own connections were all in use: not the provider's fault (D3-P1-10)
+            self.health.record(ctx.provider, model, status, ttft_ms=ttft_ms, latency_ms=latency_ms,
+                               tokens_per_s=tps, error_kind=error_kind)
 
         all_before = self._global_spent()
         self.cost_today[ctx.actor_id] = self.cost_today.get(ctx.actor_id, 0.0) + cost

@@ -520,3 +520,45 @@ async def test_d3p109_audit_export_for_one_project_checks_out(tmp_path, capsys):
     with pytest.raises(SystemExit) as e:
         cli(["audit", "verify", str(f)])
     assert e.value.code == 1 and "changed" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------------------------- D3-P1-10
+async def test_d3p110_every_connection_busy_is_answered_soon_and_not_blamed_on_the_provider(tmp_path):
+    import httpx
+
+    from haltdog.proxy.forward import POOL_WAIT_S
+    from helpers import anthropic_body, running_app
+
+    def upstream(request):
+        raise httpx.PoolTimeout("no free connection", request=request)
+
+    assert POOL_WAIT_S == 5.0
+    async with running_app(tmp_path, upstream) as (app, client):
+        r = await client.post("/anthropic/v1/messages", json=anthropic_body(),
+                              headers={"x-api-key": "k", "anthropic-version": "2023-06-01"})
+        assert r.status_code == 503 and r.headers["retry-after"] == "1" and r.headers["x-should-retry"] == "true"
+        assert r.json()["error"]["type"] == "overloaded_error" and "nothing was sent" in r.json()["error"]["message"]
+        assert app.state.wd.health.snapshot() == []  # Haltdog's own limit: the provider's light stays as it was
+
+
+async def test_d3p110_the_request_guard_still_refuses_and_lets_answers_through(tmp_path):
+    from helpers import running_app
+
+    async with running_app(tmp_path) as (_app, client):
+        r = await client.get("/api/v1/agents", headers={"x-haltdog-token": "wrong"})
+        assert r.status_code == 401 and r.json()["code"] == "api_key_needed"
+        r = await client.get("/api/v1/agents", headers={"host": "evil.example"})
+        assert r.status_code == 403 and "does not answer" in r.text
+        assert (await client.get("/healthz")).json()["ok"] is True
+
+
+def test_d3p110_pseudonym_tables_let_go_of_copies_without_walking_every_task():
+    from haltdog.rules.pseudonym import _CACHED_TABLES, Tables
+
+    tables = Tables()
+    first = tables.for_task("t-0")
+    first._done["x"] = (0, "y")  # a rewritten copy kept for the task
+    for i in range(1, _CACHED_TABLES + 1):
+        tables.for_task(f"t-{i}")
+    assert not first._done  # it fell out of the most recent tasks: its copies are gone
+    assert tables.for_task("t-0") is first  # the table itself is kept

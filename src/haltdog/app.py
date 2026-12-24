@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 
 from . import __version__, apikey, brand, redact
 from .config import ProviderConfig, Settings, load_settings
@@ -225,8 +225,8 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
     sessions = apikey.Sessions()
     app.state.browser_sessions = sessions
 
-    @app.middleware("http")
-    async def local_only(request: Request, call_next):  # type: ignore[no-untyped-def]
+    def local_only(request: Request) -> Response | None:
+        """The answer for a request Haltdog does not take, or None to go on."""
         why = guard.refuse(request)
         if why:
             return PlainTextResponse(why, status_code=403)
@@ -244,7 +244,24 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
                                            f"browser; a script sends the key kept in {apikey.FILE} in the data "
                                            f"folder as {apikey.HEADER}.", "code": "api_key_needed"},
                                 status_code=401)
-        return await call_next(request)
+        return None
+
+    class LocalOnly:
+        """Plain ASGI, so a proxied answer goes straight out: Starlette's http middleware passed every response,
+        chunk by chunk, through a second task (D3-P1-10)."""
+
+        def __init__(self, inner: Any) -> None:
+            self.inner = inner
+
+        async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
+            if scope["type"] == "http":
+                refused = local_only(Request(scope))
+                if refused is not None:
+                    await refused(scope, receive, send)
+                    return
+            await self.inner(scope, receive, send)
+
+    app.add_middleware(LocalOnly)
 
     def _next(value: str) -> str:
         return value if value.startswith("/") and not value.startswith("//") and "\\" not in value else "/"

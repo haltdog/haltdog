@@ -53,6 +53,7 @@ HOP_BY_HOP = {
 }
 RESPONSE_DROP = {"connection", "keep-alive", "transfer-encoding", "content-length", "proxy-connection"}
 OVERHEAD_HEADER = brand.HEADER_PREFIX + "overhead-ms"  # time Haltdog itself added to this call
+POOL_WAIT_S = 5.0  # D3-P1-10: the longest a call waits for a free connection to the provider
 STOP_POLL_S = 0.2  # while an answer streams in, a pause a person makes cuts it within this many seconds
 KEEPALIVE_S = 5.0  # while a held call waits for a person, keep the stream open with a ping this often
 
@@ -435,9 +436,12 @@ class Forwarder:
             url += "?" + query
         client = self.extra_clients.get(provider_name, self.client)
         upstream_req = client.build_request(request.method, url, headers=headers, content=body,
-                                            timeout=httpx.Timeout(self.wd.settings.upstream_timeout_s, connect=15.0))
+                                            timeout=httpx.Timeout(self.wd.settings.upstream_timeout_s, connect=15.0,
+                                                                  pool=POOL_WAIT_S))
         try:
             resp = await client.send(upstream_req, stream=True)
+        except httpx.PoolTimeout as exc:  # D3-P1-10: every connection is in use; say so soon instead of hanging
+            return self._upstream_error(ctx, protocol, kind, t_start, 503, "busy", exc)
         except httpx.TimeoutException as exc:
             return self._upstream_error(ctx, protocol, kind, t_start, 504, "timeout", exc)
         except httpx.HTTPError as exc:
@@ -481,6 +485,13 @@ class Forwarder:
             self.wd.mark_evaluating(ctx.session_id)
             self.wd.evaluate(ctx, ResponseAccumulator(protocol, kind), status=status, latency_ms=latency,
                              ttft_ms=None, stream=False, error_kind=error_kind)
+        if error_kind == "busy":
+            msg = (f"{brand.NAME} has every connection to the provider in use right now; "
+                   f"nothing was sent, try again in a moment.")
+            payload = block_payload(protocol, kind, msg, "upstream_busy")
+            if protocol == "anthropic":
+                payload["error"]["type"] = "overloaded_error"
+            return JSONResponse(payload, status_code=status, headers={"retry-after": "1", "x-should-retry": "true"})
         msg = f"{brand.NAME} could not reach the upstream provider ({type(exc).__name__})."
         payload = block_payload(protocol, kind, msg, "upstream_unreachable")
         if protocol == "anthropic":

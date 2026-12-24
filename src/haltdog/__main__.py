@@ -166,10 +166,10 @@ def env_lines(base: str, shell: str, *, fail_open: bool, project: dict[str, str]
               existing_headers: str = "") -> list[str]:
     """Shell lines that point agents at Haltdog, or (fail-open, proxy down) clear them so agents go direct.
     ``project`` adds Claude Code's ANTHROPIC_CUSTOM_HEADERS so its calls carry the project (and agent) name."""
-    from .failopen import proxy_up
+    from .failopen import healthy
 
     base = base.rstrip("/").replace("//0.0.0.0:", "//127.0.0.1:").replace("//[::]:", "//127.0.0.1:")
-    up = not fail_open or proxy_up(base)
+    up = not fail_open or healthy(base)  # an open port held by a hung Haltdog doesn't count (D3-P1-10)
     out = []
     if project or brand.HEADER_PREFIX in existing_headers.lower():
         headers = _header_lines(existing_headers, project if up and project else {})

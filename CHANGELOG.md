@@ -79,6 +79,17 @@
 - **A file without its end line is not passed** (D3-P2-02). `haltdog audit verify` no longer says OK when the end
   line is missing, since records cut from the end would not show. Files exported before 0.2 have none: check them
   with `--allow-no-end`.
+- **Going direct when Haltdog hangs, and while an agent runs** (D3-P1-10). `haltdog env --fail-open` and
+  `pick_base_url` now ask Haltdog's `/healthz` instead of only knocking on its port, so a Haltdog that hangs (or
+  another program on its port) counts as down. `failopen.Switch` goes direct at once when a call can't connect to
+  Haltdog (it was never sent, so nothing is sent twice) and back once it answers; its httpx transport keeps
+  `X-Haltdog-*` names away from the provider.
+- **Busy, not stuck** (D3-P1-10). A call waits at most 5 seconds for a free connection to the provider; then it is
+  answered 503 with `Retry-After: 1` (an overloaded error for Anthropic clients), and the provider's health light
+  does not count it.
+- **Faster under load** (D3-P1-10). The request guard no longer copies every answer through a second task, and the
+  placeholder tables no longer walk every task on every call: one worker takes about 60% more calls a second.
+  `scripts/bench_overhead.py` measures it (100 agents at once; Haltdog's own checks P95 about 1.5 ms).
 
 ## 0.3.1 (2026-12-24)
 

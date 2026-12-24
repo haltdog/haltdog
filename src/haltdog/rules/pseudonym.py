@@ -241,6 +241,8 @@ class Tables:
         self._tables: OrderedDict[str, tuple[float, Pseudonyms]] = OrderedDict()
         self._size, self._ttl = size, ttl_s
         self._lock = threading.Lock()
+        self._recent: OrderedDict[str, None] = OrderedDict()  # the tasks that keep their rewritten copies
+        self._calls = 0
 
     def for_task(self, key: str) -> Pseudonyms:
         now = time.monotonic()
@@ -250,7 +252,18 @@ class Tables:
             self._tables[key] = (now, table)
             while len(self._tables) > self._size:
                 self._tables.popitem(last=False)
-            if len(self._tables) > _CACHED_TABLES:  # only the most recent tasks keep their rewritten copies
+            # Only the most recent tasks keep their rewritten copies. The task that just fell out of them lets go
+            # of its copies now (this ran over every task on every call: D3-P1-10); a full sweep now and then
+            # catches a table someone kept using after it fell out.
+            self._recent.pop(key, None)
+            self._recent[key] = None
+            while len(self._recent) > _CACHED_TABLES:
+                gone, _ = self._recent.popitem(last=False)
+                kept = self._tables.get(gone)
+                if kept is not None and kept[1]._done:
+                    kept[1].drop_cache()
+            self._calls += 1
+            if self._calls % 256 == 0 and len(self._tables) > _CACHED_TABLES:
                 for _, (_, (_, older)) in zip(range(len(self._tables) - _CACHED_TABLES), self._tables.items()):
                     if older._done:
                         older.drop_cache()
