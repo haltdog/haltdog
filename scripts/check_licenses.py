@@ -16,10 +16,86 @@ from importlib import metadata
 
 from packaging.requirements import Requirement
 
-ALLOWED = ("MIT", "BSD", "APACHE", "PSF", "PYTHON SOFTWARE FOUNDATION", "ISC", "UNLICENSE", "ZLIB")
+# D4B1-P1-11: exact SPDX ids, never a piece of a name ("UNLICENSED" held "UNLICENSE"; "BSD-like, limited use"
+# held "BSD"). An expression is read as SPDX: every part of an AND must be allowed, one choice of an OR is enough.
+ALLOWED = frozenset({"MIT", "MIT-0", "0BSD", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0", "PSF-2.0", "Python-2.0",
+                     "ISC", "Unlicense", "Zlib", "CC0-1.0"})
+ALLOWED_WITH = frozenset({("Apache-2.0", "LLVM-exception")})
 ALLOWED_EXCEPTIONS = {"certifi": "MPL-2.0 (shipped unmodified)"}
 FORBIDDEN = re.compile(r"\b(A?GPL|LGPL|GNU (Lesser |Affero )?General Public|SSPL|Server Side Public|BUSL|Business Source|"
                        r"Commons Clause|Elastic License|ELv2|Llama \d* ?Community)\b", re.I)
+# What packages write instead of an SPDX id: trove classifiers and common spellings, matched whole
+ALIASES = {
+    "mit license": "MIT", "mit": "MIT", "the mit license": "MIT", "mit-0": "MIT-0",
+    "bsd license": "BSD-3-Clause", "new bsd license": "BSD-3-Clause", "bsd 3-clause license": "BSD-3-Clause",
+    "bsd-3-clause license": "BSD-3-Clause", "simplified bsd license": "BSD-2-Clause", "bsd 2-clause license": "BSD-2-Clause",
+    "apache software license": "Apache-2.0", "apache license 2.0": "Apache-2.0", "apache 2.0": "Apache-2.0",
+    "apache license, version 2.0": "Apache-2.0", "apache-2": "Apache-2.0", "apache 2": "Apache-2.0",
+    "python software foundation license": "PSF-2.0", "psf license": "PSF-2.0", "psfl": "PSF-2.0",
+    "isc license (iscl)": "ISC", "isc license": "ISC", "the unlicense (unlicense)": "Unlicense",
+    "zlib/libpng license": "Zlib", "cc0 1.0 universal (cc0 1.0) public domain dedication": "CC0-1.0",
+    "mozilla public license 2.0 (mpl 2.0)": "MPL-2.0",
+}
+_TOKEN = re.compile(r"\(|\)|[^\s()]+")
+
+
+def spdx_ok(expr: str) -> bool:
+    """An SPDX expression whose every required licence is allowed. Anything unreadable is not allowed."""
+    tokens = _TOKEN.findall(expr or "")
+    pos = 0
+
+    def peek() -> str:
+        return tokens[pos] if pos < len(tokens) else ""
+
+    def take() -> str:
+        nonlocal pos
+        pos += 1
+        return tokens[pos - 1]
+
+    def term() -> bool:
+        tok = take() if peek() else ""
+        if tok == "(":
+            ok = either()
+            if take() != ")":
+                raise ValueError("unbalanced")
+            return ok
+        if not tok or tok.upper() in ("AND", "OR", "WITH", ")"):
+            raise ValueError("expected a licence")
+        name = ALIASES.get(tok.lower(), tok).removesuffix("+")
+        if peek().upper() == "WITH":
+            take()
+            return (name, take()) in ALLOWED_WITH
+        return name in ALLOWED
+
+    def both() -> bool:
+        ok = term()
+        while peek().upper() == "AND":
+            take()
+            ok = term() and ok
+        return ok
+
+    def either() -> bool:
+        ok = both()
+        while peek().upper() == "OR":
+            take()
+            ok = both() or ok
+        return ok
+
+    try:
+        ok = either()
+    except (ValueError, IndexError):
+        return False
+    return ok and pos == len(tokens)
+
+
+def licence_ok(lic: str) -> bool:
+    """One licence field: an SPDX expression, or classifiers/names joined by "; " (all must be allowed)."""
+    lic = (lic or "").strip()
+    if not lic or FORBIDDEN.search(lic):
+        return False
+    # a classifier as an SBOM writes it whole: "License :: OSI Approved :: BSD License"
+    parts = [p.split("::")[-1].strip() for p in lic.split(";") if p.strip()]
+    return all(ALIASES.get(p.lower(), "") in ALLOWED or spdx_ok(p) for p in parts)
 
 
 def licence_of(dist: metadata.Distribution) -> str:
@@ -78,7 +154,7 @@ def sbom_rows(path: str) -> list[tuple[str, str, str, str]]:
 
 def allowed(name: str, lic: str) -> bool:
     key = re.sub(r"[-_.]+", "-", name).lower()
-    return key in ALLOWED_EXCEPTIONS or (not FORBIDDEN.search(lic) and any(a in lic.upper() for a in ALLOWED))
+    return key in ALLOWED_EXCEPTIONS or licence_ok(lic)
 
 
 def main() -> int:
