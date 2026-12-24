@@ -270,3 +270,45 @@ async def test_d3p105_offline_turned_on_while_running_stops_trace_export(tmp_pat
         assert await local.flush() and len(posted) == 2  # a collector on this computer is fine offline
         await exp.client.aclose()
         await local.client.aclose()
+
+
+# ---------------------------------------------------------------------------------------------- D3-P1-06
+async def test_d3p106_plus_five_twice_adds_five_once_and_the_button_changes(tmp_path):
+    import asyncio
+
+    from haltdog.alerts.channels import TelegramChannel
+    from helpers import running_app
+    async with running_app(tmp_path, telegram_chat_id="42", daily_budget_usd=1.0) as (app, client):
+        wd = app.state.wd
+        sig_id = await wd.repo.add_signal({"session_id": "s9", "actor_id": "night-job", "label": "token_burn_spike",
+                                           "rule_id": "B01", "severity": "critical", "source": "rule",
+                                           "suspected": False, "summary": "x", "disposition": "paused"})
+        ch = TelegramChannel(wd._alert_client, "1:a", "42", "https://api.telegram.org")  # noqa: SLF001
+        calls = []
+
+        async def fake_call(method, payload, timeout=10.0):
+            calls.append((method, payload))
+            return True, "ok"
+        ch.call = fake_call
+        markup = {"inline_keyboard": [[{"text": "▶️ Resume", "callback_data": f"hd:r:{sig_id}"},
+                                       {"text": "➕ $5 today", "callback_data": f"hd:b:{sig_id}"}],
+                                      [{"text": "🔒 Keep stopped", "callback_data": f"hd:k:{sig_id}"}]]}
+        press = {"id": "q", "data": f"hd:b:{sig_id}", "message": {"chat": {"id": 42}, "message_id": 7, "reply_markup": markup}}
+        first, second = await asyncio.gather(wd.handle_telegram_update(ch, {"update_id": 1, "callback_query": press}),
+                                             wd.handle_telegram_update(ch, {"update_id": 2, "callback_query": press}))
+        assert sorted([first, second]) == ["Added $5 to today's budget and resumed.", "Already added for this stop."]
+        assert wd.guardrails_for("night-job").daily_budget_usd == 6.0  # not 11
+        edit = next(p for m, p in calls if m == "editMessageReplyMarkup")
+        assert edit["message_id"] == 7
+        texts = [b["text"] for row in edit["reply_markup"]["inline_keyboard"] for b in row]
+        assert texts == ["✅ $5 added · resumed", "🔒 Keep stopped"]
+        done = {"id": "q2", "data": "hd:done:0", "message": {"chat": {"id": 42}}}
+        assert await wd.handle_telegram_update(ch, {"update_id": 3, "callback_query": done}) == "Already done."
+        wd.settings.currency = "AUD"
+        sig2 = await wd.repo.add_signal({"session_id": "s10", "actor_id": "night-job", "label": "token_burn_spike",
+                                         "rule_id": "B01", "severity": "critical", "source": "rule",
+                                         "suspected": False, "summary": "x", "disposition": "paused"})
+        reply = await wd.handle_telegram_update(ch, {"update_id": 4, "callback_query": {
+            "id": "q3", "data": f"hd:b:{sig2}", "message": {"chat": {"id": 42}}}})
+        assert reply == "Added US$5 to today's budget and resumed."  # another stop: another $5
+        assert wd.guardrails_for("night-job").daily_budget_usd == 11.0

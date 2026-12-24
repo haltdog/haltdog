@@ -256,6 +256,7 @@ class Watchdog:
         self.actor_names: dict[str, str] = {}
         self.rule_configs: dict[str, dict[str, Any]] = {}
         self.rule_pack: dict[str, Any] = {}  # R1-03: rules new since the last upgrade watch first
+        self._pressed: dict[str, float] = {}  # Telegram buttons that act once per alert (D3-P1-06)
         self.trial_rules: set[str] = set()
         self.cost_today: dict[str, float] = {}
         self.today = day_of(now_ms())
@@ -2700,6 +2701,32 @@ class Watchdog:
                 log.warning("telegram poll failed: %s", redact(exc, ch.token))
                 await asyncio.sleep(5)
 
+    def _press_once(self, key: str) -> bool:
+        """True the first time a button is pressed (checked and noted with no await between, so two presses arriving
+        together cannot both pass). Kept two days."""
+        now = time.time()
+        if len(self._pressed) > 500:
+            self._pressed = {k: v for k, v in self._pressed.items() if now - v < 2 * 86400}
+        if key in self._pressed:
+            return False
+        self._pressed[key] = now
+        return True
+
+    async def _button_done(self, ch: Any, cq: dict[str, Any], label: str) -> None:
+        """Swap the alert's Resume/➕ row for a label saying what was done, so nobody presses it again."""
+        msg = cq.get("message") or {}
+        rows = ((msg.get("reply_markup") or {}).get("inline_keyboard")) or []
+        if not msg.get("message_id") or not rows:
+            return
+        kept = [[b for b in row if not str(b.get("callback_data", "")).startswith(("hd:r:", "hd:b:", "hd:x:"))]
+                for row in rows]
+        markup = {"inline_keyboard": [[{"text": label, "callback_data": "hd:done:0"}]] + [r for r in kept if r]}
+        try:
+            await ch.call("editMessageReplyMarkup", {"chat_id": (msg.get("chat") or {}).get("id"),
+                                                     "message_id": msg["message_id"], "reply_markup": markup})
+        except Exception:  # noqa: BLE001 - an old message may no longer be editable; the reply still says it
+            log.debug("could not update the alert's buttons", exc_info=True)
+
     async def handle_telegram_update(self, ch: TelegramChannel, upd: dict[str, Any]) -> str | None:
         cq = upd.get("callback_query")
         if cq:
@@ -2714,9 +2741,15 @@ class Watchdog:
                 reply = ("Allowed once." if parts[1] == "al" else "Denied. It was not run.") if res == "ok" \
                     else "Open the dashboard to read every call before allowing it." if res == "unseen" \
                     else "Too late: this request has expired or was already answered."
+            elif len(parts) == 3 and parts[0] == "hd" and parts[1] == "done":
+                reply = "Already done."
             elif len(parts) == 3 and parts[0] == "hd":
                 verb, sig_id = parts[1], parts[2]
                 sig = await self.repo.get_signal(sig_id)
+                once = verb in ("b", "x")  # D3-P1-06: one ➕ per alert, however many times it is pressed
+                if sig and once and not self._press_once(f"{verb}:{sig_id}"):
+                    reply = "Already added for this stop." if verb == "b" else "Already given 10 more steps."
+                    sig = None
                 if sig:
                     sid = sig["session_id"]
                     if verb == "r":
@@ -2727,12 +2760,15 @@ class Watchdog:
                     elif verb == "x":
                         await self.resume_session(sid, "telegram", extend_steps=10)
                         reply = "Resumed for 10 more steps."
+                        await self._button_done(ch, cq, "✅ 10 more steps · resumed")
                     elif verb == "b" and sig.get("actor_id"):
                         await self.add_budget_today(sig["actor_id"], 5.0, "telegram")
                         await self.resume_session(sid, "telegram")
                         if sig["actor_id"] in self.paused_actors:
                             await self.resume_actor(sig["actor_id"], "telegram")
-                        reply = "Added $5 to today's budget and resumed."
+                        five = "$5" if self.settings.currency == "USD" else "US$5"
+                        reply = f"Added {five} to today's budget and resumed."
+                        await self._button_done(ch, cq, f"✅ {five} added · resumed")
                     elif verb == "go" and sig.get("actor_id"):
                         # U02: the person says the agent may go ahead after all (as "Let it go ahead" in the dashboard)
                         actor, project = self.said_waiting.get(sid) or (sig["actor_id"], None)

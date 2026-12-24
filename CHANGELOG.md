@@ -53,6 +53,9 @@
   stop a call whose model runs on this computer (127.0.0.1, `localhost`, the Docker host), as the identifier never
   leaves it; an Ollama on another computer is still checked. Offline mode turned on in the dashboard now also stops
   trace export to a collector on another computer at once, not only after a restart.
+- **Telegram's ➕ $5 counts once** (D3-P1-06). Pressing "➕ $5 today" (or "➕ 10 steps") twice, or two presses
+  arriving together, adds it once per alert; the alert's buttons then change to "✅ $5 added · resumed" so nobody
+  presses it again. A later stop gets its own ➕.
 
 ## 0.3.1 (2026-12-24)
 
