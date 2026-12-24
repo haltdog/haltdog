@@ -1,4 +1,2 @@
-# Cloudflare Pages redirects (D3-P1-11): addresses people type for the price list
-/pricing   /#pricing   301
-/pricing/  /#pricing   301
-/prices    /#pricing   301
+# Cloudflare Pages redirects: addresses people type for the price list (the page is pricing.html, served at /pricing)
+/prices    /pricing   301
