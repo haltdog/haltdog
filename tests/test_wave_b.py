@@ -121,3 +121,80 @@ def test_p108_a_cap_never_raises_a_lower_limit_the_client_set(body, protocol, ki
     for key in path:
         out = out[key]
     assert out == want
+
+
+# ---------------------------------------------------------------------------------------------- D4B1-P1-04
+def _usage_answer(tokens=300_000):
+    usage = {"input_tokens": tokens, "output_tokens": 10}
+    return Upstream(lambda r: httpx.Response(200, json=anthropic_json([{"type": "text", "text": "ok"}], usage=usage)))
+
+
+async def _spend_until_stopped(client, wd, agent="Night job", session="job-1", n=4):
+    codes = []
+    for i in range(n):
+        r = await client.post("/anthropic/v1/messages", json=anthropic_body([{"role": "user", "content": f"step {i}"}]),
+                              headers={"x-api-key": "k", "x-haltdog-agent": agent, "x-haltdog-session": session})
+        codes.append(r.status_code)
+        await wd.drain()
+    return codes
+
+
+def _press(wd, data, update_id=9):
+    from haltdog.alerts.channels import TelegramChannel
+
+    ch = TelegramChannel(wd._alert_client, "1:a", "42", "https://api.telegram.org")
+    return wd.handle_telegram_update(ch, {"update_id": update_id, "callback_query": {
+        "id": f"q{update_id}", "data": data, "message": {"chat": {"id": 42}, "message_id": 5,
+                                                         "reply_markup": {"inline_keyboard": [[{"text": "x",
+                                                                                                 "callback_data": data}]]}}}})
+
+
+async def test_p104_the_total_budget_stop_says_every_agent_and_offers_more_for_today(tmp_path):
+    sent = []
+
+    def tg(request):
+        sent.append((request.url.path.rsplit("/", 1)[-1], json.loads(request.content)))
+        return httpx.Response(200, json={"ok": True, "result": {}})
+
+    async with running_app(tmp_path, _usage_answer(), alert_handler=tg, telegram_bot_token="1:a",
+                           telegram_chat_id="42", global_daily_budget_usd=1.0, daily_budget_usd=1.1) as (app, client):
+        wd = app.state.wd
+        assert 403 in await _spend_until_stopped(client, wd)
+        stop = next(m for k, m in sent if k == "sendMessage" and m.get("reply_markup"))
+        assert "Who: <b>every agent</b>" in stop["text"] and "total budget is spent" in stop["text"]
+        data = [b["callback_data"] for row in stop["reply_markup"]["inline_keyboard"] for b in row]
+        add = next(d for d in data if d.startswith("hd:g:"))
+        assert not [d for d in data if d.startswith("hd:r:")]  # a resume would change nothing
+        reply = await _press(wd, add)
+        assert reply.startswith("Added $10.00 to today's total budget (now $11.00)")
+        assert wd.global_budget_today() == 11.0
+        edits = [m for k, m in sent if k == "editMessageReplyMarkup"]
+        assert edits and "added to today's total" in json.dumps(edits[-1], ensure_ascii=False)
+        # pressed again: nothing more is added
+        again = await _press(wd, add, update_id=10)
+        assert again.startswith("Already added") and wd.global_budget_today() == 11.0
+        r = await client.post("/anthropic/v1/messages", json=anthropic_body([{"role": "user", "content": "go"}]),
+                              headers={"x-api-key": "k", "x-haltdog-agent": "Other bot", "x-haltdog-session": "o1"})
+        assert r.status_code == 200
+
+
+async def test_p104_added_budget_and_pressed_buttons_survive_a_restart(tmp_path):
+    def tg(request):
+        return httpx.Response(200, json={"ok": True, "result": {}})
+
+    opts = dict(alert_handler=tg, telegram_bot_token="1:a", telegram_chat_id="42", daily_budget_usd=1.0,
+                global_daily_budget_usd=50.0)
+    async with running_app(tmp_path, _usage_answer(), **opts) as (app, client):
+        wd = app.state.wd
+        assert 403 in await _spend_until_stopped(client, wd)
+        sig = next(s for s in await wd.repo.list_signals(limit=20) if s["rule_id"] == "B01")
+        assert (await _press(wd, f"hd:b:{sig['id']}")).startswith("Added $5")
+        await wd.add_global_budget_today(10.0, "dashboard")
+        await wd.drain()
+        await asyncio.sleep(0.05)  # the pressed button is saved in the background
+    async with running_app(tmp_path, _usage_answer(), **opts) as (app, client):
+        wd = app.state.wd
+        assert wd.guardrails_for("night-job").daily_budget_usd == 6.0
+        assert wd.global_budget_today() == 60.0
+        assert (await _press(wd, f"hd:b:{sig['id']}", update_id=11)).startswith("Already added")
+        assert wd.guardrails_for("night-job").daily_budget_usd == 6.0

@@ -56,7 +56,12 @@ class Alert:
 
     @property
     def budget_stop(self) -> bool:
-        return self.rule_id == "B01"
+        return self.rule_id in ("B01", "B06")
+
+    @property
+    def everyone_stopped(self) -> bool:
+        """B06: the total for all agents is spent, so every agent is stopped, not just this one (D4B1-P1-04)."""
+        return self.rule_id == "B06" and self.kind in ("paused", "blocked")
 
     @property
     def held_for(self) -> str:
@@ -72,6 +77,8 @@ class Alert:
             return "✋ An agent waits for a go-ahead"
         if self.held_for == "customer":
             return "💸 A customer reached their daily budget"
+        if self.everyone_stopped:
+            return f"🛑 {brand.NAME} stopped every agent: today's total budget is spent"
         return {
             "paused": f"🛑 {brand.NAME} stopped an agent",
             "blocked": f"⛔ {brand.NAME} blocked a dangerous action",
@@ -189,8 +196,11 @@ class TelegramChannel:
         lines = [f"<b>{e(alert.title)}</b>", ""]
         if alert.project:
             lines.append(f"Project: <b>{e(alert.project)}</b>")
-        lines += [f"Agent: <b>{e(alert.agent)}</b>",
-                  f"What happened: {e(alert.summary)}",
+        if alert.everyone_stopped:
+            lines.append(f"Who: <b>every agent</b> (the last call came from {e(alert.agent)})")
+        else:
+            lines.append(f"Agent: <b>{e(alert.agent)}</b>")
+        lines += [f"What happened: {e(alert.summary)}",
                   f"Signal: <code>{e(alert.label)}</code> · {e(alert.rule_name)}"]
         money = f"Burned so far: {alert.money(alert.spent_usd)}"
         if alert.saved_usd:
@@ -209,6 +219,13 @@ class TelegramChannel:
             if alert.customer_reply:
                 lines.append(f"💬 This customer gets your reply: “{e(quote)}”")
             lines.append("Next: nothing, unless this was a real customer. Their budget is in the agent's settings.")
+        elif alert.everyone_stopped:
+            lines.append("")
+            lines.append(f"✅ Every agent is stopped until {alert.reset_at}, so nothing more is spent. "
+                         f"You can go back to sleep.")
+            if alert.customer_reply:
+                lines.append(f"💬 Its users get your reply meanwhile: “{e(quote)}”")
+            lines.append("Next: add to today's total if the work must go on, or leave it.")
         elif stopped:
             lines.append("")
             lines.append("✅ Already stopped. It stays stopped until you resume it, so you can go back to sleep.")
@@ -234,7 +251,12 @@ class TelegramChannel:
                 return "\n".join(lines), {"inline_keyboard": [[
                     {"text": "👍 Right call", "callback_data": f"hd:ok:{sid}"},
                     {"text": "👎 False alarm", "callback_data": f"hd:no:{sid}"}]]}
-            if stopped:
+            if alert.everyone_stopped:
+                ten = "$10" if alert.currency == "USD" else "US$10"
+                row.append({"text": f"➕ {ten} to today's total", "callback_data": f"hd:g:{sid}"})
+                feedback = [{"text": "🔒 Keep stopped", "callback_data": f"hd:k:{sid}"},
+                            {"text": "👎 False alarm", "callback_data": f"hd:no:{sid}"}]
+            elif stopped:
                 row.append({"text": "▶️ Resume", "callback_data": f"hd:r:{sid}"})
                 if alert.budget_stop:
                     row.append({"text": "➕ $5 today" if alert.currency == "USD" else "➕ US$5 today",

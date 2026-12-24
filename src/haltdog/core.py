@@ -255,6 +255,7 @@ class Watchdog:
         self.paused_sessions: dict[str, PauseInfo] = {}
         self.paused_actors: dict[str, PauseInfo] = {}
         self.budget_bonus: dict[str, tuple[str, float]] = {}  # actor -> (UTC day, extra USD) from "+$5 today"
+        self.global_bonus: tuple[str, float] = ("", 0.0)  # (budget day, extra USD) added to the total for all (B06)
         self.global_pause: PauseInfo | None = None
         self.actor_cfg: dict[str, dict[str, Any]] = {}
         self.actor_names: dict[str, str] = {}
@@ -557,6 +558,17 @@ class Watchdog:
                 continue
             if key == "instructions":
                 self._load_instructions(value)
+                continue
+            if key == "budget_bonus":
+                value = value or {}
+                for actor, pair in (value.get("agents") or {}).items():
+                    if isinstance(pair, list) and len(pair) == 2:
+                        self.budget_bonus[actor] = (str(pair[0]), float(pair[1]))
+                if isinstance(value.get("all"), list) and len(value["all"]) == 2:
+                    self.global_bonus = (str(value["all"][0]), float(value["all"][1]))
+                continue
+            if key == "pressed_buttons":
+                self._pressed = {str(k): float(v) for k, v in (value or {}).items()}
                 continue
             if key == "paused_projects":
                 for name, p in (value or {}).items():
@@ -943,6 +955,7 @@ class Watchdog:
         return actor_id, name, sid, tool, billing
 
     _LEAST_BUDGET = 0.0001  # what an add-on's budget of 0 becomes (0 means no budget)
+    GLOBAL_BONUS_USD = 10.0  # what Telegram's "add to today's total" button adds (B06)
 
     def guardrails_for(self, actor_id: str) -> Guardrails:
         g = guardrails_from(self.settings, self.actor_cfg.get(actor_id), self.rule_configs, self.settings.mode)
@@ -1187,7 +1200,25 @@ class Watchdog:
         today = self.budget_day()[0]
         day, extra = self.budget_bonus.get(actor_id, (today, 0.0))
         self.budget_bonus[actor_id] = (today, (extra if day == today else 0.0) + usd)
+        await self._save_bonus()
         await self.repo.audit(by, "budget_raised_today", {"agent": actor_id, "usd": usd})
+
+    async def add_global_budget_today(self, usd: float, by: str) -> None:
+        """Raise the total for all agents (B06) for the rest of today only: every agent can run again."""
+        today = self.budget_day()[0]
+        day, extra = self.global_bonus
+        self.global_bonus = (today, (extra if day == today else 0.0) + usd)
+        await self._save_bonus()
+        await self.repo.audit(by, "global_budget_raised_today", {"usd": usd, "total_usd": self.global_budget_today()})
+        self.publish({"type": "budget", "scope": "global"})
+
+    async def _save_bonus(self) -> None:
+        """Today's additions survive a restart (D4B1-P1-04): a restart in the middle of the day kept the stop and
+        lost the money a person had added."""
+        today = self.budget_day()[0]
+        await self.repo.set_settings({"budget_bonus": {
+            "agents": {a: [d, v] for a, (d, v) in self.budget_bonus.items() if d == today},
+            "all": list(self.global_bonus) if self.global_bonus[0] == today else None}})
 
     # ------------------------------------------------------------------ gate (before forwarding)
     def pause_block(self, ctx: CallContext | None) -> Block | None:
@@ -1691,10 +1722,18 @@ class Watchdog:
                           and self._mode(g, "B05") == "enforce" else 0.0)
         return float(agent_budget or 0), float(project_budget or 0)
 
+    def global_budget_today(self) -> float:
+        """The total for all agents today: the setting, plus what a person added for today only (D4B1-P1-04)."""
+        budget = float(self.settings.global_daily_budget_usd or 0.0)
+        if budget <= 0:
+            return 0.0
+        day, extra = self.global_bonus
+        return budget + (extra if day == self.budget_day()[0] else 0.0)
+
     def _global_budget(self) -> float:
         """B06, what all agents together may spend today; 0 when there is none or it only alerts. Its switch and
         mode are those of agents in general: an agent's own sheet cannot take itself out of it."""
-        budget = float(self.settings.global_daily_budget_usd or 0.0)
+        budget = self.global_budget_today()
         if budget <= 0:
             return 0.0
         g = self.guardrails_for("")
@@ -2328,7 +2367,7 @@ class Watchdog:
         all_before = self._global_spent()
         self.cost_today[ctx.actor_id] = self.cost_today.get(ctx.actor_id, 0.0) + cost
         global_over = None
-        gb = float(self.settings.global_daily_budget_usd or 0.0)
+        gb = self.global_budget_today()
         if gb > 0 and all_before < gb <= all_before + cost:
             global_over = SignalDraft("B06", CRITICAL, f"All agents together reached today's total budget of "
                                       f"{self.money(gb)}; every agent is stopped until {self.midnight_words()}", scope="global")
@@ -2375,7 +2414,9 @@ class Watchdog:
         if customer_over is not None and "B03" not in ctx.guard.disabled_rules:
             drafts.append(customer_over)
         if global_over is not None and "B06" not in self.guardrails_for("").disabled_rules:
-            drafts.append(global_over)
+            # D4B1-P1-04: every agent stopping is the news, ahead of this agent's own budget crossed by the same call
+            at = next((i for i, d in enumerate(drafts) if d.rule_id in ("B01", "B03", "B05")), len(drafts))
+            drafts.insert(at, global_over)
         rule_ms = (time.perf_counter() - t0) * 1000
         self.stats["rule_ms_max"] = max(self.stats["rule_ms_max"], rule_ms)
         self.stats["requests"] += 1
@@ -2926,6 +2967,8 @@ class Watchdog:
         if key in self._pressed:
             return False
         self._pressed[key] = now
+        # kept in the database too (D4B1-P1-04): pressing ➕ again after a restart must not add twice
+        self.spawn(self.repo.set_settings({"pressed_buttons": dict(self._pressed)}))
         return True
 
     async def _button_done(self, ch: Any, cq: dict[str, Any], label: str) -> None:
@@ -2934,7 +2977,7 @@ class Watchdog:
         rows = ((msg.get("reply_markup") or {}).get("inline_keyboard")) or []
         if not msg.get("message_id") or not rows:
             return
-        kept = [[b for b in row if not str(b.get("callback_data", "")).startswith(("hd:r:", "hd:b:", "hd:x:"))]
+        kept = [[b for b in row if not str(b.get("callback_data", "")).startswith(("hd:r:", "hd:b:", "hd:x:", "hd:g:"))]
                 for row in rows]
         markup = {"inline_keyboard": [[{"text": label, "callback_data": "hd:done:0"}]] + [r for r in kept if r]}
         try:
@@ -2962,9 +3005,9 @@ class Watchdog:
             elif len(parts) == 3 and parts[0] == "hd":
                 verb, sig_id = parts[1], parts[2]
                 sig = await self.repo.get_signal(sig_id)
-                once = verb in ("b", "x")  # D3-P1-06: one ➕ per alert, however many times it is pressed
+                once = verb in ("b", "x", "g")  # D3-P1-06: one ➕ per alert, however many times it is pressed
                 if sig and once and not self._press_once(f"{verb}:{sig_id}"):
-                    reply = "Already added for this stop." if verb == "b" else "Already given 10 more steps."
+                    reply = "Already given 10 more steps." if verb == "x" else "Already added for this stop."
                     sig = None
                 if sig:
                     sid = sig["session_id"]
@@ -2985,6 +3028,13 @@ class Watchdog:
                         five = "$5" if self.settings.currency == "USD" else "US$5"
                         reply = f"Added {five} to today's budget and resumed."
                         await self._button_done(ch, cq, f"✅ {five} added · resumed")
+                    elif verb == "g":
+                        # B06: the total for all agents, for today only; every agent runs again (nothing was paused)
+                        await self.add_global_budget_today(self.GLOBAL_BONUS_USD, "telegram")
+                        add = self.money(self.GLOBAL_BONUS_USD)
+                        reply = (f"Added {add} to today's total budget (now {self.money(self.global_budget_today())}). "
+                                 f"Every agent can run again.")
+                        await self._button_done(ch, cq, f"✅ {add} added to today's total")
                     elif verb == "go" and sig.get("actor_id"):
                         # U02: the person says the agent may go ahead after all (as "Let it go ahead" in the dashboard)
                         actor, project = self.said_waiting.get(sid) or (sig["actor_id"], None)
