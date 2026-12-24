@@ -333,6 +333,10 @@
       : `<div class="card flush"><div class="quiet-row">${icon("check-circle")}<span class="grow">No tasks waiting for review.</span><a href="/sessions">Review recent stops</a></div></div>`;
     html += `</div>`;
     if (!ov.alerts_configured) html += `<div class="banner blue">${icon("bell")}<span class="grow">Get an alert on your phone when an agent stops.</span><a class="btn primary sm" href="/alerts">Set up alerts</a></div>`;
+    const hint = ov.upgrade_hint;
+    if (hint && !localStorage.getItem("hd-hint-off-all") && !localStorage.getItem("hd-hint-off-" + hint.reason)) {
+      html += `<div class="banner blue" id="upgrade-hint">${icon("info")}<span class="grow"><b>${esc(hint.title)}</b> ${esc(hint.text)}</span><a class="btn sm" href="/plan">See Pro</a><button class="btn quiet sm" type="button" data-hint-off="${esc(hint.reason)}">Not now</button><button class="link-btn" type="button" data-hint-off="all">Don't show these</button></div>`;
+    }
     const L = ov.lights || {};
     html += `<div class="grid g2">
       <div class="card"><div class="card-head"><h2>Last 24 hours</h2><a href="/sessions">View tasks</a></div>
@@ -352,6 +356,7 @@
         <div class="card flush"><div class="card-head" style="padding:20px 22px 0;margin:0"><h3>Provider health</h3><a href="/providers">Details</a></div>${providerMini(ov.providers || [])}</div>
       </div></div>`;
     root.innerHTML = html;
+    $$("[data-hint-off]").forEach((b) => b.onclick = () => { localStorage.setItem("hd-hint-off-" + b.dataset.hintOff, "1"); const el = $("#upgrade-hint"); if (el) el.remove(); });
     loadTips();
     loadConnections();
   };
@@ -948,7 +953,7 @@
         <div class="seg" role="group" aria-label="Billing"><button type="button" data-bill="monthly" aria-pressed="${!yr}">Monthly</button><button type="button" data-bill="year" aria-pressed="${yr}">12 months</button></div></div>
       <div class="plans">
         <div class="plan"><div class="kicker">Self-hosted</div><h3>Free</h3><div class="price">$0</div><div class="per">Forever</div><button class="btn quiet" type="button" disabled>Current plan</button>${li(["Kill switch and every rule", "Telegram and webhook alerts", "Dashboard, demo and report cards", "Unlimited local traffic", "Community support on GitHub"])}</div>
-        <div class="plan rec"><div class="kicker">Recommended</div><h3>Pro · Founder</h3><div class="price">${yr ? "$49" : "$19"}</div><div class="per">${yr ? "Once for 12 months" : "Per month"}</div><button class="btn primary" type="button" id="founder-btn">Become a founder</button>${li(["Everything in Free", "Alerts in Slack, Microsoft Teams, Discord and email", "Night mode: a smaller budget and quicker stops while you sleep", "A monthly report of spend, savings and every stop, sent to your team", "A monthly audit pack your auditor can check offline", "Turns on from your license key, on your own computer"])}</div>
+        <div class="plan rec"><div class="kicker">Recommended</div><h3>Pro · Founder</h3><div class="price">${yr ? "$49" : "$19"}</div><div class="per">${yr ? "Once for 12 months" : "Per month"}</div><button class="btn primary" type="button" id="founder-btn">Become a founder</button>${li(["Everything in Free", "Team alerts in Slack, Microsoft Teams, Discord and email", "Night mode: a smaller budget and quicker stops while you sleep", "A monthly report of spend, savings and every stop, sent to your team on the 1st", "A monthly audit pack your auditor can check offline", "Turns on from your license key on your own computer, no account"])}</div>
         <div class="plan"><div class="kicker">2 to 15 people</div><h3>Team</h3><div class="price">$59</div><div class="per">Per month · flat price</div><a class="btn" href="mailto:support@haltdog.com?subject=Haltdog%20Team%20waitlist">Join the waitlist</a>${li(["Everything in Pro", "Up to 15 machines", "Roles: admin, member, read-only", "Shared budgets across projects", "Two-person approval for resumes"])}</div>
         <div class="plan"><div class="kicker">Annual agreement</div><h3>Enterprise</h3><div class="price">Custom</div><div class="per">Private deployment</div><a class="btn" href="mailto:support@haltdog.com?subject=Haltdog%20Enterprise">Talk to us</a>${li(["Private deployment", "Single sign-on", "Compliance report packs", "Dedicated support and onboarding"])}</div>
       </div>

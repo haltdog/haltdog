@@ -108,7 +108,38 @@ async def overview_data(wd: Watchdog) -> dict[str, Any]:
         "proxy_overhead_ms": round(wd.stats["gate_ms_total"] / wd.stats["requests"], 2) if wd.stats["requests"] else None,
         "rule_ms_max": round(wd.stats["rule_ms_max"], 3),
         "fail_open_count": wd.stats["fail_open"],
+        "upgrade_hint": await _upgrade_hint(wd, len(stops)),
     }
+
+
+_HINT_PRO = ("Haltdog Pro adds alerts in Slack, Microsoft Teams, Discord and email, night mode, a monthly report of "
+             "spend and savings, and an audit pack, on your own computer.")
+
+
+async def _upgrade_hint(wd: Watchdog, stops_today: int) -> dict[str, Any] | None:
+    """R1-01: one quiet, dismissible note about Pro, only after Haltdog has shown what it is worth: its first stop,
+    about US$19 saved, or alerts already sent to a team webhook. Never while Pro is on."""
+    if entitlements.current_plan().get("plan") != "free":
+        return None
+    cached = getattr(wd, "_hint_totals", None)
+    if cached is None or time.time() - cached[0] > 300:
+        try:
+            days = await wd.repo.meter_range(_days(90))
+        except Exception:  # noqa: BLE001 - a hint is never worth an error
+            return None
+        cached = (time.time(), sum(float(d.get("saved_usd") or 0) for d in days),
+                  sum(int(d.get("blocked") or 0) for d in days))
+        wd._hint_totals = cached  # noqa: SLF001
+    _at, saved, blocked = cached
+    if saved >= 19:
+        return {"reason": "saved", "title": f"{brand.NAME} has saved you about ${saved:,.0f} so far.", "text": _HINT_PRO}
+    if blocked or stops_today:
+        return {"reason": "first_stop", "title": f"{brand.NAME} has stopped its first runaway call.", "text": _HINT_PRO}
+    if wd.settings.webhook_url:
+        return {"reason": "team_alerts", "title": "Your alerts go to a webhook.",
+                "text": "Haltdog Pro sends them to Slack, Microsoft Teams, Discord and email by itself, with a "
+                        "monthly report and an audit pack for your team."}
+    return None
 
 
 STOP_DISPOSITIONS = ("paused", "blocked")
