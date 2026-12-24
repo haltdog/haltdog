@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import re
+import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -363,8 +364,19 @@ async def pro_install(body: ProKeyIn, request: Request) -> dict[str, Any]:
     from . import proinstall
 
     wd = wd_of(request)
+    extra: dict[str, Any] = {}
+    if wd.settings.offline:
+        # D4B1-P2-03: offline means no host but the providers and alert channels; the key is kept, nothing fetched
+        def have_pro() -> bool:
+            if proinstall.installed():
+                return True
+            raise proinstall.ProError(
+                f"{brand.NAME} is set to offline, so it does not download Haltdog Pro from haltdog.com. Your key is "
+                f"saved. Install the Pro package by hand ({sys.executable} -m pip install --no-deps <the file>), or "
+                f"turn offline off for a moment, then turn Pro on again.")
+        extra["have_pro"] = have_pro
     try:
-        said = await asyncio.to_thread(proinstall.install, body.key[:4096], wd.settings.data_dir)
+        said = await asyncio.to_thread(proinstall.install, body.key[:4096], wd.settings.data_dir, **extra)
     except proinstall.ProError as exc:
         raise HTTPException(400, str(exc)) from exc
     loaded = any(a.name == "Haltdog Pro" and not a.error for a in getattr(request.app.state, "addons", []))

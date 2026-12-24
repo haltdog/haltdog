@@ -374,3 +374,20 @@ def test_p201_a_call_asking_for_an_hour_long_cache_is_held_at_twice_its_input():
         {"type": "text", "text": "x", "cache_control": {"type": "ephemeral", "ttl": "1h"}}]}])).encode()
     assert parse_request("anthropic", "/v1/messages", "", body).cache_1h
     assert not parse_request("anthropic", "/v1/messages", "", json.dumps(anthropic_body()).encode()).cache_1h
+
+
+# ---------------------------------------------------------------------------------------------- D4B1-P2-03
+async def test_p203_offline_turning_pro_on_keeps_the_key_and_fetches_nothing(tmp_path, monkeypatch):
+    from haltdog import proinstall
+
+    fetched = []
+    monkeypatch.setattr(proinstall, "_fetch", lambda url, body: fetched.append(url) or (500, {}, b""))
+    monkeypatch.setattr(proinstall.install, "__kwdefaults__", {**proinstall.install.__kwdefaults__,
+                                                                "fetch": lambda url, body: fetched.append(url) or (500, {}, b"")})
+    monkeypatch.setattr(proinstall, "installed", lambda: False)
+    key = "HDPRO-" + "a" * 120 + "." + "b" * 86
+    async with running_app(tmp_path, Upstream(lambda r: httpx.Response(200)), offline=True) as (app, client):
+        r = await client.post("/api/v1/pro/install", json={"key": key})
+        assert r.status_code == 400 and "offline" in r.json()["detail"]
+        assert fetched == []
+        assert (tmp_path / proinstall.KEY_FILE).read_text().strip() == key
