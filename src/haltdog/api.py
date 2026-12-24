@@ -723,7 +723,10 @@ async def list_approvals(request: Request) -> dict[str, Any]:
 @router.post("/approvals/{approval_id}")
 async def answer_approval(approval_id: str, body: ApprovalAnswer, request: Request) -> dict[str, Any]:
     """Allow a held call once, or deny it. Single use: a second answer, or one after it expired, gets 409."""
-    if wd_of(request).decide_approval(approval_id, body.allow, "dashboard") != "ok":
+    res = wd_of(request).decide_approval(approval_id, body.allow, "dashboard")
+    if res == "unseen":
+        raise HTTPException(409, "A held call is too long to show in full, so it can only be denied.")
+    if res != "ok":
         raise HTTPException(409, "This request has expired or was already answered.")
     return {"ok": True, "allowed": body.allow}
 

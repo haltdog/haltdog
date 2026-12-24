@@ -329,3 +329,91 @@ def test_d3p003_what_counts_as_a_credential():
     for example in ["sk-ant-api03-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "sk-...", "Bearer <your-token-here-please-1234>",
                     "postgres://user:password@localhost/db"]:
         assert not [text for a, b, _ in secret_spans(example) if "xxxx" in example[a:b] or "<" in example[a:b]], example
+
+
+# ---------------------------------------------------------------------------------------------- D3B-P0-01
+def _orders(n, pad=0):
+    return [{"type": "tool_use", "id": f"o{i}", "name": "place_order",
+             "input": {"symbol": f"TICK{i}", "side": "sell", "qty": 1000 * i, "note": "x" * pad}} for i in range(1, n + 1)]
+
+
+async def _held(client):
+    for _ in range(300):
+        pending = (await client.get("/api/v1/approvals")).json()["pending"]
+        if pending:
+            return pending[0]
+        await asyncio.sleep(0.01)
+    raise AssertionError("nothing was held")
+
+
+async def test_d3bp001_five_orders_at_once_are_five_whole_calls_on_the_card(tmp_path):
+    sent = []
+
+    def tg(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={"ok": True, "result": {}})
+
+    up = Upstream(lambda r: httpx.Response(200, json=anthropic_json(_orders(5, pad=60), stop="tool_use")))
+    async with running_app(tmp_path, up, alert_handler=tg, telegram_bot_token="1:a", telegram_chat_id="42",
+                           approval_wait_s=5) as (app, client):
+        call = asyncio.create_task(client.post("/anthropic/v1/messages", headers=_hdr(), json=anthropic_body()))
+        held = await _held(client)
+        assert held["count"] == 5 and held["complete"] and [c["tool"] for c in held["calls"]] == ["place_order"] * 5
+        for i in range(1, 6):  # the last order is there too, not cut at 300 characters
+            assert f"TICK{i}" in held["preview"] and f"{i}/5 " in held["preview"]
+        for _ in range(200):
+            card = next((m for m in sent if "needs your OK" in m.get("text", "")), None)
+            if card:
+                break
+            await asyncio.sleep(0.01)
+        assert "5 calls at once" in card["text"] and "TICK5" in card["text"]
+        assert len(card["reply_markup"]["inline_keyboard"][0]) == 2  # fits: Allow once is offered
+        r = await client.post(f"/api/v1/approvals/{held['id']}", json={"allow": True})
+        assert r.status_code == 200
+        out = (await call).json()
+        assert [b["input"]["symbol"] for b in out["content"]] == [f"TICK{i}" for i in range(1, 6)]
+
+
+async def test_d3bp001_too_long_for_telegram_can_only_be_denied_there(tmp_path):
+    sent = []
+
+    def tg(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={"ok": True, "result": {}})
+
+    up = Upstream(lambda r: httpx.Response(200, json=anthropic_json(_orders(12, pad=400), stop="tool_use")))
+    async with running_app(tmp_path, up, alert_handler=tg, telegram_bot_token="1:a", telegram_chat_id="42",
+                           approval_wait_s=5) as (app, client):
+        wd = app.state.wd
+        call = asyncio.create_task(client.post("/anthropic/v1/messages", headers=_hdr(), json=anthropic_body()))
+        held = await _held(client)
+        assert held["count"] == 12 and "TICK12" in held["calls"][-1]["text"]
+        for _ in range(200):
+            card = next((m for m in sent if "needs your OK" in m.get("text", "")), None)
+            if card:
+                break
+            await asyncio.sleep(0.01)
+        assert len(card["text"]) < 4096 and "can only be allowed in the dashboard" in card["text"]
+        buttons = [b["callback_data"] for row in card["reply_markup"]["inline_keyboard"] for b in row]
+        assert [b.split(":")[1] for b in buttons] == ["dn"]
+        from haltdog.alerts.channels import TelegramChannel
+        ch = TelegramChannel(wd._alert_client, "1:a", "42", "https://api.telegram.org")
+        reply = await wd.handle_telegram_update(ch, {"update_id": 9, "callback_query": {  # a made-up Allow press
+            "id": "q", "data": f"hd:al:{held['id']}", "message": {"chat": {"id": 42}}}})
+        assert reply.startswith("Open the dashboard") and wd.approvals  # still waiting
+        r = await client.post(f"/api/v1/approvals/{held['id']}", json={"allow": True})  # the dashboard shows all
+        assert r.status_code == 200 and (await call).status_code == 200
+
+
+async def test_d3bp001_a_call_too_long_to_show_is_never_allowed(tmp_path):
+    big = [{"type": "tool_use", "id": "b1", "name": "place_order",
+            "input": {"symbol": "OK", "orders": [{"sym": f"S{i}", "qty": i} for i in range(3000)]}}]
+    up = Upstream(lambda r: httpx.Response(200, json=anthropic_json(big, stop="tool_use")))
+    async with running_app(tmp_path, up, approval_wait_s=5) as (app, client):
+        call = asyncio.create_task(client.post("/anthropic/v1/messages", headers=_hdr(), json=anthropic_body()))
+        held = await _held(client)
+        assert held["complete"] is False and "more characters not shown" in held["preview"]
+        r = await client.post(f"/api/v1/approvals/{held['id']}", json={"allow": True})
+        assert r.status_code == 409 and "only be denied" in r.json()["detail"]
+        r = await client.post(f"/api/v1/approvals/{held['id']}", json={"allow": False})
+        assert r.status_code == 200 and (await call).status_code == 403

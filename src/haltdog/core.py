@@ -189,11 +189,38 @@ class Approval:
     expires_ms: int
     future: asyncio.Future
     decided_by: str | None = None
+    # every held call on its own (D3B-P0-01): five orders in one answer are five entries, each shown in full
+    calls: list[dict[str, str]] = field(default_factory=list)
+    complete: bool = True  # False: a call is too long to show whole, so it can only be denied
+    telegram_ok: bool = True  # the Telegram card shows every call in full, so Allow once may be pressed there
 
     def view(self) -> dict[str, Any]:
         return {"id": self.id, "session_id": self.session_id, "agent": self.agent, "project": self.project,
                 "rule_id": self.rule_id, "summary": self.summary, "tool": self.tool, "preview": self.preview,
+                "calls": self.calls, "count": len(self.calls) or 1, "complete": self.complete,
                 "call_hash": self.call_hash, "created_ms": self.created_ms, "expires_ms": self.expires_ms}
+
+
+_APPROVAL_CALL_SHOWN = 20_000  # characters of one held call a person reads before allowing it
+
+
+def approval_calls(calls: list[ToolCall]) -> tuple[list[dict[str, str]], str, bool]:
+    """Each held call masked and whole, the text listing them all (numbered when there is more than one), and
+    whether every call could be shown in full. Nothing is cut silently: a person never allows what they did
+    not see (D3B-P0-01)."""
+    items: list[dict[str, str]] = []
+    complete = True
+    for c in calls:
+        text = mask(f"{c.name} {c.args}", limit=None)
+        if len(text) > _APPROVAL_CALL_SHOWN:
+            text = text[:_APPROVAL_CALL_SHOWN] + f"… [{len(text) - _APPROVAL_CALL_SHOWN:,} more characters not shown]"
+            complete = False
+        items.append({"tool": c.name, "text": text})
+    if len(items) == 1:
+        preview = items[0]["text"]
+    else:
+        preview = "\n\n".join(f"{i}/{len(items)} {it['text']}" for i, it in enumerate(items, 1))
+    return items, preview, complete
 
 
 @dataclass
@@ -1766,22 +1793,26 @@ class Watchdog:
         # every finding on these calls: the person sees them all, and Allow once covers them all
         drafts = list(ctx.last_guard_drafts) or [d for d in ctx.blocked_by_guard if d.rule_id == block.rule_id]
         summaries = list(dict.fromkeys(d.summary for d in drafts))
+        items, preview, complete = approval_calls(calls)
         a = Approval(id=secrets.token_urlsafe(9), session_id=ctx.session_id, agent=ctx.actor_name,
                      project=ctx.project, rule_id=block.rule_id,
                      summary="; ".join(summaries) if summaries else block.code, tool=calls[0].name if calls else "",
-                     preview=mask(call_text, limit=300), call_hash=hashlib.sha256(call_text.encode()).hexdigest()[:16],
+                     preview=preview, call_hash=hashlib.sha256(call_text.encode()).hexdigest()[:16],
                      created_ms=now_ms(), expires_ms=now_ms() + ttl * 1000,
-                     future=asyncio.get_running_loop().create_future())
+                     future=asyncio.get_running_loop().create_future(), calls=items, complete=complete)
+        many = f"{len(items)} calls at once. " if len(items) > 1 else ""
+        alert = Alert(
+            kind="approval", agent=ctx.actor_name, label="policy_violation", rule_id=block.rule_id or "X04",
+            rule_name=RULES.get(block.rule_id or "X04", {}).get("name", "Dangerous tool call"),
+            summary=f"{a.summary}: {many}{a.preview}", session_id=ctx.session_id, signal_id=None, spent_usd=0.0,
+            saved_usd=0.0, kill_ms=None, dashboard_url=f"{self.dashboard_link()}/approvals",
+            project=ctx.project, approval_id=a.id, expires_s=ttl, approval_whole=complete)
+        a.telegram_ok = TelegramChannel.approval_fits(alert)
         self.approvals[a.id] = a
         decision = "expired"
         try:
             self.publish({"type": "approval", "session_id": ctx.session_id, "agent": ctx.actor_name, "id": a.id})
-            self.spawn(self.send_alert(Alert(
-                kind="approval", agent=ctx.actor_name, label="policy_violation", rule_id=block.rule_id or "X04",
-                rule_name=RULES.get(block.rule_id or "X04", {}).get("name", "Dangerous tool call"),
-                summary=f"{a.summary}: {a.preview}", session_id=ctx.session_id, signal_id=None, spent_usd=0.0,
-                saved_usd=0.0, kill_ms=None, dashboard_url=f"{self.dashboard_link()}/approvals",
-                project=ctx.project, approval_id=a.id, expires_s=ttl)))
+            self.spawn(self.send_alert(alert))
             decision = await asyncio.wait_for(asyncio.shield(a.future), timeout=ttl)
         except asyncio.TimeoutError:
             decision = "expired"
@@ -1813,6 +1844,8 @@ class Watchdog:
         a = self.approvals.get(approval_id)
         if a is None or a.future.done():
             return "unknown"
+        if allow and (not a.complete or (by == "telegram" and not a.telegram_ok)):
+            return "unseen"  # not every held call could be shown there in full: it can only be denied (D3B-P0-01)
         a.decided_by = by
         a.future.set_result("allow" if allow else "deny")
         self.answered(a.session_id)
@@ -2439,6 +2472,7 @@ class Watchdog:
             if len(parts) == 3 and parts[0] == "hd" and parts[1] in ("al", "dn"):
                 res = self.decide_approval(parts[2], parts[1] == "al", "telegram")
                 reply = ("Allowed once." if parts[1] == "al" else "Denied. It was not run.") if res == "ok" \
+                    else "Open the dashboard to read every call before allowing it." if res == "unseen" \
                     else "Too late: this request has expired or was already answered."
             elif len(parts) == 3 and parts[0] == "hd":
                 verb, sig_id = parts[1], parts[2]

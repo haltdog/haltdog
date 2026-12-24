@@ -218,9 +218,11 @@
     box.innerHTML = data.pending.map((a) => `<div class="approval" role="alertdialog" aria-labelledby="ap-${esc(a.id)}">
         <div class="row" style="justify-content:space-between;align-items:baseline"><b id="ap-${esc(a.id)}">${esc(a.agent)} wants to run this</b><span class="muted mono" data-exp="${a.expires_ms}"></span></div>
         <p class="muted" style="margin:6px 0 8px;font-size:14px">${esc(a.summary)}${a.project ? ` · ${esc(a.project)}` : ""}</p>
-        <pre class="approval-call">${esc(a.preview)}</pre>
+        ${(a.calls && a.calls.length > 1) ? `<p style="margin:0 0 6px"><b>${a.calls.length} calls at once.</b> Read each one: Allow once runs them all.</p>` : ""}
+        ${(a.calls && a.calls.length ? a.calls : [{ text: a.preview }]).map((c, i, all) => `${all.length > 1 ? `<div class="muted mono" style="font-size:12px;margin-top:6px">Call ${i + 1} of ${all.length}</div>` : ""}<pre class="approval-call">${esc(c.text)}</pre>`).join("")}
+        ${a.complete === false ? `<p class="hint" style="margin:8px 0 0;color:var(--danger,#c0392b)">A call is too long to show in full, so it can only be denied.</p>` : ""}
         <p class="hint" style="margin:8px 0 12px">It is on hold. If nobody answers in time, it is not run.</p>
-        <div class="row" style="gap:8px;justify-content:flex-end"><button class="btn" data-ap-deny="${esc(a.id)}">Deny</button><button class="btn primary" data-ap-allow="${esc(a.id)}">Allow once</button></div></div>`).join("");
+        <div class="row" style="gap:8px;justify-content:flex-end"><button class="btn" data-ap-deny="${esc(a.id)}">Deny</button>${a.complete === false ? "" : `<button class="btn primary" data-ap-allow="${esc(a.id)}">${a.calls && a.calls.length > 1 ? `Allow all ${a.calls.length} once` : "Allow once"}</button>`}</div></div>`).join("");
     const answer = async (id, allow) => {
       try { await api(`/approvals/${encodeURIComponent(id)}`, { body: { allow } }); toast(allow ? "Allowed once." : "Denied. It was not run."); }
       catch (e) { toast(e.message); }

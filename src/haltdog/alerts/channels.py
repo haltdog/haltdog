@@ -39,6 +39,7 @@ class Alert:
     dashboard_url: str
     project: str | None = None
     approval_id: str | None = None  # kind "approval": single-use id for Allow once / Deny
+    approval_whole: bool = True  # kind "approval": every held call is in the summary in full
     expires_s: int | None = None
     currency: str = "USD"  # how the person reads money (display only; webhooks always carry US$)
     aud_per_usd: float = 1.0
@@ -115,6 +116,13 @@ class TelegramChannel:
     def _url(self, method: str) -> str:
         return f"{self.api_base}/bot{self.token}/{method}"
 
+    APPROVAL_SHOWN = 3500  # Telegram takes 4,096 characters a message; the rest of the card needs the other ~600
+
+    @staticmethod
+    def approval_fits(alert: Alert) -> bool:
+        """Every held call fits on the card in full, so Allow once may be offered there (D3B-P0-01)."""
+        return alert.approval_whole and len(html.escape(alert.summary)) <= TelegramChannel.APPROVAL_SHOWN
+
     @staticmethod
     def render(alert: Alert) -> tuple[str, dict[str, Any] | None]:
         e = html.escape
@@ -122,12 +130,22 @@ class TelegramChannel:
             lines = [f"<b>{e(alert.title)}</b>", ""]
             if alert.project:
                 lines.append(f"Project: <b>{e(alert.project)}</b>")
-            lines += [f"Agent: <b>{e(alert.agent)}</b>", f"Wants to run: {e(alert.summary)}", "",
-                      f"It is on hold. If nobody answers within {alert.expires_s or 30} seconds, it is not run."]
             aid = alert.approval_id
-            return "\n".join(lines), {"inline_keyboard": [[
-                {"text": "✅ Allow once", "callback_data": f"hd:al:{aid}"},
-                {"text": "❌ Deny", "callback_data": f"hd:dn:{aid}"}]]}
+            if TelegramChannel.approval_fits(alert):
+                lines += [f"Agent: <b>{e(alert.agent)}</b>", f"Wants to run: {e(alert.summary)}", "",
+                          f"It is on hold. If nobody answers within {alert.expires_s or 30} seconds, it is not run."]
+                return "\n".join(lines), {"inline_keyboard": [[
+                    {"text": "✅ Allow once", "callback_data": f"hd:al:{aid}"},
+                    {"text": "❌ Deny", "callback_data": f"hd:dn:{aid}"}]]}
+            # too long to show here whole: what is cut could be the one order nobody would allow, so it can only
+            # be denied here; the dashboard shows every call
+            head = alert.summary[:600]
+            lines += [f"Agent: <b>{e(alert.agent)}</b>", f"Wants to run: {e(head)}…", "",
+                      "⚠️ This is too long to show here in full, so it can only be allowed in the dashboard, where "
+                      f"every call is shown. If nobody answers within {alert.expires_s or 30} seconds, it is not run."]
+            if alert.dashboard_url.startswith("https://"):
+                lines.append(f'<a href="{e(alert.dashboard_url)}">Read it all in the dashboard</a>')
+            return "\n".join(lines), {"inline_keyboard": [[{"text": "❌ Deny", "callback_data": f"hd:dn:{aid}"}]]}
         if alert.kind == "machine":
             lines = [f"<b>{e(alert.title)}</b>", "", e(alert.summary), f"First agent: <b>{e(alert.agent)}</b>", "",
                      "It works as usual. If you do not know this machine, block it in the agent office."]
