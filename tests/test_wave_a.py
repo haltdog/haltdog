@@ -237,3 +237,32 @@ def test_p113_an_agent_reading_the_whole_record_or_an_unlock_link_is_asked_about
 
     assert any(f.rule_id == "X10" for f in danger.check_tool_call("Bash", {"command": cmd})), cmd
 
+
+# ---------------------------------------------------------------------------------------------- D4B1-P1-09
+@pytest.mark.parametrize("model,inp,out,estimated", [
+    ("gpt-4.1-mini", 0.40, 1.60, False), ("gpt-4.1-nano-2025-04-14", 0.10, 0.40, False), ("gpt-4.1", 2.00, 8.00, False),
+    ("claude-3-5-haiku-20241022", 0.80, 4.00, True), ("claude-3-7-sonnet-20250219", 3.00, 15.00, True),
+    ("anthropic/claude-3.5-sonnet", 3.00, 15.00, True), ("us.anthropic.claude-3-5-haiku-20241022-v1:0", 0.80, 4.00, True),
+])
+def test_p109_older_and_smaller_models_have_their_own_price(model, inp, out, estimated):
+    from haltdog import pricing
+
+    assert pricing.cost_usd(model, input_tokens=1_000_000) == (inp, estimated)
+    assert pricing.cost_usd(model, output_tokens=1_000_000) == (out, estimated)
+
+
+def test_p109_a_price_guessed_from_the_family_is_marked_estimated():
+    from haltdog import pricing
+
+    cost, estimated = pricing.cost_usd("claude-sonnet-latest", input_tokens=1_000_000)
+    assert cost > 0 and estimated and pricing.source("claude-sonnet-latest") == "estimated"
+
+
+def test_p109_a_free_router_variant_costs_nothing_unless_you_price_it():
+    from haltdog import pricing
+
+    assert pricing.cost_usd("meta-llama/llama-3.3-70b-instruct:free", input_tokens=10**6, output_tokens=10**6) == (0.0, False)
+    assert pricing.cost_usd("openai/gpt-4o-mini:free", input_tokens=10**6) == (0.0, False)
+    assert pricing.cost_usd("openai/gpt-4o-mini:nitro", input_tokens=10**6)[0] == 0.15
+    mine = pricing.prices_from({"x/model:free": {"input": 1, "output": 2}})
+    assert pricing.cost_usd("x/model:free", input_tokens=10**6, extra=mine) == (1.0, False)

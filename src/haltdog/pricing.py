@@ -25,11 +25,11 @@ estimated, so the dashboard never shows a guessed number as exact.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any
 
-PRICES_AS_OF = "2026-12-24"
+PRICES_AS_OF = "2026-12-25"
 
 
 @dataclass(frozen=True)
@@ -66,6 +66,14 @@ PRICES: dict[str, Price] = {
     "claude-sonnet-4": Price(3, 15, 0.30, 3.75),
     "claude-haiku-5-5": Price(0.10, 0.50, 0.01, 0.125),
     "claude-haiku-4": Price(1, 5, 0.10, 1.25),
+    # Claude 3 models (D4B1-P1-09): no longer on the price page; their last published prices. Costed by family
+    # before, claude-3-5-haiku-20241022 took Haiku 5.5's price and looked eight times cheaper than it is.
+    "claude-3-7-sonnet": Price(3, 15, 0.30, 3.75, verified=False),
+    "claude-3-5-sonnet": Price(3, 15, 0.30, 3.75, verified=False),
+    "claude-3-5-haiku": Price(0.80, 4, 0.08, 1, verified=False),
+    "claude-3-opus": Price(15, 75, 1.50, 18.75, verified=False),
+    "claude-3-sonnet": Price(3, 15, 0.30, 3.75, verified=False),
+    "claude-3-haiku": Price(0.25, 1.25, 0.03, 0.30, verified=False),
     # DeepSeek (peak prices; there is no cache-write charge). Legacy deepseek-v4-flash names are billed as Flash.
     "deepseek-flash": Price(0.30, 1.20, 0.006, 0.30, offpeak_factor=0.5),
     "deepseek-v4-flash": Price(0.30, 1.20, 0.006, 0.30, offpeak_factor=0.5),
@@ -88,6 +96,9 @@ PRICES: dict[str, Price] = {
     "gpt-5.2-pro": Price(21.00, 168.00, 21.00, 21.00),
     "gpt-5.1": Price(1.25, 10.00, 0.125, 1.25),
     "gpt-4.1": Price(2.00, 8.00, 0.50, 2.00),
+    # D4B1-P1-09: costed as gpt-4.1 before, five and twenty times too dear (model pages, read 2026-12-25)
+    "gpt-4.1-mini": Price(0.40, 1.60, 0.10, 0.40),
+    "gpt-4.1-nano": Price(0.10, 0.40, 0.025, 0.10),
     "gpt-4o": Price(2.50, 10.00, 1.25, 2.50),
     "gpt-4o-mini": Price(0.15, 0.60, 0.075, 0.15),
     # o-series reasoning models: last published prices, no longer on OpenAI's page (D3-P1-03). Their hidden
@@ -116,6 +127,7 @@ PRICES: dict[str, Price] = {
 }
 
 FALLBACK = Price(3, 15, 0.30, 3.75, verified=False)
+FREE = Price(0, 0, 0, 0)  # a router's free variant (OpenRouter's model:free) costs nothing (D4B1-P1-09)
 
 # DeepSeek's peak windows, UTC: (weekday Mon=0..Fri=4, start hour inclusive, end hour exclusive)
 _DEEPSEEK_PEAK = ((1, 4), (6, 10))
@@ -157,19 +169,22 @@ def _match(model: str | None, extra: dict[str, Any] | None) -> tuple[str, Price]
         table[key.lower()] = Price(**value) if isinstance(value, dict) else value
     name = canonical(model)
     passes = ([(raw, {k.lower() for k in (extra or {})})] if raw != name else []) + [(name, set(table))]
-    for text, keys in passes:
+    for i, (text, keys) in enumerate(passes):
+        if i == len(passes) - 1 and raw.endswith(":free"):
+            return ":free", FREE  # unless the user priced that name themselves (the pass before)
         best = ""
         for prefix in keys:
             if text.startswith(prefix) and len(prefix) > len(best):
                 best = prefix
         if best:
             return best, table[best]
-    # Anthropic models are sometimes addressed with a date suffix or an alias (claude-opus-latest)
+    # Anthropic models are sometimes addressed with a date suffix or an alias (claude-opus-latest): costed as the
+    # family's newest, and marked estimated (D4B1-P1-09), as the model may be an older one priced differently
     for family in ("fable", "opus", "sonnet", "haiku"):
         if family in name:
             for prefix, price in table.items():
                 if family in prefix:
-                    return prefix, price
+                    return prefix, replace(price, verified=False)
     return "", FALLBACK
 
 
