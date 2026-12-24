@@ -1474,6 +1474,26 @@ _BYPASS_PATTERNS: list[tuple[Any, str]] = [
                 + r"\s*=\s*(?:\$null|[\"']{2}|[\"']" + _PROVIDER_URL + r")"),
      "points the agent straight at the provider, around Haltdog"),
 ]
+# A model called straight from the shell or from inline code: a loop the agent writes for itself, or a helper it
+# starts by hand, is outside every budget, loop and danger check (intel report 2, P0-1: a "plain text" inner loop
+# around the tool classifier). Only a generation route counts (listing models is fine), and only when something
+# in the command sends it: a URL that grep or echo prints is not a call.
+_GEN_URL = re.compile(_PROVIDER_URL + r"[^\s'\"]*?(?:/(?:v1/)?(?:messages|chat/completions|responses|completions)"
+                      r"(?![\w/-])|:(?:stream)?[Gg]enerateContent\b)")
+_SENDS_HTTP = re.compile(r"(?i)(?<![\w/.:-])(?:curl|wget|xh|https?|Invoke-RestMethod|Invoke-WebRequest|irm|iwr)(?=\s)"
+                         r"|\b(?:requests|httpx|aiohttp|urllib\.request)\.|\bfetch\(|\baxios\b"
+                         r"|(?<![\w-])(?:python[\d.]*|node|deno|bun|ruby|perl|php)\s+(?:-\w*[ce]\b|-\s|<<)")
+_SDK_DIRECT = re.compile(r"(?i)base_?url\s*[=:]\s*[\"']" + _PROVIDER_URL)
+_SDK_CALL = re.compile(r"\.(?:create|stream|generate_content|generateContent)\(")
+
+
+def calls_model_directly(cmd: str) -> bool:
+    """A command that sends a request to a model provider's generation route itself, not through Haltdog."""
+    if _GEN_URL.search(cmd) and _SENDS_HTTP.search(cmd):
+        return True
+    return bool(_SDK_DIRECT.search(cmd) and _SDK_CALL.search(cmd))
+
+
 # Haltdog's own routes that change it (any host: it may run on another machine of the network)
 _HD_API = re.compile(r"(?i)/api/v1/(?:sessions/[^/\s\"']{1,200}/(?:resume|pause)|agents/[^/\s\"']{1,200}/(?:config|pause|resume)"
                      r"|rules/|mode\b|panic\b|settings\b|projects/|approvals/|signals/[^/\s\"']{1,200}/feedback"
@@ -1755,6 +1775,8 @@ def _needs_person(name: str, args: Any, cmd: str, flat: str, private_ok: Any = N
     for rx, why in _TAMPER_PATTERNS + _BYPASS_PATTERNS + _GUARD_FILE_PATTERNS:
         if rx.search(cmd):
             add("X10", "guard_tamper", why, cmd)
+    if calls_model_directly(cmd):
+        add("X10", "guard_tamper", "calls the model provider straight, around Haltdog's budgets and loop checks", cmd)
     if _haltdog_api_write(name, cmd, flat):
         add("X10", "guard_tamper", "changes Haltdog through its own API (resume, settings or approvals)", cmd)
     if reaches_for_key(cmd, flat) or (_POSE_AS_BROWSER.search(flat) and _ROUTE.search(flat)):
