@@ -23,6 +23,14 @@ jobs:
       - run: uv run pytest
       - name: Runtime licences are permissive
         run: uv run python scripts/check_licenses.py
+      - name: Golden set benchmark (versioned JSON, no case text)
+        run: uv run python scripts/benchmark_golden.py --out golden-report-${{ matrix.python-version }}.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: golden-report-${{ matrix.python-version }}
+          path: golden-report-${{ matrix.python-version }}.json
+          if-no-files-found: ignore
 
   dco:
     # Contributors sign off each commit (Developer Certificate of Origin, see CONTRIBUTING.md).
