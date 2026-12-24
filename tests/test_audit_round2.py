@@ -417,3 +417,32 @@ async def test_d3bp001_a_call_too_long_to_show_is_never_allowed(tmp_path):
         assert r.status_code == 409 and "only be denied" in r.json()["detail"]
         r = await client.post(f"/api/v1/approvals/{held['id']}", json={"allow": False})
         assert r.status_code == 200 and (await call).status_code == 403
+
+
+# ---------------------------------------------------------------------------------------------- D3B-P0-03
+@pytest.mark.parametrize("text", ["A123456(3)", "a123456(3)", "A123456-3", "a123456 - 3", "A123456 (3)",
+                                  "A123456( 3 )", "HKID: a1234563", "身份證 a123456-3", "A123456（３）"])
+def test_d3bp003_hkid_in_any_case_with_a_dash_or_brackets(text):
+    from haltdog.rules.mask import find_personal_ids, mask, personal_id_spans
+
+    assert find_personal_ids(text) == ["HKID number"], text
+    assert [code for _, _, code in personal_id_spans(text)] == ["HKID"]
+    assert "123456" not in mask(text)
+
+
+@pytest.mark.parametrize("text", ["A123456-4", "order a1234563", "build A123456 3", "AB123456(8) ok"])
+def test_d3bp003_not_an_hkid(text):
+    from haltdog.rules.mask import find_personal_ids
+
+    assert find_personal_ids(text) == [], text
+
+
+def test_d3bp003_one_person_keeps_one_placeholder_however_the_number_is_written():
+    from haltdog.rules.pseudonym import Tables
+
+    table = Tables().for_task("t")
+    assert table.replace_text("HKID A123456(3), please") == "HKID [HKID_1], please"
+    later = table.replace_text("again: a123456 (3), A1234563, A123456-3. (see a123456(3))")
+    assert later == "again: [HKID_1], [HKID_1], [HKID_1]. (see [HKID_1])"
+    assert table.to_value == {"[HKID_1]": "A123456(3)"}
+    assert table.restore_text("Done for [HKID_1].") == "Done for A123456(3)."

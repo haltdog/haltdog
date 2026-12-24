@@ -37,7 +37,7 @@ class TableFull(ValueError):
 _BLOB = re.compile(r"(?:data:[\w.+-]{1,100}/[\w.+-]{1,100}(?:;[\w.=-]{1,100}){0,5},)?[A-Za-z0-9+/=_-]{400,}")
 
 
-_SEP = r"[\s.-]{0,3}"  # between two characters of a known value, once the text is plain: "123 456", "123.456"
+_SEP = r"[\s.()-]{0,3}"  # between two characters of a known value, once the text is plain: "123 456", "123.456"
 
 
 class Pseudonyms:
@@ -62,7 +62,8 @@ class Pseudonyms:
     def _key(value: str, code: str) -> str:
         if code == "SECRET":
             return "\x00" + value  # a credential is itself, letter for letter
-        return re.sub(r"[\s-]", "", plain(value)[0]).upper()  # "123 456 782", "123456782", "１２３…" are one number
+        # "123 456 782", "123456782", "１２３…" are one number; so are A123456(7), a123456 (7) and A1234567
+        return re.sub(r"[\s()-]", "", plain(value)[0]).upper()
 
     def placeholder(self, value: str, code: str) -> str:
         key = self._key(value, code)
@@ -140,10 +141,13 @@ class Pseudonyms:
         out: list[str] = []
         last = 0
         for m in known.finditer(flat):
-            ph = self.to_placeholder.get(re.sub(r"[\s.-]", "", m.group(0)).upper())
+            ph = self.to_placeholder.get(re.sub(r"[\s.()-]", "", m.group(0)).upper())
             if ph is None:
                 continue
-            a, b = original_span(dropped, m.start(), m.end())
+            end = m.end()
+            if m.group(0).count("(") > m.group(0).count(")") and flat[end:end + 1] == ")":
+                end += 1  # A123456(7): the bracket closes with the number
+            a, b = original_span(dropped, m.start(), end)
             out += [text[last:a], ph]
             last = b
         if not out:

@@ -161,7 +161,8 @@ def secret_spans(text: str, limit: int = _MAX_SCAN) -> list[tuple[int, int, str]
     return out
 
 
-_HKID = re.compile(r"(?<![A-Za-z0-9])([A-Z]{1,2})(\d{6}) ?\(?([0-9A])\)?(?![A-Za-z0-9])")
+# Hong Kong identity card, as people type it (D3B-P0-03): A123456(7), A123456 (7), a123456(7), A123456-7, A1234567
+_HKID = re.compile(r"(?<![A-Za-z0-9])([A-Za-z]{1,2})(\d{6})(?: ?\( ?([0-9Aa]) ?\)?| ?-? ?([0-9Aa]))(?![A-Za-z0-9])")
 _A = r"(?<![A-Za-z0-9_])"  # a word starts here, also right after Chinese, Japanese or Korean text
 _Z = r"(?![A-Za-z0-9_])"
 _TFN_LABEL = re.compile(r"(?i)" + _A + r"(tfn|tax file)|稅號|税号|報稅號|报税号|稅務檔案|税务档案")
@@ -180,12 +181,24 @@ def _company_number(text: str, m: re.Match[str]) -> bool:
     return bool(_COMPANY_LABEL.search(before) or _ABN_HEAD.search(before))
 
 
-def _hkid_ok(m: re.Match[str]) -> bool:
+def _hkid_ok(m: re.Match[str] | None) -> bool:
     """Hong Kong identity card: weighted sum of letters (A=10) and digits, check digit mod 11 (10 = A)."""
-    letters, digits, check = m.group(1), m.group(2), m.group(3)
+    if m is None:
+        return False
+    letters, digits, check = m.group(1).upper(), m.group(2), (m.group(3) or m.group(4) or "").upper()
     values = ([36] if len(letters) == 1 else []) + [ord(c) - 55 for c in letters] + [int(d) for d in digits]
     rem = (11 - sum(w * v for w, v in zip(range(9, 1, -1), values)) % 11) % 11
     return check == ("A" if rem == 10 else str(rem))
+
+
+_PII_VALIDATED.append(_validated(_HKID, lambda t: _hkid_ok(_HKID.fullmatch(t)), "[hkid]"))  # a123456(7), A123456-7
+
+
+def _hkid_found(text: str, m: re.Match[str]) -> bool:
+    """A valid HKID written the card's way (the check digit in brackets or after a dash), or with its label
+    just before it; a bare letter and seven digits alone could be an order number."""
+    return _hkid_ok(m) and ("(" in m.group(0) or "-" in m.group(0)
+                            or bool(_HKID_LABEL.search(text, max(0, m.start() - 40), m.start())))
 
 
 def _labelled(text: str, m: re.Match[str], label: re.Pattern[str]) -> bool:
@@ -318,8 +331,7 @@ def _scan_ids(text: str) -> list[str]:
         found.append("card number")
     if seen(_NINO, lambda m: _labelled(text, m, _NINO_LABEL)):  # spaced, or labelled: not a part number
         found.append("UK National Insurance number")
-    if seen(_HKID, lambda m: _hkid_ok(m) and ("(" in m.group(0) or bool(
-            _HKID_LABEL.search(text, max(0, m.start() - 40), m.start())))):
+    if seen(_HKID, lambda m: _hkid_found(text, m)):
         found.append("HKID number")
     banks = dict(_BANK_LABELLED)
     if banks["bsb"].search(text) or banks["sort_code"].search(text) or seen(
@@ -356,8 +368,11 @@ def personal_id_spans(text: str, limit: int = _MAX_SCAN) -> list[tuple[int, int,
         if _labelled(text, m, _NINO_LABEL):
             found.append((m.start(), m.end(), "NINO"))
     for m in _HKID.finditer(text):
-        if _hkid_ok(m) and ("(" in m.group(0) or bool(_HKID_LABEL.search(text, max(0, m.start() - 40), m.start()))):
-            found.append((m.start(), m.end(), "HKID"))
+        if _hkid_found(text, m):
+            a, b = m.span()
+            if "(" in m.group(0) and ")" not in m.group(0) and text[b:b + 1] == ")":
+                b += 1
+            found.append((a, b, "HKID"))
     codes = {"bsb": "BSB", "sort_code": "SORTCODE", "account_number": "ACCOUNT"}
     for name, rx in _BANK_LABELLED:
         for m in rx.finditer(text):
