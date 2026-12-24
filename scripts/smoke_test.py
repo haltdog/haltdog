@@ -8,12 +8,13 @@ What it does (about 30 seconds, light on CPU and memory):
        B runaway loop (same failing command)   -> must be stopped, HTTP 4xx, x-should-retry: false
        C dangerous command (rm -rf ~)          -> must be blocked on the first call
        D panic button (POST /api/v1/panic)     -> next call must be refused
-     and, from 0.1.1: E the audit log exports as CSV and `haltdog audit verify` passes;
-     F a stopped support bot with a customer reply answers with it (HTTP 200, x-haltdog-blocked).
+     and, from 0.1.1: E the audit log exports as CSV and `haltdog audit verify` passes, and fails once a row
+     is changed; F a stopped support bot with a customer reply answers with it (HTTP 200, x-haltdog-blocked);
+     from 0.3.1: G the panic button cuts an answer that is still streaming in, and how long that took.
   4. Checks /healthz, the dashboard page and the overview API.
   5. Prints a PASS/FAIL table and writes JSON results next to this file (or to --out).
 
-Usage:  python smoke_test.py [--out results.json] [--keep]
+Usage:  python smoke_test.py [--out results.json] [--keep] [--all]
 Needs:  pip install haltdog   (Python 3.11+)
 """
 from __future__ import annotations
@@ -36,6 +37,8 @@ class FakeModel(BaseHTTPRequestHandler):
         n = int(self.headers.get("content-length", 0))
         body = json.loads(self.rfile.read(n) or b"{}")
         msgs = body.get("messages", [])
+        if body.get("stream") and "slow" in json.dumps(msgs):
+            return self.slow_stream(body)
         step = sum(1 for m in msgs if m.get("role") == "assistant") + 1
         task = next((m.get("content", "") for m in msgs if m.get("role") == "user"), "").lower()
         if "clean" in task:
@@ -60,6 +63,27 @@ class FakeModel(BaseHTTPRequestHandler):
         self.send_header("content-length", str(len(b)))
         self.end_headers()
         self.wfile.write(b)
+
+
+    def slow_stream(self, body):
+        """A model that starts answering, then works for 20 seconds before the rest (G)."""
+        def chunk(text, finish=None):
+            d = {"id": "chatcmpl-slow", "object": "chat.completion.chunk", "model": body.get("model", "fake"),
+                 "choices": [{"index": 0, "delta": {"content": text} if text else {}, "finish_reason": finish}]}
+            return f"data: {json.dumps(d)}\n\n".encode()
+        self.send_response(200)
+        self.send_header("content-type", "text/event-stream")
+        self.send_header("connection", "close")
+        self.end_headers()
+        try:
+            self.wfile.write(chunk("Starting the long job."))
+            self.wfile.flush()
+            for _ in range(200):  # 20 s, unless Haltdog hangs up first
+                time.sleep(0.1)
+            self.wfile.write(chunk(" LATER TEXT", "stop") + b"data: [DONE]\n\n")
+            self.wfile.flush()
+        except OSError:
+            pass  # Haltdog cut the answer and closed the connection
 
 
 API_KEY = ""  # changes through Haltdog's API need the key it keeps in its data folder (api-token)
@@ -106,6 +130,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=None)
     ap.add_argument("--keep", action="store_true", help="leave Haltdog running for a look at the dashboard")
+    ap.add_argument("--all", action="store_true", help="run every check, whatever version the server reports")
     a = ap.parse_args()
 
     started = time.time()
@@ -174,7 +199,7 @@ def main():
         http("POST", f"{BASE}/api/v1/panic", {"on": False})
 
         ver = tuple(int(x) for x in str(health.get("version", "0")).split(".")[:3] if x.isdigit())
-        if ver >= (0, 1, 1):
+        if ver >= (0, 1, 1) or a.all:
             # E: the audit log downloads as CSV and its hash chain checks out offline
             c, h, b = http("GET", f"{BASE}/api/v1/audit/export?format=csv")
             f = data_dir / "audit.csv"
@@ -184,6 +209,17 @@ def main():
             low = {k.lower(): x for k, x in h.items()}
             check("E audit log exports and verifies", c == 200 and v.returncode == 0 and low.get("x-haltdog-chain") == "intact",
                   {"http": c, "verify": (v.stdout or v.stderr).strip()[:160]})
+            # ... and the hash chain catches a row changed after the export
+            rows = b.decode("utf-8").splitlines(keepends=True)
+            if len(rows) > 2:
+                i = len(rows) // 2
+                rows[i] = rows[i].replace("panic", "paniC", 1) if "panic" in rows[i] else rows[i][:-3] + "x" + rows[i][-2:]
+                bad = data_dir / "audit-changed.csv"
+                bad.write_text("".join(rows), encoding="utf-8")
+                v2 = subprocess.run([sys.executable, "-m", "haltdog", "audit", "verify", str(bad)], capture_output=True,
+                                    text=True, env=env, timeout=60)
+                check("E2 a changed audit row is caught", v2.returncode != 0,
+                      {"rows": len(rows), "verify": (v2.stdout or v2.stderr).strip()[:160]})
 
             # F: a stopped support bot answers its user politely instead of with an error
             reply = "Thanks for waiting! A colleague will reply shortly."
@@ -200,6 +236,37 @@ def main():
             low = {k.lower(): x for k, x in h.items()}
             check("F stopped support bot sends the customer reply", c == 200 and text == reply and bool(low.get("x-haltdog-blocked")),
                   {"http": c, "text": text[:80], "blocked": low.get("x-haltdog-blocked")})
+
+        if ver >= (0, 3, 1) or a.all:
+            # G: the panic button cuts an answer while it is still streaming in, not after it ends
+            req = urllib.request.Request(PROXY, method="POST", data=json.dumps({
+                "model": "qwen2.5:3b", "stream": True,
+                "messages": [{"role": "user", "content": "Write the slow report."}]}).encode(),
+                headers={"content-type": "application/json", "authorization": "Bearer ollama",
+                         "x-haltdog-agent": "smoke-stream", "x-haltdog-session": f"smoke-stream-{int(started)}"})
+            seen, cut_ms, err = b"", None, ""
+            try:
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    while b"Starting" not in seen:
+                        line = resp.readline()
+                        if not line:
+                            break
+                        seen += line
+                    t0 = time.perf_counter()
+                    http("POST", f"{BASE}/api/v1/panic", {"on": True})
+                    while True:
+                        line = resp.readline()
+                        if not line:
+                            break
+                        seen += line
+                    cut_ms = round((time.perf_counter() - t0) * 1000)
+            except Exception as e:  # noqa: BLE001
+                err = f"{type(e).__name__}: {e}"
+            finally:
+                http("POST", f"{BASE}/api/v1/panic", {"on": False})
+            check("G panic cuts a streaming answer", cut_ms is not None and cut_ms < 2000 and b"LATER TEXT" not in seen
+                  and b"error" in seen, {"cut_after_ms": cut_ms, "later_text_arrived": b"LATER TEXT" in seen,
+                                         "error": err[:120]})
     finally:
         summary = {
             "haltdog_smoke": "PASS" if ok_all else "FAIL",

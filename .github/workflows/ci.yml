@@ -68,7 +68,7 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install .
       - run: haltdog demo loop --seconds 2
-      - run: python scripts/smoke_test.py --out smoke-result.json
+      - run: python scripts/smoke_test.py --all --out smoke-result.json
 
   sdk-compat:
     # The latest official anthropic, openai and ollama Python SDKs against a real Haltdog: every stop must be
@@ -99,7 +99,7 @@ jobs:
           for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8787/healthz && break; sleep 1; done
           test "$(docker exec hd id -u)" = "10001"
           docker cp scripts/smoke_test.py hd:/tmp/smoke_test.py
-          docker exec hd python /tmp/smoke_test.py
+          docker exec hd python /tmp/smoke_test.py --all
           docker image ls haltdog:ci
 
   website:

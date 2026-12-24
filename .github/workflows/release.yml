@@ -1,5 +1,6 @@
 # Publishes haltdog to PyPI, and the container image to GitHub Container Registry (linux/amd64 + linux/arm64,
-# Debian slim and Alpine), when a GitHub release is published (for example tag v0.1.0).
+# Debian slim and Alpine), when a GitHub release is published (for example tag v0.1.0). The release also gets
+# sbom.cdx.json: a CycloneDX SBOM of the published wheel and the runtime packages it installs (locked versions).
 # A manual run (workflow_dispatch) builds and tests everything but publishes nothing.
 # Uses PyPI trusted publishing (OpenID Connect): no API token is stored anywhere.
 # PyPI side: project "haltdog" <- GitHub haltdog/haltdog, workflow release.yml, environment "pypi".
@@ -35,9 +36,47 @@ jobs:
           name: dist
           path: dist/
 
+  sbom:
+    # CycloneDX 1.6 SBOM of the wheel just built, installed with the locked runtime dependencies into a clean
+    # environment (no test tools), then the licence gate on it. PyPI publishing waits for both.
+    name: Software bill of materials (CycloneDX)
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # to attach sbom.cdx.json to the GitHub release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - name: Install the wheel the way users get it
+        run: |
+          uv export --frozen --no-dev --no-hashes --no-emit-project -o runtime-requirements.txt
+          uv venv "$RUNNER_TEMP/sbom-env"
+          uv pip install --python "$RUNNER_TEMP/sbom-env" -r runtime-requirements.txt dist/*.whl
+      - name: CycloneDX SBOM
+        run: |
+          uvx --from cyclonedx-bom==9.0.2 cyclonedx-py environment --pyproject pyproject.toml --of JSON \
+            --output-reproducible -o sbom.cdx.json "$RUNNER_TEMP/sbom-env"
+      - name: Licence gate on the SBOM
+        run: uv run --no-project --with packaging python scripts/check_licenses.py --sbom sbom.cdx.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sbom
+          path: sbom.cdx.json
+      - name: Attach it to the GitHub release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" sbom.cdx.json --clobber --repo "$GITHUB_REPOSITORY"
+
   publish:
     name: Publish to PyPI
-    needs: build
+    needs: [build, sbom]
     if: github.event_name == 'release'
     runs-on: ubuntu-latest
     environment:
