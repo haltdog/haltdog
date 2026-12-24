@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 import httpx
@@ -185,3 +186,134 @@ async def test_aud20_refuse_mode_reads_a_long_unspaced_string_too(tmp_path):
         r = await client.post("/anthropic/v1/messages", headers=_hdr(session="r3-20"), json=anthropic_body(
             [{"role": "user", "content": _long("/TFN/123456782/")}]))
         assert r.status_code in (400, 403) and len(seen) == n
+
+
+# ---------------------------------------------------------------------------------------------- AUD-21
+async def test_aud21_cheap_calls_lately_do_not_let_ten_big_inputs_pass_the_budget_at_once(tmp_path):
+    release = asyncio.Event()
+    big = {"on": False}
+
+    async def model(request):
+        if big["on"]:
+            await release.wait()
+            # 150,000 new input tokens at US$2 a million: US$0.30 each
+            return httpx.Response(200, json=anthropic_json([{"type": "text", "text": "ok"}], usage={
+                "input_tokens": 150_000, "output_tokens": 50}))
+        return httpx.Response(200, json=anthropic_json([{"type": "text", "text": "ok"}], usage={
+            "input_tokens": 300, "output_tokens": 40}))  # about US$0.001
+
+    up = Upstream(model)
+    async with running_app(tmp_path, up, mode="enforce", daily_budget_usd=0.5) as (app, client):
+        wd = app.state.wd
+        r = await client.post("/anthropic/v1/messages", headers=_hdr(session="cheap"), json=anthropic_body(max_tokens=64))
+        assert r.status_code == 200 and wd.call_cost["bookkeeper"] < 0.002
+        big["on"] = True
+        text = "ledger line 0042 paid in full; " * 20_000  # ~600,000 characters, ~150,000 tokens
+        calls = [asyncio.create_task(client.post("/anthropic/v1/messages", headers=_hdr(session=f"big{i}"),
+                                                 json=anthropic_body([{"role": "user", "content": f"{i} {text}"}],
+                                                                     max_tokens=64)))
+                 for i in range(10)]
+        for _ in range(300):
+            await asyncio.sleep(0.01)
+            if sum(t.done() for t in calls) + len(up.requests) - 1 >= 10:
+                break
+        release.set()
+        results = await asyncio.gather(*calls)
+        passed = [r for r in results if r.status_code == 200]
+        assert len(passed) <= 2, len(passed)
+        assert wd.cost_today["bookkeeper"] <= 0.5 + 0.31, wd.cost_today["bookkeeper"]
+        assert not wd.holds
+
+
+async def test_aud21_a_conversation_sent_again_is_counted_at_the_cache_price(tmp_path):
+    async with running_app(tmp_path, Upstream(lambda r: httpx.Response(200, json=anthropic_json(
+            [{"type": "text", "text": "ok"}], usage={"input_tokens": 300, "output_tokens": 40}))),
+            mode="enforce", daily_budget_usd=5) as (app, client):
+        wd = app.state.wd
+        history = [{"role": "user", "content": "ledger line 0042 paid in full; " * 20_000}]
+        assert (await client.post("/anthropic/v1/messages", headers=_hdr(session="long"),
+                                  json=anthropic_body(history, max_tokens=64))).status_code == 200
+        ctx_again = await _ctx(app, "long", history + [{"role": "assistant", "content": "ok"},
+                                                       {"role": "user", "content": "and the next one?"}])
+        ctx_new = await _ctx(app, "fresh", history)
+        worst_again, worst_new = wd._costs(ctx_again)[2], wd._costs(ctx_new)[2]
+        assert worst_new > 0.25 and worst_again < worst_new / 5
+
+
+async def _ctx(app, session, messages):
+    from haltdog.proxy.protocols import parse_request
+
+    body = json.dumps(anthropic_body(messages, max_tokens=64)).encode()
+    info = parse_request("anthropic", "/v1/messages", "", body)
+
+    class C:
+        pass
+
+    c = C()
+    c.request, c.session_id, c.actor_id = info, session, "bookkeeper"
+    return c
+
+
+# ---------------------------------------------------------------------------------------------- AUD-22
+REPLY = "Thanks for waiting! A colleague will reply here shortly."
+SUPPORT = {"x-api-key": "k", "x-haltdog-agent": "support"}
+
+
+def _cust(user, text="Where is my order?"):
+    return anthropic_body([{"role": "user", "content": text}], metadata={"user_id": user}, max_tokens=64)
+
+
+async def test_aud22_one_customers_calls_at_once_are_held_together(tmp_path):
+    release = asyncio.Event()
+    on = {"slow": False}
+
+    async def model(request):
+        if on["slow"]:
+            await release.wait()
+        # about US$0.40 a call
+        return httpx.Response(200, json=anthropic_json([{"type": "text", "text": "Happy to help."}], usage={
+            "input_tokens": 200_000, "output_tokens": 50}))
+
+    up = Upstream(model)
+    async with running_app(tmp_path, up, mode="enforce", daily_budget_usd=0) as (app, client):
+        wd = app.state.wd
+        assert (await client.post("/anthropic/v1/messages", headers=SUPPORT, json=_cust("warmup"))).status_code == 200
+        r = await client.put("/api/v1/agents/support/config", json={"customer_reply": REPLY,
+                                                                     "customer_daily_budget_usd": 1})
+        assert r.status_code == 200, r.text
+        on["slow"] = True
+        text = "my order number is 1043 and it has not arrived; " * 16_000  # ~200,000 tokens
+        calls = [asyncio.create_task(client.post("/anthropic/v1/messages", headers=SUPPORT,
+                                                 json=_cust("cust_abuser", f"{i} {text}"))) for i in range(10)]
+        for _ in range(300):
+            await asyncio.sleep(0.01)
+            if sum(t.done() for t in calls) + len(up.requests) - 1 >= 10:
+                break
+        release.set()
+        results = await asyncio.gather(*calls)
+        served = [r for r in results if "Happy to help" in r.text]
+        assert len(served) <= 3, len(served)
+        assert max(wd.cost_today_customer.values()) <= 1 + 0.41
+        assert not wd.holds
+        other = await client.post("/anthropic/v1/messages", headers=SUPPORT, json=_cust("cust_other"))
+        assert "Happy to help" in other.text
+
+
+async def test_aud22_a_customer_who_hangs_up_early_is_still_counted(tmp_path):
+    async with running_app(tmp_path, Upstream(lambda r: httpx.Response(200, json=anthropic_json([]))),
+                           mode="enforce", daily_budget_usd=0) as (app, client):
+        wd = app.state.wd
+        assert (await client.post("/anthropic/v1/messages", headers=SUPPORT, json=_cust("warmup"))).status_code == 200
+        r = await client.put("/api/v1/agents/support/config", json={"customer_reply": REPLY,
+                                                                     "customer_daily_budget_usd": 1})
+        assert r.status_code == 200
+        ctx = await _ctx(app, "s-hang", [{"role": "user", "content": "x"}])
+        ctx.actor_id, ctx.actor_name, ctx.project, ctx.billing = "support", "support", None, "paid"
+        ctx.request.customer = "cust_hangs_up"
+        ctx.guard = wd.guardrails_for("support")
+        ctx.cap_output = None
+        assert wd._hold_budget(ctx, "http://x", "") is None and ctx.held is not None
+        held = ctx.held[1]
+        wd.count_unread(ctx)
+        assert wd.cost_today_customer[("support", wd._customer(ctx))] == pytest.approx(held)
+        assert not wd.holds

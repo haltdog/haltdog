@@ -325,7 +325,12 @@ class Watchdog:
         self.project_case: dict[str, str] = {}  # casefolded project name -> the spelling Haltdog keeps
         # Budget set aside for calls on their way (AUD-03): twenty calls at once on the last dollar of a budget
         # each saw the dollar free. id -> (agent, project, likely US$, most US$, until)
-        self.holds: OrderedDict[int, tuple[str, str | None, float, float, float]] = OrderedDict()
+        # (agent, project, likely US$, most US$, expires, (agent, hashed customer) or None)
+        self.holds: OrderedDict[int, tuple[str, str | None, float, float, float, tuple[str, str] | None]] = \
+            OrderedDict()
+        # input tokens of each task's last counted call: a conversation sent again is mostly read from the
+        # provider's cache, new input is not (AUD-21)
+        self.seen_input: OrderedDict[str, int] = OrderedDict()
         self._hold_seq = 0
         self.call_cost: dict[str, float] = {}  # agent -> a running average of what one call costs
         self.counted: set[str] = set()  # agents with at least one call counted: their calls' cost is known
@@ -1759,10 +1764,36 @@ class Watchdog:
         per_out /= 1_000_000
         avg = self.call_cost.get(ctx.actor_id)
         typical = max(avg, min(raw, max(avg * 2, 0.0005))) if avg else raw
-        worst_in = min(raw_in, max(avg * 2, 0.0005)) if avg else raw_in
+        # The most its input can cost is never lowered by what cheap calls cost lately (AUD-21: one US$0.001 call,
+        # then ten US$0.60 calls at once, were each held at US$0.002). Only the part this task already sent, which
+        # the provider reads from its cache, is counted at the cache price; new input at the full price.
+        seen = min(self.seen_input.get(ctx.session_id, 0), tokens)
+        if seen:
+            fresh, _ = pricing.cost_usd(info.model, input_tokens=tokens - seen, cache_read_tokens=seen,
+                                        extra=self.price_extra)
+            worst_in = min(raw_in, fresh)
+        else:
+            worst_in = raw_in
         return typical, max(typical, worst_in + out * per_out), worst_in, per_out
 
     _MIN_CAPPED_OUTPUT = 1024  # a call near the end of a budget can still write a useful answer
+    _SEEN_KEPT = 10_000
+
+    def _note_input(self, ctx: CallContext) -> None:
+        info = ctx.request
+        self.seen_input[ctx.session_id] = max(info.input_tokens_guess or info.total_chars // 4, 0)
+        self.seen_input.move_to_end(ctx.session_id)
+        while len(self.seen_input) > self._SEEN_KEPT:
+            self.seen_input.popitem(last=False)
+
+    def _customer_budget(self, ctx: CallContext) -> tuple[float, tuple[str, str] | None]:
+        """B03 when it stops calls: (the customer's daily budget, (agent, hashed customer)); (0, None) otherwise."""
+        g = ctx.guard
+        budget = float(g.customer_daily_budget_usd or 0)
+        if budget <= 0 or "B03" in g.disabled_rules or self._mode(g, "B03") != "enforce":
+            return 0.0, None
+        who = self._customer(ctx)
+        return (budget, (ctx.actor_id, who)) if who is not None else (0.0, None)
 
     def _hold_budget(self, ctx: CallContext, url: str, tg: str) -> Block | None:
         """Refuse a call when the calls already on their way would take the agent or project past its budget;
@@ -1776,7 +1807,8 @@ class Watchdog:
         its way always goes: the budget check after it is counted stops the next."""
         agent_budget, project_budget = self._budgeted(ctx)
         global_budget = self._global_budget()
-        if agent_budget <= 0 and project_budget <= 0 and global_budget <= 0:
+        customer_budget, customer = self._customer_budget(ctx)
+        if agent_budget <= 0 and project_budget <= 0 and global_budget <= 0 and customer_budget <= 0:
             return None
         try:
             est, worst, worst_in, per_out = self._costs(ctx)
@@ -1805,6 +1837,15 @@ class Watchdog:
                                  retry_after=1)
             checks.append((self._global_spent(), sum(v[2] for v in self.holds.values()),
                            sum(v[3] for v in self.holds.values()), global_budget, global_block))
+        if customer is not None:
+            # B03 (AUD-22): one customer's calls at once are counted together, like an agent's
+            mine = [v for v in self.holds.values() if v[5] == customer]
+            checks.append((self.cost_today_customer.get(customer, 0.0), sum(v[2] for v in mine),
+                           sum(v[3] for v in mine), customer_budget, Block(
+                               f"{_BUDGET_LEAD}this customer would pass their daily budget of "
+                               f"{self.money(customer_budget)} with agent '{ctx.actor_name}' with the calls they "
+                               f"already have running. The agent keeps answering other customers. A person can "
+                               f"raise it at {url}/agents{tg}. Do not retry.", "customer_budget_exhausted", "B03")))
         for spent, held, _most, budget, block in checks:
             if spent + held >= budget:
                 return block  # the calls on their way already reach the budget
@@ -1825,7 +1866,7 @@ class Watchdog:
                 est = min(est, worst)
         self._hold_seq += 1
         ttl = float(self.settings.upstream_timeout_s or 600) + 30
-        self.holds[self._hold_seq] = (ctx.actor_id, ctx.project, est, worst, time.monotonic() + ttl)
+        self.holds[self._hold_seq] = (ctx.actor_id, ctx.project, est, worst, time.monotonic() + ttl, customer)
         ctx.held = (self._hold_seq, est)
         while len(self.holds) > 10_000:
             self.holds.popitem(last=False)
@@ -1839,6 +1880,7 @@ class Watchdog:
             self.cost_today[ctx.actor_id] = self.cost_today.get(ctx.actor_id, 0.0) + cost
             if ctx.project:
                 self.cost_today_project[ctx.project] = self.cost_today_project.get(ctx.project, 0.0) + cost
+            self._count_customer(ctx, cost)  # AUD-22: a customer hanging up early is no way round theirs either
         self.release_hold(ctx)
 
     def release_hold(self, ctx: CallContext | None) -> None:
@@ -2269,6 +2311,8 @@ class Watchdog:
         if cost > 0:
             prev = self.call_cost.get(ctx.actor_id)
             self.call_cost[ctx.actor_id] = cost if prev is None else prev * 0.8 + cost * 0.2
+        if status < 400 and not error_kind:
+            self._note_input(ctx)
         project_over = None
         if ctx.project:
             before = self.cost_today_project.get(ctx.project, 0.0)
