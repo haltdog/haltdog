@@ -88,3 +88,36 @@ async def test_p107_dollar_budgets_never_stop_local_ollama(tmp_path):
         assert "coder" not in wd.paused_actors
         local = [s for s in await wd.repo.list_signals(limit=100) if s["session_id"].startswith("local-")]
         assert not [s for s in local if s["rule_id"] in ("B01", "B05", "B06")]
+
+
+# ---------------------------------------------------------------------------------------------- D4B1-P1-08
+def _cap(body, protocol="openai", kind="chat", cap=1500, base=""):
+    from haltdog.proxy.forward import _with_output_cap
+
+    return json.loads(_with_output_cap(json.dumps(body).encode(), protocol, kind, cap, base))
+
+
+def test_p108_deepseek_and_other_openai_style_services_get_max_tokens():
+    for base in ("https://api.deepseek.com", "https://openrouter.ai/api/v1", "https://api.groq.com/openai/v1"):
+        out = _cap({"model": "deepseek-reasoner", "messages": []}, base=base)
+        assert out.get("max_tokens") == 1500 and "max_completion_tokens" not in out, base
+    out = _cap({"model": "o3", "messages": []}, base="https://api.openai.com/v1")
+    assert out.get("max_completion_tokens") == 1500 and "max_tokens" not in out
+
+
+@pytest.mark.parametrize("body,protocol,kind,path,want", [
+    ({"max_tokens": 800}, "openai", "chat", ["max_tokens"], 800),
+    ({"max_completion_tokens": 9000}, "openai", "chat", ["max_completion_tokens"], 1500),
+    ({"max_tokens": 700, "max_completion_tokens": 9000}, "openai", "chat", ["max_completion_tokens"], 1500),
+    ({"max_tokens": 700, "max_completion_tokens": 9000}, "openai", "chat", ["max_tokens"], 700),
+    ({"max_output_tokens": 600}, "openai", "responses", ["max_output_tokens"], 600),
+    ({"max_tokens": 900}, "anthropic", "chat", ["max_tokens"], 900),
+    ({"generationConfig": {"maxOutputTokens": 512}}, "gemini", "chat", ["generationConfig", "maxOutputTokens"], 512),
+    ({"options": {"num_predict": 256}}, "ollama", "chat", ["options", "num_predict"], 256),
+    ({"options": {"num_predict": -1}}, "ollama", "chat", ["options", "num_predict"], 1500),
+])
+def test_p108_a_cap_never_raises_a_lower_limit_the_client_set(body, protocol, kind, path, want):
+    out = _cap(body, protocol, kind)
+    for key in path:
+        out = out[key]
+    assert out == want

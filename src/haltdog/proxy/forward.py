@@ -190,7 +190,16 @@ def _with_stream_usage(body: bytes) -> bytes | None:
         return json.dumps(data, separators=(",", ":")).encode("ascii")
 
 
-def _with_output_cap(body: bytes, protocol: str, kind: str, cap: int) -> bytes | None:
+def _is_openai_itself(base_url: str) -> bool:
+    return "api.openai.com" in (base_url or "") or ".openai.azure.com" in (base_url or "")
+
+
+def _capped(value: Any, cap: int) -> int:
+    """The smaller of the cap and what the client asked for (D4B1-P1-08): a cap never raises a lower limit."""
+    return min(cap, value) if isinstance(value, int) and not isinstance(value, bool) and value > 0 else cap
+
+
+def _with_output_cap(body: bytes, protocol: str, kind: str, cap: int, base_url: str = "") -> bytes | None:
     """Return the body asking for at most ``cap`` output tokens, or None to leave it alone."""
     try:
         data = json.loads(body)
@@ -199,28 +208,33 @@ def _with_output_cap(body: bytes, protocol: str, kind: str, cap: int) -> bytes |
     if not isinstance(data, dict) or cap <= 0:
         return None
     if protocol == "anthropic":
-        data["max_tokens"] = min(cap, int(data.get("max_tokens") or cap)) if isinstance(data.get("max_tokens"), int) \
-            else cap
+        data["max_tokens"] = _capped(data.get("max_tokens"), cap)
         thinking = data.get("thinking")
         if isinstance(thinking, dict) and isinstance(thinking.get("budget_tokens"), int):
             # thinking must stay under max_tokens, and at least 1,024 tokens
             data["max_tokens"] = max(data["max_tokens"], 1024 + 256)
             thinking["budget_tokens"] = max(1024, min(thinking["budget_tokens"], data["max_tokens"] - 256))
     elif protocol == "openai" and kind == "responses":
-        data["max_output_tokens"] = cap
+        data["max_output_tokens"] = _capped(data.get("max_output_tokens"), cap)
     elif protocol == "openai":
-        key = "max_tokens" if "max_tokens" in data and "max_completion_tokens" not in data else "max_completion_tokens"
-        data[key] = cap
+        # OpenAI's reasoning models take only max_completion_tokens; DeepSeek, OpenRouter, Groq and other services
+        # that speak OpenAI's format read max_tokens and ignore the other, which left the call uncapped (D4B1-P1-08).
+        # Every limit the client set is lowered too, never raised.
+        keys = [k for k in ("max_tokens", "max_completion_tokens") if k in data]
+        if not keys:
+            keys = ["max_completion_tokens" if _is_openai_itself(base_url) else "max_tokens"]
+        for key in keys:
+            data[key] = _capped(data.get(key), cap)
     elif protocol == "gemini":
         gen = data.get("generationConfig")
         if not isinstance(gen, dict):
             gen = data["generationConfig"] = {}
-        gen["maxOutputTokens"] = cap
+        gen["maxOutputTokens"] = _capped(gen.get("maxOutputTokens"), cap)
     elif protocol == "ollama":
         opts = data.get("options")
         if not isinstance(opts, dict):
             opts = data["options"] = {}
-        opts["num_predict"] = cap
+        opts["num_predict"] = _capped(opts.get("num_predict"), cap)
     else:
         return None
     try:
@@ -427,7 +441,7 @@ class Forwarder:
                 if block:
                     return await self._refuse(ctx, block, body, query)
                 if ctx.cap_output:  # the last call of a budget writes only what is left pays for (AUD-13)
-                    capped = _with_output_cap(body, protocol, info.kind, ctx.cap_output)
+                    capped = _with_output_cap(body, protocol, info.kind, ctx.cap_output, provider.base_url)
                     if capped is not None:
                         body = capped
                         log.info("capped a call of %s at %d output tokens: what is left of its budget",
