@@ -143,6 +143,7 @@ class CallContext:
     hide_usage_chunk: bool = False  # we added include_usage; the client did not ask for the usage chunk
     project: str | None = None  # from the x-haltdog-project header; shown in alerts
     pseudo: Pseudonyms | None = None  # X09 replace: this task's placeholder table (memory only)
+    traceparent: str | None = None  # W3C trace context the agent sent: the exported span joins its trace
     # The agent, project and task this conversation started under, when it now carries other names
     # (actor id, agent name, project, task id): a pause or a spent budget there still holds.
     renamed_from: tuple[str, str, str | None, str] | None = None
@@ -851,6 +852,8 @@ class Watchdog:
                           project=project)
         if project:
             self.session_project[sid] = project
+        if self.otel is not None:
+            ctx.traceparent = headers.get("traceparent")
         try:
             self._see_machine(ctx, client, clean_name(headers.get(f"{brand.HEADER_PREFIX}machine")))
         except Exception:  # noqa: BLE001 - bookkeeping must never stop a call
@@ -2229,7 +2232,7 @@ class Watchdog:
                     output_tokens=u.output_tokens, cache_read_tokens=u.cache_read_tokens,
                     cache_write_tokens=u.cache_write_tokens, cost_usd=cost, estimated=estimated, light=light,
                     signals=[d.rule_id for d, _, _ in decisions], stopped=stopped_this_step or blocked_stream,
-                    project=ctx.project, error=error_kind or acc.error)
+                    project=ctx.project, error=error_kind or acc.error, traceparent=ctx.traceparent)
             except Exception:
                 log.exception("trace export failed; ignoring")
         self._persist(ctx, record, decisions, light, kill_ms)

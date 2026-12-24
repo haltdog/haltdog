@@ -42,6 +42,12 @@
 - **`haltdog setup --undo` keeps every copy and never leaves half a file** (AUD-17). Copies made before an undo
   are kept under the file's own path, so two `settings.json` no longer overwrite each other, and two undos in one
   second get their own folders. Files are put back by writing a new file and swapping it in.
+- **A trace collector that refuses Haltdog is not asked every two seconds** (D3-P1-04). Haltdog checks the
+  collector once at start with an empty export; a 401, 403, 404 or 405 pauses trace export for a minute, doubling
+  up to an hour, with one log line saying whether the key or the address is wrong. Spans wait meanwhile; an
+  unreachable collector is not a refusal. On shutdown every waiting span is sent, not only the first 512 (D3B-P1-04).
+- **Spans join the agent's own trace** (D3-P2-01). A call that carries a W3C `traceparent` header is exported in
+  that trace, under that parent span, so Haltdog's model call shows up inside the agent's trace in your tracing tool.
 
 ## 0.3.1 (2026-12-24)
 

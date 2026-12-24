@@ -23,6 +23,7 @@ import asyncio
 import hashlib
 import logging
 import os
+import re
 import secrets
 import struct
 import time
@@ -166,6 +167,18 @@ def _attr(key: str, value: Any) -> dict[str, Any] | None:
     return {"key": key, "value": v}
 
 
+_TRACEPARENT = re.compile(r"^00-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}$")
+
+
+def parse_traceparent(value: str | None) -> tuple[str, str] | None:
+    """W3C trace context (D3-P2-01): (trace id, parent span id) from a `traceparent` header, or None. All-zero ids
+    are invalid by the spec."""
+    m = _TRACEPARENT.match((value or "").strip().lower())
+    if not m or m.group(1) == "0" * 32 or m.group(2) == "0" * 16:
+        return None
+    return m.group(1), m.group(2)
+
+
 def trace_id_for(session_id: str) -> str:
     """Every call of one task lands in the same trace."""
     return hashlib.sha256(f"haltdog|{session_id}".encode()).hexdigest()[:32]
@@ -187,6 +200,11 @@ class OtlpExporter:
         self.dropped = 0
         self.sent = 0
         self._task: asyncio.Task | None = None
+        # D3-P1-04: a collector that refuses us (wrong key 401/403, wrong path 404) is not asked again every two
+        # seconds: exports pause for a while, doubling up to an hour, and the reason is logged once per pause.
+        self.refused_status = 0
+        self.paused_until = 0.0
+        self._pause_s = 0.0
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None, *, offline: bool = False,
@@ -209,8 +227,9 @@ class OtlpExporter:
                  response_model: str | None, start_s: float, end_s: float, status: int, stop_reason: str | None,
                  input_tokens: int, output_tokens: int, cache_read_tokens: int, cache_write_tokens: int,
                  cost_usd: float, estimated: bool, light: str, signals: list[str], stopped: bool,
-                 project: str | None = None, error: str | None = None) -> None:
+                 project: str | None = None, error: str | None = None, traceparent: str | None = None) -> None:
         model = response_model or request_model or "unknown"
+        parent = parse_traceparent(traceparent)  # the agent's own trace: Haltdog's span joins it
         attrs = [
             _attr("gen_ai.operation.name", "chat"),
             _attr("gen_ai.provider.name", PROVIDER_NAMES.get(provider, provider)),
@@ -234,8 +253,9 @@ class OtlpExporter:
             _attr("haltdog.stopped", stopped),
         ]
         span = {
-            "traceId": trace_id_for(session_id),
+            "traceId": parent[0] if parent else trace_id_for(session_id),
             "spanId": secrets.token_hex(8),
+            **({"parentSpanId": parent[1]} if parent else {}),
             "name": f"chat {model}",
             "kind": 3,  # CLIENT
             "startTimeUnixNano": str(int(start_s * 1e9)),
@@ -255,27 +275,69 @@ class OtlpExporter:
                                                    "spans": spans}]}]}
 
     # ------------------------------------------------------------------ export loop
+    REFUSED = (401, 403, 404, 405)
+    PAUSE_FIRST_S = 60.0
+    PAUSE_MAX_S = 3600.0
+
+    def paused(self, now: float | None = None) -> bool:
+        return (now if now is not None else time.monotonic()) < self.paused_until
+
+    def _refused(self, status: int) -> None:
+        self._pause_s = min(self.PAUSE_MAX_S, self._pause_s * 2 if self._pause_s else self.PAUSE_FIRST_S)
+        self.paused_until = time.monotonic() + self._pause_s
+        if status != self.refused_status:
+            why = "check OTEL_EXPORTER_OTLP_HEADERS (the key)" if status in (401, 403) else \
+                "check OTEL_EXPORTER_OTLP_ENDPOINT (the address)"
+            log.warning("the trace collector at %s refused Haltdog (HTTP %s): %s. Trace export pauses for %.0f s "
+                        "and tries again; agents are not affected.", self.url, status, why, self._pause_s)
+        self.refused_status = status
+
+    async def _post(self, payload: dict[str, Any]) -> httpx.Response:
+        if self.protocol == "http/protobuf":
+            return await self.client.post(self.url, content=protobuf_payload(payload), headers=self.headers)
+        return await self.client.post(self.url, json=payload, headers=self.headers)
+
+    async def preflight(self) -> int:
+        """An empty export at start: a collector that refuses the key is found before any span is lost. Returns the
+        HTTP status (0 when unreachable; that is not a refusal, the collector may start later)."""
+        try:
+            r = await self._post({"resourceSpans": []})
+        except httpx.HTTPError as exc:
+            log.debug("OTLP pre-flight failed: %s", exc)
+            return 0
+        if r.status_code in self.REFUSED:
+            self._refused(r.status_code)
+        return r.status_code
+
     async def flush(self) -> bool:
         if not self.buffer:
             return True
+        if self.paused():
+            return False  # the spans wait in the buffer (the oldest drop first when it is full)
         spans = [self.buffer.popleft() for _ in range(min(len(self.buffer), 512))]
+        status = 0
         try:
-            payload = self.payload(spans)
-            if self.protocol == "http/protobuf":
-                r = await self.client.post(self.url, content=protobuf_payload(payload), headers=self.headers)
-            else:
-                r = await self.client.post(self.url, json=payload, headers=self.headers)
-            ok = r.status_code < 300
+            r = await self._post(self.payload(spans))
+            status = r.status_code
+            ok = status < 300
         except httpx.HTTPError as exc:
             log.debug("OTLP export failed: %s", exc)
             ok = False
         if ok:
             self.sent += len(spans)
+            self.refused_status, self._pause_s = 0, 0.0
+        elif status in self.REFUSED:
+            self._refused(status)
+            self.dropped += len(spans)
         else:
             self.dropped += len(spans)  # never retry into a growing backlog
         return ok
 
     async def _run(self) -> None:
+        try:
+            await self.preflight()
+        except Exception:  # never let telemetry take anything down
+            log.exception("OTLP pre-flight error")
         while True:
             await asyncio.sleep(self.interval_s)
             try:
@@ -292,8 +354,11 @@ class OtlpExporter:
         if self._task:
             self._task.cancel()
             self._task = None
-        try:
-            await asyncio.wait_for(self.flush(), timeout=3)
+        try:  # D3B-P1-04: every span left, 512 at a time, within the same 3 seconds
+            async def _all() -> None:
+                while self.buffer and await self.flush():
+                    pass
+            await asyncio.wait_for(_all(), timeout=3)
         except Exception:
             pass
         if self._owns_client:

@@ -91,3 +91,113 @@ def test_aud17_a_failed_write_leaves_the_file_whole(tmp_path, monkeypatch):
     with pytest.raises(OSError):
         wire._atomic_write(f, "new")  # noqa: SLF001
     assert f.read_text() == "old" and not (tmp_path / "settings.json.haltdog-tmp").exists()
+
+
+# ---------------------------------------------------------------------------------------------- D3-P1-04, D3B-P1-04, D3-P2-01
+def _span(exp, **kw):
+    base = dict(session_id="s", agent="a", provider="openai", request_model="m", response_model="m", start_s=1.0,
+                end_s=2.0, status=200, stop_reason="stop", input_tokens=1, output_tokens=1, cache_read_tokens=0,
+                cache_write_tokens=0, cost_usd=0.0, estimated=False, light="green", signals=[], stopped=False)
+    exp.add_call(**{**base, **kw})
+
+
+async def test_d3p104_a_collector_that_refuses_the_key_is_not_asked_every_two_seconds(caplog):
+    import httpx
+
+    from haltdog.otel import OtlpExporter
+    hits = []
+
+    def collector(request):
+        hits.append(request)
+        return httpx.Response(403, json={"error": "bad key"})
+
+    exp = OtlpExporter("http://collector:4318/v1/traces", {}, client=httpx.AsyncClient(transport=httpx.MockTransport(collector)),
+                       protocol="http/json")
+    assert await exp.preflight() == 403 and exp.paused() and len(hits) == 1
+    assert "refused Haltdog (HTTP 403)" in caplog.text and "OTEL_EXPORTER_OTLP_HEADERS" in caplog.text
+    for _ in range(3):
+        _span(exp)
+    for _ in range(5):
+        assert await exp.flush() is False
+    assert len(hits) == 1 and len(exp.buffer) == 3  # nothing posted while paused; the spans wait
+    first = exp._pause_s  # noqa: SLF001
+    exp.paused_until = 0  # the pause is over
+    assert await exp.flush() is False and len(hits) == 2 and exp._pause_s == 2 * first  # noqa: SLF001
+    assert caplog.text.count("refused Haltdog") == 1  # said once, not every time
+    await exp.client.aclose()
+
+
+async def test_d3p104_an_unreachable_collector_is_not_a_refusal_and_success_resets():
+    import httpx
+
+    from haltdog.otel import OtlpExporter
+    state = {"up": False}
+
+    def collector(request):
+        if not state["up"]:
+            raise httpx.ConnectError("down")
+        return httpx.Response(200, json={})
+
+    exp = OtlpExporter("http://collector:4318/v1/traces", {}, client=httpx.AsyncClient(transport=httpx.MockTransport(collector)),
+                       protocol="http/json")
+    assert await exp.preflight() == 0 and not exp.paused()
+    state["up"] = True
+    _span(exp)
+    assert await exp.flush() and exp.sent == 1 and exp.refused_status == 0
+    await exp.client.aclose()
+
+
+async def test_d3bp104_stop_sends_every_span_not_just_512():
+    import json
+
+    import httpx
+
+    from haltdog.otel import OtlpExporter
+    got = []
+
+    def collector(request):
+        got.append(len(json.loads(request.content)["resourceSpans"][0]["scopeSpans"][0]["spans"]))
+        return httpx.Response(200, json={})
+
+    exp = OtlpExporter("http://collector:4318/v1/traces", {}, protocol="http/json",
+                       client=httpx.AsyncClient(transport=httpx.MockTransport(collector)))
+    for _ in range(1300):
+        _span(exp)
+    await exp.stop()
+    assert got == [512, 512, 276] and exp.sent == 1300 and not exp.buffer
+    await exp.client.aclose()
+
+
+@pytest.mark.parametrize(("header", "joins"), [
+    ("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", True),
+    ("00-4BF92F3577B34DA6A3CE929D0E0E4736-00F067AA0BA902B7-00", True),
+    ("00-00000000000000000000000000000000-00f067aa0ba902b7-01", False),  # all-zero trace id: invalid
+    ("00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01", False),
+    ("garbage", False), (None, False),
+])
+def test_d3p201_traceparent_puts_the_span_in_the_agents_trace(header, joins):
+    from haltdog.otel import OtlpExporter, trace_id_for
+    exp = OtlpExporter("http://c/v1/traces", {}, protocol="http/json")
+    _span(exp, session_id="t-1", traceparent=header)
+    span = exp.buffer[0]
+    if joins:
+        assert span["traceId"] == "4bf92f3577b34da6a3ce929d0e0e4736" and span["parentSpanId"] == "00f067aa0ba902b7"
+    else:
+        assert span["traceId"] == trace_id_for("t-1") and "parentSpanId" not in span
+
+
+async def test_d3p201_the_header_reaches_the_span_through_the_proxy(tmp_path):
+    import httpx
+
+    from haltdog.otel import OtlpExporter
+    from helpers import Upstream, anthropic_body, anthropic_json, running_app
+    up = Upstream(lambda r: httpx.Response(200, json=anthropic_json([{"type": "text", "text": "hi"}])))
+    async with running_app(tmp_path, up) as (app, client):
+        wd = app.state.wd
+        wd.otel = OtlpExporter("http://c/v1/traces", {}, protocol="http/json")
+        r = await client.post("/anthropic/v1/messages", json=anthropic_body([{"role": "user", "content": "x"}]),
+                              headers={"traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"})
+        assert r.status_code == 200
+        await wd.drain()
+        assert wd.otel.buffer[0]["parentSpanId"] == "00f067aa0ba902b7"
+        await wd.otel.client.aclose()
