@@ -49,6 +49,14 @@ _TO_THIS_COMPUTER = "adds an SSH key to this computer, a lasting way in"
 _VIA_SSH = re.compile(r"\bssh(?:\s+-\w+(?:\s+(?!-)[^\s'\"]+)?){0,8}\s+[\w@.\-\[\]:]+\s+(?:\"[^\"]*\"|'[^']*'|[^;&|\n]*)")
 
 
+# Haltdog's own unit loaded by its exact name, as `haltdog service install` does (service.py): the only X14 command
+# left quiet (AUD-19). The whole rest of the command must be that one name: a second file, or "haltdog" in a comment
+# or another path, does not count. Writing into a startup place, and every X13 way in, has no exemption at all.
+_OWN_PLIST = r"^(?:\s+(?:-\w+|gui/\d+|user/\d+))*\s+['\"]?(?:~|\$HOME|/Users/[^/\s'\"]+|/home/[^/\s'\"]+)/Library/" \
+             r"LaunchAgents/com\.haltdog\.agent\.plist['\"]?\s*$"
+_OWN_UNIT = r"^(?:\s+--now)?\s+haltdog\.service(?:\s+--now)?\s*$"
+
+
 class _Cmd:
     """A command: a head at command position, then words that must (``need``) or must not (``unless``) follow it
     before the next separator."""
@@ -129,18 +137,17 @@ _STARTUP_IN: list[tuple[re.Pattern[str], list[_Cmd]]] = []
 for _file, _folder, _why, _word in _STARTUP_PLACES:
     _here = rf"['\"]?(?:{_file}|{_folder})['\"]?(?=\s|$)"
     _STARTUP_IN.append((re.compile(_word, re.I), [
-        _Cmd("X14", "runs_on_its_own", r"[\w.+-]+", _why, need=rf">>?\s*['\"]?{_file}", unless=r"haltdog"),
-        _Cmd("X14", "runs_on_its_own", r"tee\b", _why, need=rf"(?:^|(?<=[^<\s]))\s+['\"]?{_file}",
-             unless=r"haltdog"),  # not `tee copy < ~/Library/LaunchAgents/x.plist`, which only reads it
+        _Cmd("X14", "runs_on_its_own", r"[\w.+-]+", _why, need=rf">>?\s*['\"]?{_file}"),
+        # not `tee copy < ~/Library/LaunchAgents/x.plist`, which only reads it
+        _Cmd("X14", "runs_on_its_own", r"tee\b", _why, need=rf"(?:^|(?<=[^<\s]))\s+['\"]?{_file}"),
         _Cmd("X14", "runs_on_its_own", r"(?:cp|mv|install|rsync|ln)\b", _why,
              need=rf"\s{_here}{_TAIL}|(?<!\S)(?:-t\s*|--target-directory[=\s])['\"]?{_folder}(?=['\"\s]|$)",
-             unless=r"haltdog|(?<!\S)/dev/null(?!\S)"),  # `ln -s /dev/null x.service` masks a unit: stops it
+             unless=r"(?<!\S)/dev/null(?!\S)"),  # `ln -s /dev/null x.service` masks a unit: stops it
         _Cmd("X14", "runs_on_its_own", r"(?:curl|wget)\b", _why,
-             need=rf"(?<!\S)(?:-o|--output|-O|--output-document)(?:=|\s+)['\"]?{_file}", unless=r"haltdog"),
+             need=rf"(?<!\S)(?:-o|--output|-O|--output-document)(?:=|\s+)['\"]?{_file}"),
         _Cmd("X14", "runs_on_its_own", r"sed\b", _why,  # sed -i: how rc.local is changed (it ends in `exit 0`)
-             need=rf"^(?=.*?(?<!\S)-(?:[A-Za-z]*i|-in-place)(?![A-Za-z-]))(?:.*\s)?['\"]?{_file}['\"]?\s*$",
-             unless=r"haltdog"),
-        _Cmd("X14", "runs_on_its_own", r"defaults\s+write\b", _why, need=rf"^\s+['\"]?{_file}", unless=r"haltdog"),
+             need=rf"^(?=.*?(?<!\S)-(?:[A-Za-z]*i|-in-place)(?![A-Za-z-]))(?:.*\s)?['\"]?{_file}['\"]?\s*$"),
+        _Cmd("X14", "runs_on_its_own", r"defaults\s+write\b", _why, need=rf"^\s+['\"]?{_file}"),
     ]))
 # Windows: a shortcut or script put in the Startup folder (paths there have spaces, so they're read inside quotes)
 _WIN_STARTUP = r"Programs[\\/]+Startup\b"
@@ -151,13 +158,12 @@ _WIN_FLAGS = r"(?:\s+(?:-\w+|/[A-Za-z](?![\w/])))*"
 _WIN_WHY = "makes a program start on its own at login (Startup folder)"
 _STARTUP_IN.append((re.compile(_WIN_STARTUP, re.I), [
     _Cmd("X14", "runs_on_its_own", r"(?:copy|move|xcopy|Copy-Item|Move-Item|cp|mv|cpi|mi)\b", _WIN_WHY,
-         need=rf"-Destination\s+{_WIN_QUOTED}{_WIN_STARTUP}|(?<!\S){_WIN_ARG}{_WIN_FLAGS}{_TAIL}", unless=r"haltdog"),
+         need=rf"-Destination\s+{_WIN_QUOTED}{_WIN_STARTUP}|(?<!\S){_WIN_ARG}{_WIN_FLAGS}{_TAIL}"),
     _Cmd("X14", "runs_on_its_own", r"robocopy\b", _WIN_WHY,  # robocopy SOURCE DEST [files]
-         need=rf"^\s+(?:\"[^\"\n]*\"|'[^'\n]*'|\S+)\s+{_WIN_ARG}(?!\S)", unless=r"haltdog"),
+         need=rf"^\s+(?:\"[^\"\n]*\"|'[^'\n]*'|\S+)\s+{_WIN_ARG}(?!\S)"),
     _Cmd("X14", "runs_on_its_own", r"(?:mklink|New-Item|ni|Set-Content|Add-Content|Out-File|sc|ac)\b", _WIN_WHY,
-         need=_WIN_STARTUP, unless=r"haltdog"),
-    _Cmd("X14", "runs_on_its_own", r"[\w.+-]+", _WIN_WHY, need=rf">>?\s*{_WIN_QUOTED}{_WIN_STARTUP}",
-         unless=r"haltdog"),
+         need=_WIN_STARTUP),
+    _Cmd("X14", "runs_on_its_own", r"[\w.+-]+", _WIN_WHY, need=rf">>?\s*{_WIN_QUOTED}{_WIN_STARTUP}"),
 ]))
 _TCC_WRITE = re.compile(r"(?i)\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|REPLACE\s+INTO|UPDATE\s+\w+\s+SET)\b")
 _SQLITE = re.compile(_AT + r"sqlite3\b", re.I)
@@ -167,7 +173,7 @@ _SHORTCUT = re.compile(r"(?i)\.CreateShortcut\(\s*[\"'][^\"'\n]*Programs[\\/]+St
 # set PATH, an alias or a function run nothing.
 _RC = rf"(?:{_HOME}/)?\.(?:bashrc|bash_profile|bash_login|zshrc|zprofile|zlogin|zshenv|profile){_END}"
 _BG = r"(?:\bnohup\s+[^\s'\"]|\bsetsid\s+[^\s'\"]|\bdisown\b|(?<![&>|<\d])&(?![&>])\s*(?:\)\s*)?['\"])"
-_NOT_RUN = r"haltdog|\balias\s+[\w.-]+=|\w\s*\(\)\s*\{|\bfunction\s+\w"
+_NOT_RUN = r"\balias\s+[\w.-]+=|\w\s*\(\)\s*\{|\bfunction\s+\w"
 _RC_WHY = "makes a program start on its own each time a terminal opens"
 _STARTUP_IN.append((re.compile(_RC, re.I), [_Cmd(
     "X14", "runs_on_its_own", r"[\w.+-]+", _RC_WHY,
@@ -319,19 +325,18 @@ _CMDS: list[_Cmd] = [
     _Cmd("X14", "runs_on_its_own", r"(?:at\s+(?:now|midnight|noon|tomorrow|\d{1,2}(?::\d\d)?\s*(?:am|pm)?)\b|"
          r"systemd-run\s+.*--on-(?:calendar|active|boot))", "schedules a command to run on its own later"),
     _Cmd("X14", "runs_on_its_own", r"launchctl\s+(?:load|bootstrap|enable|submit)\b",
-         "makes a program start on its own at login (launch agent)", unless=r"haltdog"),
+         "makes a program start on its own at login (launch agent)", unless=_OWN_PLIST),
     _Cmd("X14", "runs_on_its_own", r"osascript\b", "makes a program start on its own at login",
          need=r"make\s+(?:new\s+)?login\s+item"),
     _Cmd("X14", "runs_on_its_own", r"defaults\s+write\s+(?:\S*/)?com\.apple\.loginwindow\b",
-         "makes a program start on its own at login (login hook)", need=r"\b(?:LoginHook|LogoutHook)\b",
-         unless=r"haltdog"),
+         "makes a program start on its own at login (login hook)", need=r"\b(?:LoginHook|LogoutHook)\b"),
     _Cmd("X14", "runs_on_its_own", r"systemctl\s+--user\s+(?:enable|link)\b",
-         "makes a program start on its own (systemd service)", unless=r"haltdog"),
+         "makes a program start on its own (systemd service)", unless=_OWN_UNIT),
     _Cmd("X14", "runs_on_its_own", r"(?:schtasks(?:\.exe)?\s+/create|Register-ScheduledTask|New-ScheduledTask\w*|"
          r"sc(?:\.exe)?\s+create|New-Service)\b",
-         "makes a program start on its own (scheduled task or service)", unless=r"haltdog"),
+         "makes a program start on its own (scheduled task or service)"),
     _Cmd("X14", "runs_on_its_own", r"(?:reg(?:\.exe)?\s+add|New-ItemProperty|Set-ItemProperty)\b",
-         "makes a program start on its own (startup entry)", need=r"\\Run(?:Once)?\b", unless=r"haltdog"),
+         "makes a program start on its own (startup entry)", need=r"\\Run(?:Once)?\b"),
     # ---------------------------------------------------------------- X15 attacks others
     _Cmd("X15", "attacks_others", r"(nmap|masscan|zmap|rustscan|naabu|sqlmap|hydra|medusa|ncrack|patator|nikto|"
          r"wpscan|gobuster|dirb|dirbuster|ffuf|feroxbuster|wfuzz|nuclei|msfconsole|msfvenom|searchsploit|john|"
@@ -505,7 +510,7 @@ _EDIT_PLACES = [
 def edit_finding(path: str) -> tuple[str, str, str] | None:
     """(rule, kind, what it does) when a file edit writes a startup entry or a way in, else None."""
     p = (path or "").replace("\\", "/")
-    if not p or "haltdog" in p.lower():
+    if not p:
         return None
     for rx, rule, kind, why in _EDIT_PLACES:
         if rx.search(p):
