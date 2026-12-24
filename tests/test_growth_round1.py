@@ -34,3 +34,106 @@ async def test_r101_alerts_to_a_webhook_point_at_team_alerts(tmp_path):
     async with running_app(tmp_path, webhook_url="https://hooks.example/x") as (app, client):
         h = (await client.get("/api/v1/overview")).json()["upgrade_hint"]
         assert h["reason"] == "team_alerts" and "Microsoft Teams" in h["text"]
+
+
+# ---------------------------------------------------------------------------------------------- R1-05
+def test_r105_lights_say_which_agent_needs_a_look_and_why():
+    from haltdog.report.weekly import digest_text, weekly_health
+
+    def day(**actors):
+        return {a: {"requests": r, "cost_usd": c, "saved_usd": s} for a, (r, c, s) in actors.items()}
+
+    this = [day(coder=(100, 2.0, 5.0), bot=(50, 3.0, 0.0), calm=(10, 0.1, 0.0)), day(coder=(20, 1.0, 0.0), bot=(10, 1.0, 0.0))]
+    prev = [day(bot=(30, 1.0, 0.0), calm=(10, 0.1, 0.0))]
+    since = 1_000
+    sig = lambda actor, label, disp, rule="W01", ms=2_000: {"actor_id": actor, "label": label, "disposition": disp,  # noqa: E731
+                                                          "rule_id": rule, "created_ms": ms}
+    sigs = [sig("coder", "policy_violation", "blocked", "X01"), sig("coder", "stuck_in_loop", "paused"),
+            sig("calm", "other", "paused", "U02"),  # held by the user's own instruction: not a stop
+            sig("calm", "stuck_in_loop", "paused", ms=500)]  # before the week: not counted
+    r = weekly_health(this, prev, sigs, {"coder": "Coder", "bot": "Support bot"}, since_ms=since,
+                      first_day="2026-12-18", last_day="2026-12-24")
+    by = {a["agent_id"]: a for a in r["agents"]}
+    assert by["coder"]["light"] == "red" and "dangerous" in by["coder"]["why"] and by["coder"]["stops"] == 2
+    assert by["bot"]["light"] == "yellow" and by["bot"]["spend_change_pct"] == 300 and "Spend up 300%" in by["bot"]["why"]
+    assert by["calm"]["light"] == "green" and by["calm"]["held"] == 1 and by["calm"]["stops"] == 0
+    assert [a["agent_id"] for a in r["agents"]] == ["coder", "bot", "calm"]  # red first
+    assert r["totals"]["calls"] == 190 and r["totals"]["stops"] == 2 and r["totals"]["lights"]["green"] == 1
+    assert r["look_at"][0].startswith("Coder: Tried a dangerous action once")
+    text = digest_text(r)
+    assert "🔴 Coder" in text and "🟡 Support bot" in text and "🟢 1 agent ran without trouble" in text
+
+
+@pytest.mark.parametrize(("name", "hide", "shown"), [
+    ("Support bot for Acme", ["Acme"], "Support bot"),
+    ("acme-support", ["ACME"], "support"),
+    ("client_42 refunds bot", [], "refunds bot"),
+    ("Refunds cus_N8f2aB91", [], "Refunds"),
+    ("ops@acme.com runner", [], "runner"),
+    ("shop.example.com agent", [], "agent"),
+    ("agent 3f2a9c1d7e", [], "agent"),
+    ("客服 · 好味餐廳", ["好味餐廳"], "客服"),
+    ("Acme", ["Acme"], ""),  # nothing safe left: the card says "An AI agent"
+    ("Coder", ["Acme"], "Coder"),
+    ("Acmebot", ["Acme"], "Acmebot"),  # whole words only: a project called "test" keeps "Tester"
+])
+def test_r105_safe_share_takes_client_brands_and_ids_out_of_names(name, hide, shown):
+    from haltdog.report.weekly import safe_name
+    assert safe_name(name, hide) == shown
+
+
+async def test_r105_weekly_report_api_monday_send_once_and_safe_cards(tmp_path):
+    import json
+    import time
+
+    import httpx
+    sent = []
+
+    def hook(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(200)
+
+    async with running_app(tmp_path, alert_handler=hook, webhook_url="https://hooks.example/x") as (app, client):
+        wd = app.state.wd
+        await wd.repo.upsert_actor("a1", "Support bot for Acme")
+        wd.actor_names["a1"] = "Support bot for Acme"
+        await wd.repo.meter_add(now_ms(), "a1", requests=12, cost_usd=0.5, saved_usd=2.0)
+        await wd.repo.upsert_session("s1", "a1", started_ms=now_ms(), last_ms=now_ms(), cost_usd=0.5, steps=12)
+        sid = await wd.repo.add_signal({"session_id": "s1", "actor_id": "a1", "label": "stuck_in_loop", "rule_id": "W01",
+                                        "severity": "critical", "summary": "loop", "disposition": "paused"})
+        r = (await client.get("/api/v1/reports/weekly")).json()
+        assert r["agents"][0]["agent"] == "Support bot for Acme" and r["agents"][0]["stops"] == 1
+        assert r["weekly_report"] is True and r["channels"] == 1
+
+        # Safe-Share: the shown name loses the client's brand, from the setting or a project name
+        assert (await client.put("/api/v1/settings", json={"share_hide_words": "Acme, Globex"})).status_code == 200
+        svg = (await client.get(f"/api/v1/reports/incident/{sid}.svg?show_agent=true")).text
+        assert "Support bot" in svg and "Acme" not in svg
+        assert "Support bot" not in (await client.get(f"/api/v1/reports/incident/{sid}.svg")).text
+        assert (await client.put("/api/v1/settings", json={"share_hide_words": 5})).status_code == 400
+
+        # sent once on Monday from 09:00 local time, not before, not twice
+        monday = time.mktime((2026, 12, 28, 10, 0, 0, 0, 0, -1))
+        sunday = time.mktime((2026, 12, 27, 23, 0, 0, 0, 0, -1))
+        assert await wd.send_weekly(now=sunday) is False
+        assert await wd.send_weekly(now=monday - 2 * 3600) is False  # 08:00
+        assert await wd.send_weekly(now=monday) is True
+        assert await wd.send_weekly(now=monday + 3600) is False
+        assert json.loads((tmp_path / "weekly.json").read_text())["sent"] == "2026-W53"
+        body = sent[-1]
+        assert body["event"] == "report.weekly" and body["report"]["totals"]["calls"] == 12
+        assert "1 agent, 12 model calls" in body["summary"]
+
+        # Send it now works any day; switched off, Monday sends nothing
+        n = len(sent)
+        assert (await client.post("/api/v1/reports/weekly/send")).json() == {"sent": True}
+        assert len(sent) == n + 1
+        await client.put("/api/v1/settings", json={"weekly_report": False})
+        (tmp_path / "weekly.json").unlink()
+        assert await wd.send_weekly(now=monday) is False
+
+
+async def test_r105_weekly_send_now_needs_a_channel(tmp_path):
+    async with running_app(tmp_path) as (_, client):
+        r = await client.post("/api/v1/reports/weekly/send")
+        assert r.status_code == 409 and "Alerts page" in r.json()["detail"]

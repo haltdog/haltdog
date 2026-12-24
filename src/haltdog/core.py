@@ -64,6 +64,7 @@ SETTING_KEYS = {
     "webhook_url", "webhook_secret", "public_url", "offline", "retention_days", "global_pause", "currency",
     "aud_per_usd", "approval_wait_s", "project_daily_budget_usd", "customer_daily_budget_usd", "global_daily_budget_usd", "project_budgets", "guarded_tools", "private_folders_ok",
     "allowed_domains", "personal_id_action", "allowed_agents", "allowed_projects", "alert_timeout_min",
+    "share_hide_words", "weekly_report",
 }
 
 
@@ -360,6 +361,7 @@ class Watchdog:
         self.restart_poller()
         self._janitor = asyncio.create_task(self._retention_loop())
         self._checker = asyncio.create_task(self._selfcheck_loop())
+        self._weekly = asyncio.create_task(self._weekly_loop())
 
     async def stop(self) -> None:
         if self._poller:
@@ -369,6 +371,9 @@ class Watchdog:
         if self._checker:
             self._checker.cancel()
             await asyncio.gather(self._checker, return_exceptions=True)
+        if getattr(self, "_weekly", None):
+            self._weekly.cancel()
+            await asyncio.gather(self._weekly, return_exceptions=True)
         for key in list(self._retry_lines):
             self._list_retries(key)
         await self.drain()
@@ -631,6 +636,79 @@ class Watchdog:
         if broke or fixed:
             self.publish({"type": "selfcheck", "ok": report.ok})
         return report
+
+    # ------------------------------------------------------------------ weekly health report
+    WEEKLY_CHECK_S = 3600
+    WEEKLY_HOUR = 9  # local time on Monday
+
+    def share_hide(self) -> set[str]:
+        """Words Safe-Share takes out of agent names on shared cards: every project name Haltdog knows (projects
+        are often named after a client) and Settings > Words to hide on shared cards."""
+        words = set(self.project_case.values()) | set(self.session_project.values()) | set(self.cost_today_project)
+        words |= set(self.settings.project_budgets or {}) | set(self.settings.share_hide_words or [])
+        words |= {p for p in (self.settings.allowed_projects or []) if "*" not in p}
+        return {w for w in words if w}
+
+    async def weekly_health(self, today: Any = None, days: int = 7) -> dict[str, Any]:
+        from datetime import datetime, timezone as _tz
+
+        from .report.weekly import week_days, weekly_health
+        today = today or datetime.now(_tz.utc).date()
+        this, prev = week_days(today, days)
+        since = int(datetime.fromisoformat(this[0]).replace(tzinfo=_tz.utc).timestamp() * 1000)
+        before = int(datetime.fromisoformat(prev[0]).replace(tzinfo=_tz.utc).timestamp() * 1000)
+        now_rows = [await self.repo.meter_by_actor(d) for d in this]
+        prev_rows = [await self.repo.meter_by_actor(d) for d in prev]
+        sigs = await self.repo.list_signals(since_ms=before, limit=20000)
+        return weekly_health(now_rows, prev_rows, sigs, dict(self.actor_names), since_ms=since,
+                             first_day=this[0], last_day=this[-1])
+
+    async def send_weekly(self, *, force: bool = False, now: float | None = None) -> bool:
+        """Last week's agent health to the alert channels, once a week (Monday from 09:00 local time). Kept in
+        data_dir/weekly.json so a restart does not send it twice. Returns True when it was sent."""
+        from .report.weekly import digest_text
+        if not force and not self.settings.weekly_report:
+            return False
+        t = time.localtime(now if now is not None else time.time())
+        week = time.strftime("%G-W%V", t)
+        seen_file = self.settings.data_dir / "weekly.json"
+        if not force:
+            if t.tm_wday != 0 or t.tm_hour < self.WEEKLY_HOUR:
+                return False
+            try:
+                if json.loads(seen_file.read_text(encoding="utf-8")).get("sent") == week:
+                    return False
+            except (OSError, ValueError, AttributeError):
+                pass
+        if not self.channels():
+            return False
+        report = await self.weekly_health()
+        if not report["totals"]["calls"] and not report["agents"]:
+            return False  # nothing ran: no report
+        alert = Alert(kind="weekly", agent="", label="weekly", rule_id="", rule_name="Weekly health",
+                      summary="", session_id="", signal_id=None, spent_usd=report["totals"]["spend_usd"],
+                      saved_usd=report["totals"]["saved_usd"], kill_ms=None,
+                      dashboard_url=f"{self.settings.dashboard_url}/reports?tab=health", report=report)
+        alert.currency, alert.aud_per_usd = self.settings.currency, self.settings.aud_per_usd
+        alert.summary = digest_text(report, alert.money)
+        results = await self.send_alert(alert)
+        if any(ok for _, ok, _ in results) and not force:
+            try:
+                seen_file.write_text(json.dumps({"sent": week, "ms": now_ms()}), encoding="utf-8")
+            except OSError:
+                pass
+        return any(ok for _, ok, _ in results)
+
+    async def _weekly_loop(self) -> None:
+        await asyncio.sleep(30)
+        while True:
+            try:
+                await self.send_weekly()
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001 - a report must never stop the proxy
+                log.warning("weekly report failed: %r", e)
+            await asyncio.sleep(self.WEEKLY_CHECK_S)
 
     # ------------------------------------------------------------------ live events
     def subscribe(self) -> asyncio.Queue:

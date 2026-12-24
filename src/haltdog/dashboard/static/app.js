@@ -775,6 +775,7 @@
     const stops = (ov.incidents || []).filter((s) => s.disposition === "paused" || s.disposition === "blocked");
     const want = new URLSearchParams(location.search).get("card");
     if (want) reportTab = "act";
+    if (new URLSearchParams(location.search).get("tab") === "health") reportTab = "health";
     const showName = localStorage.getItem("hd-card-name") === "1";
     const SIZES = { link: ["Link preview", 1200, 630], x: ["X post · 16:9", 1200, 675], tall: ["Instagram · 3:4", 1080, 1440] };
     const size = SIZES[localStorage.getItem("hd-card-size")] ? localStorage.getItem("hd-card-size") : "link";
@@ -784,14 +785,15 @@
       <div class="report-foot"><div class="t"><b>${esc(title)}</b><small>${esc(meta)}</small></div><button class="btn primary" type="button" data-share="${esc(share)}">Share</button><a class="btn" href="${src}" download="${esc(dl)}.svg">Download SVG</a><button class="btn" type="button" data-png="${src}" data-name="${esc(dl)}">Download PNG</button></div>
       <button class="link-btn" type="button" data-copy="${esc(share)}" data-copied="Share text copied">Share text</button></div>`;
     let body;
-    if (reportTab === "week") body = frame(`/api/v1/reports/summary.svg?days=7&size=${size}&ts=${Date.now()}`, "Weekly summary", `${dims} · Names hidden`, `haltdog-week-${size}`);
+    if (reportTab === "health") body = await healthReport();
+    else if (reportTab === "week") body = frame(`/api/v1/reports/summary.svg?days=7&size=${size}&ts=${Date.now()}`, "Weekly summary", `${dims} · Names hidden`, `haltdog-week-${size}`);
     else {
       const list = want ? [...stops.filter((s) => s.id === want), ...stops.filter((s) => s.id !== want)] : stops;
-      body = list.length ? list.slice(0, 6).map((s) => frame(`/api/v1/reports/incident/${encodeURIComponent(s.id)}.svg?show_agent=${showName}&size=${size}`, `${s.agent || "Agent"} · ${s.rule_name || s.rule_id}`, `${dims} · ${showName ? "Names shown" : "Names hidden"} · ${ago(s.created_ms)}`, `haltdog-${s.id}-${size}`)).join("")
+      body = list.length ? list.slice(0, 6).map((s) => frame(`/api/v1/reports/incident/${encodeURIComponent(s.id)}.svg?show_agent=${showName}&size=${size}`, `${s.agent || "Agent"} · ${s.rule_name || s.rule_id}`, `${dims} · ${showName ? "Names shown, client names taken out" : "Names hidden"} · ${ago(s.created_ms)}`, `haltdog-${s.id}-${size}`)).join("")
         : `<div class="card"><div class="empty">${icon("chart", "ic-big")}<h2>No stops in the last 24 hours</h2><p>Run the demo to see a caught-in-the-act card.</p><div class="row"><a class="btn primary" href="/demo">Try the demo</a></div></div></div>`;
     }
     root.innerHTML = pageHead("Agent names are hidden by default.", "Reports omit prompts, commands, file paths, code and keys.") +
-      `<div class="row between"><div class="seg" role="group" aria-label="Card type"><button type="button" data-tab="week" aria-pressed="${reportTab === "week"}">Weekly summary</button><button type="button" data-tab="act" aria-pressed="${reportTab === "act"}">Caught in the act</button></div>
+      `<div class="row between"><div class="seg" role="group" aria-label="Card type"><button type="button" data-tab="week" aria-pressed="${reportTab === "week"}">Weekly summary</button><button type="button" data-tab="act" aria-pressed="${reportTab === "act"}">Caught in the act</button><button type="button" data-tab="health" aria-pressed="${reportTab === "health"}">Agent health</button></div>
         <div class="seg" role="group" aria-label="Card size">${Object.entries(SIZES).map(([k, v]) => `<button type="button" data-size="${k}" aria-pressed="${k === size}">${esc(v[0])}</button>`).join("")}</div>
         <label class="row nowrap" style="gap:6px"><span>Show agent names</span><span class="switch"><input type="checkbox" role="switch" id="show-name"${showName ? " checked" : ""}><span class="track"></span></span></label></div>
       ${body}
@@ -800,11 +802,23 @@
     $$("[data-size]").forEach((b) => b.onclick = () => { localStorage.setItem("hd-card-size", b.dataset.size); render(); });
     $("#show-name").onchange = (e) => { localStorage.setItem("hd-card-name", e.target.checked ? "1" : "0"); if (reportTab === "act") render(); else toast(e.target.checked ? "Names will show on caught-in-the-act cards." : "Names hidden."); };
     $$("[data-png]").forEach((b) => b.onclick = () => svgToPng(b.dataset.png, b.dataset.name));
+    const ws = $("#weekly-send");
+    if (ws) ws.onclick = async () => { try { const r = await api("/reports/weekly/send", { body: {} }); toast(r.sent ? "Sent to your alert channels." : "Nothing was sent. Check the delivery log on the Alerts page."); } catch (e) { toast(e.message); } };
     $$("[data-share]").forEach((b) => b.onclick = async () => {
       if (navigator.share) { try { await navigator.share({ text: b.dataset.share }); return; } catch (_) { return; } }
       if (await copy(b.dataset.share)) toast("Share text copied. Attach the downloaded card.");
     });
   };
+  async function healthReport() {
+    const r = await api("/reports/weekly"), t = r.totals;
+    const light = { red: pill("red", "Needs a look"), yellow: pill("orange", "Worth a look"), green: pill("green", "Healthy") };
+    const chg = (v) => v === null || v === undefined ? `<span class="muted">New</span>` : `${v > 0 ? "+" : ""}${v}%`;
+    const rows = r.agents.length ? `<table><thead><tr><th>Agent</th><th>Health</th><th class="num">Calls</th><th class="num">Spend</th><th class="num">On the week before</th><th class="num">Saved (est.)</th><th class="num">Stops</th></tr></thead><tbody>${r.agents.map((a) => `<tr><td><div class="t1">${esc(a.agent)}</div><div class="t2">${esc(a.why)}</div></td><td>${light[a.light]}</td><td class="num">${a.calls.toLocaleString("en-US")}</td><td class="num">${money(a.spend_usd)}</td><td class="num">${chg(a.spend_change_pct)}</td><td class="num">${money(a.saved_usd)}</td><td class="num">${a.stops}${a.held ? ` <span class="muted">+${a.held} held</span>` : ""}</td></tr>`).join("")}</tbody></table>`
+      : `<div class="empty">${icon("chart", "ic-big")}<h2>No agent activity in the last 7 days</h2></div>`;
+    const when = r.weekly_report ? (r.channels ? "Sent to your alert channels every Monday from 9 am." : "Connect Telegram or a webhook on the Alerts page to get it every Monday.") : "The Monday report is off (Settings > Privacy).";
+    return `<div class="card"><div class="card-head"><h2>Agent health · ${esc(r.first_day)} to ${esc(r.last_day)}</h2>${r.channels ? `<button class="btn" type="button" id="weekly-send">Send it now</button>` : ""}</div>
+      <p class="muted" style="font-size:14px;margin:0 0 12px">${t.agents} ${t.agents === 1 ? "agent" : "agents"} · ${t.calls.toLocaleString("en-US")} model calls · ${money(t.spend_usd)} spent (${chg(t.spend_change_pct)} on the week before) · ${money(t.saved_usd)} saved · ${plural(t.stops, "stop")}. ${esc(when)}</p>${rows}</div>`;
+  }
   function shareText(ov) {
     const n = ov.today.stops;
     return `${window.HD.brand} stopped ${plural(n, "runaway AI agent task")} today and saved an estimated ${money(ov.today.saved_usd)}. Sleep-safe kill switch for AI agents. haltdog.com`;
@@ -1026,7 +1040,10 @@
           ${prot ? `<div class="card" id="protections"><h2>Protections</h2><p class="muted" style="font-size:14px;margin:4px 0 8px">Each one asks you first. Turn one off and agents do that without asking. Every other rule is on the <a href="/rules">Rules</a> page.</p>${prot}</div>` : ""}
           <div class="card"><h2>Privacy</h2><p class="muted" style="font-size:14px;margin:4px 0 8px">Rules use fingerprints of each step.</p>
             ${lvl(0, "Numbers only", "Level 0 · Tokens, cost, fingerprints and signals.")}${lvl(1, "Masked evidence · default", "Level 1 · Short excerpts with sensitive data masked.")}${lvl(2, "Full content", "Level 2 · Longer masked text for debugging.")}
-            <hr class="divider" style="margin:10px 0 4px"><div class="field-row" style="border:0"><div class="t"><b>Offline mode</b><small>Allow only providers and alert channels.</small></div><label class="switch"><input type="checkbox" role="switch" name="offline" aria-label="Offline mode"${s.offline ? " checked" : ""}><span class="track"></span></label></div></div>
+            <hr class="divider" style="margin:10px 0 4px"><div class="field-row" style="border:0"><div class="t"><b>Offline mode</b><small>Allow only providers and alert channels.</small></div><label class="switch"><input type="checkbox" role="switch" name="offline" aria-label="Offline mode"${s.offline ? " checked" : ""}><span class="track"></span></label></div>
+            <div class="field-row" style="border:0"><div class="t"><b>Weekly agent health</b><small>Mondays, to your alert channels. Numbers only.</small></div><label class="switch"><input type="checkbox" role="switch" name="weekly_report" aria-label="Weekly agent health"${s.weekly_report ? " checked" : ""}><span class="track"></span></label></div>
+            <label class="f" for="s-share_hide_words" style="margin-top:8px">Words to hide on shared cards</label><input id="s-share_hide_words" type="text" name="share_hide_words" value="${esc((s.share_hide_words || []).join(", "))}" placeholder="Client names, brands">
+            <p class="hint">Project names and ids (client_42, cus_…, emails, web addresses) are always taken out of an agent name on a card.</p></div>
           <div class="card"><h2 style="margin-bottom:16px">Appearance</h2><div class="seg fill" role="group" aria-label="Appearance">${["system", "light", "dark"].map((k) => `<button type="button" data-theme-set="${k}" aria-pressed="${pref === k}">${cap(k)}</button>`).join("")}</div>
             <div class="field-row" style="border:0;margin-top:8px;padding-bottom:0"><div class="t"><b>Show money in</b><small>Providers bill in US$. Limits stay in US$.</small></div><div class="seg" role="group" aria-label="Currency">${[["USD", "US$"], ["AUD", "A$"]].map(([k, t]) => `<button type="button" data-cur="${k}" aria-pressed="${(s.currency || "USD") === k}">${t}</button>`).join("")}</div></div>
             <input type="hidden" name="currency" value="${esc(s.currency || "USD")}">
@@ -1097,7 +1114,8 @@
       body.guarded_tools = f.guarded_tools.value; body.allowed_domains = f.allowed_domains.value;
       body.private_folders_ok = f.private_folders_ok.value;
       body.allowed_agents = f.allowed_agents.value; body.allowed_projects = f.allowed_projects.value;
-      body.fail_open = f.fail_open.checked; body.offline = f.offline.checked;
+      body.fail_open = f.fail_open.checked; body.offline = f.offline.checked; body.weekly_report = f.weekly_report.checked;
+      body.share_hide_words = f.share_hide_words.value;
       body.record_level = (f.querySelector("[name=record_level]:checked") || {}).value || 1;
       body.currency = f.currency.value; body.aud_per_usd = f.aud_per_usd.value;
       setCur(await api("/settings", { method: "PUT", body })); toast("Settings saved."); render(true);

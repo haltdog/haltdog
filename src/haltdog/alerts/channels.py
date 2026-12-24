@@ -46,6 +46,7 @@ class Alert:
     aud_per_usd: float = 1.0
     customer_reply: str = ""  # what the agent's users are told while it is stopped (support bots)
     pause_after_min: int = 0  # kind "alerted": nobody answering within this many minutes pauses the task
+    report: dict[str, Any] | None = None  # kind "weekly": the weekly health report
 
     def money(self, usd: float) -> str:
         if self.currency == "AUD":
@@ -81,11 +82,13 @@ class Alert:
             "refused": f"🔒 {brand.NAME} kept personal data from a model",
             "machine": "🖥 A new machine is using your agents' guard",
             "selfcheck": f"🩺 {brand.NAME}'s self-check found a problem",
+            "weekly": f"📊 {brand.NAME} weekly agent health",
         }.get(self.kind, brand.NAME)
 
     def as_dict(self) -> dict[str, Any]:
         return {
-            "event": {"machine": "machine.new", "selfcheck": "selfcheck.problem"}.get(self.kind, f"signal.{self.kind}"),
+            "event": {"machine": "machine.new", "selfcheck": "selfcheck.problem",
+                      "weekly": "report.weekly"}.get(self.kind, f"signal.{self.kind}"),
             "agent": self.agent,
             "signal": self.label,
             "rule_id": self.rule_id,
@@ -104,6 +107,7 @@ class Alert:
             "pause_after_min": self.pause_after_min or None,
             "held": self.held_for or None,  # instruction | customer: refused, but the task was not stopped
             "ts": int(time.time()),
+            **({"report": self.report} if self.report is not None else {}),
         }
 
 
@@ -156,6 +160,13 @@ class TelegramChannel:
                      "It works as usual. If you do not know this machine, block it in the agent office."]
             if alert.dashboard_url.startswith("https://"):
                 lines.append(f'<a href="{e(alert.dashboard_url)}">Open the agent office</a>')
+            return "\n".join(lines), None
+        if alert.kind == "weekly":
+            r = alert.report or {}
+            span = f"{r.get('first_day', '')} to {r.get('last_day', '')}" if r.get("first_day") else "Last 7 days"
+            lines = [f"<b>{e(alert.title)}</b>", e(span), "", e(alert.summary)]
+            if alert.dashboard_url.startswith("https://"):
+                lines += ["", f'<a href="{e(alert.dashboard_url)}">Open the report</a>']
             return "\n".join(lines), None
         if alert.kind == "selfcheck":
             lines = [f"<b>{e(alert.title)}</b>", "", e(alert.summary), "",

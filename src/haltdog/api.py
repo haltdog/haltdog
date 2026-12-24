@@ -25,6 +25,7 @@ from .office import office, this_computer
 from .report.card import SIZES as CARD_SIZES
 from .report.card import incident_card_svg, summary_card_svg
 from .report.tips import compute as savings_tips
+from .report.weekly import safe_name
 from .rules.engine import DEFAULT_OFF, RULES
 from .rules.mask import mask
 from .store import day_of, now_ms
@@ -708,6 +709,8 @@ async def put_settings(body: dict[str, Any], request: Request) -> dict[str, Any]
         clean["allowed_domains"] = _domains(clean["allowed_domains"])
     if "private_folders_ok" in clean:
         clean["private_folders_ok"] = _folders(clean["private_folders_ok"])
+    if "share_hide_words" in clean:
+        clean["share_hide_words"] = _hide_words(clean["share_hide_words"])
     for key in ("allowed_agents", "allowed_projects"):
         if key in clean:
             clean[key] = _name_patterns(key, clean[key])
@@ -719,6 +722,17 @@ async def put_settings(body: dict[str, Any], request: Request) -> dict[str, Any]
             raise HTTPException(400, "project_budgets must map project names to dollar amounts") from None
     await wd.update_settings(clean)
     return _settings_view(wd)
+
+
+def _hide_words(value: Any) -> list[str]:
+    """Safe-Share: words taken out of agent names on shared cards (client brands), comma-separated or a list."""
+    items = value.split(",") if isinstance(value, str) else value if isinstance(value, list) else None
+    if items is None:
+        raise HTTPException(400, "share_hide_words must be a list of words")
+    words = list(dict.fromkeys(str(w).strip() for w in items if str(w).strip()))
+    if len(words) > 100 or any(len(w) > 80 for w in words):
+        raise HTTPException(400, "share_hide_words holds at most 100 words of up to 80 characters")
+    return words
 
 
 def _folders(value: Any) -> list[str]:
@@ -937,7 +951,9 @@ async def incident_card(signal_id: str, request: Request, show_agent: bool = Fal
     sess = await wd.repo.get_session(sig["session_id"]) or {}
     acts = await wd.repo.list_actions(session_id=sig["session_id"], limit=50)
     stop = next((a for a in acts if a["kind"] in ("pause", "block") and a.get("rule_id") == sig["rule_id"]), None)
-    svg = incident_card_svg(sig, sess, stop, agent_name=wd.actor_names.get(sess.get("actor_id", ""), "") if show_agent else None,
+    # Safe-Share: a shown name loses client brands (project names, Settings > Words to hide) and ids
+    name = safe_name(wd.actor_names.get(sess.get("actor_id", ""), ""), wd.share_hide()) if show_agent else None
+    svg = incident_card_svg(sig, sess, stop, agent_name=name or None,
                             rule_name=RULES.get(sig["rule_id"], {}).get("name", sig["rule_id"]),
                             size=_card_size(size))
     return Response(svg, media_type="image/svg+xml",
@@ -952,6 +968,25 @@ async def summary_card(request: Request, days: int = 7, size: str = "link") -> R
     sigs = await wd.repo.list_signals(since_ms=since, limit=5000)
     svg = summary_card_svg(rows, sigs, days, size=_card_size(size))
     return Response(svg, media_type="image/svg+xml")
+
+
+@router.get("/reports/weekly")
+async def weekly_report(request: Request) -> dict[str, Any]:
+    """Weekly agent health: each agent's calls, spend, savings and stops in the last 7 days, with a light and the
+    reason, against the week before. Names are the dashboard's own (this page is not shared)."""
+    wd = wd_of(request)
+    out = await wd.weekly_health()
+    out["weekly_report"] = wd.settings.weekly_report
+    out["channels"] = len(wd.channels())
+    return out
+
+
+@router.post("/reports/weekly/send")
+async def weekly_send(request: Request) -> dict[str, Any]:
+    wd = wd_of(request)
+    if not wd.channels():
+        raise HTTPException(409, "Connect Telegram or a webhook on the Alerts page first.")
+    return {"sent": await wd.send_weekly(force=True)}
 
 
 TIPS_TTL_S = 300

@@ -78,6 +78,10 @@ class Settings(BaseModel):
     private_folders_ok: list[str] = Field(default_factory=list)  # X11: private folders agents may read, "*" for all
     # hosts your agents may send keys and credential files to (your own APIs); others are X06
     allowed_domains: list[str] = Field(default_factory=list)
+    # Safe-Share: words taken out of agent names on report cards others will see (client brands), besides
+    # project names, which are always taken out
+    share_hide_words: list[str] = Field(default_factory=list)
+    weekly_report: bool = True  # Mondays from 09:00 local time: last week's agent health to the alert channels
     # X09 (personal IDs, opt-in): "refuse" the call, or "replace" each ID with a placeholder such as [TFN_1]
     # before it is sent and put the real value back in the answer. The table stays in memory only.
     personal_id_action: str = "refuse"
@@ -183,6 +187,7 @@ _ENV_CASTS: dict[str, Any] = {
     "guarded_tools": lambda v: [t.strip() for t in v.split(",") if t.strip()],  # HALTDOG_GUARDED_TOOLS=a,b*
     "private_folders_ok": lambda v: [t.strip() for t in v.split(",") if t.strip()],  # HALTDOG_PRIVATE_FOLDERS_OK
     "allowed_domains": lambda v: [t.strip() for t in re.split(r"[\s,]+", v) if t.strip()],  # HALTDOG_ALLOWED_DOMAINS
+    "share_hide_words": lambda v: [t.strip() for t in v.split(",") if t.strip()],  # HALTDOG_SHARE_HIDE_WORDS
     "personal_id_action": lambda v: "replace" if v.strip().lower() == "replace" else "refuse",
     "allowed_agents": lambda v: [t.strip() for t in v.split(",") if t.strip()],  # HALTDOG_ALLOWED_AGENTS=a,b*
     "allowed_projects": lambda v: [t.strip() for t in v.split(",") if t.strip()],

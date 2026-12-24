@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Agent tools on this computer** (R1-04). The Overview lists each agent tool Haltdog can see here (Claude Code,
+  Codex, Cursor, Copilot CLI, OpenClaw) as connected, needing a fix or not connected, and **Send test signal** checks
+  one end to end without a model call or any cost: the hook is asked about `rm -rf ~/` and must refuse it, and the
+  proxy answers a call marked `x-haltdog-test: signal` itself. `GET /api/v1/connections`, `POST
+  /api/v1/connections/test`.
+- **A budget stop says it was Haltdog** (R1-04). Every refusal for a budget starts "Haltdog stopped this call (a
+  spending limit set in Haltdog, not a card or billing problem with your provider)", so nobody goes looking at
+  their card.
+- **A Pro note at the right moments** (R1-01). After Haltdog's first stop, once it has saved about a month of Pro,
+  or when alerts already go to a webhook, the Overview shows one short note on what Pro adds, with Not now and
+  Don't show these. Never while Pro is on; nothing free is locked. The Plan page lists Pro the way the website does.
+- **Weekly agent health** (R1-05). Reports > Agent health shows each agent's calls, spend, savings and stops for the
+  last 7 days against the week before, with a light and the reason (a dangerous action, three stops, spend up by
+  half). Every Monday from 9 am it goes to Telegram, the webhook (`report.weekly`, with the numbers) or an add-on
+  channel by itself; Send it now sends it any day, and Settings > Privacy turns it off. `GET /api/v1/reports/weekly`.
+- **Safe-Share for cards** (R1-05). A caught-in-the-act card that shows the agent's name takes client brands and ids
+  out of it: every project name, the words in Settings > Privacy > Words to hide on shared cards, and ids such as
+  `client_42`, `cus_…`, UUIDs, long numbers, emails and web addresses. When nothing is left the card says "An AI
+  agent".
+
 ## 0.3.1 (2026-12-24)
 
 ### Upgrade notes
