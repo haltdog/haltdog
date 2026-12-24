@@ -49,7 +49,7 @@ def test_files_and_images_are_never_rewritten():
     blob = "iVBORw0KGgo" + "4111111111111111" * 40
     url = "data:image/png;base64," + blob
     body = json.dumps({"messages": [{"role": "user", "content": [
-        {"type": "image", "source": {"type": "base64", "data": blob}}, {"type": "text", "text": f"TFN {TFN}"},
+        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": blob}}, {"type": "text", "text": f"TFN {TFN}"},
         {"type": "image_url", "image_url": {"url": url}}]}]})
     new = json.loads(t.rewrite_request(body.encode()))
     parts = new["messages"][0]["content"]

@@ -118,3 +118,70 @@ def test_aud19_haltdog_starting_itself_by_its_own_name_stays_quiet(command):
     from haltdog.rules import danger
 
     assert not any(f.rule_id in ("X13", "X14") for f in danger.check_tool_call("Bash", {"command": command}))
+
+
+# ---------------------------------------------------------------------------------------------- AUD-20
+def _long(inner: str) -> str:
+    """Over 400 characters of the base64 alphabet only (no spaces), with the value inside: skipped before."""
+    return ("Q" * 200) + inner + ("Z" * 240)
+
+
+@pytest.mark.parametrize("inner,value,code", [("/TFN/123456782/", "123456782", "TFN"),
+                                              ("/Card=4111111111111111/", "4111111111111111", "CARD"),
+                                              ("/" + KEY + "/", KEY, "SECRET")])
+def test_aud20_a_long_string_without_spaces_is_still_text(inner, value, code):
+    from haltdog.rules.pseudonym import Pseudonyms
+
+    t = Pseudonyms()
+    t.secrets = True
+    body = json.dumps({"messages": [{"role": "user", "content": _long(inner)}]}).encode()
+    out = t.rewrite_request(body)
+    assert value.encode() not in out and f"[{code}_1]".encode() in out
+    assert value not in Pseudonyms.readable_text(out)
+
+
+def test_aud20_declared_images_audio_and_pdfs_are_left_alone_and_text_in_base64_is_checked():
+    import base64
+
+    from haltdog.rules.pseudonym import Pseudonyms
+
+    t = Pseudonyms()
+    img = "iVBORw0KGgo" + "4111111111111111" * 40
+    note = base64.b64encode(f"Employee TFN {TFN}".encode()).decode()
+    body = json.dumps({"contents": [{"parts": [{"inline_data": {"mime_type": "image/png", "data": img}}]}],
+                       "messages": [{"role": "user", "content": [
+                           {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": img}},
+                           {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": img}},
+                           {"type": "document", "source": {"type": "base64", "media_type": "text/plain", "data": note}},
+                           {"type": "input_audio", "input_audio": {"data": img, "format": "wav"}},
+                           {"type": "image_url", "image_url": {"url": "data:image/png;base64," + img}},
+                           {"type": "file", "file": {"file_data": "data:text/plain;base64," + note}}]},
+                                    {"role": "user", "content": "see", "images": [img]}]}).encode()
+    out = json.loads(t.rewrite_request(body))
+    parts = out["messages"][0]["content"]
+    assert out["contents"][0]["parts"][0]["inline_data"]["data"] == img
+    assert parts[0]["source"]["data"] == img and parts[1]["source"]["data"] == img
+    assert parts[3]["input_audio"]["data"] == img and parts[4]["image_url"]["url"].endswith(img)
+    assert out["messages"][1]["images"] == [img]
+    assert base64.b64decode(parts[2]["source"]["data"]).decode() == "Employee TFN [TFN_1]"
+    url = parts[5]["file"]["file_data"]
+    assert url.startswith("data:text/plain;base64,") and base64.b64decode(url.split(",", 1)[1]).decode() == \
+        "Employee TFN [TFN_1]"
+    text = Pseudonyms.readable_text(json.dumps(out).encode())
+    assert img not in text and TFN not in text
+
+
+async def test_aud20_refuse_mode_reads_a_long_unspaced_string_too(tmp_path):
+    seen = []
+
+    def model(request):
+        seen.append(request.content)
+        return httpx.Response(200, json=anthropic_json([{"type": "text", "text": "ok"}]))
+
+    async with running_app(tmp_path, Upstream(model), mode="enforce") as (app, client):
+        await client.post("/anthropic/v1/messages", headers=_hdr(session="r3-20"), json=anthropic_body())
+        assert (await client.put("/api/v1/rules/X09", json={"enabled": True, "mode": "enforce"})).status_code == 200
+        n = len(seen)
+        r = await client.post("/anthropic/v1/messages", headers=_hdr(session="r3-20"), json=anthropic_body(
+            [{"role": "user", "content": _long("/TFN/123456782/")}]))
+        assert r.status_code in (400, 403) and len(seen) == n

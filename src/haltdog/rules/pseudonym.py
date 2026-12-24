@@ -8,6 +8,7 @@ a placeholder cut between two pieces of a stream is held back until its end arri
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 import threading
@@ -33,8 +34,45 @@ MAX_VALUES = 5_000  # identifiers in one task's table; a call that would add mor
 
 class TableFull(ValueError):
     """More identifiers in one task than a table holds: the call is refused rather than sent half-replaced."""
-# base64 images and files (bare or as a data: URL): never rewritten, it would corrupt them. Any other text is.
-_BLOB = re.compile(r"(?:data:[\w.+-]{1,100}/[\w.+-]{1,100}(?:;[\w.=-]{1,100}){0,5},)?[A-Za-z0-9+/=_-]{400,}")
+# Media is never rewritten, it would corrupt it: but only bytes a request declares as an image, audio, video or PDF
+# (AUD-20). Anthropic {"type": "base64", "media_type": "image/png", "data": ...}, Gemini and MCP {"mime_type" or
+# "mimeType": "image/png", "data": ...}, OpenAI input_audio {"data": ..., "format": "wav"}, Ollama "images", or a
+# data: URL of one of those types. Any other string, however long and whatever its letters, is text; base64 that
+# declares itself text (data:text/plain;base64,..., a text/* document) is decoded, checked and encoded again.
+_MEDIA_TYPE = re.compile(r"(?:image|audio|video)/[\w.+-]{1,100}|application/pdf", re.I)
+_MEDIA_URL = re.compile(r"data:(?:(?:image|audio|video)/[\w.+-]{1,100}|application/pdf)(?:;[\w.=-]{1,100}){0,5};"
+                        r"base64,[A-Za-z0-9+/=_\s-]*", re.I)
+_TEXT_TYPE = re.compile(r"text/[\w.+-]{1,100}|application/(?:json|xml|x-ndjson|csv|yaml|x-yaml)", re.I)
+_TEXT_URL = re.compile(r"(data:(?:text/[\w.+-]{1,100}|application/(?:json|xml|x-ndjson|csv|yaml|x-yaml))"
+                       r"(?:;[\w.=-]{1,100}){0,5};base64,)([A-Za-z0-9+/=\s]*)", re.I)
+_B64 = re.compile(r"[A-Za-z0-9+/=_\s-]*")
+_AUDIO_FORMATS = frozenset({"wav", "mp3", "flac", "opus", "pcm16", "aac", "ogg", "m4a", "webm", "mp4", "mpeg", "mpga",
+                            "aiff"})
+_MEDIA, _TEXT64 = "media", "text64"
+
+
+def _value_kinds(d: dict[str, Any]) -> dict[str, str]:
+    """Keys of one JSON object that hold declared media bytes, or base64 that declares itself text."""
+    kinds: dict[str, str] = {}
+    mt = d.get("media_type", d.get("mime_type", d.get("mimeType")))
+    if isinstance(mt, str) and isinstance(d.get("data"), str):
+        if _MEDIA_TYPE.fullmatch(mt.strip()):
+            kinds["data"] = _MEDIA
+        elif _TEXT_TYPE.fullmatch(mt.strip()) and d.get("type") in ("base64", None):
+            kinds["data"] = _TEXT64
+    fmt = d.get("format")
+    if "data" not in kinds and isinstance(fmt, str) and fmt.lower() in _AUDIO_FORMATS and isinstance(d.get("data"), str):
+        kinds["data"] = _MEDIA
+    if isinstance(d.get("images"), list):
+        kinds["images"] = _MEDIA
+    return kinds
+
+
+def _decode_text64(value: str) -> str | None:
+    try:
+        return base64.b64decode("".join(value.split()), validate=True).decode("utf-8")
+    except (ValueError, UnicodeDecodeError):
+        return None
 
 
 _SEP = r"[\s.()-]{0,3}"  # between two characters of a known value, once the text is plain: "123 456", "123.456"
@@ -80,7 +118,7 @@ class Pseudonyms:
 
     # ---------------------------------------------------------------- outgoing
     def replace_text(self, text: str) -> str:
-        if not text or len(text) > _MAX_TEXT or _BLOB.fullmatch(text):
+        if not text or len(text) > _MAX_TEXT:
             return text
         if len(text) < _CACHE_FROM:
             return self._replace(text)
@@ -160,15 +198,30 @@ class Pseudonyms:
         placeholder, and nothing new added to the table."""
         return self._replace_known(text) if text and self.to_placeholder else text
 
-    def replace_json(self, value: Any) -> Any:
-        """Every string in a request body (messages, tool results, system prompt), keys left alone."""
+    def replace_json(self, value: Any, kind: str = "") -> Any:
+        """Every string in a request body (messages, tool results, system prompt), keys left alone; declared
+        media as it is."""
         if isinstance(value, str):
-            return self.replace_text(value)
+            return self._replace_string(value, kind)
         if isinstance(value, list):
-            return [self.replace_json(v) for v in value]
+            return [self.replace_json(v, kind) for v in value]
         if isinstance(value, dict):
-            return {k: self.replace_json(v) for k, v in value.items()}
+            kinds = _value_kinds(value)
+            return {k: self.replace_json(v, kinds.get(k, "")) for k, v in value.items()}
         return value
+
+    def _replace_string(self, value: str, kind: str) -> str:
+        if (kind == _MEDIA and _B64.fullmatch(value)) or _MEDIA_URL.fullmatch(value):
+            return value
+        m = _TEXT_URL.fullmatch(value)
+        head, b64 = (m.group(1), m.group(2)) if m else ("", value if kind == _TEXT64 else "")
+        if m or kind == _TEXT64:
+            plain_text = _decode_text64(b64)
+            if plain_text is None:
+                return self.replace_text(value)
+            new = self.replace_text(plain_text)
+            return value if new == plain_text else head + base64.b64encode(new.encode("utf-8")).decode("ascii")
+        return self.replace_text(value)
 
     def rewrite_request(self, body: bytes) -> bytes:
         """The request body with identifiers replaced; raises ValueError if it is not JSON (the caller refuses
@@ -183,17 +236,25 @@ class Pseudonyms:
         for the check that nothing was missed."""
         parts: list[str] = []
 
-        def walk(value: Any) -> None:
+        def walk(value: Any, kind: str = "") -> None:
             if isinstance(value, str):
-                if not _BLOB.fullmatch(value):
-                    parts.append(value)
+                if (kind == _MEDIA and _B64.fullmatch(value)) or _MEDIA_URL.fullmatch(value):
+                    return
+                m = _TEXT_URL.fullmatch(value)
+                if m or kind == _TEXT64:
+                    decoded = _decode_text64(m.group(2) if m else value)
+                    if decoded is not None:
+                        parts.append(decoded)
+                        return
+                parts.append(value)
             elif isinstance(value, list):
                 for v in value:
-                    walk(v)
+                    walk(v, kind)
             elif isinstance(value, dict):
+                kinds = _value_kinds(value)
                 for k, v in value.items():
                     parts.append(k)
-                    walk(v)
+                    walk(v, kinds.get(k, ""))
 
         walk(json.loads(body))
         return "\n".join(parts)
