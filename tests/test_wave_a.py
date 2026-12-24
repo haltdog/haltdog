@@ -97,3 +97,33 @@ async def test_p112_the_as_address_works_under_any_host_name(tmp_path):
         assert r.status_code == 200, r.text[:200]
         assert len(up.requests) == 1
 
+
+# ---------------------------------------------------------------------------------------------- D4B1-P1-01
+@pytest.mark.parametrize("stream", [False, True])
+async def test_p101_a_pause_while_the_model_thinks_before_its_first_byte_holds(tmp_path, stream):
+    import asyncio
+
+    from helpers import anthropic_body, sse
+
+    sent = asyncio.Event()
+
+    async def thinks(request):
+        sent.set()
+        await asyncio.sleep(3)  # nothing for 3 s, not even headers
+        if stream:
+            return httpx.Response(200, content=sse([("message_stop", {"type": "message_stop"})]),
+                                  headers={"content-type": "text/event-stream"})
+        return httpx.Response(200, json=anthropic_json([{"type": "text", "text": "done"}]))
+
+    async with running_app(tmp_path, Upstream(thinks), mode="enforce") as (app, client):
+        wd = app.state.wd
+        call = asyncio.create_task(client.post("/anthropic/v1/messages", json=anthropic_body(stream=stream), headers={
+            "x-api-key": "k", "x-haltdog-agent": "thinker", "x-haltdog-session": "p101"}))
+        await asyncio.wait_for(sent.wait(), 5)
+        t0 = asyncio.get_running_loop().time()
+        await wd.pause_session("p101", "dashboard")
+        r = await asyncio.wait_for(call, 5)
+        took = asyncio.get_running_loop().time() - t0
+        assert r.status_code >= 400 and "done" not in r.text and "cut this answer off" in r.text, r.text[:300]
+        assert took < 1.5, took
+        assert not wd.holds

@@ -155,6 +155,7 @@ class CallContext:
     held: tuple[int, float] | None = None  # (id, US$) set aside for this call against a budget until it is counted
     said_key: tuple[str, str] | None = None  # the (agent, project) whose standing instruction held this call (U02)
     cap_output: int = 0  # the most output tokens this call may write: what is left of a budget pays for (AUD-13)
+    stops_before: frozenset[tuple[str, int]] | None = None  # the stops on it as it was sent (D4B1-P1-01)
 
 
 @dataclass

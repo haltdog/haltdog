@@ -114,7 +114,9 @@ class _Watched:
         self.chunks = chunks
         self.wd = wd
         self.ctx = ctx
-        self.before = wd.stop_marks(ctx)
+        # D4B1-P1-01: the stops as the call was sent, not as the first byte came: a pause while the provider thinks
+        # before answering is a person's stop too
+        self.before = ctx.stops_before if ctx.stops_before is not None else wd.stop_marks(ctx)
         self.task: asyncio.Future[bytes] | None = None
 
     def rebase(self) -> None:
@@ -463,7 +465,15 @@ class Forwarder:
                                             timeout=httpx.Timeout(self.wd.settings.upstream_timeout_s, connect=15.0,
                                                                   pool=POOL_WAIT_S))
         try:
-            resp = await client.send(upstream_req, stream=True)
+            if ctx is None:
+                resp = await client.send(upstream_req, stream=True)
+            else:
+                resp = await self._send_watched(client, upstream_req, ctx)
+        except _Stopped as stop:  # paused while the provider had not answered yet (D4B1-P1-01)
+            latency = (time.perf_counter() - t_start) * 1000
+            self.wd.evaluate(ctx, ResponseAccumulator(protocol, kind), status=200, latency_ms=latency, ttft_ms=None,
+                             stream=False, blocked_stream=True)
+            return stopped_response(ctx, stop.block, body, query)
         except httpx.PoolTimeout as exc:  # D3-P1-10: every connection is in use; say so soon instead of hanging
             return self._upstream_error(ctx, protocol, kind, t_start, 503, "busy", exc)
         except httpx.TimeoutException as exc:
@@ -495,6 +505,32 @@ class Forwarder:
         return await self._buffered(ctx, resp, t_start, encoding)
 
     # ------------------------------------------------------------------ helpers
+    async def _send_watched(self, client: httpx.AsyncClient, req: httpx.Request, ctx: CallContext) -> httpx.Response:
+        """Send, and look for a person's stop every STOP_POLL_S until the provider answers (D4B1-P1-01): a model
+        that thinks for a minute before its first byte, or a whole answer sent at once, is cut within moments."""
+        ctx.stops_before = self.wd.stop_marks(ctx)
+        task = asyncio.ensure_future(client.send(req, stream=True))
+        try:
+            while True:
+                done, _ = await asyncio.wait({task}, timeout=STOP_POLL_S)
+                if done:
+                    resp = task.result()
+                    block = self.wd.stopped_mid_answer(ctx, ctx.stops_before)
+                    if block is not None:
+                        await resp.aclose()
+                        raise _Stopped(block)
+                    return resp
+                block = self.wd.stopped_mid_answer(ctx, ctx.stops_before)
+                if block is not None:
+                    raise _Stopped(block)
+        finally:
+            if not task.done():
+                task.cancel()
+                try:
+                    await task
+                except BaseException:  # noqa: BLE001 - the request was cut on purpose
+                    pass
+
     async def _raw(self, resp: httpx.Response) -> AsyncIterator[bytes]:
         try:
             async for chunk in _iter_raw(resp):
