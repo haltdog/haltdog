@@ -365,3 +365,62 @@ async def test_d3p107_a_local_budget_day_counts_from_local_midnight(tmp_path):
         await wd.repo.upsert_actor("a1", "A")
         await wd.repo.upsert_session("s1", "a1", started_ms=1, last_ms=1)
         assert await wd.repo.cost_by_actor_since(0) == {}
+
+
+# ---------------------------------------------------------------------------------------------- D3-P1-08
+def _tfn8():
+    w = (10, 7, 8, 4, 6, 3, 5, 1)
+    return next(str(n) for n in range(10_000_000, 10_100_000) if sum(a * int(c) for a, c in zip(w, str(n))) % 11 == 0)
+
+
+def _ihi():
+    from haltdog.rules.mask import _luhn_ok
+    return next(f"800360123456789{c}" for c in range(10) if _luhn_ok(f"800360123456789{c}"))
+
+
+@pytest.mark.parametrize(("text", "kind", "masked"), [
+    ("IBAN gb82 west 1234 5698 7654 32", "IBAN", "[iban]"),
+    ("NI number ab 12 34 56 c", "UK National Insurance number", "[nino]"),
+    ("My TFN is {tfn8}", "tax file number", "[tfn]"),
+    ("IHI {ihi}", "Individual Healthcare Identifier", "[ihi]"),
+    ("Acc: 12345678 at Westpac bank", "bank account details", "[account_number]"),
+    ("acc no. 123456789, BSB 062-000", "bank account details", "[account_number]"),
+])
+def test_d3p108_more_ids_found_and_masked(text, kind, masked):
+    from haltdog.rules.mask import find_personal_ids, mask, personal_id_spans
+    text = text.format(tfn8=_tfn8(), ihi=_ihi())
+    assert kind in find_personal_ids(text) and masked in mask(text) and personal_id_spans(text)
+
+
+@pytest.mark.parametrize("text", [
+    "order {tfn8} shipped", "accept 123456 items", "the date 20261224", "card 8003601234567890",
+])
+def test_d3p108_look_alikes_are_left(text):
+    from haltdog.rules.mask import find_personal_ids
+    assert find_personal_ids(text.format(tfn8=_tfn8())) == []
+
+
+def test_d3p108_a_bare_bsb_and_account_are_masked_when_stored():
+    from haltdog.rules.mask import find_personal_ids, mask
+    assert mask("pay to 062-000 12345678 thanks") == "pay to [bsb] [account_number] thanks"
+    assert find_personal_ids("pay to 062-000 12345678 thanks") == []  # not refused: no label, could be anything
+    assert mask("an IHI is not a card: 8003 6012 3456 7894").count("[ihi]") == 1
+
+
+async def test_d3p108_choosing_replace_turns_x09_on(tmp_path):
+    from haltdog.rules.engine import guardrails_from
+    from helpers import running_app
+    async with running_app(tmp_path) as (app, client):
+        wd = app.state.wd
+        assert "X09" in wd.guardrails_for("a").disabled_rules  # off by default
+        assert (await client.put("/api/v1/settings", json={"personal_id_action": "replace"})).status_code == 200
+        g = wd.guardrails_for("a")
+        assert "X09" not in g.disabled_rules and wd._mode(g, "X09") == "enforce"  # noqa: SLF001
+        rules = {r["rule_id"]: r for r in (await client.get("/api/v1/rules")).json()}
+        assert rules["X09"]["enabled"] is True
+        # an agent set to replace, with X09 off for everyone else
+        g2 = guardrails_from(wd.settings.model_copy(update={"personal_id_action": "refuse"}),
+                             {"personal_id_action": "replace"}, {}, "shadow")
+        assert "X09" not in g2.disabled_rules and g2.rule_modes["X09"] == "enforce"
+        g3 = guardrails_from(wd.settings, {"personal_id_action": "replace", "disabled_rules": ["X09"]}, {}, "enforce")
+        assert "X09" in g3.disabled_rules  # turned off for that agent on purpose

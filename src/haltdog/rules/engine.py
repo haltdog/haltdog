@@ -970,6 +970,11 @@ def guardrails_from(settings: Any, actor_config: dict[str, Any] | None, rule_con
     for rule_id in cfg.get("enabled_rules") or []:  # an opt-in rule turned on for this agent only
         if rule_id in DEFAULT_OFF:
             g.disabled_rules.discard(rule_id)
+    if g.personal_id_action == "replace" and "X09" not in (cfg.get("disabled_rules") or []):
+        # D3-P1-08: choosing "replace each ID with a placeholder" is asking for X09; it only rewrites the call, it
+        # never stops work, so it runs even while the rest is Watch only
+        g.disabled_rules.discard("X09")
+        g.rule_modes.setdefault("X09", "enforce")
     for rule_id in cfg.get("disabled_rules") or []:
         g.disabled_rules.add(rule_id)
     return g

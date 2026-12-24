@@ -57,13 +57,20 @@ _CARD = re.compile(r"(?<![A-Za-z0-9_])(?:\d[ \-]?){13,19}(?![A-Za-z0-9_])")
 # digit is right, so order numbers and timestamps survive; bank details only next to their label.
 _TFN = re.compile(r"(?<![\d-])\d{3}[ -]?\d{3}[ -]?\d{3}(?![\d-])")
 _MEDICARE = re.compile(r"(?<![\d-])[2-6]\d{3}[ -]?\d{5}[ -]?\d(?:[ -]?\d)?(?![\d-])")
-_IBAN = re.compile(r"(?<![A-Z0-9])[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?(?![A-Z0-9])")
-_NINO = re.compile(r"(?<![A-Za-z0-9])(?!BG|GB|NK|KN|TN|NT|ZZ)[A-CEGHJ-PR-TW-Z][A-CEGHJ-NPR-TW-Z] ?\d{2} ?\d{2} ?\d{2} ?[A-D](?![A-Za-z0-9])")
+# D3-P1-08: written in lower case too ("gb82 west ...", "qq 12 34 56 c"); the check digits still decide
+_IBAN = re.compile(r"(?i)(?<![A-Z0-9])[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?(?![A-Z0-9])")
+_NINO = re.compile(r"(?i)(?<![A-Za-z0-9])(?!BG|GB|NK|KN|TN|NT|ZZ)[A-CEGHJ-PR-TW-Z][A-CEGHJ-NPR-TW-Z] ?\d{2} ?\d{2} ?\d{2} ?[A-D](?![A-Za-z0-9])")
+# An older 8-digit TFN (D3-P1-08): counted only next to its label, as eight digits are common
+_TFN8 = re.compile(r"(?<![\d-])\d{3}[ -]?\d{3}[ -]?\d{2}(?![\d-])")
+# Individual Healthcare Identifier (Medicare's IHI): 16 digits starting 800360, Luhn check
+_IHI = re.compile(r"(?<![\d-])8003[ -]?60\d{2}[ -]?\d{4}[ -]?\d{4}(?![\d-])")
+# a BSB and account number written without a label, "062-000 12345678": masked when stored, not refused
+_BSB_BARE = re.compile(r"(?<![\d-])\d{3}-\d{3}[ ]{1,3}\d{6,10}(?![\d-])")
 _BANK_LABELLED = [
     ("bsb", re.compile(r"(?i)(?<![A-Za-z0-9_])BSB(?: number| no\.?)?[:#\s]{0,3}\d{3}[- ]?\d{3}(?!\d)")),
     ("sort_code", re.compile(r"(?i)(?<![A-Za-z0-9_])sort[ -]?code[:#\s]{0,3}\d{2}[- ]?\d{2}[- ]?\d{2}(?!\d)")),
     # English or Chinese label (D3B-P0-04: 戶口號碼, 帳戶, 账号...), the number with or without dashes or spaces
-    ("account_number", re.compile(r"(?i)(?:(?<![A-Za-z0-9_])(?:account|acct|a/c)(?: number| no\.?)?|"
+    ("account_number", re.compile(r"(?i)(?:(?<![A-Za-z0-9_])(?:account|acct|acc\.?|a/c)(?: number| no\.?| num\.?)?|"
                                   r"(?:銀行|银行)?(?:戶口|户口|帳戶|账户|戶頭|户头)(?:號碼|号码|號|号)?|帳號|账号)"
                                   r"[:#\s]{0,3}(?:是|為|为|係|系)?[:#\s]{0,2}"
                                   r"(?:\d{6,19}|\d{3}[- ]\d{3,9}(?:[- ]\d{1,4}){0,2})(?![\d-])")),  # mainland accounts run to 19
@@ -84,6 +91,16 @@ def _tfn_ok(d: str) -> bool:
     """Australian Tax File Number (9 digits): weighted sum divisible by 11."""
     weights = (1, 4, 3, 7, 5, 8, 6, 9, 10)
     return len(d) == 9 and int(d) != 0 and sum(w * int(c) for w, c in zip(weights, d)) % 11 == 0
+
+
+def _tfn8_ok(d: str) -> bool:
+    """An 8-digit Tax File Number (issued before 1990s): weighted sum divisible by 11."""
+    weights = (10, 7, 8, 4, 6, 3, 5, 1)
+    return len(d) == 8 and int(d) != 0 and sum(w * int(c) for w, c in zip(weights, d)) % 11 == 0
+
+
+def _ihi_ok(d: str) -> bool:
+    return len(d) == 16 and d.startswith("800360") and _luhn_ok(d)
 
 
 def _medicare_ok(d: str) -> bool:
@@ -111,6 +128,7 @@ def _validated(rx: re.Pattern[str], ok, label: str):  # type: ignore[no-untyped-
 
 
 _IBAN_SUB = _validated(_IBAN, _iban_ok, "[iban]")
+_IHI_SUB = _validated(_IHI, lambda t: _ihi_ok(_digits(t)), "[ihi]")
 _PII_VALIDATED = [
     _validated(_MEDICARE, lambda t: _medicare_ok(_digits(t)), "[medicare]"),
     _validated(_TFN, lambda t: _tfn_ok(_digits(t)), "[tfn]"),
@@ -220,6 +238,15 @@ def _labelled(text: str, m: re.Match[str], label: re.Pattern[str]) -> bool:
     return bool(re.search(r"[ -]", m.group(0))) or bool(label.search(text, max(0, m.start() - 40), m.start()))
 
 
+def _tfn8_found(text: str, m: re.Match[str]) -> bool:
+    """An 8-digit TFN counts only with its label just before it (spacing alone is not enough for eight digits)."""
+    return _tfn8_ok(_digits(m.group(0))) and bool(_TFN_LABEL.search(text, max(0, m.start() - 40), m.start()))
+
+
+def _mask_tfn8(text: str) -> str:
+    return _TFN8.sub(lambda m: "[tfn]" if _tfn8_found(text, m) else m.group(0), text)
+
+
 def _card_like(d: str) -> bool:
     """A payment card number: a real issuer prefix with that issuer's length, and the Luhn check. The
     prefix and length rule out most order numbers and ids that pass Luhn by chance (one in ten)."""
@@ -242,10 +269,10 @@ def _card_like(d: str) -> bool:
 
 # Every identifier X09 looks for holds six digits close together (spaces or dashes between them), or starts
 # like an IBAN. Only the text around such spots is scanned in full: most prompts and code have few of them.
-_ID_CANDIDATE = re.compile(r"\d[ -]?\d[ -]?\d[ -]?\d[ -]?\d[ -]?\d|[A-Z]{2}\d{2} ?[A-Z0-9]{4}")
+_ID_CANDIDATE = re.compile(r"\d[ -]?\d[ -]?\d[ -]?\d[ -]?\d[ -]?\d|[A-Za-z]{2}\d{2} ?[A-Za-z0-9]{4}")
 _ID_MARGIN = 160  # covers the longest identifier (an IBAN) and the label or bank words looked for around it
-ID_KINDS = ("tax file number", "Medicare number", "IBAN", "card number", "UK National Insurance number",
-            "HKID number", "bank account details")
+ID_KINDS = ("tax file number", "Medicare number", "Individual Healthcare Identifier", "IBAN", "card number",
+            "UK National Insurance number", "HKID number", "bank account details")
 
 
 # Characters that split a number for a pattern but not for a person: zero-width spaces and joiners, soft hyphens,
@@ -332,14 +359,16 @@ def _scan_ids(text: str) -> list[str]:
         return any(ok(m) for m in rx.finditer(text))
 
     if seen(_TFN, lambda m: _tfn_ok(_digits(m.group(0))) and _labelled(text, m, _TFN_LABEL)
-            and not _company_number(text, m)):
+            and not _company_number(text, m)) or seen(_TFN8, lambda m: _tfn8_found(text, m)):
         found.append("tax file number")
+    if seen(_IHI, lambda m: _ihi_ok(_digits(m.group(0)))):
+        found.append("Individual Healthcare Identifier")
     if seen(_MEDICARE, lambda m: _medicare_ok(_digits(m.group(0))) and _labelled(text, m, _MEDICARE_LABEL)):
         found.append("Medicare number")
     ibans = [m.span() for m in _IBAN.finditer(text) if _iban_ok(m.group(0))]
     if ibans:
         found.append("IBAN")
-    if seen(_CARD, lambda m: _card_like(_digits(m.group(0)))
+    if seen(_CARD, lambda m: _card_like(_digits(m.group(0))) and not _ihi_ok(_digits(m.group(0)))
             and not any(a <= m.start() < b for a, b in ibans)):
         found.append("card number")
     if seen(_NINO, lambda m: _labelled(text, m, _NINO_LABEL)):  # spaced, or labelled: not a part number
@@ -367,6 +396,12 @@ def personal_id_spans(text: str, limit: int = _MAX_SCAN) -> list[tuple[int, int,
     for m in _TFN.finditer(text):
         if _tfn_ok(_digits(m.group(0))) and _labelled(text, m, _TFN_LABEL) and not _company_number(text, m):
             found.append((m.start(), m.end(), "TFN"))
+    for m in _TFN8.finditer(text):
+        if _tfn8_found(text, m):
+            found.append((m.start(), m.end(), "TFN"))
+    for m in _IHI.finditer(text):
+        if _ihi_ok(_digits(m.group(0))):
+            found.append((m.start(), m.end(), "IHI"))
     for m in _MEDICARE.finditer(text):
         if _medicare_ok(_digits(m.group(0))) and _labelled(text, m, _MEDICARE_LABEL):
             found.append((m.start(), m.end(), "MEDICARE"))
@@ -407,7 +442,7 @@ def personal_id_spans(text: str, limit: int = _MAX_SCAN) -> list[tuple[int, int,
 
 
 _TRAILING_NUMBER = re.compile(r"\d[\d -]*\d$")
-_MASK_CODE = {"FPS": "fps", "TFN": "tfn", "MEDICARE": "medicare", "IBAN": "iban", "CARD": "card", "NINO": "nino", "HKID": "hkid",
+_MASK_CODE = {"FPS": "fps", "TFN": "tfn", "IHI": "ihi", "MEDICARE": "medicare", "IBAN": "iban", "CARD": "card", "NINO": "nino", "HKID": "hkid",
               "BSB": "bsb", "SORTCODE": "sort_code", "ACCOUNT": "account_number"}
 
 
@@ -450,10 +485,13 @@ def mask(text: str, *, pii: bool = True, limit: int | None = 400) -> str:
     if pii:
         out = _mask_hidden(out)  # identifiers split by invisible characters or written full-width
         out = _IBAN_SUB(out)  # before cards: an IBAN's digits can pass the card check
+        out = _IHI_SUB(out)  # before cards too: an IHI is 16 digits that pass the Luhn check
     out = _CARD.sub(_card, out)
     if pii:
         for name, rx in _BANK_LABELLED:
             out = rx.sub(f"[{name}]", out)
+        out = _BSB_BARE.sub("[bsb] [account_number]", out)
+        out = _mask_tfn8(out)
         for sub in _PII_VALIDATED:
             out = sub(out)
         for name, rx in PII_PATTERNS:

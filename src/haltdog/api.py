@@ -757,6 +757,9 @@ async def put_settings(body: dict[str, Any], request: Request) -> dict[str, Any]
         except (TypeError, ValueError):
             raise HTTPException(400, "project_budgets must map project names to dollar amounts") from None
     await wd.update_settings(clean)
+    if clean.get("personal_id_action") == "replace" and not (wd.rule_configs.get("X09") or {}).get("enabled"):
+        # D3-P1-08: the Rules page shows X09 on, as it now is
+        await wd.set_rule("X09", True, (wd.rule_configs.get("X09") or {}).get("mode") or "inherit", by="dashboard")
     return _settings_view(wd)
 
 

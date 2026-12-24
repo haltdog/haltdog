@@ -888,9 +888,11 @@ class Watchdog:
                           project=project)
         if project:
             self.session_project[sid] = project
-        if "X09" not in ctx.guard.disabled_rules and self.upstream_on_this_machine(provider):
+        if "X09" not in ctx.guard.disabled_rules and ctx.guard.personal_id_action != "replace" \
+                and self.upstream_on_this_machine(provider):
             # D3-P1-05: a model on this computer (a local Ollama): a personal identifier never leaves it, so X09
-            # neither refuses nor stops the task (this call's own copy of the guardrails)
+            # neither refuses nor stops the task (this call's own copy of the guardrails). Chosen placeholders
+            # ("replace") still apply: the person asked for them.
             ctx.guard.disabled_rules.add("X09")
         if self.otel is not None:
             ctx.traceparent = headers.get("traceparent")

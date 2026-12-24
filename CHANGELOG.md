@@ -51,7 +51,7 @@
 - **A model on your own computer** (D3-P1-05). A spent dollar budget (an agent's, a project's, everyone's or a
   customer's) no longer refuses calls to a local model such as Ollama, which costs nothing. X09 does not refuse or
   stop a call whose model runs on this computer (127.0.0.1, `localhost`, the Docker host), as the identifier never
-  leaves it; an Ollama on another computer is still checked. Offline mode turned on in the dashboard now also stops
+  leaves it (placeholders, when chosen, still apply); an Ollama on another computer is still checked. Offline mode turned on in the dashboard now also stops
   trace export to a collector on another computer at once, not only after a restart.
 - **Telegram's ➕ $5 counts once** (D3-P1-06). Pressing "➕ $5 today" (or "➕ 10 steps") twice, or two presses
   arriving together, adds it once per alert; the alert's buttons then change to "✅ $5 added · resumed" so nobody
@@ -61,6 +61,11 @@
   still set in US$). Settings > Daily budgets start again at takes a time zone such as `Australia/Sydney`
   (`HALTDOG_TIMEZONE`): every daily budget then counts from local midnight and the messages say so; empty keeps
   midnight UTC.
+- **More personal identifiers** (D3-P1-08). Choosing "replace each ID with a placeholder" turns X09 on by itself
+  (it rewrites the call and never stops work, so it runs while the rest is Watch only). IBANs and UK National
+  Insurance numbers are found in lower case too. An older 8-digit TFN next to its label and a 16-digit Individual
+  Healthcare Identifier (IHI) are found and masked; "Acc", "Acc no." and "Acc num" count as account labels; a BSB and
+  account number written without a label ("062-000 12345678") are masked in what Haltdog stores.
 
 ## 0.3.1 (2026-12-24)
 
