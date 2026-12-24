@@ -266,6 +266,7 @@ postgres = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "packaging" },
     { name = "pytest" },
 ]
 
@@ -284,7 +285,10 @@ requires-dist = [
 provides-extras = ["postgres"]
 
 [package.metadata.requires-dev]
-dev = [{ name = "pytest", specifier = ">=8" }]
+dev = [
+    { name = "packaging", specifier = ">=23" },
+    { name = "pytest", specifier = ">=8" },
+]
 
 [[package]]
 name = "httpcore"

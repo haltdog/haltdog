@@ -90,6 +90,17 @@
 - **Faster under load** (D3-P1-10). The request guard no longer copies every answer through a second task, and the
   placeholder tables no longer walk every task on every call: one worker takes about 60% more calls a second.
   `scripts/bench_overhead.py` measures it (100 agents at once; Haltdog's own checks P95 about 1.5 ms).
+- **Usage counted for Ollama's OpenAI-style streams** (D3-P2-03). Streamed calls to `/ollama/v1/chat/completions`
+  ask for the usage line too (hidden from the client unless it asked), so their tokens are exact.
+- **Database addresses as hosts give them** (D3B-P1-03). `postgres://` and `postgresql://` addresses use asyncpg
+  by themselves, `sqlite:///` uses aiosqlite. In Haltdog's container image, `DATABASE_URL` (as Render, Railway,
+  Heroku and Fly set it) is used when `HALTDOG_DATABASE_URL` is not set; elsewhere it is not read, as it may belong
+  to another app. Every SQLite connection now writes with `synchronous=NORMAL`, not only the first.
+- **A taken port, said plainly** (D3B-P2-01). `haltdog run` says when Haltdog is already running there, or that
+  another program holds the port, how to see which one, and which port to use instead. `doctor` says the same.
+- **Container** (D3B-P2-02). The image stops on SIGTERM; `docker-compose.yml` runs it read-only with `/tmp` in
+  memory and gives it 15 seconds to write its last calls. The licence check's `packaging` is a declared dev
+  dependency.
 
 ## 0.3.1 (2026-12-24)
 

@@ -37,10 +37,17 @@ def _run(args: argparse.Namespace) -> None:
         settings = load_settings(**overrides)
     except ValueError as exc:
         sys.exit(f"{brand.NAME}: check haltdog.yaml and HALTDOG_* settings: {exc}")
-    from .doctor import data_dir_problem
+    from .doctor import data_dir_problem, port_state, port_taken_hint
     problem = data_dir_problem(settings.data_dir)
     if problem:
         sys.exit(problem)
+    state = port_state(settings.host, settings.port)  # D3B-P2-01: say it plainly instead of a bind error
+    if isinstance(state, dict):
+        sys.exit(f"{brand.NAME} {state.get('version', '')} is already running on port {settings.port}: open "
+                 f"http://127.0.0.1:{settings.port}/ . To run a second one, add --port {settings.port + 1}.")
+    if state == "busy":
+        sys.exit(f"{brand.NAME} can't start: another program is using port {settings.port}. "
+                 f"{port_taken_hint(settings.port)}")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)  # one line per proxied request is noise
     here = "127.0.0.1" if settings.host in ("0.0.0.0", "::") else settings.host

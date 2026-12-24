@@ -29,6 +29,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     HALTDOG_HOST=0.0.0.0 \
     HALTDOG_PORT=8787 \
     HALTDOG_DATA_DIR=/data \
+    HALTDOG_IN_CONTAINER=1 \
     OLLAMA_HOST=http://host.docker.internal:11434
 # Exact versions with SHA-256 hashes (generated from uv.lock): a tampered package fails the install.
 COPY requirements.lock.txt /tmp/requirements.lock.txt
@@ -46,5 +47,7 @@ VOLUME ["/data"]
 EXPOSE 8787
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8787/healthz', timeout=4)"]
+# Haltdog writes every answered call before it exits on SIGTERM (docker stop); give it the time (compose: 15 s).
+STOPSIGNAL SIGTERM
 ENTRYPOINT ["haltdog"]
 CMD ["run"]

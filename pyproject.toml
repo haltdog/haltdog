@@ -44,7 +44,7 @@ postgres = ["asyncpg>=0.29,<1"]
 haltdog = "haltdog.__main__:main"
 
 [dependency-groups]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "packaging>=23"]  # scripts/check_licenses.py reads requirement names with it
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/haltdog"]

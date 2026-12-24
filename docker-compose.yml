@@ -6,6 +6,10 @@ services:
     image: haltdog:0.3.1
     container_name: haltdog
     restart: unless-stopped
+    read_only: true              # nothing in the image changes; Haltdog writes only to /data
+    tmpfs:
+      - /tmp
+    stop_grace_period: 15s       # time to write the last calls after docker stop (SIGTERM)
     ports:
       - "127.0.0.1:8787:8787"   # only this machine can reach the dashboard and proxy
     volumes:
@@ -15,6 +19,7 @@ services:
     environment:
       HALTDOG_MODE: enforce      # or "shadow" to watch without stopping anything
       OLLAMA_HOST: http://host.docker.internal:11434   # Ollama on this machine (the image's default too)
+      # DATABASE_URL: postgres://user:password@db:5432/haltdog   # Postgres instead of the file in /data
       # HALTDOG_TELEGRAM_BOT_TOKEN: ""   # better: set these on the Alerts page
       # HALTDOG_TELEGRAM_CHAT_ID: ""
 volumes:

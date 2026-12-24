@@ -562,3 +562,95 @@ def test_d3p110_pseudonym_tables_let_go_of_copies_without_walking_every_task():
         tables.for_task(f"t-{i}")
     assert not first._done  # it fell out of the most recent tasks: its copies are gone
     assert tables.for_task("t-0") is first  # the table itself is kept
+
+
+# ---------------------------------------------------------------------------------------------- D3-P2-03
+async def test_d3p203_ollama_openai_streams_ask_for_usage_too(tmp_path):
+    from helpers import Upstream, running_app
+    from test_proxy import _oa_stream_handler
+
+    seen: list = []
+    async with running_app(tmp_path, Upstream(_oa_stream_handler(seen))) as (app, client):
+        r = await client.post("/ollama/v1/chat/completions", json={
+            "model": "qwen2.5:3b", "stream": True, "messages": [{"role": "user", "content": "hi"}]})
+        assert seen[0]["stream_options"] == {"include_usage": True}
+        assert b'"usage"' not in r.content and b"Hello" in r.content
+        await app.state.wd.drain()
+        s = (await app.state.wd.repo.list_sessions())[0]
+        st = (await app.state.wd.repo.list_steps(s["id"]))[0]
+        assert (st["input_tokens"], st["output_tokens"]) == (1234, 56)
+        assert st["cost_usd"] == 0  # your own hardware
+
+
+# ---------------------------------------------------------------------------------------------- D3B-P1-03
+@pytest.mark.parametrize("given, used", [
+    ("postgres://u:p@db:5432/hd", "postgresql+asyncpg://u:p@db:5432/hd"),
+    ("postgresql://u@db/hd?sslmode=require", "postgresql+asyncpg://u@db/hd?sslmode=require"),
+    ("postgresql+asyncpg://u@db/hd", "postgresql+asyncpg://u@db/hd"),
+    ("sqlite:////data/x.db", "sqlite+aiosqlite:////data/x.db"),
+    ("sqlite+aiosqlite:///x.db", "sqlite+aiosqlite:///x.db"),
+])
+def test_d3bp103_database_addresses_get_an_async_driver(given, used):
+    from haltdog.config import database_url
+
+    assert database_url(given) == used
+
+
+def test_d3bp103_database_url_is_read_only_inside_haltdogs_image(tmp_path):
+    from haltdog.config import load_settings
+
+    env = {"HALTDOG_DATA_DIR": str(tmp_path), "DATABASE_URL": "postgres://app@db/shop"}
+    assert load_settings(env=env).resolved_database_url.startswith("sqlite+aiosqlite")  # another app's database
+    s = load_settings(env={**env, "HALTDOG_IN_CONTAINER": "1"})
+    assert s.resolved_database_url == "postgresql+asyncpg://app@db/shop"
+    s = load_settings(env={**env, "HALTDOG_IN_CONTAINER": "1", "HALTDOG_DATABASE_URL": "postgres://hd@db/hd"})
+    assert s.resolved_database_url == "postgresql+asyncpg://hd@db/hd"  # Haltdog's own setting wins
+
+
+async def test_d3bp103_every_sqlite_connection_writes_with_synchronous_normal(tmp_path):
+    import asyncio
+
+    from haltdog.store.repository import SqlRepository
+
+    repo = SqlRepository(f"sqlite:///{tmp_path / 'x.db'}")
+    await repo.init()
+
+    async def level() -> int:
+        async with repo.engine.connect() as c:
+            await asyncio.sleep(0.05)  # hold it, so the other one needs a connection of its own
+            return (await c.exec_driver_sql("PRAGMA synchronous")).scalar()
+
+    assert await asyncio.gather(level(), level(), level()) == [1, 1, 1]  # 1 = NORMAL, 2 = FULL
+    await repo.close()
+
+
+# ---------------------------------------------------------------------------------------------- D3B-P2-01/02
+def test_d3bp201_a_taken_port_is_said_plainly(monkeypatch, capsys):
+    import socket
+
+    from haltdog.__main__ import main as cli
+
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    s.listen()
+    port = s.getsockname()[1]
+    monkeypatch.setenv("HALTDOG_PORT", str(port))
+    try:
+        with pytest.raises(SystemExit) as e:
+            cli(["run"])
+    finally:
+        s.close()
+    msg = str(e.value.code)
+    assert f"another program is using port {port}" in msg and f"--port {port + 1}" in msg
+    assert "lsof" in msg or "netstat" in msg
+
+
+def test_d3bp202_container_settings():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    docker = (root / "Dockerfile").read_text()
+    compose = (root / "docker-compose.yml").read_text()
+    assert "STOPSIGNAL SIGTERM" in docker and "HALTDOG_IN_CONTAINER=1" in docker
+    assert "read_only: true" in compose and "stop_grace_period: 15s" in compose and "- /tmp" in compose
+    assert '"packaging>=23"' in (root / "pyproject.toml").read_text()

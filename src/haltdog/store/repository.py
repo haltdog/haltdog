@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Iterable
 
-from sqlalchemy import (BigInteger, Float, Integer, String, and_, bindparam, desc, func, inspect, select, text,
+from sqlalchemy import (BigInteger, Float, Integer, String, and_, bindparam, desc, event, func, inspect, select, text,
                         update)
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
@@ -256,11 +256,25 @@ class Repository(ABC):
 
 class SqlRepository(Repository):
     def __init__(self, url: str) -> None:
+        from ..config import database_url
+
+        url = database_url(url)
         self.url = url
         kwargs: dict[str, Any] = {}
         if url.startswith("sqlite"):
             kwargs["connect_args"] = {"timeout": 30}
         self.engine: AsyncEngine = create_async_engine(url, **kwargs)
+        if url.startswith("sqlite"):
+            # synchronous is kept per connection: every new one gets NORMAL (safe with WAL, far fewer fsyncs),
+            # not only the first (D3B-P1-03)
+            @event.listens_for(self.engine.sync_engine, "connect")
+            def _pragmas(dbapi_conn: Any, _record: Any) -> None:
+                cur = dbapi_conn.cursor()
+                try:
+                    cur.execute("PRAGMA synchronous=NORMAL")
+                    cur.execute("PRAGMA busy_timeout=30000")
+                finally:
+                    cur.close()
         self._write_lock = asyncio.Lock()  # SQLite allows one writer; serialising avoids "database is locked"
         self._is_pg = url.startswith("postgresql")
 

@@ -116,7 +116,7 @@ class Settings(BaseModel):
     # OpenAI-style streams only report token usage when the request asks for it. For these providers
     # Haltdog asks on the client's behalf (stream_options.include_usage) and hides the extra usage chunk
     # from clients that did not ask, so costs are exact instead of estimated. Empty list = never touch.
-    stream_usage_providers: list[str] = Field(default_factory=lambda: ["openai", "deepseek"])
+    stream_usage_providers: list[str] = Field(default_factory=lambda: ["openai", "deepseek", "ollama"])  # D3-P2-03
 
     # Privacy: 0 = numbers and fingerprints only, 1 = + masked evidence snippets, 2 = + full content
     record_level: int = 1
@@ -151,7 +151,7 @@ class Settings(BaseModel):
     @property
     def resolved_database_url(self) -> str:
         if self.database_url:
-            return self.database_url
+            return database_url(self.database_url)
         return f"sqlite+aiosqlite:///{(self.data_dir / 'haltdog.db').as_posix()}"
 
     @property
@@ -263,6 +263,18 @@ def ollama_url(value: str, own_port: int) -> str | None:
     return f"{u.scheme}://{f'[{host}]' if ':' in host else host}:{port}{path}"
 
 
+def database_url(url: str) -> str:
+    """The address as SQLAlchemy's async engine needs it (D3B-P1-03): postgres:// and postgresql:// (what hosts
+    and `DATABASE_URL` give) use asyncpg, sqlite:/// uses aiosqlite. Addresses that name a driver are kept."""
+    url = url.strip()
+    for bare in ("postgres://", "postgresql://"):
+        if url.startswith(bare):
+            return "postgresql+asyncpg://" + url[len(bare):]
+    if url.startswith("sqlite://"):
+        return "sqlite+aiosqlite://" + url[len("sqlite://"):]
+    return url
+
+
 def load_settings(env: dict[str, str] | None = None, **overrides: Any) -> Settings:
     env = dict(os.environ if env is None else env)
     data: dict[str, Any] = {}
@@ -280,6 +292,12 @@ def load_settings(env: dict[str, str] | None = None, **overrides: Any) -> Settin
         if key in env and field != "providers":
             raw = env[key]
             data[field] = _ENV_CASTS.get(field, str)(raw)
+
+    # D3B-P1-03: hosts such as Render, Railway, Heroku and Fly hand the database over as DATABASE_URL. Only Haltdog's
+    # own image reads it: on a computer that variable may belong to another app, whose database is not Haltdog's.
+    if (not data.get("database_url") and env.get(f"{brand.ENV_PREFIX}IN_CONTAINER") == "1"
+            and env.get("DATABASE_URL", "").strip()):
+        data["database_url"] = env["DATABASE_URL"].strip()
 
     own = set(data.get("providers") or {})
     if "providers" in data:

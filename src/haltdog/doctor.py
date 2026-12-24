@@ -189,6 +189,20 @@ def _probe(host: str, port: int) -> dict | None | str:
     return "busy"
 
 
+def port_taken_hint(port: int) -> str:
+    """What to do when another program holds Haltdog's port, in plain words (D3B-P2-01)."""
+    free = port + 1
+    see = (f"netstat -ano | findstr :{port}" if sys.platform == "win32"
+           else f"lsof -nP -iTCP:{port} -sTCP:LISTEN")
+    return (f"See which program it is: {see}. Close it, or start {brand.NAME} on a free port: "
+            f"{brand.SLUG} run --port {free}, and point agents at http://127.0.0.1:{free} instead.")
+
+
+def port_state(host: str, port: int) -> dict | None | str:
+    """dict = a Haltdog answered /healthz; "busy" = something else holds the port; None = free."""
+    return _probe("127.0.0.1" if host in ("0.0.0.0", "::", "") else host, port)
+
+
 def _server(settings) -> list[Check]:
     host = "127.0.0.1" if settings.host in ("0.0.0.0", "::", "") else settings.host
     out: list[Check] = []
@@ -196,11 +210,12 @@ def _server(settings) -> list[Check]:
     if isinstance(state, dict):
         out.append(Check("Server", OK, f"{brand.NAME} {state.get('version', '?')} is running on {host}:{settings.port}"))
     elif state == "busy":
-        out.append(Check("Server", FAIL, f"port {settings.port} is used by another program",
-                         f"Stop that program or start with: {brand.SLUG} run --port 8788"))
+        out.append(Check("Server", FAIL, f"another program is using port {settings.port}, so {brand.NAME} can't "
+                                         f"start there", port_taken_hint(settings.port)))
     else:
-        out.append(Check("Server", WARN, f"not running on {host}:{settings.port}",
-                         f"Start it with: {brand.SLUG} run   (or the service / container you set up)"))
+        out.append(Check("Server", WARN, f"{brand.NAME} is not running on {host}:{settings.port}: agents pointed "
+                                         f"at it can't reach their AI provider until it is",
+                         f"Start it: {brand.SLUG} run   (to start it at every login: npx {brand.SLUG} setup)"))
     if settings.host not in _LOOPBACK:
         out.append(Check("Network exposure", WARN,
                          f"listening on {settings.host}: other machines can open the dashboard and proxy",
