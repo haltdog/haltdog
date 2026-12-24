@@ -203,6 +203,39 @@ def env_lines(base: str, shell: str, *, fail_open: bool, project: dict[str, str]
     return out
 
 
+def _open(args: argparse.Namespace) -> None:
+    """Open the dashboard unlocked for changes (D4B1-P0-01): a one-time link, made with the key in the data folder,
+    goes straight to the browser and is not printed (unless --print), so nothing else here sees it."""
+    import json
+    import urllib.request
+    import webbrowser
+
+    from . import apikey
+    from .config import load_settings
+
+    settings = load_settings()
+    try:
+        key = (Path(settings.data_dir) / apikey.FILE).read_text(encoding="utf-8").strip()
+    except OSError:
+        print(f"Could not read {apikey.FILE} in {settings.data_dir}. Is {brand.NAME} set up on this computer?",
+              file=sys.stderr)
+        sys.exit(1)
+    url = settings.dashboard_url.rstrip("/")
+    req = urllib.request.Request(f"{url}/api/v1/unlock-link", data=b"{}", method="POST",
+                                 headers={apikey.HEADER: key, "content-type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:  # noqa: S310 - our own address from settings
+            link = json.loads(resp.read())["url"]
+    except (urllib.error.URLError, OSError, ValueError, KeyError) as e:
+        print(f"{brand.NAME} is not answering at {url} ({e}). Start it with `{brand.SLUG} run`.", file=sys.stderr)
+        sys.exit(1)
+    if args.print or not webbrowser.open(link):
+        print(link)
+        print("Open this link in a browser on this computer within 10 minutes. It works once.", file=sys.stderr)
+        return
+    print(f"Opened the {brand.NAME} dashboard. This browser can make changes for 30 days.")
+
+
 def _env(args: argparse.Namespace) -> None:
     from .config import load_settings
 
@@ -421,6 +454,8 @@ def main(argv: list[str] | None = None) -> None:
     av.add_argument("--json", action="store_true", help="machine-readable output")
     av.add_argument("--allow-no-end", action="store_true",
                     help="accept a file without an end line (exported before 0.2)")
+    op = sub.add_parser("open", help="open the dashboard in your browser, unlocked for changes")
+    op.add_argument("--print", action="store_true", help="print the one-time link instead of opening it")
     e = sub.add_parser("env", help='print the variables that point agents at Haltdog: eval "$(haltdog env)"')
     e.add_argument("--fail-open", action="store_true",
                    help="if Haltdog is not answering (150 ms), clear them instead so agents go direct")
@@ -431,6 +466,9 @@ def main(argv: list[str] | None = None) -> None:
     args = p.parse_args(argv)
     if args.cmd == "env":
         _env(args)
+        return
+    if args.cmd == "open":
+        _open(args)
         return
     if args.cmd in ("setup", "join", "service", "pro"):
         {"setup": _setup, "join": _join, "service": _service, "pro": _pro}[args.cmd](args)

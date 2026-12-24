@@ -252,6 +252,10 @@ async def test_d3p001_a_browser_gets_a_session_never_the_key(tmp_path):
         assert "httponly" in cookie and "samesite=strict" in cookie
         own = {"x-haltdog-token": "", "sec-fetch-site": "same-origin", "cookie": f"hd_session={sid}"}
         assert (await client.get("/api/v1/settings", headers=own)).status_code == 200
+        # D4B1-P0-01: the page's session only reads until it is unlocked with the key (or haltdog open's link)
+        r = await client.post("/api/v1/mode", json={"mode": "shadow"}, headers=own)
+        assert r.status_code == 401 and r.json()["code"] == "unlock_needed"
+        assert (await client.post("/api/v1/session/unlock", json={"key": key}, headers=own)).status_code == 200
         assert (await client.post("/api/v1/mode", json={"mode": "shadow"}, headers=own)).status_code == 200
         # the session does not work from another site, and a made-up one does not work at all
         assert (await client.post("/api/v1/mode", json={"mode": "enforce"}, headers={

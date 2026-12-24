@@ -3,6 +3,7 @@ and keeps it live over Server-Sent Events."""
 
 from __future__ import annotations
 
+from html import escape
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -11,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from .. import __version__, apikey, brand
+from ..lan import is_this_computer
 
 HERE = Path(__file__).parent
 templates = Jinja2Templates(directory=str(HERE / "templates"))
@@ -49,6 +51,15 @@ PAGES = {
 }
 
 
+def _from_elsewhere(path: str) -> str:
+    href = path if path.startswith("/") and not path.startswith("//") else "/"
+    return (f"<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content=\"width=device-width\">"
+            f"<title>{brand.NAME}</title><body style=\"font:16px system-ui;margin:15vh auto;max-width:28em;"
+            f"text-align:center\"><p>You followed a link from another app.</p><p><a href=\"{escape(href)}\" "
+            f"style=\"display:inline-block;padding:.7em 1.4em;border-radius:.6em;background:#111;color:#fff;"
+            f"text-decoration:none\">Open the {brand.NAME} dashboard</a></p></body></html>")
+
+
 def mount_dashboard(app: FastAPI) -> None:
     app.mount("/static", StaticFiles(directory=str(HERE / "static")), name="static")
 
@@ -63,10 +74,17 @@ def mount_dashboard(app: FastAPI) -> None:
             "api_token": "",  # never in the page (D3-P0-01): the browser gets a session cookie instead
         })
         sessions = getattr(request.app.state, "browser_sessions", None)
-        if sessions is not None and not sessions.ok(request.cookies.get(apikey.SESSION_COOKIE)) \
-                and apikey.may_start_session(request):
-            resp.set_cookie(apikey.SESSION_COOKIE, sessions.start(), max_age=apikey.SESSION_S, httponly=True,
-                            samesite="strict", secure=request.url.scheme == "https", path="/")
+        here = is_this_computer(request.client.host if request.client else None)
+        if sessions is not None and here and not sessions.ok(request.cookies.get(apikey.SESSION_COOKIE)):
+            if apikey.may_start_session(request):
+                # view only (D4B1-P0-01): headers a program can send as well never unlock changes
+                resp.set_cookie(apikey.SESSION_COOKIE, sessions.start(apikey.READ), max_age=apikey.SESSION_S,
+                                httponly=True, samesite="strict", secure=request.url.scheme == "https", path="/")
+            elif apikey.browser_page(request) and request.headers.get("sec-fetch-site", "").lower() in (
+                    "cross-site", "same-site"):
+                # D4B1-P1-05: a link in an alert email or chat opens the page from another site, where the browser
+                # sends no SameSite=Strict cookie and no session can start; one click from here is a same-site visit
+                return HTMLResponse(_from_elsewhere(request.url.path), status_code=200)
         return resp
 
     app.state.dashboard_render = render

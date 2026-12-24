@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import ipaddress
+import json
 import logging
 import re
 import time
@@ -104,8 +106,8 @@ class LocalGuard:
 
     def refuse(self, request: Request) -> str | None:
         first = request.url.path.lstrip("/").split("/", 1)[0]
-        if first in self.proxy_prefixes or first == "healthz":
-            return None  # agents, often in containers, reach the proxy under many names
+        if first in self.proxy_prefixes or first in ("healthz", "as"):
+            return None  # agents, often in containers, reach the proxy under many names (/as/<agent>/ too, D4B1-P1-12)
         host = request.headers.get("host", "")
         if not self.host_ok(host):
             return (f"{brand.NAME} does not answer to '{self._hostname(host)}'. Open it at http://127.0.0.1:<port>, "
@@ -222,7 +224,7 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
     app.state.lan = lan
     api_key = apikey.load_or_make(settings.data_dir)
     app.state.api_token = api_key
-    sessions = apikey.Sessions()
+    sessions = apikey.Sessions(settings.data_dir)
     app.state.browser_sessions = sessions
 
     def local_only(request: Request) -> Response | None:
@@ -239,7 +241,13 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
                     return JSONResponse({"detail": "Sign in first: open this address in a browser."}, status_code=401)
                 return RedirectResponse(f"/login?next={quote(path)}", status_code=303)
         signed_in = lan is not None and lan.cookie_ok(request.cookies.get(COOKIE))
-        if apikey.write_refused(request, api_key, sessions, signed_in):
+        why = apikey.refusal(request, api_key, sessions, signed_in)
+        if why == "unlock_needed":
+            return JSONResponse({"detail": f"This browser can look but not change anything yet. Run `{brand.SLUG} "
+                                           f"open` in a terminal on this computer, or paste the key kept in "
+                                           f"{apikey.FILE} in the data folder.", "code": "unlock_needed"},
+                                status_code=401)
+        if why is not None:
             return JSONResponse({"detail": f"{brand.NAME} only answers its dashboard. Reload the page in your "
                                            f"browser; a script sends the key kept in {apikey.FILE} in the data "
                                            f"folder as {apikey.HEADER}.", "code": "api_key_needed"},
@@ -287,6 +295,54 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
                         secure=request.url.scheme == "https")
         await request.app.state.wd.repo.audit("dashboard", "signed_in", {"address": client})
         return resp
+
+    def _session_cookie(resp: Response, sid: str, request: Request) -> None:
+        resp.set_cookie(apikey.SESSION_COOKIE, sid, max_age=apikey.WRITE_SESSION_S, httponly=True, samesite="strict",
+                        secure=request.url.scheme == "https", path="/")
+
+    @app.get("/unlock", include_in_schema=False)
+    async def unlock_link(request: Request, code: str = "", next: str = "/"):  # noqa: A002
+        """The one-time link `haltdog open` opens (D4B1-P0-01): this browser may make changes for 30 days."""
+        here = is_this_computer(request.client.host if request.client else None)
+        if not here or not sessions.redeem(code):
+            return HTMLResponse(f"<!doctype html><meta charset=utf-8><title>{brand.NAME}</title><p>This link has been "
+                                f"used or is too old. Run <code>{brand.SLUG} open</code> again on the computer "
+                                f"{brand.NAME} runs on.</p><p><a href=\"/\">Open the dashboard</a></p>", status_code=403)
+        resp = RedirectResponse(_next(next), status_code=303)
+        _session_cookie(resp, sessions.unlock(request.cookies.get(apikey.SESSION_COOKIE)), request)
+        await request.app.state.wd.repo.audit("dashboard", "browser_unlocked", {"by": "link"})
+        return resp
+
+    @app.post("/api/v1/unlock-link", include_in_schema=False)
+    async def make_unlock_link(request: Request):
+        """For `haltdog open`, which sends the key: a one-time link that unlocks the browser it is opened in."""
+        if not apikey.key_ok(request, api_key):
+            return JSONResponse({"detail": "Only a program with the key may make an unlock link.",
+                                 "code": "api_key_needed"}, status_code=401)
+        return {"url": f"{settings.dashboard_url.rstrip('/')}/unlock?code={sessions.make_link()}",
+                "expires_s": apikey.LINK_S}
+
+    @app.post("/api/v1/session/unlock", include_in_schema=False)
+    async def unlock_with_key(request: Request):
+        """The dashboard's own page sends the key a person pasted: its view-only session may make changes."""
+        try:
+            body = json.loads((await request.body())[:4096] or b"{}")
+        except ValueError:
+            body = {}
+        sent = str(body.get("key") or "") if isinstance(body, dict) else ""
+        if not sent or not hmac.compare_digest(sent.strip().encode(), api_key.encode()):
+            return JSONResponse({"detail": "That is not the key.", "code": "wrong_key"}, status_code=403)
+        resp = JSONResponse({"ok": True, "scope": apikey.WRITE})
+        _session_cookie(resp, sessions.unlock(request.cookies.get(apikey.SESSION_COOKIE)), request)
+        await request.app.state.wd.repo.audit("dashboard", "browser_unlocked", {"by": "key"})
+        return resp
+
+    @app.get("/api/v1/session", include_in_schema=False)
+    async def session_scope(request: Request):
+        """What this browser may do: "write", "read" (view only), or "key" for a program that sent the key."""
+        if apikey.key_ok(request, api_key):
+            return {"scope": "key"}
+        return {"scope": sessions.scope(request.cookies.get(apikey.SESSION_COOKIE)) or "read"}
 
     @app.api_route("/as/{agent}/{provider}/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
                    include_in_schema=False)

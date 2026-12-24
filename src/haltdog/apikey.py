@@ -6,11 +6,16 @@ now need a key (D3-P0-01):
 
 * Scripts and other tools read it from the data folder (``api-token``, readable by its owner only) and send it as
   ``X-Haltdog-Token`` or ``Authorization: Bearer``.
-* A browser opening a dashboard page gets a session instead (an HttpOnly, SameSite=Strict cookie that lasts 12
-  hours), never the key itself: a script that dresses up as a browser (``Sec-Fetch-Dest: document``) can no longer
-  scrape the key from the page. The session is not given to a request that says it is a script (curl, Python,
-  Node and the like) or that comes from another site, and it works only for requests from the dashboard's own
-  pages.
+* A browser opening a dashboard page on this computer gets a session instead (an HttpOnly, SameSite=Strict cookie),
+  never the key itself. That session only lets the page read (D4B1-P0-01): a program here can dress up as a
+  browser (``Sec-Fetch-Dest: document`` and a browser's User-Agent) just as well, so the headers a request sends
+  are never enough to change anything. Changes need a session unlocked by a one-time link (``haltdog open`` makes
+  one and opens it in the browser; it lasts 10 minutes and works once) or by pasting the key into the dashboard.
+  An unlocked session lasts 30 days and is kept, hashed, in the data folder, so a restart does not lock it again.
+* A browser on another computer (``--lan``) never gets a session (D4B1-P0-02): signed in with the LAN password it
+  may read; changes from there need the key.
+* No session is given to a request that says it is a script (curl, Python, Node and the like) or that comes from
+  another site, and a session works only for requests from the dashboard's own pages.
 
 An agent that reads that file, sends that header or dresses up as a browser is asked about first (X10), like any
 other attempt to loosen Haltdog. ``/api/v1/hello`` and ``/api/v1/join``, which other computers use to find their
@@ -19,7 +24,9 @@ hub, stay open.
 
 from __future__ import annotations
 
+import hashlib
 import hmac
+import json
 import logging
 import os
 import re
@@ -38,8 +45,12 @@ OPEN_WRITES = frozenset({"/api/v1/join"})
 _READS = frozenset({"GET", "HEAD", "OPTIONS"})
 OPEN_PATHS = frozenset({"/api/v1/hello", "/api/v1/join"})  # other computers find their hub here
 SESSION_COOKIE = "hd_session"
-SESSION_S = 12 * 3600
+SESSION_S = 12 * 3600  # a session that may only read
+WRITE_SESSION_S = 30 * 86_400  # one unlocked by a one-time link or the key
+LINK_S = 600  # a one-time unlock link
+SESSIONS_FILE = "sessions.json"  # unlocked sessions, hashed
 _SESSIONS_KEPT = 1000
+READ, WRITE = "read", "write"
 # what a request says when a program, not a browser, sends it (a browser never says these)
 _SCRIPT_AGENT = re.compile(r"(?i)\b(?:curl|wget|python|aiohttp|httpx|urllib|go-http-client|node-fetch|undici|node|"
                            r"axios|okhttp|java/|libwww|powershell|httpie|insomnia|postman|deno|bun/|ruby|php|perl|"
@@ -94,30 +105,101 @@ def same_origin(request: Request) -> bool:
 
 
 class Sessions:
-    """Dashboard sessions of browsers on this computer (and signed-in ones on the network): random, in memory,
-    12 hours each. A restart ends them; the page starts a new one when it is opened again."""
+    """Dashboard sessions of browsers on this computer: random, each one view-only (12 hours, in memory) or unlocked
+    for changes (30 days, kept hashed in the data folder so a restart does not lock it). One-time unlock links are
+    in memory: 10 minutes, one use."""
 
-    def __init__(self) -> None:
-        self._live: OrderedDict[str, float] = OrderedDict()
+    def __init__(self, data_dir: Path | None = None) -> None:
+        self._live: OrderedDict[str, tuple[float, str]] = OrderedDict()  # sha256(session) -> (until, scope)
+        self._links: OrderedDict[str, float] = OrderedDict()  # sha256(link code) -> until
+        self._file = Path(data_dir) / SESSIONS_FILE if data_dir is not None else None
+        self._load()
 
-    def start(self) -> str:
+    @staticmethod
+    def _h(value: str) -> str:
+        return hashlib.sha256(value.encode("utf-8", "replace")).hexdigest()
+
+    def _load(self) -> None:
+        if self._file is None:
+            return
+        try:
+            rows = json.loads(self._file.read_text(encoding="utf-8"))
+            now = time.time()
+            for h, until in rows.items():
+                if isinstance(h, str) and len(h) == 64 and float(until) > now:
+                    self._live[h] = (float(until), WRITE)
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+
+    def _save(self) -> None:
+        if self._file is None:
+            return
+        rows = {h: until for h, (until, scope) in self._live.items() if scope == WRITE}
+        try:
+            fd = os.open(self._file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(rows, f)
+        except OSError as e:
+            log.warning("could not keep the unlocked dashboard sessions in %s (%s)", self._file, e)
+
+    def _trim(self) -> None:
         now = time.time()
-        while self._live and (len(self._live) >= _SESSIONS_KEPT or next(iter(self._live.values())) < now):
+        for h in [h for h, (until, _s) in self._live.items() if until < now]:
+            self._live.pop(h, None)
+        while len(self._live) >= _SESSIONS_KEPT:
             self._live.popitem(last=False)
+
+    def start(self, scope: str = READ) -> str:
+        self._trim()
         sid = secrets.token_urlsafe(32)
-        self._live[sid] = now + SESSION_S
+        self._live[self._h(sid)] = (time.time() + (WRITE_SESSION_S if scope == WRITE else SESSION_S), scope)
+        if scope == WRITE:
+            self._save()
         return sid
 
-    def ok(self, sid: str | None) -> bool:
+    def scope(self, sid: str | None) -> str | None:
+        """READ or WRITE for a live session, None for none."""
         if not sid:
+            return None
+        h = self._h(sid)
+        row = self._live.get(h)
+        if row is None:
+            return None
+        if row[0] < time.time():
+            self._live.pop(h, None)
+            return None
+        return row[1]
+
+    def ok(self, sid: str | None, write: bool = False) -> bool:
+        s = self.scope(sid)
+        return s == WRITE if write else s is not None
+
+    def unlock(self, sid: str | None) -> str:
+        """The session given changes: the same one when it is live (it now lasts 30 days), else a new one."""
+        if sid and self.scope(sid) is not None:
+            self._live[self._h(sid)] = (time.time() + WRITE_SESSION_S, WRITE)
+            self._save()
+            return sid
+        return self.start(WRITE)
+
+    def end(self, sid: str | None) -> None:
+        if sid and self._live.pop(self._h(sid), None) is not None:
+            self._save()
+
+    def make_link(self) -> str:
+        """A one-time code for /unlock: 10 minutes, one use."""
+        now = time.time()
+        while self._links and (len(self._links) >= 100 or next(iter(self._links.values())) < now):
+            self._links.popitem(last=False)
+        code = secrets.token_urlsafe(32)
+        self._links[self._h(code)] = now + LINK_S
+        return code
+
+    def redeem(self, code: str | None) -> bool:
+        if not code or len(code) > 200:
             return False
-        until = self._live.get(sid)
-        if until is None:
-            return False
-        if until < time.time():
-            self._live.pop(sid, None)
-            return False
-        return True
+        until = self._links.pop(self._h(code), None)
+        return until is not None and until >= time.time()
 
 
 def given(request: Request) -> str:
@@ -129,17 +211,34 @@ def given(request: Request) -> str:
     return key
 
 
-def write_refused(request: Request, key: str, sessions: Sessions | None = None, signed_in: bool = False) -> bool:
-    """A use of Haltdog's API (a change, or a read) without the key or a dashboard session. ``signed_in``: a
-    browser on the network signed in with the LAN password, which may read."""
-    if request.method.upper() == "OPTIONS" or signed_in and request.method.upper() in _READS:
-        return False
+UNLOCK_PATHS = frozenset({"/api/v1/session/unlock"})  # a view-only session sends the key here to unlock itself
+
+
+def key_ok(request: Request, key: str) -> bool:
+    sent = given(request)
+    return bool(sent) and hmac.compare_digest(sent.encode(), key.encode())
+
+
+def refusal(request: Request, key: str, sessions: Sessions | None = None, signed_in: bool = False) -> str | None:
+    """Why a use of Haltdog's API is refused, or None. "api_key_needed": no key and no session; "unlock_needed": a
+    view-only session asked for a change. ``signed_in``: a browser on the network signed in with the LAN password,
+    which may read."""
+    method = request.method.upper()
+    if method == "OPTIONS" or signed_in and method in _READS:
+        return None
     path = request.url.path
     if not path.startswith("/api/") or path in OPEN_PATHS:
-        return False
-    sent = given(request)
-    if sent and hmac.compare_digest(sent.encode(), key.encode()):
-        return False
-    if sessions is not None and sessions.ok(request.cookies.get(SESSION_COOKIE)) and same_origin(request):
-        return False
-    return True
+        return None
+    if key_ok(request, key):
+        return None
+    if sessions is not None and same_origin(request):
+        scope = sessions.scope(request.cookies.get(SESSION_COOKIE))
+        if scope == WRITE or scope == READ and (method in _READS or path in UNLOCK_PATHS):
+            return None
+        if scope == READ:
+            return "unlock_needed"
+    return "api_key_needed"
+
+
+def write_refused(request: Request, key: str, sessions: Sessions | None = None, signed_in: bool = False) -> bool:
+    return refusal(request, key, sessions, signed_in) is not None

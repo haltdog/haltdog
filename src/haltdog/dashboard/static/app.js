@@ -30,15 +30,46 @@
   const root = $("#page");
   const state = { ov: null };
 
-  async function api(path, opts = {}) {
+  async function api(path, opts = {}, again = true) {
     const init = { method: opts.method || (opts.body !== undefined ? "POST" : "GET"), headers: { "content-type": "application/json", "x-haltdog-token": window.HD.token || "" } };
     if (opts.body !== undefined) init.body = JSON.stringify(opts.body);
     const r = await fetch("/api/v1" + path, init);
-    if (r.status === 401 && !window.HD.token) throw new Error("Reload this page to make changes.");
     const ct = r.headers.get("content-type") || "";
     const data = ct.includes("json") ? await r.json() : await r.text();
+    if (r.status === 401 && data && data.code === "unlock_needed") {
+      // D4B1-P0-01: this browser may look; a change needs it unlocked once (haltdog open, or the key)
+      if (again && await unlockBox()) return api(path, opts, false);
+      throw new Error("Not changed: this browser is view only.");
+    }
+    if (r.status === 401 && !window.HD.token) throw new Error("Reload this page to make changes.");
     if (!r.ok) throw new Error((data && data.detail) || r.statusText);
     return data;
+  }
+  function unlockBox() {
+    return new Promise((resolve) => {
+      const d = document.createElement("dialog");
+      d.className = "confirm";
+      d.setAttribute("aria-labelledby", "unl-t");
+      d.innerHTML = `<form class="box" method="dialog" novalidate><button class="icon-btn x" type="button" data-close aria-label="Close">${icon("x")}</button>
+        <h2 id="unl-t">Unlock changes in this browser</h2>
+        <p>Anything on this computer can open this page, so the dashboard starts view only. Run <code>haltdog open</code> in a terminal here (it opens an unlocked page), or paste the key from the <code>api-token</code> file in Haltdog's data folder. It stays unlocked for 30 days.</p>
+        <label class="field"><span>Key</span><input name="key" type="password" autocomplete="off" spellcheck="false"></label>
+        <div class="row"><button class="btn" type="button" data-close>Cancel</button><button class="btn primary" type="submit">Unlock</button></div></form>`;
+      document.body.appendChild(d);
+      let ok = false;
+      d.addEventListener("click", (e) => { if (e.target.closest("[data-close]") || e.target === d) d.close(); });
+      d.addEventListener("close", () => { d.remove(); resolve(ok); });
+      $("form", d).addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const key = $("input", d).value.trim();
+        if (!key) return;
+        const r = await fetch("/api/v1/session/unlock", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ key }) });
+        if (r.ok) { ok = true; d.close(); toast("Unlocked: this browser can make changes for 30 days."); }
+        else toast("That is not the key.");
+      });
+      d.showModal();
+      $("input", d).focus();
+    });
   }
 
   // ------------------------------------------------------------------ toast, dialogs, sheet
