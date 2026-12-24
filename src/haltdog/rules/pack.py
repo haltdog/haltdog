@@ -23,6 +23,17 @@ WATCHING = ("watching", "waiting")  # trial states in which the rule runs Watch 
 
 # What changed in the rules, per version, in plain words (shown on the Rules page after an upgrade).
 NOTES: dict[str, list[str]] = {
+    "0.3.2": [
+        "\"Tests pass\" is checked against the last test run, not a lint or build after it (S07), and a test commented "
+        "out counts as taken out (S08).",
+        "An API that reports a failure in its own answer ({\"code\": -1}) counts as a failed step (S04); "
+        "\"詳見圖片\" and \"參數略\" count as placeholders (S06).",
+        "\"Don't refund anyone until I say\" holds refunds, and \"冇問題\" is a go-ahead (U02); quoted text in a "
+        "command is no longer taken for a second command.",
+        "More personal IDs (IBAN in lower case, 8-digit TFN, IHI, a BSB on its own); order and invoice numbers are no "
+        "longer hidden as phone numbers (X09).",
+        "A budget wait answers \"busy, retry in a second\" (429) instead of stopping the agent (B05).",
+    ],
     "0.3.1": [
         "Your own \"don't do X until I say\" holds after a restart and when an agent changes its name (U02).",
         "Shell tricks are read more closely: git -C, a command after a lone &, $(...), backticks, awk system(), "
