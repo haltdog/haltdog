@@ -155,6 +155,11 @@ class Pseudonyms:
         out.append(text[last:])
         return "".join(out)
 
+    def hide_known(self, text: str) -> str:
+        """Text Haltdog itself writes (an alert's evidence) with every value already in the table put back as its
+        placeholder, and nothing new added to the table."""
+        return self._replace_known(text) if text and self.to_placeholder else text
+
     def replace_json(self, value: Any) -> Any:
         """Every string in a request body (messages, tool results, system prompt), keys left alone."""
         if isinstance(value, str):
