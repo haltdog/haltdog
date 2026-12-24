@@ -7,13 +7,35 @@
   var pre = document.getElementById("pro-key");
   var note = document.getElementById("key-note");
   if (!box || !pre || !note) return;
+  var form = document.getElementById("resend");
+  var formNote = document.getElementById("resend-note");
+  function offerResend(prefill) {
+    if (!form) return;
+    form.hidden = false;
+    if (prefill && form.elements.txn && !form.elements.txn.value) form.elements.txn.value = prefill;
+  }
+  if (form) {
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      var btn = form.querySelector("button");
+      btn.disabled = true;
+      formNote.textContent = "Sending…";
+      fetch("/api/pro/resend", { method: "POST", headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify({ txn: form.elements.txn.value.trim(), email: form.elements.email.value.trim() }) })
+        .then(function (r) { return r.json().catch(function () { return {}; }); })
+        .then(function (d) { formNote.textContent = d.message || d.error || "Could not send it. Try again in a minute."; })
+        .catch(function () { formNote.textContent = "Could not reach haltdog.com. Try again in a minute."; })
+        .then(function () { btn.disabled = false; });
+    });
+  }
   var txn = "", nonce = "";
   try {
     txn = sessionStorage.getItem("hd_txn") || "";
     nonce = sessionStorage.getItem("hd_nonce") || "";
   } catch (e) { /* storage off: no key on this page */ }
   if (!/^txn_[a-z0-9]{10,60}$/.test(txn)) {
-    note.textContent = "Your license key appears here right after checkout. Lost it? Write to support@haltdog.com with your Paddle order number and we will send it again.";
+    note.textContent = "Your license key appears here right after checkout, in the browser you paid in, and comes by email too.";
+    offerResend("");
     return;
   }
   var tries = 0;
@@ -32,16 +54,20 @@
           pre.textContent = d.key;
           box.hidden = false;
           note.textContent = "Keep a copy somewhere safe, such as your password manager. Your order: " + txn + ".";
+          var mailed = document.getElementById("key-mailed");
+          if (mailed) mailed.hidden = false;
         } else if (++tries < 40) {
           note.textContent = "Making your license key…";
           setTimeout(ask, 3000);
         } else {
-          note.textContent = "Your key is taking longer than usual. Reload this page in a minute, or write to support@haltdog.com with order " + txn + ".";
+          note.textContent = "Your key is taking longer than usual. It also comes by email; or reload this page in a minute.";
+          offerResend(txn);
         }
       })
       .catch(function (why) {
         note.textContent = (typeof why === "string" && why ? why : "Could not load your key. Reload this page.") +
-          " Or write to support@haltdog.com with order " + txn + ".";
+          " Your key also comes by email, or have it sent again below.";
+        offerResend(txn);
       });
   }
   ask();

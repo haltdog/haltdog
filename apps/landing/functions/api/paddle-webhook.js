@@ -15,6 +15,7 @@
  */
 
 import { issueLicense } from "./pro.js";
+import { mailNewKey, rememberCustomer } from "./key-mail.js";
 
 const enc = new TextEncoder();
 
@@ -100,15 +101,26 @@ export async function handleEvent(evt, env) {
   }
   // the product itself, delivered by software: a Haltdog Pro license key for a paid order (see pro.js)
   let license = false;
+  let key = null;
   try {
-    license = Boolean(await issueLicense(evt, env));
+    key = await issueLicense(evt, env);
+    license = Boolean(key);
   } catch (e) {
     // a paid order must not end up without its key: forget the event and answer 500 so Paddle sends it again
     console.error("license not issued", e && e.message);
     if (kv && id && kv.delete) await kv.delete(`evt:${id}`);
     return { ok: false, retry: true, type: evt.event_type, founder };
   }
-  return { ok: true, type: evt.event_type, founder, license };
+  // R2-01: the key by email too (the thank-you page may be closed, or a colleague paid); a mail that fails is
+  // logged and never makes Paddle send the order again
+  let mailed = 0;
+  try {
+    if (key) mailed = await mailNewKey(evt, key, env);
+    if (/^customer\.(created|updated)$/.test(String(evt.event_type || ""))) mailed += (await rememberCustomer(evt, env)) ? 1 : 0;
+  } catch (e) {
+    console.error("key email skipped", e && e.message);
+  }
+  return { ok: true, type: evt.event_type, founder, license, mailed };
 }
 
 export async function onRequestPost({ request, env }) {

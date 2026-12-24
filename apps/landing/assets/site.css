@@ -369,3 +369,12 @@ dialog.confirm .x { position: absolute; top: 12px; right: 12px; }
 .pv-report b { font-size: 18px; }
 .pv-report b.g { color: var(--green-text); }
 .pv-more { font-size: 11px; color: var(--text-2); margin: 2px 0 0; }
+/* thank-you page: have the key emailed again (R2-01) */
+.resend { text-align: left; background: var(--surface-2); border-radius: 16px; padding: 20px 22px; margin-top: 22px; display: flex; flex-direction: column; gap: 12px; }
+.resend b { font-size: 17px; }
+.resend label { display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
+.resend input, .key-to input { font: inherit; font-size: 15px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line-2); background: var(--surface, #fff); color: inherit; }
+.resend .btn { align-self: flex-start; }
+.key-to { margin-top: 10px; font-size: 13px; }
+.key-to summary { cursor: pointer; color: var(--text-2); }
+.key-to input { width: 100%; margin-top: 8px; font-size: 14px; }

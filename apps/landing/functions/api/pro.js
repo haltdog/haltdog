@@ -9,6 +9,7 @@
  *                                  webhook lands.
  *   POST /api/pro/download  {key}  the Pro wheel, for `haltdog` (Plan page > Add license key) to install
  *   POST /api/pro/renew     {key}  the newest key of the same subscription, after Paddle renews it
+ *   POST /api/pro/resend    {txn, email}  the order's key again, by email only (key-mail.js)
  *
  * Settings (Cloudflare Pages > Settings > Variables and Secrets):
  *   PRO_SIGNING_KEY   secret  base64 of the raw 32-byte Ed25519 private key (made in the browser; never shown)
@@ -19,6 +20,8 @@
  * Binding: HALTDOG_KV (keys "lic:<txn>", "lic-sub:<subscription>", "lic-subof:<license id>", "pro-wheel-name",
  *          and "pro-wheel", the wheel as base64)
  */
+
+import { resendKey } from "./key-mail.js";
 
 const utf8 = new TextEncoder();
 const dec = new TextDecoder();
@@ -231,11 +234,20 @@ async function renew(request, env) {
   return newest && newest !== String(key).replace(/\s+/g, "") ? reply({ key: newest }) : reply({ same: true });
 }
 
+/** The newest key of the license a key belongs to (a subscription's latest renewal), or the key itself. */
+async function newestOf(key, env) {
+  const checked = await verifyLicense(key, env, 0);
+  const kv = env.HALTDOG_KV;
+  const sub = !checked.error && kv ? await kv.get(`lic-subof:${checked.payload.id}`) : null;
+  return (sub && (await kv.get(`lic-sub:${sub}`))) || key;
+}
+
 /** POST /api/pro/<what> */
 export async function proPost({ request, env }) {
   const what = new URL(request.url).pathname.replace(/^\/api\/pro\//, "");
   if (what === "key") return keyForOrder(request, env);
   if (what === "download") return download(request, env);
   if (what === "renew") return renew(request, env);
+  if (what === "resend") return resendKey(request, env, (key) => newestOf(key, env));
   return reply({ error: "not found" }, 404);
 }

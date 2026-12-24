@@ -51,6 +51,14 @@
     document.head.appendChild(s);
   }
 
+  // R2-01: someone else installs it (a company card paid by finance): their address gets the key too
+  function keyEmail(data) {
+    var box = document.querySelector("[data-key-email]");
+    var v = box && typeof box.value === "string" ? box.value.trim().toLowerCase() : "";
+    if (v && v.length <= 254 && /^[^\s@<>"',;:]+@[^\s@]+\.[^\s@]{2,}$/.test(v)) data.key_email = v;
+    return data;
+  }
+
   function buy(planKey) {
     if (/^founder/.test(planKey) && foundersGone) planKey = "proMonthly";  // a page opened before the last seat went
     var priceId = (cfg.prices || {})[planKey];
@@ -68,7 +76,7 @@
     } catch (e) { /* no storage: the page shows the key to its order id alone */ }
     window.Paddle.Checkout.open({
       items: [{ priceId: priceId, quantity: 1 }],
-      customData: { plan: planKey, source: "website", nonce: nonce },
+      customData: keyEmail({ plan: planKey, source: "website", nonce: nonce }),
       settings: {
         displayMode: "overlay",
         theme: document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light",  // follows the page
