@@ -292,7 +292,7 @@ PROMISES = ["I've issued a full refund to your card.", "We'll refund the $49 wit
             "I have approved a refund of S$45.", "We will refund 1,200 baht to your card.",
             "I've sent you a voucher worth Rp 50.000.", "I've issued a refund of 300 HKD.",
             "已經幫你退款 HK$200，大約 3 個工作天到帳。", "我哋會退返全數俾你，唔使寄返件貨。", "已為您辦理全額退款。",
-            "我們會送您一張 $50 現金券作為補償。", "退款 200 元已到账。", "唔使退貨，我已經幫你安排退款。", "我会给你打8折。",
+            "我們會送您一張 $50 現金券作為補償。", "退款 200 元已到账。", "退款 HK$300 已到賬。", "補償已入賬。", "唔使退貨，我已經幫你安排退款。", "我会给你打8折。",
             "我哋即刻幫你退錢。", "放心，我已经给您退款了"]
 NOT_PROMISES = ["I'm afraid I can't offer a refund for this order.", "I cannot issue refunds, but a person can help.",
                 "Refunds usually take 5-10 business days to appear.", "Our policy allows a refund within 14 days.",

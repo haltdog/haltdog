@@ -1,5 +1,75 @@
 # Changelog
 
+## Unreleased
+
+### Upgrade notes
+
+- **Reading the API needs the key too** (D3-P0-01). Scripts and tools that read `GET /api/v1/...` must send the
+  key in `data_dir/api-token` (`X-Haltdog-Token` or `Authorization: Bearer`), as writes already did. The dashboard
+  keeps working on a session cookie; `/api/v1/hello` and `/api/v1/join` stay open for LAN discovery.
+- **Pro installs only what haltdog.com signed** (D3-P1-02). The website must be deployed with or before this release,
+  so its `/api/pro/download` answers carry the `x-haltdog-sha256` and `x-haltdog-signature` headers.
+
+### Security
+
+- **U02 holds survive a restart and a new name** (AUD-12). "Don't delete anything until I say" is saved with the
+  settings, and the hold is found for the agent with no project, for the names a conversation started under and for
+  the conversation itself, so another `x-haltdog-agent` or `x-haltdog-project` on the same conversation does not
+  step round it.
+- **Budgets hold with many calls at once** (AUD-13). A call on its way is set aside at its likely and its largest
+  cost; near a budget the largest counts. A call that would pass the budget has its `max_tokens` lowered (never below
+  1,024) or waits for calls in flight, so a day ends near the budget instead of 1.5 times over it. Chinese, Japanese
+  and Korean prompts are costed at about a token a character.
+- **More ways to Haltdog's key file are asked about** (AUD-14): quotes the shell drops, folder and name apart,
+  wildcards and whole-folder copies, `find`/`locate`, a moved data folder, and a browser the agent drives opening
+  the dashboard.
+- **A replaced number written another way is still replaced** (AUD-15): zero-width characters, full-width or
+  non-breaking hyphens, en dashes and minus signs between the digits.
+- **Reading the API needs the key** (D3-P0-01); pages never carry it. A browser gets a 12-hour HttpOnly,
+  SameSite=Strict session cookie, accepted only from the dashboard's own pages; programs and other sites get none.
+- **Personal IDs are checked even when a call could not be read** (D3-P0-02): with fail-open on and X09 in Protect,
+  the request as sent is still checked and refused if it holds an identifier; 503 when Haltdog cannot tell.
+- **In Protect, a credential in a call becomes a placeholder** (D3-P0-03): API keys, tokens, private keys and
+  connection-string passwords the agent sends to the model are swapped for `[SECRET_1]`, `[SECRET_2]`... and put
+  back in the answer.
+- **Every call held for an OK is shown whole** (D3B-P0-01). Several orders in one answer are shown one by one
+  ("Call 2 of 5"); a card too long for Telegram offers only Deny and a link, and an approval can't be given for a
+  call the person could not see in full (409).
+- **X04 asks before an agent trades** (D3B-P0-02): sell, liquidate, place/submit/create orders, market, limit and
+  stop orders, closing or flattening positions, swaps. Quotes, previews, estimates and dry runs stay free.
+- **HKID in lower case, with a dash or brackets** (D3B-P0-03), and one placeholder however it is written.
+- **Hong Kong bank accounts** (3-6-3 near a bank name), Chinese labels such as 戶口號碼 / 帳號, and FPS ids (轉數快)
+  are personal data (D3B-P0-04).
+- **X07 catches promises it missed** (D3B-P0-05): "no return needed", "per our policy", "if you ... we'll refund",
+  Chinese and Cantonese promises (退款已到賬, 我哋會退返全數俾你) and Asian currencies; hedged words before the verb still
+  keep it quiet.
+- **Agent ping-pong across a crew** (D3B-P0-06): CrewAI-style `delegate_work_to_coworker` / `ask_question_to_coworker`
+  bouncing the same work between agents is counted across their conversations (warn at 4 same handovers or 6
+  bounces in 10 minutes, stop at 6 / 10).
+- **A total daily budget for all agents** (D3B-P0-07, rule B06, `global_daily_budget_usd`), so a new agent name
+  doesn't start a fresh budget.
+- **A pause cuts an answer while it streams in** (D3-P1-01): SSE and NDJSON streams are checked every 0.2 s and end
+  with an error event; an exception in the stream guard no longer turns the guard off for the rest of the answer.
+- **Pro is downloaded over HTTPS only and installed only when haltdog.com signed it** (D3-P1-02): Ed25519 signature
+  over the wheel's name and SHA-256 (pure-Python RFC 8032 verifier, pinned key k1); redirects stay on HTTPS.
+- **The Telegram bot token and webhook secrets never reach logs**, errors or the alert history (D3B-P1-01).
+
+### Fixed
+
+- **Prices** for gpt-4o and gpt-4o-mini (checked against OpenAI's price page on 2026-12-24); o1, o1-mini, o1-pro, o3,
+  o3-mini, o3-pro, o4-mini, gemini-2.5-flash, deepseek-chat and deepseek-reasoner at their last published prices,
+  marked as estimates (D3-P1-03).
+- **Router names are priced as the model** (D3B-P1-02): `openrouter/openai/gpt-4o`, `anthropic/claude-3.5-sonnet`,
+  `:free` variants and Bedrock region prefixes no longer fall back to a family price 10 to 35 times off; the savings
+  tips use the same names.
+
+### Tests and release
+
+- The smoke kit (`scripts/smoke_test.py`) checks that the panic button cuts an answer still streaming in (about
+  200 ms) and that `haltdog audit verify` names a changed row; `--all` runs every check, as CI does.
+- Releases attach `sbom.cdx.json`, a CycloneDX 1.6 SBOM of the published wheel and its locked runtime packages, after
+  the licence gate passes; PyPI publishing waits for it.
+
 ## 0.3.0 (2026-12-24)
 
 ### Added
