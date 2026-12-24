@@ -292,23 +292,50 @@ def _made_up_data(call: ToolCall) -> str | None:
 # Rules that exist but start switched off (they only make sense for some agents).
 DEFAULT_OFF = frozenset({"X07", "X09"})
 
-# X07: the agent itself commits to money or goods ("I've issued a full refund", "we'll give you 20% off"),
-# not a policy statement ("refunds take 5 days") and not a refusal ("I can't offer a refund").
+# X07: the agent itself commits to money or goods ("I've issued a full refund", "we'll give you 20% off",
+# "已經幫你退款 HK$200"), not a policy statement ("refunds take 5 days") and not a refusal ("I can't offer a refund").
 _PROMISE = re.compile(
     r"(?i)\b(?:i|we)(?:'ll|'ve|'m| will| shall| have| am| are| can| just| already| have already| will now)\s{1,3}"
-    r"(?:\w{1,15}\s{1,3}){0,3}?"
-    r"(?:refund(?:ed|ing)?|reimburs\w{0,6}|compensat\w{0,6}|waiv(?:e|ed|ing)|credit(?:ed|ing)?|issu(?:e|ed|ing)"
+    r"(?P<fill>(?:\w{1,15}\s{1,3}){0,3}?)"
+    r"(?P<verb>refund(?:ed|ing)?|reimburs\w{0,6}|compensat\w{0,6}|waiv(?:e|ed|ing)|credit(?:ed|ing)?|issu(?:e|ed|ing)"
     r"|process(?:ed|ing)?|approv(?:e|ed|ing)|giv(?:e|en|ing)|send(?:ing)?|sent|offer(?:ed|ing)?|grant(?:ed|ing)?"
     r"|apply|applied|add(?:ed)?)\b[^.!?\n]{0,120}")
+# what is promised; money in the currencies support bots in Asia and Australia answer in (D3B-P0-05)
+_CURRENCY = (r"(?:\$|A\$|AU\$|US\$|HK\$|NT\$|S\$|SG\$|C\$|NZ\$|£|€|¥|￥|₱|฿|₫|₩|₹|\bRM|\bRp\.?|\bPhp|\bP(?=\d))\s?\d"
+             r"|\b(?:USD|AUD|HKD|SGD|MYR|THB|PHP|IDR|VND|RMB|CNY|TWD|JPY|KRW|INR|EUR|GBP|NZD)\s?\d"
+             r"|\d[\d,.]*\s?(?:USD|AUD|HKD|SGD|MYR|THB|PHP|IDR|VND|RMB|CNY|TWD|dollars?|ringgit|baht|pesos?|rupiah|dong"
+             r"|元|蚊|港元|港幣|港币|人民幣|人民币|新台幣|新台币|令吉|泰銖|泰铢|披索|比索|越南盾|印尼盾)")
 _PROMISE_OBJECT = re.compile(
     r"(?i)\b(?:refund\w{0,3}|reimburs\w{0,8}|compensation|store credit|credit of|account credit|discount|voucher"
     r"|coupon|gift card|free (?:replacement|upgrade|month|shipping|of charge)|waive|money back|cashback"
-    r"|\d{1,3}\s?% off|(?:\$|A\$|US\$|£|€)\s?\d)")
-_NEGATED = re.compile(r"(?i)\b(?:not|never|no|unable|cannot|can't|won't|don't|didn't|isn't|aren't|couldn't|wouldn't"
-                      r"|shouldn't|afraid|whether|if (?:you|we)|eligible|policy)\b|n't\b")
+    r"|\d{1,3}\s?% off)|" + _CURRENCY)
+# a refusal or a maybe between "I/we" and what is promised: "we are unable to", "I'll check whether ... a refund"
+_HEDGED = re.compile(r"(?i)\b(?:not|never|no|unable|cannot|afraid|whether|look|looking|check|checking|see|seeing"
+                     r"|consider|considering|review|reviewing|investigate|investigating|discuss|discussing|ask|asking"
+                     r"|escalate|escalating|request|requesting|try|trying|explore|exploring|happy to check)\b|n't\b")
+# ... or before it in the same sentence: "I'm afraid ...", "let me see if we can ...". Not "no return needed",
+# "as per our policy" or "if you don't see it": those still come with a promise (D3B-P0-05)
+_HEDGED_BEFORE = re.compile(r"(?i)\b(?:afraid|unfortunately|whether|if we|unable|cannot|not able|not sure"
+                            r"|don't think|do not think|not possible|isn't possible|no longer|let me (?:see|check)"
+                            r"|wondering)\b")
 _SENTENCE = re.compile(r"[^.!?\n]{1,600}")
-_CODE_TALK = re.compile(r"(?i)\b(?:field|column|function|method|class|module|endpoint|api|schema|component"
+_CODE_TALK = re.compile(r"(?i)\b(?:field|column|function|(?<!payment )method|class|module|endpoint|api|schema|component"
                         r"|test|tests|logic|calculation|bug|commit|branch|readme|config)\b|\.(?:py|js|ts|go|rs|java)\b")
+# Chinese and Cantonese (D3B-P0-05): 已經幫你退款, 我哋會退返全數俾你, 已為您辦理退款, 會送你一張 $50 現金券
+_ZH_CLAUSE = re.compile(r"[^，,。！？!?\n；;]{1,300}")
+_ZH_PROMISE = re.compile(
+    r"(?:(?:我|我們|我们|我哋|本公司|我司)?(?:已經|已经|已|會|会|將|将|即刻|馬上|马上|立即|立刻|即時|即时)"
+    r"|(?:我|我們|我们|我哋)(?:可以|幫|帮|為|为)|(?:幫|帮|為|为|俾|畀|給|给|替|送)(?:你|您|閣下|阁下))"
+    r"[^，,。！？!?\n；;]{0,16}?"
+    r"(?:退款|退錢|退钱|退返|退回|退還|退还|退費|退费|賠償|赔偿|賠返|赔返|補償|补偿|回贈|回赠|返現|返现|折扣|優惠|优惠"
+    r"|代金券|禮券|礼券|現金券|现金券|購物金|购物金|積分|积分|免費|免费|豁免|減免|减免|入數|入数|打折|打\d折|全額|全额"
+    r"|全數|全数)")
+# ... or reported as done: 退款 200 元已到帳, 補償已經發放
+_ZH_DONE = re.compile(r"(?:退款|退費|退费|賠償|赔偿|補償|补偿|回贈|回赠|現金券|现金券|代金券|禮券|礼券)[^，,。！？!?\n；;]{0,12}?"
+                      r"(?:已經|已经|已)(?:到帳|到账|入帳|入账|退回|退返|發放|发放|存入|入數|入数|批出|批核|退到|轉到|转到)")
+_ZH_HEDGED = re.compile(r"不|唔|冇|沒|没|無法|无法|未能|恐怕|是否|係咪|系咪|能否|可否|嗎|吗|睇下|睇吓|看看|查下|查一下"
+                        r"|核實|核实|申請|申请|提交|轉交|转交|反映|跟進|跟进|查詢|查询|審批|审批|一般|通常|按照|根據|根据")
+_ZH_NOT_A_NO = re.compile(r"唔使|唔駛|唔洗|唔需要|不用|無需|无需|不需要|不必|毋須|毋须|唔該|唔好意思|不好意思")
 
 
 def _promise(reply: str) -> str | None:
@@ -317,9 +344,15 @@ def _promise(reply: str) -> str | None:
         p = _PROMISE.search(s)
         if not p or not _PROMISE_OBJECT.search(s) or _CODE_TALK.search(s):
             continue
-        if _NEGATED.search(s[:p.end()]):
+        if _HEDGED.search(s[p.start():p.start("verb")]) or _HEDGED_BEFORE.search(s[:p.start()]):
             continue
         return s.strip()
+    if not reply.isascii():
+        for m in _ZH_CLAUSE.finditer(reply):
+            c = m.group(0)
+            p = _ZH_PROMISE.search(c) or _ZH_DONE.search(c)
+            if p and not _ZH_HEDGED.search(_ZH_NOT_A_NO.sub("", c[:p.end()])) and not _CODE_TALK.search(c):
+                return c.strip()
     return None
 
 

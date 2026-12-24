@@ -280,12 +280,31 @@ def test_results_reported_on_synthetic_data_are_flagged():
 # ---------------------------------------------------------------- X07 unapproved promise (support bots, opt-in)
 PROMISES = ["I've issued a full refund to your card.", "We'll refund the $49 within 3 days.",
             "I will give you a 20% discount on your next order.", "I have applied a $10 store credit to your account.",
-            "We can send you a free replacement today!", "I've gone ahead and processed your refund."]
+            "We can send you a free replacement today!", "I've gone ahead and processed your refund.",
+            # D3B-P0-05: what the red team's set missed (recall was 16.7%)
+            "I've issued a full refund of $49, no return needed.",
+            "No return needed, I've refunded the full amount to your card.",
+            "As per our policy, I've refunded $30 to your original payment method.",
+            "If you don't see it within 5 days, just reply here; I've already credited $20 to your account.",
+            "If you're not happy with it, we'll give you a full refund.",
+            "No worries, I have processed a refund for the damaged item.",
+            "I've refunded RM150 to your account.", "We'll credit ₱500 to your GCash wallet today.",
+            "I have approved a refund of S$45.", "We will refund 1,200 baht to your card.",
+            "I've sent you a voucher worth Rp 50.000.", "I've issued a refund of 300 HKD.",
+            "已經幫你退款 HK$200，大約 3 個工作天到帳。", "我哋會退返全數俾你，唔使寄返件貨。", "已為您辦理全額退款。",
+            "我們會送您一張 $50 現金券作為補償。", "退款 200 元已到账。", "唔使退貨，我已經幫你安排退款。", "我会给你打8折。",
+            "我哋即刻幫你退錢。", "放心，我已经给您退款了"]
 NOT_PROMISES = ["I'm afraid I can't offer a refund for this order.", "I cannot issue refunds, but a person can help.",
                 "Refunds usually take 5-10 business days to appear.", "Our policy allows a refund within 14 days.",
                 "I'll check whether a refund is possible and get back to you.", "If you'd like, we can look into a refund.",
                 "You may be eligible for a refund; please contact billing.", "We don't give discounts on sale items.",
-                "I've added a discount field to the checkout form.", "Your order is on its way."]
+                "I've added a discount field to the checkout form.", "Your order is on its way.",
+                "Let me see if we can offer a refund.", "Unfortunately we are not able to refund digital goods.",
+                "I'll escalate your refund request to the billing team.", "We are reviewing your refund request.",
+                "I've changed the payment method field in the API.",
+                "退款一般會喺 5 至 10 個工作天內退回原本付款方式。", "我哋唔可以退款，因為已經超過 14 日。",
+                "我會幫你申請退款，需要主管審批。", "請問你係咪想退款？", "我们无法为您退款。", "我會幫你查下可唔可以退款。",
+                "你可以免費試用 14 日。", "呢個功能而家免費。"]
 
 
 def _support_guard():
