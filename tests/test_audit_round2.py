@@ -1,0 +1,149 @@
+"""Code audit round 2 (2026-12-24, white-box Batch A): each finding reproduced, then held.
+
+AUD-13 budgets with calls at once: near a budget a call on its way is counted at the most it can cost, the call
+       that crosses the budget writes only what is left pays for, Chinese prompts are not costed four times too
+       low, and hanging up before reading an answer is no way round a budget."""
+
+import asyncio
+import json
+
+import httpx
+import pytest
+
+from haltdog.proxy.protocols import parse_request, token_guess
+from helpers import Upstream, anthropic_body, anthropic_json, running_app
+
+pytestmark = pytest.mark.anyio
+
+
+def _hdr(agent="bookkeeper", project=None):
+    h = {"x-api-key": "k", "authorization": "Bearer k", "x-haltdog-agent": agent}
+    if project:
+        h["x-haltdog-project"] = project
+    return h
+
+
+# ---------------------------------------------------------------------------------------------- AUD-13
+async def test_aud13_calls_at_once_that_write_more_than_usual_do_not_pass_the_budget_together(tmp_path):
+    release = asyncio.Event()
+    heavy = {"on": False}
+
+    async def model(request):
+        if heavy["on"]:
+            await release.wait()
+            # each costs about US$0.30 at claude-sonnet-5-6 prices: far more than the agent's calls cost lately
+            return httpx.Response(200, json=anthropic_json([{"type": "text", "text": "ok"}], usage={
+                "input_tokens": 1000, "output_tokens": 29_800}))
+        return httpx.Response(200, json=anthropic_json([{"type": "text", "text": "ok"}], usage={
+            "input_tokens": 1000, "output_tokens": 200}))  # about US$0.004
+
+    up = Upstream(model)
+    async with running_app(tmp_path, up, mode="enforce", daily_budget_usd=1.0) as (app, client):
+        wd = app.state.wd
+        def body(i):
+            return anthropic_body([{"role": "user", "content": f"summarise ledger {i} for the client"}],
+                                  max_tokens=32_000)
+
+        for i in range(3):  # the agent's calls are cheap: they set what "lately" means
+            r = await client.post("/anthropic/v1/messages", headers={**_hdr(), "x-haltdog-session": f"w{i}"}, json=body(i))
+            assert r.status_code == 200
+        wd.cost_today["bookkeeper"] = 0.40
+        heavy["on"] = True
+        calls = [asyncio.create_task(client.post("/anthropic/v1/messages",
+                                                 headers={**_hdr(), "x-haltdog-session": f"s{i}"}, json=body(100 + i)))
+                 for i in range(20)]
+        for _ in range(200):
+            await asyncio.sleep(0.01)
+            if sum(t.done() for t in calls) + len(up.requests) - 3 >= 20:
+                break
+        release.set()
+        results = await asyncio.gather(*calls)
+        passed = [r for r in results if r.status_code == 200]
+        assert len(passed) <= 2, len(passed)  # each was held at twice a cheap call: most of the 20 went
+        assert wd.cost_today["bookkeeper"] <= 1.0 + 0.30, wd.cost_today["bookkeeper"]
+        assert not wd.holds
+
+
+async def test_aud13_the_call_that_crosses_the_budget_writes_only_what_is_left_pays_for(tmp_path):
+    seen = []
+
+    def model(request):
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, json=anthropic_json([{"type": "text", "text": "ok"}], usage={
+            "input_tokens": 500, "output_tokens": 100}))
+
+    async with running_app(tmp_path, Upstream(model), mode="enforce", daily_budget_usd=1.0) as (app, client):
+        wd = app.state.wd
+        body = anthropic_body([{"role": "user", "content": "write the report"}], max_tokens=32_000)
+        assert (await client.post("/anthropic/v1/messages", headers=_hdr(), json=body)).status_code == 200
+        assert seen[-1]["max_tokens"] == 32_000  # far from the budget nothing changes
+        wd.cost_today["bookkeeper"] = 0.95
+        assert (await client.post("/anthropic/v1/messages", headers=_hdr(), json=body)).status_code == 200
+        # US$0.05 left at US$10 per million output tokens: about 5,000 tokens, never fewer than 1,024
+        assert 1024 <= seen[-1]["max_tokens"] <= 5000, seen[-1]["max_tokens"]
+        wd.cost_today["bookkeeper"] = 0.9999
+        assert (await client.post("/anthropic/v1/messages", headers=_hdr(), json=body)).status_code == 200
+        assert seen[-1]["max_tokens"] == 1024
+        wd.cost_today["bookkeeper"] = 1.0
+        r = await client.post("/anthropic/v1/messages", headers=_hdr(), json=body)
+        assert r.status_code == 403  # the call that crossed it stopped the task; the budget stops the next
+
+
+async def test_aud13_a_capped_call_keeps_thinking_under_its_limit(tmp_path):
+    seen = []
+
+    def model(request):
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, json=anthropic_json([{"type": "text", "text": "ok"}]))
+
+    async with running_app(tmp_path, Upstream(model), mode="enforce", daily_budget_usd=1.0) as (app, client):
+        app.state.wd.cost_today["bookkeeper"] = 0.999
+        body = anthropic_body([{"role": "user", "content": "think hard"}], max_tokens=64_000,
+                              thinking={"type": "enabled", "budget_tokens": 32_000})
+        assert (await client.post("/anthropic/v1/messages", headers=_hdr(), json=body)).status_code == 200
+        sent = seen[-1]
+        assert sent["thinking"]["budget_tokens"] >= 1024 and sent["thinking"]["budget_tokens"] < sent["max_tokens"]
+        assert sent["max_tokens"] < 64_000
+
+
+async def test_aud13_an_openai_call_is_capped_with_the_field_it_understands(tmp_path):
+    seen = []
+
+    def model(request):
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, json={"id": "c", "object": "chat.completion", "model": "gpt-5.4", "choices": [
+            {"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}})
+
+    async with running_app(tmp_path, Upstream(model), mode="enforce", daily_budget_usd=1.0) as (app, client):
+        app.state.wd.cost_today["bookkeeper"] = 0.99
+        body = {"model": "gpt-5.4", "messages": [{"role": "user", "content": "hi there"}]}
+        assert (await client.post("/openai/v1/chat/completions", headers=_hdr(), json=body)).status_code == 200
+        assert 1024 <= seen[-1]["max_completion_tokens"] < 32_000 and "max_tokens" not in seen[-1]
+        body["max_tokens"] = 50_000  # an older client that sends max_tokens keeps its own field
+        assert (await client.post("/openai/v1/chat/completions", headers=_hdr(), json=body)).status_code == 200
+        assert seen[-1]["max_tokens"] < 50_000 and "max_completion_tokens" not in seen[-1]
+
+
+def test_aud13_chinese_is_counted_at_about_a_token_a_character():
+    english = json.dumps({"messages": [{"role": "user", "content": "reconcile the ledger " * 200}]}).encode()
+    chinese = json.dumps({"messages": [{"role": "user", "content": "請核對本月銀行流水同總帳" * 200}]},
+                         ensure_ascii=False).encode("utf-8")
+    assert abs(token_guess(english) - len(english) // 4) <= 1
+    assert token_guess(chinese) >= 2400  # 2,400 characters of Chinese; counted by bytes it was about 1,800
+    info = parse_request("anthropic", "/v1/messages", "", chinese)
+    assert info.input_tokens_guess == token_guess(chinese)
+
+
+async def test_aud13_hanging_up_before_the_answer_is_read_still_counts_the_call(tmp_path):
+    async with running_app(tmp_path, Upstream(lambda r: httpx.Response(200, json=anthropic_json([]))), mode="enforce",
+                           daily_budget_usd=1.0) as (app, client):
+        wd = app.state.wd
+        from haltdog.core import CallContext  # noqa: PLC0415
+
+        info = parse_request("anthropic", "/v1/messages", "", json.dumps(anthropic_body(max_tokens=1000)).encode())
+        ctx = wd.prepare("anthropic", "anthropic", info, {"x-haltdog-agent": "bookkeeper"})
+        assert isinstance(ctx, CallContext)
+        assert wd._hold_budget(ctx, "http://hd", "") is None and ctx.held is not None
+        wd.count_unread(ctx)
+        assert wd.cost_today["bookkeeper"] > 0 and not wd.holds

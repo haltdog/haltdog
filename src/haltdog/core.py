@@ -148,6 +148,7 @@ class CallContext:
     raw_body: bytes | None = None  # the request as sent: the personal-ID guard reads all of it
     held: tuple[int, float] | None = None  # (id, US$) set aside for this call against a budget until it is counted
     said_key: tuple[str, str] | None = None  # the (agent, project) whose standing instruction held this call (U02)
+    cap_output: int = 0  # the most output tokens this call may write: what is left of a budget pays for (AUD-13)
 
 
 @dataclass
@@ -280,8 +281,8 @@ class Watchdog:
         self.cost_today_project: dict[str, float] = {}
         self.project_case: dict[str, str] = {}  # casefolded project name -> the spelling Haltdog keeps
         # Budget set aside for calls on their way (AUD-03): twenty calls at once on the last dollar of a budget
-        # each saw the dollar free. id -> (agent, project, US$, until)
-        self.holds: OrderedDict[int, tuple[str, str | None, float, float]] = OrderedDict()
+        # each saw the dollar free. id -> (agent, project, likely US$, most US$, until)
+        self.holds: OrderedDict[int, tuple[str, str | None, float, float, float]] = OrderedDict()
         self._hold_seq = 0
         self.call_cost: dict[str, float] = {}  # agent -> a running average of what one call costs
         self.counted: set[str] = set()  # agents with at least one call counted: their calls' cost is known
@@ -1324,17 +1325,20 @@ class Watchdog:
                      dashboard_url=f"{self.settings.dashboard_url}/sessions/{ctx.session_id}", project=ctx.project,
                      customer_reply=ctx.guard.customer_reply if kind == "paused" else "")
 
-    def _held(self, actor_id: str, project: str | None) -> tuple[float, float]:
-        """US$ set aside for calls of this agent, and of this project, still on their way."""
+    def _held(self, actor_id: str, project: str | None) -> tuple[float, float, float, float]:
+        """US$ set aside for calls of this agent, and of this project, still on their way: what they are likely
+        to cost, then the most they can cost."""
         now = time.monotonic()
         while self.holds:
             first = next(iter(self.holds.values()))
-            if first[3] > now:
+            if first[4] > now:
                 break
             self.holds.popitem(last=False)
         a = sum(v[2] for v in self.holds.values() if v[0] == actor_id)
         p = sum(v[2] for v in self.holds.values() if project and v[1] == project)
-        return a, p
+        wa = sum(v[3] for v in self.holds.values() if v[0] == actor_id)
+        wp = sum(v[3] for v in self.holds.values() if project and v[1] == project)
+        return a, p, wa, wp
 
     _FIRST_CALL_WAIT_S = 120.0
     _UNSAID_OUTPUT = 32_000  # output tokens assumed when a call does not say how many it may write
@@ -1356,7 +1360,7 @@ class Watchdog:
             est = self._estimate(ctx) * self._UNSURE
         except Exception:  # noqa: BLE001 - an unknown price holds nothing
             return False
-        held_a, held_p = self._held(ctx.actor_id, ctx.project)
+        held_a, held_p, _wa, _wp = self._held(ctx.actor_id, ctx.project)
         if agent_budget > 0 and self.cost_today.get(ctx.actor_id, 0.0) + held_a + est > agent_budget:
             return True
         return project_budget > 0 and self.cost_today_project.get(ctx.project or "", 0.0) + held_p + est > project_budget
@@ -1381,52 +1385,94 @@ class Watchdog:
                 return
 
     def _estimate(self, ctx: CallContext) -> float:
-        """What this call may cost: its input as sent and the output it asks for (32,000 tokens when it does not
-        say), at the model's price. Once the agent's calls have a cost, at least what one has cost lately and no
-        more than twice that, so a long cached context is not counted as new."""
+        """What this call is likely to cost (see _costs)."""
+        return self._costs(ctx)[0]
+
+    def _costs(self, ctx: CallContext) -> tuple[float, float, float, float]:
+        """(what this call is likely to cost, the most it can cost, the most its input can cost, US$ per output
+        token). Likely: its input as sent and the output it asks for (32,000 tokens when it does not say), at the
+        model's price; once the agent's calls have a cost, at least what one has cost lately and no more than
+        twice that, so a long cached context is not counted as new. The most: every output token it asked for."""
         info = ctx.request
         out = min(info.max_output or self._UNSAID_OUTPUT, 128_000)
-        est, _ = pricing.cost_usd(info.model, input_tokens=max(info.total_chars // 4, 1), output_tokens=out,
-                                  extra=self.price_extra)
+        tokens = max(info.input_tokens_guess or info.total_chars // 4, 1)
+        raw, _ = pricing.cost_usd(info.model, input_tokens=tokens, output_tokens=out, extra=self.price_extra)
+        raw_in, _ = pricing.cost_usd(info.model, input_tokens=tokens, extra=self.price_extra)
+        per_out, _ = pricing.cost_usd(info.model, output_tokens=1_000_000, extra=self.price_extra)
+        per_out /= 1_000_000
         avg = self.call_cost.get(ctx.actor_id)
-        if avg:
-            est = max(avg, min(est, max(avg * 2, 0.0005)))
-        return est
+        typical = max(avg, min(raw, max(avg * 2, 0.0005))) if avg else raw
+        worst_in = min(raw_in, max(avg * 2, 0.0005)) if avg else raw_in
+        return typical, max(typical, worst_in + out * per_out), worst_in, per_out
+
+    _MIN_CAPPED_OUTPUT = 1024  # a call near the end of a budget can still write a useful answer
 
     def _hold_budget(self, ctx: CallContext, url: str, tg: str) -> Block | None:
         """Refuse a call when the calls already on their way would take the agent or project past its budget;
-        otherwise set this call's likely cost aside until it is counted."""
+        otherwise set this call's cost aside until it is counted.
+
+        Near a budget the calls on their way are counted at the most they can cost, not at what the agent's
+        calls cost lately (AUD-13: twenty calls at once that each wrote more than usual passed a budget
+        together, and the one call that crossed it took the day to 1.51 times the budget). A call whose most
+        does not fit in what is left may write only what is left pays for (never fewer than 1,024 tokens); when
+        even that does not fit and other calls are on their way, it waits for them. A call with nothing else on
+        its way always goes: the budget check after it is counted stops the next."""
         agent_budget, project_budget = self._budgeted(ctx)
         if agent_budget <= 0 and project_budget <= 0:
             return None
         try:
-            est = self._estimate(ctx)
+            est, worst, worst_in, per_out = self._costs(ctx)
         except Exception:  # noqa: BLE001 - an unknown price holds nothing rather than stopping the call
-            est = None
-        held_a, held_p = self._held(ctx.actor_id, ctx.project)
-
-        def over(spent: float, held: float, budget: float) -> bool:
-            # the calls on their way already reach the budget, or this one would take them past it (a call with
-            # nothing else on its way always goes: the budget check after it is counted stops the next)
-            return spent + held >= budget or (held > 0 and est is not None and spent + held + est > budget)
-
-        if agent_budget > 0 and over(self.cost_today.get(ctx.actor_id, 0.0), held_a, agent_budget):
-            return Block(f"{brand.NAME}: agent '{ctx.actor_name}' would pass its daily budget of "
-                         f"${agent_budget:,.2f} with the calls it already has running. Wait for them to finish; "
-                         f"a person can raise the budget at {url}{tg}.", "budget_exhausted", "B01")
-        if project_budget > 0 and over(self.cost_today_project.get(ctx.project or "", 0.0), held_p, project_budget):
-            return Block(f"{brand.NAME}: project '{ctx.project}' would pass its daily budget of "
-                         f"${project_budget:,.2f} with the calls already running. Wait for them to finish; a person "
-                         f"can raise the budget at {url}/agents{tg}.", "project_budget_exhausted", "B05")
-        if est is None:
+            est = worst = None
+        held_a, held_p, worst_a, worst_p = self._held(ctx.actor_id, ctx.project)
+        agent_block = Block(f"{brand.NAME}: agent '{ctx.actor_name}' would pass its daily budget of "
+                            f"${agent_budget:,.2f} with the calls it already has running. Wait for them to finish; "
+                            f"a person can raise the budget at {url}{tg}.", "budget_exhausted", "B01")
+        project_block = Block(f"{brand.NAME}: project '{ctx.project}' would pass its daily budget of "
+                              f"${project_budget:,.2f} with the calls already running. Wait for them to finish; a "
+                              f"person can raise the budget at {url}/agents{tg}.", "project_budget_exhausted", "B05")
+        # (spent, likely on the way, most on the way, budget, the refusal)
+        checks = []
+        if agent_budget > 0:
+            checks.append((self.cost_today.get(ctx.actor_id, 0.0), held_a, worst_a, agent_budget, agent_block))
+        if project_budget > 0:
+            checks.append((self.cost_today_project.get(ctx.project or "", 0.0), held_p, worst_p, project_budget,
+                           project_block))
+        for spent, held, _most, budget, block in checks:
+            if spent + held >= budget:
+                return block  # the calls on their way already reach the budget
+        if est is None or worst is None:
             return None
+        room, block = min(((budget - spent - most, block) for spent, _h, most, budget, block in checks),
+                          key=lambda x: x[0])
+        if worst > room and ctx.billing != "local" and per_out > 0:
+            alone = all(most <= 0 for _s, _h, most, _b, _bl in checks)
+            cap = int((room - worst_in) / per_out)
+            if cap < self._MIN_CAPPED_OUTPUT:
+                if not alone:
+                    return block
+                cap = self._MIN_CAPPED_OUTPUT  # the call that crosses the budget: a short answer, then the stop
+            if not ctx.request.max_output or cap < ctx.request.max_output:
+                ctx.cap_output = cap
+                worst = worst_in + cap * per_out
+                est = min(est, worst)
         self._hold_seq += 1
         ttl = float(self.settings.upstream_timeout_s or 600) + 30
-        self.holds[self._hold_seq] = (ctx.actor_id, ctx.project, est, time.monotonic() + ttl)
+        self.holds[self._hold_seq] = (ctx.actor_id, ctx.project, est, worst, time.monotonic() + ttl)
         ctx.held = (self._hold_seq, est)
         while len(self.holds) > 10_000:
             self.holds.popitem(last=False)
         return None
+
+    def count_unread(self, ctx: CallContext | None) -> None:
+        """The client hung up before reading a whole answer: the provider still writes it and charges for it, so
+        the call's likely cost is counted rather than nothing. Hanging up early is no way round a budget."""
+        if ctx is not None and ctx.held is not None and ctx.billing != "local":
+            cost = ctx.held[1]
+            self.cost_today[ctx.actor_id] = self.cost_today.get(ctx.actor_id, 0.0) + cost
+            if ctx.project:
+                self.cost_today_project[ctx.project] = self.cost_today_project.get(ctx.project, 0.0) + cost
+        self.release_hold(ctx)
 
     def release_hold(self, ctx: CallContext | None) -> None:
         if ctx is not None and ctx.held is not None:

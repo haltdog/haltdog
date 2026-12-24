@@ -83,6 +83,7 @@ class RequestInfo:
     # what a per-customer budget counts by
     customer: str = ""
     max_output: int = 0  # the most output tokens the call asked for (max_tokens and the like), 0 when it did not say
+    input_tokens_guess: int = 0  # about how many tokens the request is (see token_guess)
 
     @property
     def conversation_key(self) -> str:
@@ -243,11 +244,25 @@ def _end_user(data: dict[str, Any], person_only: bool = False) -> str:
     return ""
 
 
+def token_guess(body: bytes) -> int:
+    """About how many tokens a request is, before the provider says: a token is about four letters of English,
+    but about one character of Chinese, Japanese or Korean, which UTF-8 writes in three bytes. Counted by bytes
+    alone, a Chinese prompt looked about four times cheaper than it is (AUD-13)."""
+    if not body:
+        return 0
+    if body.isascii():
+        return len(body) // 4
+    text = body.decode("utf-8", "replace")
+    plain = len(text.encode("ascii", "ignore"))
+    return plain // 4 + (len(text) - plain)
+
+
 def parse_request(protocol: str, path: str, query: str, body: bytes) -> RequestInfo:
     protocol = effective_protocol(protocol, path)
     kind = detect_kind(protocol, path)
     info = RequestInfo(protocol=protocol, kind=kind, body_hash=sha(body.decode("utf-8", "ignore"), 24))
     info.total_chars = len(body)
+    info.input_tokens_guess = token_guess(body)
     try:
         data = json.loads(body) if body else {}
     except RecursionError:  # nested deeper than Python parses: the gate still runs, and X09 reads every string

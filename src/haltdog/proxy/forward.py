@@ -112,6 +112,45 @@ def _with_stream_usage(body: bytes) -> bytes | None:
         return json.dumps(data, separators=(",", ":")).encode("ascii")
 
 
+def _with_output_cap(body: bytes, protocol: str, kind: str, cap: int) -> bytes | None:
+    """Return the body asking for at most ``cap`` output tokens, or None to leave it alone."""
+    try:
+        data = json.loads(body)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(data, dict) or cap <= 0:
+        return None
+    if protocol == "anthropic":
+        data["max_tokens"] = min(cap, int(data.get("max_tokens") or cap)) if isinstance(data.get("max_tokens"), int) \
+            else cap
+        thinking = data.get("thinking")
+        if isinstance(thinking, dict) and isinstance(thinking.get("budget_tokens"), int):
+            # thinking must stay under max_tokens, and at least 1,024 tokens
+            data["max_tokens"] = max(data["max_tokens"], 1024 + 256)
+            thinking["budget_tokens"] = max(1024, min(thinking["budget_tokens"], data["max_tokens"] - 256))
+    elif protocol == "openai" and kind == "responses":
+        data["max_output_tokens"] = cap
+    elif protocol == "openai":
+        key = "max_tokens" if "max_tokens" in data and "max_completion_tokens" not in data else "max_completion_tokens"
+        data[key] = cap
+    elif protocol == "gemini":
+        gen = data.get("generationConfig")
+        if not isinstance(gen, dict):
+            gen = data["generationConfig"] = {}
+        gen["maxOutputTokens"] = cap
+    elif protocol == "ollama":
+        opts = data.get("options")
+        if not isinstance(opts, dict):
+            opts = data["options"] = {}
+        opts["num_predict"] = cap
+    else:
+        return None
+    try:
+        return json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    except UnicodeEncodeError:
+        return json.dumps(data, separators=(",", ":")).encode("ascii")
+
+
 def _is_usage_only_chunk(data: Any) -> bool:
     return isinstance(data, dict) and not data.get("choices") and bool(data.get("usage"))
 
@@ -299,6 +338,12 @@ class Forwarder:
                 self.wd.stats["gate_ms_total"] += ctx.gate_ms
                 if block:
                     return await self._refuse(ctx, block, body, query)
+                if ctx.cap_output:  # the last call of a budget writes only what is left pays for (AUD-13)
+                    capped = _with_output_cap(body, protocol, info.kind, ctx.cap_output)
+                    if capped is not None:
+                        body = capped
+                        log.info("capped a call of %s at %d output tokens: what is left of its budget",
+                                 ctx.actor_name, ctx.cap_output)
                 if ctx.pseudo is not None:  # X09 replace: placeholders go out, never the identifiers
                     body, block = await self.wd.pseudonymise(ctx, body)
                     if block:
@@ -392,8 +437,11 @@ class Forwarder:
     async def _buffered(self, ctx: CallContext, resp: httpx.Response, t_start: float, encoding: str) -> Response:
         try:
             raw = resp.content if resp.is_stream_consumed else await resp.aread()
+        except asyncio.CancelledError:
+            self.wd.count_unread(ctx)  # the client hung up: the provider still writes the answer and charges for it
+            raise
         except BaseException:
-            self.wd.release_hold(ctx)  # the client hung up or the provider failed: nothing to count
+            self.wd.release_hold(ctx)  # the provider failed: nothing to count
             raise
         finally:
             await resp.aclose()
