@@ -17,7 +17,7 @@ from typing import Any
 
 from .mask import original_span, personal_id_spans, plain, secret_spans
 
-CODES = ("TFN", "MEDICARE", "IBAN", "CARD", "NINO", "HKID", "BSB", "SORTCODE", "ACCOUNT", "SECRET")
+CODES = ("TFN", "MEDICARE", "IBAN", "CARD", "NINO", "HKID", "BSB", "SORTCODE", "ACCOUNT", "FPS", "SECRET")
 PLACEHOLDER = re.compile(r"\[(?:" + "|".join(CODES) + r")_\d{1,5}\]")
 # The same placeholder with its brackets written as JSON escapes (\u005b...\u005d), as a model may write it inside a
 # tool call's arguments: the agent decodes it to [TFN_1], so it is restored too (AUD-10)

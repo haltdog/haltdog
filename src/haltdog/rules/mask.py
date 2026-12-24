@@ -61,8 +61,17 @@ _NINO = re.compile(r"(?<![A-Za-z0-9])(?!BG|GB|NK|KN|TN|NT|ZZ)[A-CEGHJ-PR-TW-Z][A
 _BANK_LABELLED = [
     ("bsb", re.compile(r"(?i)(?<![A-Za-z0-9_])BSB(?: number| no\.?)?[:#\s]{0,3}\d{3}[- ]?\d{3}(?!\d)")),
     ("sort_code", re.compile(r"(?i)(?<![A-Za-z0-9_])sort[ -]?code[:#\s]{0,3}\d{2}[- ]?\d{2}[- ]?\d{2}(?!\d)")),
-    ("account_number", re.compile(r"(?i)(?<![A-Za-z0-9_])(?:account|acct|a/c)(?: number| no\.?)?[:#\s]{0,3}"
-                                  r"\d{6,12}(?!\d)")),
+    # English or Chinese label (D3B-P0-04: 戶口號碼, 帳戶, 账号...), the number with or without dashes or spaces
+    ("account_number", re.compile(r"(?i)(?:(?<![A-Za-z0-9_])(?:account|acct|a/c)(?: number| no\.?)?|"
+                                  r"(?:銀行|银行)?(?:戶口|户口|帳戶|账户|戶頭|户头)(?:號碼|号码|號|号)?|帳號|账号)"
+                                  r"[:#\s]{0,3}(?:是|為|为|係|系)?[:#\s]{0,2}"
+                                  r"(?:\d{6,19}|\d{3}[- ]\d{3,9}(?:[- ]\d{1,4}){0,2})(?![\d-])")),  # mainland accounts run to 19
+    # Hong Kong bank accounts are written bank-account-suffix, 123-456789-001; counted next to a bank's name
+    ("hk_account", re.compile(r"(?<![\d-])\d{3}-\d{6}-\d{3}(?![\d-])")),
+    # FPS (轉數快) proxy id: 7 to 9 digits, or the phone number it is registered to, after its label
+    ("fps", re.compile(r"(?i)(?:(?<![A-Za-z0-9_])FPS(?: ?ID| identifier| no\.?| number)?|轉數快|转数快)"
+                       r"(?: ?(?:ID|識別碼|识别码|號碼|号码|編號|编号))?[:#\s]{0,3}(?:是|為|为|係|系)?[:#\s]{0,2}"
+                       r"(?:\+?852[- ]?)?\d{4}[- ]?\d{3,5}(?![\d-])")),
 ]
 
 
@@ -170,7 +179,10 @@ _MEDICARE_LABEL = re.compile(r"(?i)" + _A + r"medicare")
 _NINO_LABEL = re.compile(r"(?i)" + _A + r"(nino|ni (number|no)|national insurance)")
 _HKID_LABEL = re.compile(r"(?i)(" + _A + r"hkid|identity card|" + _A + r"ID card|身份證|身份证)")
 _BANK_CONTEXT = re.compile(r"(?i)(" + _A + r"bsb" + _Z + r"|sort[ -]?code|" + _A + r"bank|" + _A + r"iban" + _Z
-                           + r"|" + _A + r"swift" + _Z + r"|" + _A + r"bic" + _Z + r"|routing|銀行|银行|戶口|户口|帳號|账号)")
+                           + r"|" + _A + r"swift" + _Z + r"|" + _A + r"bic" + _Z + r"|routing|銀行|银行|戶口|户口|帳號|账号"
+                           # Hong Kong banks by name (D3B-P0-04)
+                           + r"|帳戶|账户|" + _A + r"(hsbc|hang seng|bochk|boc|standard chartered|dbs|citibank|bea|fps)" + _Z
+                           + r"|匯豐|汇丰|恒生|恆生|中銀|中银|渣打|星展|東亞|东亚|轉數快|转数快)")
 _COMPANY_LABEL = re.compile(r"(?i)" + _A + r"(acn|abn|arbn|arsn|company (number|no))" + _Z)
 _ABN_HEAD = re.compile(r"\d\d ?$")
 
@@ -334,8 +346,9 @@ def _scan_ids(text: str) -> list[str]:
     if seen(_HKID, lambda m: _hkid_found(text, m)):
         found.append("HKID number")
     banks = dict(_BANK_LABELLED)
-    if banks["bsb"].search(text) or banks["sort_code"].search(text) or seen(
-            banks["account_number"], lambda m: bool(_BANK_CONTEXT.search(text, max(0, m.start() - 80), m.end() + 80))):
+    near_bank = lambda m: bool(_BANK_CONTEXT.search(text, max(0, m.start() - 80), m.end() + 80))  # noqa: E731
+    if banks["bsb"].search(text) or banks["sort_code"].search(text) or banks["fps"].search(text) \
+            or seen(banks["account_number"], near_bank) or seen(banks["hk_account"], near_bank):
         found.append("bank account details")  # a customer's account number in a shop is not a bank account
     return found
 
@@ -343,7 +356,7 @@ def _scan_ids(text: str) -> list[str]:
 
 def personal_id_spans(text: str, limit: int = _MAX_SCAN) -> list[tuple[int, int, str]]:
     """Where the identifiers ``find_personal_ids`` counts are: (start, end, code) with the same rules, for
-    replacing them with placeholders. Codes: TFN, MEDICARE, IBAN, CARD, NINO, HKID, BSB, SORTCODE, ACCOUNT.
+    replacing them with placeholders. Codes: TFN, MEDICARE, IBAN, CARD, NINO, HKID, BSB, SORTCODE, ACCOUNT, FPS.
     A labelled bank number covers only its digits, so the label stays readable."""
     original = (text or "")[:limit]
     text, dropped = plain(original)
@@ -373,10 +386,11 @@ def personal_id_spans(text: str, limit: int = _MAX_SCAN) -> list[tuple[int, int,
             if "(" in m.group(0) and ")" not in m.group(0) and text[b:b + 1] == ")":
                 b += 1
             found.append((a, b, "HKID"))
-    codes = {"bsb": "BSB", "sort_code": "SORTCODE", "account_number": "ACCOUNT"}
+    codes = {"bsb": "BSB", "sort_code": "SORTCODE", "account_number": "ACCOUNT", "hk_account": "ACCOUNT", "fps": "FPS"}
     for name, rx in _BANK_LABELLED:
         for m in rx.finditer(text):
-            if name == "account_number" and not _BANK_CONTEXT.search(text, max(0, m.start() - 80), m.end() + 80):
+            if name in ("account_number", "hk_account") \
+                    and not _BANK_CONTEXT.search(text, max(0, m.start() - 80), m.end() + 80):
                 continue
             number = _TRAILING_NUMBER.search(m.group(0))
             if number:
@@ -392,7 +406,7 @@ def personal_id_spans(text: str, limit: int = _MAX_SCAN) -> list[tuple[int, int,
 
 
 _TRAILING_NUMBER = re.compile(r"\d[\d -]*\d$")
-_MASK_CODE = {"TFN": "tfn", "MEDICARE": "medicare", "IBAN": "iban", "CARD": "card", "NINO": "nino", "HKID": "hkid",
+_MASK_CODE = {"FPS": "fps", "TFN": "tfn", "MEDICARE": "medicare", "IBAN": "iban", "CARD": "card", "NINO": "nino", "HKID": "hkid",
               "BSB": "bsb", "SORTCODE": "sort_code", "ACCOUNT": "account_number"}
 
 

@@ -446,3 +446,44 @@ def test_d3bp003_one_person_keeps_one_placeholder_however_the_number_is_written(
     assert later == "again: [HKID_1], [HKID_1], [HKID_1]. (see [HKID_1])"
     assert table.to_value == {"[HKID_1]": "A123456(3)"}
     assert table.restore_text("Done for [HKID_1].") == "Done for A123456(3)."
+
+
+# ---------------------------------------------------------------------------------------------- D3B-P0-04
+@pytest.mark.parametrize("text,code", [
+    ("請轉賬到匯豐 123-456789-001", "ACCOUNT"), ("HSBC account 123-456789-001", "ACCOUNT"),
+    ("戶口號碼：123-456789-001", "ACCOUNT"), ("戶口號碼 012345678901", "ACCOUNT"), ("我的帳戶是 123 456789 001", "ACCOUNT"),
+    ("恒生銀行 戶口 024-123456-883", "ACCOUNT"), ("账号: 6222021234567890123", "ACCOUNT"),
+    ("转数快 1234567", "FPS"), ("FPS ID: 123456789", "FPS"), ("轉數快 9123 4567", "FPS"), ("FPS +852 9123 4567", "FPS")])
+def test_d3bp004_hong_kong_bank_accounts_and_fps(text, code):
+    from haltdog.rules.mask import find_personal_ids, mask, personal_id_spans
+
+    assert find_personal_ids(text) == ["bank account details"], text
+    assert [c for _, _, c in personal_id_spans(text)] == [code]
+    digits = "".join(ch for ch in text if ch.isdigit())
+    assert digits[-6:] not in mask(text)
+
+
+@pytest.mark.parametrize("text", ["order 123-456789-001", "tracking 123-456789-001 shipped", "call 2024-01-15",
+                                  "account 123456 in shop", "FPS 60 frames", "build 123-456789-001 failed"])
+def test_d3bp004_not_a_bank_account(text):
+    from haltdog.rules.mask import find_personal_ids
+
+    assert find_personal_ids(text) == [], text
+
+
+async def test_d3bp004_replace_keeps_fps_out_and_gives_it_back(tmp_path):
+    seen = []
+
+    def model(request):
+        seen.append(request.content.decode())
+        return httpx.Response(200, json=anthropic_json([{"type": "text", "text": "I will pay [FPS_1] now."}]))
+
+    async with running_app(tmp_path, Upstream(model), mode="enforce") as (app, client):
+        hdr = {**_hdr(), "x-haltdog-agent": "payer"}
+        await client.post("/anthropic/v1/messages", headers=hdr, json=anthropic_body())
+        assert (await client.put("/api/v1/rules/X09", json={"enabled": True, "mode": "enforce"})).status_code == 200
+        assert (await client.put("/api/v1/agents/payer/config", json={"personal_id_action": "replace"})).status_code == 200
+        r = await client.post("/anthropic/v1/messages", headers=hdr,
+                              json=anthropic_body([{"role": "user", "content": "pay HK$300 to 轉數快 1234567"}]))
+        assert r.status_code == 200 and "1234567" not in seen[-1] and "[FPS_1]" in seen[-1]
+        assert "1234567" in r.json()["content"][0]["text"]
