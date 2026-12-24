@@ -241,6 +241,7 @@ async def hello(request: Request) -> dict[str, Any]:
 class JoinIn(BaseModel):
     machine: str = ""
     agents: list[str] = []
+    password: str = ""  # the LAN password (Settings > Other computers); needed from another computer (D3-P1-09)
 
 
 @router.post("/join")
@@ -249,6 +250,14 @@ async def join(body: JoinIn, request: Request) -> dict[str, Any]:
     a person to approve; a notice says so and the office can block it)."""
     wd = wd_of(request)
     client = request.client.host if request.client else ""
+    lan = getattr(request.app.state, "lan", None)
+    if lan is not None and not is_this_computer(client):
+        # D3-P1-09: anyone on the network could otherwise add or rename machines in the office. Agents' calls
+        # still work without it; only joining asks for the password shown on this computer.
+        given = body.password or request.headers.get("x-haltdog-lan-password", "")
+        if not given or not lan.check(given, client):
+            raise HTTPException(401, "This Haltdog asks for its password to join: it is shown on that computer in "
+                                     "Settings > Other computers. Run join again with --password.")
     key = wd.join_machine(client, body.machine, [str(a)[:40] for a in body.agents[:20]])
     return {"ok": True, "machine": key, "name": this_computer(), "office": f"{wd.dashboard_link()}/office"}
 
@@ -912,23 +921,52 @@ async def audit(request: Request) -> dict[str, Any]:
 
 
 @router.get("/audit/export")
-async def audit_export(request: Request, format: str = "csv", days: int = 0) -> Response:
+async def audit_export(request: Request, format: str = "csv", days: int = 0, project: str = "") -> Response:
     """The audit log with every record's SHA-256 chain hash, for an auditor. days=0 is the whole log;
-    check a file offline with `haltdog audit verify FILE`. Records hold no prompt text."""
+    check a file offline with `haltdog audit verify FILE`. Records hold no prompt text. project=NAME keeps only the
+    records that name that project (for a client's auditor, D3-P1-09); each one still checks out on its own."""
     if format not in ("csv", "json"):
         raise HTTPException(400, "format must be csv or json")
     if not 0 <= days <= 3650:
         raise HTTPException(400, "days must be between 0 and 3650")
+    project = project.strip()[:100]
     rows = await wd_of(request).repo.audit_rows(now_ms() - days * 86_400_000 if days else None)
-    check = auditlog.verify_rows(rows)
+    check = auditlog.verify_rows(rows)  # the whole log (or slice) is checked before anything is left out
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d")
-    headers = {"content-disposition": f'attachment; filename="{brand.SLUG}-audit-{stamp}.{format}"',
+    selection = None
+    if project:
+        whole = rows[-1] if rows else None
+        rows = [r for r in rows if _names_project(r.get("detail"), project)]
+        selection = {"project": project, "log_last_seq": whole["seq"] if whole else None,
+                     "log_last_hash": whole["hash"] if whole else None}
+    name = f"{brand.SLUG}-audit-{slug_name(project) + '-' if project else ''}{stamp}.{format}"
+    headers = {"content-disposition": f'attachment; filename="{name}"',
                brand.HEADER_PREFIX + "chain": "intact" if check.ok else f"broken-at-{check.bad_seq}"}
     if format == "csv":
-        return Response(auditlog.to_csv(rows), media_type="text/csv; charset=utf-8", headers=headers)
+        return Response(auditlog.to_csv(rows, selection), media_type="text/csv; charset=utf-8", headers=headers)
     data = {"exported_at": int(time.time()), "product": brand.NAME, "version": __version__,
-            "days": days, "chain": check.as_dict(), "entries": rows, "end": auditlog.end_of(rows)}
+            "days": days, "chain": check.as_dict(), "entries": rows, "end": auditlog.end_of(rows, selection)}
+    if project:
+        data["project"] = project
     return JSONResponse(data, headers=headers)
+
+
+def _names_project(detail: Any, project: str) -> bool:
+    """An audit record about this project: its detail names it (project, or a list of projects)."""
+    if not isinstance(detail, dict):
+        return False
+    want = project.casefold()
+    for key in ("project", "projects"):
+        v = detail.get(key)
+        if isinstance(v, str) and v.casefold() == want:
+            return True
+        if isinstance(v, list) and any(isinstance(x, str) and x.casefold() == want for x in v):
+            return True
+    return False
+
+
+def slug_name(text: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]+", "-", text).strip("-")[:40] or "project"
 
 
 @router.get("/events")

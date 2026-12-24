@@ -122,6 +122,7 @@ def verdict(name: str, args: Any, cwd: Any = None, guarded: Iterable[str] = (), 
         findings = [f for f in findings if f.rule_id not in quiet]
     if findings:
         f = next((x for x in findings if not x.ask), findings[0])  # a refusal wins over a question
+        _LAST_RULE[0] = f.rule_id
         if f.ask:
             return "ask", f"{brand.NAME}: {sentence(f.summary)} Allow it only if you meant it.", _ask_found_reason(f.summary)
         hint = (" If that host is the user's own, they can add it to allowed_domains (Haltdog Settings, Hosts that may "
@@ -129,6 +130,7 @@ def verdict(name: str, args: Any, cwd: Any = None, guarded: Iterable[str] = (), 
         return "deny", f"{brand.NAME} blocked this: {sentence(f.summary)}", _deny_reason(f.summary, hint)
     names = [name.lower(), *(n.lower() for n in other_names if n)]
     if any(fnmatch.fnmatchcase(n, pattern) for n in names for pattern in guarded):
+        _LAST_RULE[0] = "X08"
         return "ask", f"{brand.NAME}: {name} always needs a person.", _ask_reason(name)
     return None
 
@@ -173,14 +175,42 @@ def decide(event: dict[str, Any], guarded: Iterable[str] = (),
     if os.environ.get(f"{brand.ENV_PREFIX}DATA_DIR"):
         danger.set_data_dir(os.environ[f"{brand.ENV_PREFIX}DATA_DIR"])  # its key file, wherever it is (AUD-14)
     name, args, cwd, other = call
+    _LAST_RULE[0] = ""
+    session = str(event.get("session_id") or event.get("conversation_id") or "")
     found = verdict(name, args, cwd, guarded, domains, other)
     if found is None:
-        found = _flood(name, args, str(event.get("session_id") or event.get("conversation_id") or ""))
+        found = _flood(name, args, session)
+        if found is not None:
+            _LAST_RULE[0] = "W09"
     if found is None and kind == "claude":
         found = _instruction_hold(name, args, event.get("transcript_path"))
+        if found is not None:
+            _LAST_RULE[0] = "U02"
     if found is not None and watch_only():
+        _record_shadow(kind, session, name, found[1], _LAST_RULE[0])  # D3-P1-09: shown as "would have stopped"
         found = None  # Watch only: Haltdog records and stops nothing, the hook included
     return answer(kind, event, found)
+
+
+_LAST_RULE = [""]  # the rule behind the last verdict (this process checks one call)
+SHADOW_FILE = "hook-shadow.jsonl"
+_SHADOW_MAX = 512 * 1024
+
+
+def _record_shadow(kind: str, session: str, tool: str, short: str, rule_id: str) -> None:
+    """Watch only: what the hook would have asked about or blocked, for the server to show (it reads and empties
+    data_dir/hook-shadow.jsonl). No command text, only the one-line summary the person would have seen."""
+    try:
+        path = Path(os.environ.get(f"{brand.ENV_PREFIX}DATA_DIR") or Path.home() / ".haltdog").expanduser() / SHADOW_FILE
+        if path.is_file() and path.stat().st_size > _SHADOW_MAX:
+            return  # the server is not running to read it; keep the file small
+        line = json.dumps({"ms": int(time.time() * 1000), "tool": kind, "session": session[:80], "name": str(tool)[:80],
+                           "rule_id": rule_id[:20], "summary": short[:300]})
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except Exception:  # noqa: BLE001 - recording never gets in the agent's way
+        pass
 
 
 def watch_only(env: Mapping[str, str] | None = None) -> bool:
@@ -198,19 +228,24 @@ def quiet_rules(env: Mapping[str, str] | None = None) -> set[str]:
     # R1-03: rules new since the last upgrade watch first (the server keeps the list in rule-pack.json)
     from .rules import pack
     trial = {r for r, t in (pack.load(data).get("trials") or {}).items() if t.get("status") in pack.WATCHING}
-    if env.get(f"{prefix}DATABASE_URL"):
-        return trial
     db = data / "haltdog.db"
-    if not db.is_file():
+    pg = _hook_config(data) if env.get(f"{prefix}DATABASE_URL") or not db.is_file() else {}
+    if pg.get("database") == "postgres":
+        rows = pg.get("rules")  # Postgres: the server's copy (D3-P1-09)
+        if not isinstance(rows, list):
+            return trial
+        rows = [tuple(r) for r in rows if isinstance(r, list) and len(r) == 3]
+    elif env.get(f"{prefix}DATABASE_URL") or not db.is_file():
         return trial
-    try:
-        con = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=0.5)
+    else:
         try:
-            rows = con.execute("SELECT rule_id, enabled, mode FROM rules_config").fetchall()
-        finally:
-            con.close()
-    except Exception:
-        return trial
+            con = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=0.5)
+            try:
+                rows = con.execute("SELECT rule_id, enabled, mode FROM rules_config").fetchall()
+            finally:
+                con.close()
+        except Exception:
+            return trial
     set_by_hand = {str(r) for r, _, _ in rows}
     return {str(r) for r, enabled, mode in rows if not enabled or mode in ("shadow", "alert")} | (trial - set_by_hand)
 
@@ -331,6 +366,18 @@ def allowed_domains(env: Mapping[str, str] | None = None) -> set[str]:
     return {d.strip().lower().removeprefix("*.") for d in _global_list("allowed_domains", env) if d.strip(" *.")}
 
 
+HOOK_CONFIG = "hook-config.json"
+
+
+def _hook_config(data_dir: Path) -> dict[str, Any]:
+    """The server's copy of the dashboard's settings for the hook (data_dir/hook-config.json), or {}."""
+    try:
+        data = json.loads((data_dir / HOOK_CONFIG).read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
 def _global_list(key: str, env: Mapping[str, str] | None) -> list[str]:
     env = os.environ if env is None else env
     prefix = brand.ENV_PREFIX
@@ -350,7 +397,12 @@ def _global_list(key: str, env: Mapping[str, str] | None) -> list[str]:
     if f"{prefix}{key.upper()}" in env:
         found = _as_list(env[f"{prefix}{key.upper()}"])
     db = data_dir / "haltdog.db"
-    if not env.get(f"{prefix}DATABASE_URL") and db.is_file():
+    pg = _hook_config(data_dir) if env.get(f"{prefix}DATABASE_URL") or not db.is_file() else {}
+    if pg.get("database") == "postgres":
+        saved = pg.get("settings") or {}  # Postgres: the server's copy of the dashboard's choices (D3-P1-09)
+        if isinstance(saved, dict) and saved.get(key) not in (None, "", []):
+            found = _as_list(saved[key])
+    elif not env.get(f"{prefix}DATABASE_URL") and db.is_file():
         try:
             con = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=0.5)
             try:

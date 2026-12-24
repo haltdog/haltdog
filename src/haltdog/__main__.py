@@ -11,6 +11,7 @@ import os
 import re
 import sys
 import tempfile
+import urllib.error
 from pathlib import Path
 
 from . import __version__, brand
@@ -307,8 +308,23 @@ def _join(args: argparse.Namespace) -> None:
     name = join.machine_name()
     if wire.temporary_install():
         print(f"  {_TEMPORARY_NOTE}")
+    password = getattr(args, "password", "") or os.environ.get(f"{brand.ENV_PREFIX}LAN_PASSWORD", "")
     try:
-        reply = join.register(url, name, tools)
+        reply = join.register(url, name, tools, password=password)
+    except urllib.error.HTTPError as exc:
+        if exc.code != 401:
+            sys.exit(f"  {url} said no ({exc.code}).")
+        if password or not sys.stdin.isatty():  # D3-P1-09: the hub asks for its LAN password
+            sys.exit(f"  {url} needs its password: it is shown on that computer in Settings > Other computers. "
+                     f"Run `{brand.SLUG} join {url} --password xxxx-xxxx-xxxx`.")
+        import getpass
+        password = getpass.getpass("  Password shown on that computer in Settings > Other computers: ")
+        try:
+            reply = join.register(url, name, tools, password=password)
+        except urllib.error.HTTPError:
+            sys.exit("  That password did not work. Check it in Settings > Other computers on that computer.")
+        except (OSError, ValueError) as exc2:
+            sys.exit(f"  {url} did not answer ({exc2}).")
     except (OSError, ValueError) as exc:
         sys.exit(f"  {url} did not answer ({exc}).")
     w = wire.Wiring(home, settings.data_dir, url, machine=name)
@@ -374,6 +390,8 @@ def main(argv: list[str] | None = None) -> None:
     st.add_argument("--undo", action="store_true", help="put every agent setting back and stop starting at login")
     jo = sub.add_parser("join", help="send this computer's agents through the Haltdog found on your network")
     jo.add_argument("url", nargs="?", help="its address, if it cannot be found (http://192.168.0.10:8787)")
+    jo.add_argument("--password", default="", help="the LAN password shown on the Haltdog computer "
+                    "(Settings > Other computers); asked for when needed")
     jo.add_argument("--port", type=int, default=8787)
     jo.add_argument("--undo", action="store_true", help="agents here go direct again")
     sv = sub.add_parser("service", help="start Haltdog at login (launchd, systemd or Task Scheduler)")
@@ -394,6 +412,8 @@ def main(argv: list[str] | None = None) -> None:
     av = au_sub.add_parser("verify", help="recompute the SHA-256 hash chain of an audit export (CSV or JSON)")
     av.add_argument("file")
     av.add_argument("--json", action="store_true", help="machine-readable output")
+    av.add_argument("--allow-no-end", action="store_true",
+                    help="accept a file without an end line (exported before 0.2)")
     e = sub.add_parser("env", help='print the variables that point agents at Haltdog: eval "$(haltdog env)"')
     e.add_argument("--fail-open", action="store_true",
                    help="if Haltdog is not answering (150 ms), clear them instead so agents go direct")

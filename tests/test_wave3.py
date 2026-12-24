@@ -424,3 +424,99 @@ async def test_d3p108_choosing_replace_turns_x09_on(tmp_path):
         assert "X09" not in g2.disabled_rules and g2.rule_modes["X09"] == "enforce"
         g3 = guardrails_from(wd.settings, {"personal_id_action": "replace", "disabled_rules": ["X09"]}, {}, "enforce")
         assert "X09" in g3.disabled_rules  # turned off for that agent on purpose
+
+
+# ---------------------------------------------------------------------------------------------- D3-P1-09
+async def test_d3p109_watch_only_hook_records_what_it_would_have_stopped(tmp_path, monkeypatch):
+    import httpx
+
+    from haltdog.hook import SHADOW_FILE, decide
+    from helpers import running_app
+
+    monkeypatch.setenv("HALTDOG_DATA_DIR", str(tmp_path))
+    event = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "session_id": "s-1",
+             "tool_input": {"command": "rm -rf ~/"}}
+    async with running_app(tmp_path, lambda r: httpx.Response(200, json={})) as (app, client):
+        assert (await client.post("/api/v1/mode", json={"mode": "shadow"})).status_code == 200
+        assert decide(event) is None  # Watch only: the agent is not stopped
+        shadow = tmp_path / SHADOW_FILE
+        line = shadow.read_text(encoding="utf-8")
+        assert '"rule_id": "X0' in line and "rm -rf" not in line  # the summary only, never the command
+        wd = app.state.wd
+        assert await wd.ingest_hook_shadow() == 1
+        assert not shadow.exists()
+        rows = await wd.repo.list_signals()
+        assert [(r["disposition"], r["source"], r["actor_id"]) for r in rows] == [("shadow", "hook", "hook-claude")]
+        assert await wd.ingest_hook_shadow() == 0
+        assert (await client.post("/api/v1/mode", json={"mode": "enforce"})).status_code == 200
+        assert decide(event)["hookSpecificOutput"]["permissionDecision"] == "deny"
+        assert not shadow.exists()  # a real stop is the proxy's business, not a shadow line
+
+
+def test_d3p109_hook_reads_the_servers_copy_when_it_uses_postgres(tmp_path):
+    import json as _json
+
+    from haltdog.hook import HOOK_CONFIG, allowed_domains, quiet_rules, watch_only
+
+    env = {"HALTDOG_DATA_DIR": str(tmp_path), "HALTDOG_DATABASE_URL": "postgresql+asyncpg://db/haltdog"}
+    assert quiet_rules(env) == set() and not watch_only(env)  # nothing written yet: every rule asks
+    (tmp_path / HOOK_CONFIG).write_text(_json.dumps({
+        "database": "postgres", "settings": {"mode": "shadow", "allowed_domains": ["docs.example.com"]},
+        "rules": [["X04", False, "inherit"], ["X10", True, "alert"], ["X01", True, "inherit"]]}), encoding="utf-8")
+    assert quiet_rules(env) == {"X04", "X10"}
+    assert watch_only(env) and "docs.example.com" in allowed_domains(env)
+    (tmp_path / "haltdog.db").write_bytes(b"")  # a SQLite file next to it does not win over Postgres
+    assert quiet_rules(env) == {"X04", "X10"}
+
+
+async def test_d3p109_the_server_writes_the_copy_only_for_postgres(tmp_path):
+    from haltdog.hook import HOOK_CONFIG
+    from helpers import running_app
+
+    async with running_app(tmp_path) as (app, client):
+        assert (await client.post("/api/v1/mode", json={"mode": "shadow"})).status_code == 200
+        assert not (tmp_path / HOOK_CONFIG).exists()  # SQLite: the hook reads the database itself
+        wd = app.state.wd
+        wd.settings.database_url = "postgresql+asyncpg://db/haltdog"
+        try:
+            wd.write_hook_config()
+        finally:
+            wd.settings.database_url = ""
+    import json as _json
+    data = _json.loads((tmp_path / HOOK_CONFIG).read_text(encoding="utf-8"))
+    assert data["database"] == "postgres" and data["settings"]["mode"] == "shadow"
+    assert all(len(r) == 3 for r in data["rules"])
+
+
+async def test_d3p109_audit_export_for_one_project_checks_out(tmp_path, capsys):
+    import json as _json
+
+    from haltdog.__main__ import main as cli
+    from helpers import running_app
+
+    async with running_app(tmp_path) as (_app, client):
+        for name in ("acme", "globex", "acme"):
+            assert (await client.post(f"/api/v1/projects/{name}/pause")).status_code == 200
+            assert (await client.post(f"/api/v1/projects/{name}/resume")).status_code == 200
+        r = await client.get("/api/v1/audit/export?project=Acme&format=json")
+        whole = await client.get("/api/v1/audit/export?format=json")
+        csv = await client.get("/api/v1/audit/export?project=acme")
+    data = r.json()
+    assert r.status_code == 200 and data["project"] == "Acme" and "acme" in r.headers["content-disposition"].lower()
+    assert len(data["entries"]) == 4 and all(e["detail"]["project"] == "acme" for e in data["entries"])
+    assert data["end"]["selection"]["log_last_seq"] == whole.json()["entries"][-1]["seq"]
+    for name, text in (("p.json", r.text), ("p.csv", csv.text)):
+        f = tmp_path / name
+        f.write_text(text, encoding="utf-8")
+        with pytest.raises(SystemExit) as e:
+            cli(["audit", "verify", str(f)])
+        assert e.value.code == 0, capsys.readouterr().out
+        assert "only the records naming project" in capsys.readouterr().out
+    tampered = _json.loads(r.text)
+    tampered["entries"][1]["detail"]["project"] = "globex"
+    tampered["end"]["records"] = 4
+    f = tmp_path / "t.json"
+    f.write_text(_json.dumps(tampered), encoding="utf-8")
+    with pytest.raises(SystemExit) as e:
+        cli(["audit", "verify", str(f)])
+    assert e.value.code == 1 and "changed" in capsys.readouterr().out

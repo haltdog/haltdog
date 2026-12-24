@@ -66,6 +66,19 @@
   Insurance numbers are found in lower case too. An older 8-digit TFN next to its label and a 16-digit Individual
   Healthcare Identifier (IHI) are found and masked; "Acc", "Acc no." and "Acc num" count as account labels; a BSB and
   account number written without a label ("062-000 12345678") are masked in what Haltdog stores.
+- **Joining a shared Haltdog needs its LAN password** (D3-P1-09). With `--lan`, another computer running
+  `haltdog join` is asked for the password shown on the hub (`--password`, `HALTDOG_LAN_PASSWORD`, or a prompt), so
+  something else on the network can no longer add itself as a machine. This computer is never asked.
+- **Watch only covers the hook too** (D3-P1-09). In Watch only the Claude Code, Cursor and Copilot hook lets every
+  command through, and what it would have asked about or blocked now shows on the dashboard as a watch-only finding
+  (a one-line summary, never the command). With Postgres (`DATABASE_URL`) the hook follows the dashboard's mode,
+  rule switches, guarded tools and allowed hosts through a copy Haltdog keeps in its data folder.
+- **An audit export for one project** (D3-P1-09). `GET /api/v1/audit/export?project=NAME` keeps only the records
+  that name the project, for a client's auditor. `haltdog audit verify` checks each record's own hash (the records of
+  other projects are left out, so the links between them can't be followed) and says so.
+- **A file without its end line is not passed** (D3-P2-02). `haltdog audit verify` no longer says OK when the end
+  line is missing, since records cut from the end would not show. Files exported before 0.2 have none: check them
+  with `--allow-no-end`.
 
 ## 0.3.1 (2026-12-24)
 

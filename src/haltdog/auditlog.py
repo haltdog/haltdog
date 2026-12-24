@@ -84,13 +84,33 @@ def iso_utc(ts_ms: int) -> str:
 END = "end"  # the seq of the last line of an export, which names the export's last record
 
 
-def end_of(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """What the end line holds: how many records, and the last one's number and hash."""
+def end_of(rows: list[dict[str, Any]], selection: dict[str, Any] | None = None) -> dict[str, Any]:
+    """What the end line holds: how many records, and the last one's number and hash. An export of one project's
+    records (D3-P1-09) also says so, and names the whole log's last record so it can be matched to a full export."""
     last = rows[-1] if rows else None
-    return {"records": len(rows), "last_seq": last["seq"] if last else None, "last_hash": last["hash"] if last else None}
+    end = {"records": len(rows), "last_seq": last["seq"] if last else None, "last_hash": last["hash"] if last else None}
+    if selection:
+        end["selection"] = selection
+    return end
 
 
-def to_csv(rows: Iterable[dict[str, Any]]) -> str:
+def verify_each(rows: Iterable[dict[str, Any]]) -> ChainCheck:
+    """A selection (one project's records): each record's own hash must match its contents and the hash it names
+    before it; records between them belong to other projects, so the links are not followed."""
+    n, first, last = 0, None, None
+    for r in rows:
+        seq = int(r["seq"])
+        if last is not None and seq <= last:
+            return ChainCheck(False, n, first, last, seq, "is out of order", False)
+        if chain_hash(r["prev_hash"], int(r["ts_ms"]), r["who"], r["event"], r["detail"]) != r["hash"]:
+            return ChainCheck(False, n, first, last, seq, "was changed after it was written", False)
+        first = seq if first is None else first
+        last = seq
+        n += 1
+    return ChainCheck(True, n, first, last, from_start=False)
+
+
+def to_csv(rows: Iterable[dict[str, Any]], selection: dict[str, Any] | None = None) -> str:
     rows = list(rows)
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\r\n")
@@ -99,7 +119,7 @@ def to_csv(rows: Iterable[dict[str, Any]]) -> str:
         detail = json.dumps(r["detail"] or {}, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
         w.writerow([r["seq"], iso_utc(r["ts_ms"]), r["ts_ms"], _cell(str(r["who"])), _cell(str(r["event"])),
                     detail, r["prev_hash"], r["hash"]])
-    end = end_of(rows)
+    end = end_of(rows, selection)
     w.writerow([END, "", "", "", "export_end", json.dumps(end, sort_keys=True, separators=(",", ":")), "", ""])
     return buf.getvalue()
 
@@ -108,7 +128,7 @@ def check_end(rows: list[dict[str, Any]], end: dict[str, Any] | None) -> str:
     """"" when the file ends where its end line says, else what is wrong. Files from before 0.2 have no end line."""
     if end is None:
         return ""
-    if end != end_of(rows):
+    if end != end_of(rows, end.get("selection")):
         return (f"the file is cut short or added to: its end line names {end.get('records')} records ending at "
                 f"#{end.get('last_seq')}")
     return ""
@@ -164,8 +184,13 @@ def main(args: Any) -> int:
     except (OSError, ValueError, KeyError, TypeError, csv.Error) as exc:
         print(f"Can't read {path}: {exc}", file=sys.stderr)
         return 2
-    res = verify_rows(rows)
+    selection = (end or {}).get("selection")
+    res = verify_each(rows) if selection else verify_rows(rows)
     cut = check_end(rows, end) if res.ok else ""
+    if res.ok and not cut and end is None and not getattr(args, "allow_no_end", False):
+        # D3-P2-02: without its end line, records cut from the end of a file would not show
+        cut = ("there is no end line, so records cut from its end would not show (a file from before 0.2 has none: "
+               "check it with --allow-no-end)")
     if cut:
         res = ChainCheck(False, res.records, res.first_seq, res.last_seq, res.last_seq, cut, res.from_start)
     if args.json:
@@ -173,9 +198,16 @@ def main(args: Any) -> int:
     elif res.ok:
         span = f"records #{res.first_seq} to #{res.last_seq}" if res.records else "no records"
         where = "" if res.from_start else " (a slice: earlier records are not in this file)"
+        what = "hash chain intact"
+        if selection:
+            what = "every record checks out"
+            where = f" (only the records naming project {selection.get('project')}; the log's last record is " \
+                    f"#{selection.get('log_last_seq')}; records of other projects are left out, so each is checked on its own)"
         if end is None:
             where += " (no end line: a file from before 0.2, so records cut from its end would not show)"
-        print(f"OK: hash chain intact, {res.records} {'record' if res.records == 1 else 'records'}, {span}{where}.")
+        print(f"OK: {what}, {res.records} {'record' if res.records == 1 else 'records'}, {span}{where}.")
+    elif cut and end is None:
+        print(f"NOT CHECKED: {cut}. Its {res.records} records check out.")
     elif cut:
         print(f"BROKEN: {cut}, but it holds {res.records}.")
     else:

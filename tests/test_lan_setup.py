@@ -74,8 +74,12 @@ async def test_without_lan_nothing_changes(tmp_path):
 async def test_join_gives_the_computer_its_desk_and_name(tmp_path):
     async with running_app(tmp_path, _ok(), lan=True) as (app, local):
         wd = app.state.wd
+        password = (await local.get("/api/v1/lan")).json()["password"]
         async with _from(app, "192.168.0.50") as mini:
             r = await mini.post("/api/v1/join", json={"machine": "Lukes-Mac-mini", "agents": ["openclaw", "codex"]})
+            assert r.status_code == 401 and "Settings > Other computers" in r.json()["detail"]  # D3-P1-09
+            r = await mini.post("/api/v1/join", json={"machine": "Lukes-Mac-mini", "agents": ["openclaw", "codex"],
+                                                      "password": password})
             assert r.status_code == 200 and r.json()["machine"] == "192.168.0.50"
             # its agents carry their name in the address (OpenClaw cannot send headers)
             r = await mini.post("/as/OpenClaw/anthropic/v1/messages", headers={"x-api-key": "k"}, json=anthropic_body())

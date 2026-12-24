@@ -101,10 +101,13 @@ async def test_aud11_an_export_cut_short_is_broken(tmp_path, capsys):
     cut.write_text("".join(lines[:-2] + lines[-1:]), encoding="utf-8")  # last record gone, end line kept
     assert _verify(cut) == 1
     assert "cut short" in capsys.readouterr().out
-    old = tmp_path / "old.csv"  # from before 0.2: no end line, still checks out, with a note
+    old = tmp_path / "old.csv"  # no end line: not accepted (D3-P2-02), unless it says it is from before 0.2
     old.write_text("".join(lines[:-1]), encoding="utf-8")
-    assert _verify(old) == 0
+    assert _verify(old) == 1
     assert "no end line" in capsys.readouterr().out
+    with pytest.raises(SystemExit) as e:
+        cli(["audit", "verify", str(old), "--allow-no-end"])
+    assert e.value.code == 0 and "no end line" in capsys.readouterr().out
 
 
 async def test_aud11_json_export_has_an_end_and_is_checked(tmp_path, capsys):

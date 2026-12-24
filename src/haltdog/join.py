@@ -47,8 +47,8 @@ def find(port: int = 8787, timeout: float = 0.6) -> list[tuple[str, dict[str, An
     return [(u, i) for u, i in found if i and i.get("lan")]
 
 
-def register(base: str, machine: str, agents: list[str], timeout: float = 5.0) -> dict[str, Any]:
-    body = json.dumps({"machine": machine, "agents": agents}).encode()
+def register(base: str, machine: str, agents: list[str], timeout: float = 5.0, password: str = "") -> dict[str, Any]:
+    body = json.dumps({"machine": machine, "agents": agents, **({"password": password} if password else {})}).encode()
     req = urllib.request.Request(f"{base.rstrip('/')}/api/v1/join", data=body, method="POST",
                                  headers={"content-type": "application/json",
                                           "user-agent": f"{brand.SLUG}-join/{__version__}"})

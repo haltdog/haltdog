@@ -12,6 +12,7 @@ import fnmatch
 import hashlib
 import json
 import logging
+import os
 import re
 import time
 import unicodedata
@@ -341,6 +342,7 @@ class Watchdog:
         await self._apply_saved_settings()
         self.rule_configs = await self.repo.get_rule_configs()
         await self._start_rule_pack()
+        self.write_hook_config()
         for a in await self.repo.list_actors():
             self.actor_cfg[a["id"]] = a.get("config") or {}
             self.actor_names[a["id"]] = a["name"]
@@ -369,6 +371,7 @@ class Watchdog:
         self._janitor = asyncio.create_task(self._retention_loop())
         self._checker = asyncio.create_task(self._selfcheck_loop())
         self._weekly = asyncio.create_task(self._weekly_loop())
+        self._hook_reader = asyncio.create_task(self._hook_shadow_loop())
 
     async def stop(self) -> None:
         if self._poller:
@@ -381,6 +384,9 @@ class Watchdog:
         if getattr(self, "_weekly", None):
             self._weekly.cancel()
             await asyncio.gather(self._weekly, return_exceptions=True)
+        if getattr(self, "_hook_reader", None):
+            self._hook_reader.cancel()
+            await asyncio.gather(self._hook_reader, return_exceptions=True)
         for key in list(self._retry_lines):
             self._list_retries(key)
         await self.drain()
@@ -576,6 +582,8 @@ class Watchdog:
             self.restart_poller()
         if "timezone" in clean:
             await self._load_today()  # budgets count from the new midnight
+        if {"mode", "guarded_tools", "allowed_domains", "private_folders_ok"} & clean.keys():
+            self.write_hook_config()
         if clean.get("retention_days"):
             self.spawn(self.purge_history())
         self.publish({"type": "settings"})
@@ -677,6 +685,85 @@ class Watchdog:
         if broke or fixed:
             self.publish({"type": "selfcheck", "ok": report.ok})
         return report
+
+    # ------------------------------------------------------------------ the hook's copy of the settings (D3-P1-09)
+    def write_hook_config(self) -> None:
+        """What the hook (a separate program run for each tool call) needs from the dashboard: the global mode, the
+        guarded tools, the hosts that may receive keys, the private folders agents may read and each rule's switch.
+        It reads the local SQLite database when there is one; with Postgres it reads this file instead."""
+        from .hook import HOOK_CONFIG
+        s = self.settings
+        if not s.resolved_database_url.startswith("postgresql"):
+            return  # the hook reads the local SQLite database itself
+        data = {"settings": {"mode": s.mode, "guarded_tools": list(s.guarded_tools or []),
+                             "allowed_domains": list(s.allowed_domains or []),
+                             "private_folders_ok": list(s.private_folders_ok or [])},
+                "rules": [[r, bool(c.get("enabled", True)), c.get("mode") or "inherit"] for r, c in self.rule_configs.items()],
+                "database": "postgres", "ms": now_ms()}
+        path = self.settings.data_dir / HOOK_CONFIG
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data), encoding="utf-8")
+            tmp.replace(path)
+        except OSError:
+            log.debug("could not write %s", path, exc_info=True)
+
+    HOOK_TOOLS = {"claude": "Claude Code", "cursor": "Cursor", "copilot": "Copilot CLI", "codex": "Codex"}
+
+    async def ingest_hook_shadow(self) -> int:
+        """Watch only in the hook (D3-P1-09): what it would have asked about or blocked becomes a watch-only finding
+        like the proxy's, under the tool's name. Returns how many were read."""
+        from .hook import SHADOW_FILE
+        path = self.settings.data_dir / SHADOW_FILE
+        if not path.is_file():
+            return 0
+        taken = path.with_suffix(".reading")
+        try:
+            os.replace(path, taken)  # new lines go to a new file meanwhile
+            lines = taken.read_text(encoding="utf-8", errors="replace").splitlines()[-2000:]
+        except OSError:
+            return 0
+        finally:
+            try:
+                taken.unlink()
+            except OSError:
+                pass
+        n = 0
+        for line in lines:
+            try:
+                e = json.loads(line)
+                tool = str(e.get("tool") or "hook")[:20]
+                actor = f"hook-{slug(tool)}"
+                await self.repo.upsert_actor(actor, self.HOOK_TOOLS.get(tool, tool), tool=tool)
+                self.actor_names.setdefault(actor, self.HOOK_TOOLS.get(tool, tool))
+                ms = int(e.get("ms") or now_ms())
+                sid = "hook-" + (_SAFE_ID.sub("_", str(e.get("session") or "")) or actor)[:70]
+                await self.repo.upsert_session(sid, actor, started_ms=ms, last_ms=ms, source="hook")
+                rule = str(e.get("rule_id") or "")[:20] or "X01"
+                summary = str(e.get("summary") or "").removeprefix(f"{brand.NAME}: ").removeprefix(
+                    f"{brand.NAME} blocked this: ")[:300]
+                await self.repo.add_signal({"session_id": sid, "actor_id": actor, "rule_id": rule,
+                                            "label": RULES.get(rule, {}).get("label", "policy_violation"),
+                                            "severity": "warn", "source": "hook", "suspected": False,
+                                            "summary": mask(summary, limit=300), "disposition": "shadow",
+                                            "created_ms": ms})
+                n += 1
+            except Exception:  # noqa: BLE001 - one bad line never stops the rest
+                log.debug("hook shadow line skipped", exc_info=True)
+        if n:
+            self.publish({"type": "signal"})
+        return n
+
+    async def _hook_shadow_loop(self) -> None:
+        while True:
+            await asyncio.sleep(15)
+            try:
+                await self.ingest_hook_shadow()
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001
+                log.warning("reading the hook's watch-only findings failed: %r", e)
 
     # ------------------------------------------------------------------ rule pack updates (R1-03)
     async def _start_rule_pack(self) -> None:
@@ -2659,6 +2746,7 @@ class Watchdog:
         if rule_pack.decided(self.rule_pack, rule_id, now_ms()):
             rule_pack.save(self.settings.data_dir, self.rule_pack)
         self.trial_rules = rule_pack.watching(self.rule_pack, self.rule_configs)
+        self.write_hook_config()
 
     async def set_mode(self, mode: str, by: str = "dashboard") -> None:
         await self.update_settings({"mode": mode}, who=by)
