@@ -127,3 +127,42 @@ async def test_p101_a_pause_while_the_model_thinks_before_its_first_byte_holds(t
         assert r.status_code >= 400 and "done" not in r.text and "cut this answer off" in r.text, r.text[:300]
         assert took < 1.5, took
         assert not wd.holds
+
+
+# ---------------------------------------------------------------------------------------------- D4B1-P1-02
+async def test_p102_near_the_total_budget_known_agents_wait_for_new_agents_first_calls(tmp_path):
+    """Twenty new agents' first calls, whose cost is not known yet (Chinese text: four times the tokens its length
+    suggests), and five agents with a known cost, all at once under one total budget."""
+    import asyncio
+
+    from helpers import anthropic_body
+
+    phase = {"warm": True}
+
+    async def answer(request):
+        await asyncio.sleep(0.2)
+        agent = request.headers.get("x-haltdog-agent", "")
+        if phase["warm"]:
+            usage = {"input_tokens": 50, "output_tokens": 10}
+        elif agent.startswith("new"):
+            usage = {"input_tokens": 12_000, "output_tokens": 1000}  # 12,000 characters of Chinese
+        else:
+            usage = {"input_tokens": 50, "output_tokens": 1000}
+        return httpx.Response(200, json=anthropic_json([{"type": "text", "text": "ok"}], usage=usage))
+
+    async with running_app(tmp_path, Upstream(answer), mode="enforce", global_daily_budget_usd=0.50) as (app, client):
+        wd = app.state.wd
+        for i in range(5):
+            await client.post("/anthropic/v1/messages", json=anthropic_body(max_tokens=1000), headers={
+                "x-api-key": "k", "x-haltdog-agent": f"old{i}", "x-haltdog-session": f"w{i}"})
+        phase["warm"] = False
+
+        async def one(agent, session, text):
+            return await client.post("/anthropic/v1/messages", json=anthropic_body(
+                [{"role": "user", "content": text}], max_tokens=1000), headers={
+                "x-api-key": "k", "x-haltdog-agent": agent, "x-haltdog-session": session})
+
+        calls = [one(f"new{i}", f"n{i}", "請" * 12_000) for i in range(20)]
+        calls += [one(f"old{i % 5}", f"o{i}", "hi") for i in range(40)]
+        await asyncio.gather(*calls)
+        assert wd._global_spent() <= 0.50 * 1.1, wd._global_spent()

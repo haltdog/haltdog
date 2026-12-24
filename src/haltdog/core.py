@@ -1725,10 +1725,14 @@ class Watchdog:
         is counted (AUD-03): twenty calls at once that do not say how much they may write could each cost far more
         than the request suggests. Far from the budget nothing waits. Each call waits at most two minutes, then
         goes on to the budget check, which counts what the calls on their way are likely to cost."""
-        if ctx.actor_id in self.counted or not (any(self._budgeted(ctx)) or self._global_budget()):
+        own = any(self._budgeted(ctx))
+        everyone = self._global_budget() > 0
+        if not (own or everyone) or (ctx.actor_id in self.counted and not everyone):
             return
         deadline = time.monotonic() + self._FIRST_CALL_WAIT_S
-        while ctx.actor_id not in self.counted and self._unknown_ahead(ctx) and self._near_budget(ctx):
+        # D4B1-P1-02: under the total budget the wait covers every agent, not only this one. An agent whose calls
+        # have a cost still waits, near the total, for other agents' first calls whose cost is not known yet.
+        while self._unknown_ahead(ctx) and self._near_budget(ctx):
             left = deadline - time.monotonic()
             if left <= 0:
                 return
@@ -1746,8 +1750,11 @@ class Watchdog:
         names in one project each sent their first call at once, and none of them waited for the others."""
         project_budget = self._budgeted(ctx)[1]
         all_budget = self._global_budget()
+        known = ctx.actor_id in self.counted
         for v in self.holds.values():
             if v[0] == ctx.actor_id:
+                if known:
+                    continue  # its own calls on their way are counted at what its calls cost
                 return True
             if v[0] in self.counted:
                 continue
