@@ -363,3 +363,26 @@ async def test_aud23_a_pause_cuts_a_long_answer_that_is_not_streamed(tmp_path):
         assert r.status_code >= 400 and "done" not in r.text and "cut this answer off" in r.text, r.text[:200]
         assert took < 2, took
         assert wd.stats.get("streams_cut", 0) >= 1 and not wd.holds
+
+
+async def test_aud23_a_whole_answer_cut_by_a_rule_says_a_rule_stopped_it(tmp_path):
+    """Calls of one task on their way when another of its calls trips the request-storm rule (W08) are cut, and
+    the message no longer says a person stopped them."""
+    release = asyncio.Event()
+
+    async def slow(request):
+        await release.wait()
+        return httpx.Response(200, json=anthropic_json([{"type": "text", "text": "ok"}]))
+
+    up = Upstream(slow)
+    async with running_app(tmp_path, up, mode="enforce") as (app, client):
+        calls = [asyncio.create_task(client.post("/anthropic/v1/messages", headers={"x-api-key": "k",
+                 "x-haltdog-agent": "bookkeeper"}, json=anthropic_body())) for _ in range(5)]
+        for _ in range(300):
+            await asyncio.sleep(0.01)
+            if len(up.requests) >= 5:
+                break
+        release.set()
+        results = await asyncio.gather(*calls)
+        cut = [r for r in results if "cut this answer off" in r.text]
+        assert cut and all("a rule stopped the task" in r.text and "a person" not in r.text for r in cut)

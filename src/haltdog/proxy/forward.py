@@ -135,12 +135,16 @@ class _Watched:
 
     async def close(self) -> None:
         task, self.task = self.task, None
-        if task is not None and not task.done():
+        if task is None:
+            return
+        if not task.done():
             task.cancel()
             try:
                 await task
             except BaseException:  # noqa: BLE001 - the upstream read was cut on purpose
                 pass
+        elif not task.cancelled():
+            task.exception()  # the read ended (StopAsyncIteration) as the stop came: read it, so it is not reported
 
 
 def _response_headers(resp: httpx.Response) -> dict[str, str]:

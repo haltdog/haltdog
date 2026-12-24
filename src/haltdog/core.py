@@ -1238,15 +1238,23 @@ class Watchdog:
         """A stop put on this call after its answer started coming in (D3-P1-01): the stream is cut there, so the
         agent gets no more of it and the provider stops writing (and charging) when the connection closes."""
         try:
-            if not (self.stop_marks(ctx) - before):
+            new = self.stop_marks(ctx) - before
+            if not new:
                 return None
             b = self.pause_block(ctx)
+            pauses = [self.global_pause, self.paused_actors.get(ctx.actor_id), self.paused_sessions.get(ctx.session_id),
+                      self.paused_projects.get(ctx.project) if ctx.project else None]
+            fresh = [p for p in pauses if p is not None and any(m[1] == id(p) for m in new)]
+            # a loop or budget rule paused the task (another call of it tripped one): not a person
+            by_rule = bool(fresh) and all(getattr(p, "by", "") == "rule" for p in fresh) and \
+                not any(m[0] == "machine" for m in new)
         except Exception:  # noqa: BLE001 - a pause that cannot be read is not a reason to cut a stream
             return None
         if b is None:
             return None
         self.stats["streams_cut"] = self.stats.get("streams_cut", 0) + 1
-        return Block(f"{brand.NAME} cut this answer off while it was coming in, because a person stopped it. "
+        why = "because a rule stopped the task" if by_rule else "because a person stopped it"
+        return Block(f"{brand.NAME} cut this answer off while it was coming in, {why}. "
                      f"{b.message}", b.code, b.rule_id)
 
     async def gate(self, ctx: CallContext) -> Block | None:

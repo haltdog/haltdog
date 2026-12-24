@@ -67,8 +67,11 @@ async def test_aud03_far_from_the_budget_calls_at_once_do_not_wait(tmp_path):
 
     up = Upstream(slow)
     async with running_app(tmp_path, up, mode="enforce", daily_budget_usd=50.0) as (app, client):
-        calls = [asyncio.create_task(client.post("/anthropic/v1/messages", headers=_hdr(), json=_no_max()))
-                 for _ in range(5)]
+        # five tasks, so the request-storm rule (one task sending the same request 3 times) stays out of it
+        calls = [asyncio.create_task(client.post("/anthropic/v1/messages",
+                                                 headers={**_hdr(), "x-haltdog-session": f"far-{i}"},
+                                                 json=_no_max(f"Summarise ledger {i}.")))
+                 for i in range(5)]
         for _ in range(200):
             await asyncio.sleep(0.01)
             if len(up.requests) >= 5:
