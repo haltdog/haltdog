@@ -137,3 +137,42 @@ async def test_r105_weekly_send_now_needs_a_channel(tmp_path):
     async with running_app(tmp_path) as (_, client):
         r = await client.post("/api/v1/reports/weekly/send")
         assert r.status_code == 409 and "Alerts page" in r.json()["detail"]
+
+
+# ---------------------------------------------------------------------------------------------- R1-02
+def test_r102_statement_finds_the_payback_day():
+    from datetime import date
+
+    from haltdog.report.statement import month_days, month_statement, statement_csv
+    days = month_days("2026-12", date(2026, 12, 5))
+    assert days == ["2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05"]
+    assert len(month_days("2026-11", date(2026, 12, 5))) == 30
+    for bad in ("2026-13", "26-12", "2027-01", ""):
+        with pytest.raises(ValueError):
+            month_days(bad, date(2026, 12, 5))
+    per = [{"a": {"requests": 5, "cost_usd": 1.0, "saved_usd": 4.0}}, {}, {"a": {"requests": 1, "cost_usd": 0.5, "saved_usd": 20.0},
+                                                                         "b": {"requests": 2, "cost_usd": 2.0, "saved_usd": 0.0}},
+           {}, {}]
+    s = month_statement("2026-12", days, per, {"a": "Coder"}, stops=2)
+    assert s["payback_day"] == "2026-12-03" and s["payback_days"] == 3 and s["net_usd"] == 5.0
+    assert s["spend_usd"] == 3.5 and s["saved_usd"] == 24.0 and s["without_haltdog_usd"] == 27.5
+    assert s["agents"][0]["agent"] == "Coder" and s["agents"][1]["agent"] == "b"
+    assert s["days"][2]["saved_to_date_usd"] == 24.0
+    assert month_statement("2026-12", days, per, {}, price_usd=39.0)["payback_day"] is None
+    csv = statement_csv(s)
+    assert csv.splitlines()[0].startswith("day,spend_usd") and csv.splitlines()[-1] == "total,3.5000,24.00,24.00"
+
+
+async def test_r102_month_statement_api(tmp_path, monkeypatch):
+    async with running_app(tmp_path) as (app, client):
+        wd = app.state.wd
+        await wd.repo.meter_add(now_ms(), "a1", requests=3, cost_usd=0.25, saved_usd=30.0)
+        r = (await client.get("/api/v1/reports/month")).json()
+        assert r["saved_usd"] == 30.0 and r["payback_days"] is not None and r["plan"] == "free" and r["price_usd"] == 19.0
+        assert (await client.get("/api/v1/reports/month?month=2999-01")).status_code == 400
+        assert (await client.get("/api/v1/reports/month?month=bad")).status_code == 400
+        csv = await client.get(f"/api/v1/reports/month?month={r['month']}&format=csv")
+        assert csv.headers["content-type"].startswith("text/csv") and "total," in csv.text
+        monkeypatch.setattr(entitlements, "current_plan", lambda: {"plan": "pro", "label": "Pro", "price_usd": 39})
+        r = (await client.get("/api/v1/reports/month")).json()
+        assert r["plan"] == "pro" and r["price_usd"] == 39.0 and r["net_usd"] == -9.0

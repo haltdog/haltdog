@@ -582,3 +582,11 @@ dialog.sheet .foot { display: flex; justify-content: flex-end; gap: 10px; margin
   .wf-row { grid-template-columns: 92px 1fr 56px; gap: 6px; }
   .wf-axis { margin: 6px 62px 0 98px; }
 }
+
+/* month statement bars (R1-02) */
+.mbars { display: flex; align-items: flex-end; gap: 3px; height: 96px; margin: 10px 0 4px; }
+.mbar { flex: 1; display: flex; align-items: flex-end; gap: 1px; height: 100%; }
+.mbar i, .mbar b { flex: 1; min-height: 2px; border-radius: 2px; }
+.mbar i { background: var(--blue-text); opacity: .75; }
+.mbar b { background: var(--green-text); }
+.stmt-big { font-size: 26px; font-weight: 700; letter-spacing: -.5px; }

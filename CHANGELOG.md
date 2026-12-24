@@ -23,6 +23,10 @@
   out of it: every project name, the words in Settings > Privacy > Words to hide on shared cards, and ids such as
   `client_42`, `cus_…`, UUIDs, long numbers, emails and web addresses. When nothing is left the card says "An AI
   agent".
+- **Month statement** (R1-02). Reports > Month statement shows a calendar month's AI spend, what the stops saved
+  (an estimate), what the month would have cost without them, the agents behind it and a bar for each day, as a
+  CSV too. It names the day the savings passed the price of Pro ("Pro would have paid for itself on 3 Dec, 3 days
+  into the month"), measured against Pro Founder, the lowest price. `GET /api/v1/reports/month?month=2026-12`.
 
 ## 0.3.1 (2026-12-24)
 

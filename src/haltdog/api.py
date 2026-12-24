@@ -24,6 +24,7 @@ from .lan import is_this_computer, lan_addresses
 from .office import office, this_computer
 from .report.card import SIZES as CARD_SIZES
 from .report.card import incident_card_svg, summary_card_svg
+from .report.statement import FOUNDER_USD, month_days, month_statement, statement_csv
 from .report.tips import compute as savings_tips
 from .report.weekly import safe_name
 from .rules.engine import DEFAULT_OFF, RULES
@@ -978,6 +979,31 @@ async def weekly_report(request: Request) -> dict[str, Any]:
     out = await wd.weekly_health()
     out["weekly_report"] = wd.settings.weekly_report
     out["channels"] = len(wd.channels())
+    return out
+
+
+@router.get("/reports/month", response_model=None)
+async def month_report(request: Request, month: str = "", format: str = "json") -> dict[str, Any] | Response:
+    """Savings month statement: spend, savings (estimate) and the day savings passed the price of Pro."""
+    wd = wd_of(request)
+    today = datetime.now(timezone.utc).date()
+    try:
+        days = month_days(month or today.strftime("%Y-%m"), today)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    per_day = [await wd.repo.meter_by_actor(d) for d in days]
+    start = int(datetime.fromisoformat(days[0]).replace(tzinfo=timezone.utc).timestamp() * 1000)
+    end = start + len(days) * 86_400_000
+    sigs = await wd.repo.list_signals(since_ms=start, limit=50_000)
+    stops = sum(1 for s in sigs if (s.get("created_ms") or 0) < end and s.get("disposition") in ("paused", "blocked")
+                and s.get("rule_id") not in ("U02", "B03"))
+    plan = entitlements.current_plan()
+    price = float(plan.get("price_usd") or FOUNDER_USD)
+    out = month_statement(days[0][:7], days, per_day, dict(wd.actor_names), price_usd=price, stops=stops)
+    if format == "csv":
+        return Response(statement_csv(out), media_type="text/csv", headers={
+            "content-disposition": f'attachment; filename="{brand.SLUG}-statement-{out["month"]}.csv"'})
+    out["plan"] = plan.get("plan", "free")
     return out
 
 

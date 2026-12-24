@@ -775,7 +775,8 @@
     const stops = (ov.incidents || []).filter((s) => s.disposition === "paused" || s.disposition === "blocked");
     const want = new URLSearchParams(location.search).get("card");
     if (want) reportTab = "act";
-    if (new URLSearchParams(location.search).get("tab") === "health") reportTab = "health";
+    const tabQ = new URLSearchParams(location.search).get("tab");
+    if (tabQ === "health" || tabQ === "month") reportTab = tabQ;
     const showName = localStorage.getItem("hd-card-name") === "1";
     const SIZES = { link: ["Link preview", 1200, 630], x: ["X post · 16:9", 1200, 675], tall: ["Instagram · 3:4", 1080, 1440] };
     const size = SIZES[localStorage.getItem("hd-card-size")] ? localStorage.getItem("hd-card-size") : "link";
@@ -786,6 +787,7 @@
       <button class="link-btn" type="button" data-copy="${esc(share)}" data-copied="Share text copied">Share text</button></div>`;
     let body;
     if (reportTab === "health") body = await healthReport();
+    else if (reportTab === "month") body = await monthStatement();
     else if (reportTab === "week") body = frame(`/api/v1/reports/summary.svg?days=7&size=${size}&ts=${Date.now()}`, "Weekly summary", `${dims} · Names hidden`, `haltdog-week-${size}`);
     else {
       const list = want ? [...stops.filter((s) => s.id === want), ...stops.filter((s) => s.id !== want)] : stops;
@@ -793,7 +795,7 @@
         : `<div class="card"><div class="empty">${icon("chart", "ic-big")}<h2>No stops in the last 24 hours</h2><p>Run the demo to see a caught-in-the-act card.</p><div class="row"><a class="btn primary" href="/demo">Try the demo</a></div></div></div>`;
     }
     root.innerHTML = pageHead("Agent names are hidden by default.", "Reports omit prompts, commands, file paths, code and keys.") +
-      `<div class="row between"><div class="seg" role="group" aria-label="Card type"><button type="button" data-tab="week" aria-pressed="${reportTab === "week"}">Weekly summary</button><button type="button" data-tab="act" aria-pressed="${reportTab === "act"}">Caught in the act</button><button type="button" data-tab="health" aria-pressed="${reportTab === "health"}">Agent health</button></div>
+      `<div class="row between"><div class="seg" role="group" aria-label="Card type"><button type="button" data-tab="week" aria-pressed="${reportTab === "week"}">Weekly summary</button><button type="button" data-tab="act" aria-pressed="${reportTab === "act"}">Caught in the act</button><button type="button" data-tab="health" aria-pressed="${reportTab === "health"}">Agent health</button><button type="button" data-tab="month" aria-pressed="${reportTab === "month"}">Month statement</button></div>
         <div class="seg" role="group" aria-label="Card size">${Object.entries(SIZES).map(([k, v]) => `<button type="button" data-size="${k}" aria-pressed="${k === size}">${esc(v[0])}</button>`).join("")}</div>
         <label class="row nowrap" style="gap:6px"><span>Show agent names</span><span class="switch"><input type="checkbox" role="switch" id="show-name"${showName ? " checked" : ""}><span class="track"></span></span></label></div>
       ${body}
@@ -802,6 +804,8 @@
     $$("[data-size]").forEach((b) => b.onclick = () => { localStorage.setItem("hd-card-size", b.dataset.size); render(); });
     $("#show-name").onchange = (e) => { localStorage.setItem("hd-card-name", e.target.checked ? "1" : "0"); if (reportTab === "act") render(); else toast(e.target.checked ? "Names will show on caught-in-the-act cards." : "Names hidden."); };
     $$("[data-png]").forEach((b) => b.onclick = () => svgToPng(b.dataset.png, b.dataset.name));
+    const sm = $("#stmt-month");
+    if (sm) sm.onchange = () => { statementMonth = sm.value; render(); };
     const ws = $("#weekly-send");
     if (ws) ws.onclick = async () => { try { const r = await api("/reports/weekly/send", { body: {} }); toast(r.sent ? "Sent to your alert channels." : "Nothing was sent. Check the delivery log on the Alerts page."); } catch (e) { toast(e.message); } };
     $$("[data-share]").forEach((b) => b.onclick = async () => {
@@ -809,6 +813,24 @@
       if (await copy(b.dataset.share)) toast("Share text copied. Attach the downloaded card.");
     });
   };
+  let statementMonth = "";
+  async function monthStatement() {
+    const r = await api("/reports/month" + (statementMonth ? `?month=${encodeURIComponent(statementMonth)}` : ""));
+    const d = (iso) => new Date(iso + "T00:00:00Z").toLocaleDateString("en-AU", { day: "numeric", month: "short", timeZone: "UTC" });
+    const pro = r.plan !== "free";
+    const pay = r.payback_day
+      ? (pro ? `Pro paid for itself on ${d(r.payback_day)}, ${plural(r.payback_days, "day")} into the month.` : `Pro would have paid for itself on ${d(r.payback_day)}, ${plural(r.payback_days, "day")} into the month (Pro Founder is ${money(r.price_usd, 0)} a month).`)
+      : (r.saved_usd > 0 ? `Savings so far: ${money(r.saved_usd)} of the ${money(r.price_usd, 0)} Pro costs a month.` : "No stops have saved money this month yet.");
+    const peak = Math.max(0.01, ...r.days.map((x) => Math.max(x.spend_usd, x.saved_usd)));
+    const bars = r.days.map((x) => `<div class="mbar" title="${esc(d(x.day))}: ${money(x.spend_usd)} spent, ${money(x.saved_usd)} saved"><i style="height:${Math.round(100 * x.spend_usd / peak)}%"></i><b style="height:${Math.round(100 * x.saved_usd / peak)}%"></b></div>`).join("");
+    const rows = r.agents.length ? `<table><thead><tr><th>Agent</th><th class="num">Calls</th><th class="num">Spend</th><th class="num">Saved (est.)</th></tr></thead><tbody>${r.agents.map((a) => `<tr><td>${esc(a.agent)}</td><td class="num">${a.calls.toLocaleString("en-US")}</td><td class="num">${money(a.spend_usd)}</td><td class="num">${money(a.saved_usd)}</td></tr>`).join("")}</tbody></table>` : "";
+    const now = new Date(), months = [0, 1, 2].map((i) => { const x = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1)); return x.toISOString().slice(0, 7); });
+    return `<div class="card"><div class="card-head"><h2>Month statement · ${esc(new Date(r.month + "-01T00:00:00Z").toLocaleDateString("en-AU", { month: "long", year: "numeric", timeZone: "UTC" }))}</h2>
+        <div class="row nowrap"><select id="stmt-month" aria-label="Month">${months.map((m) => `<option value="${m}"${m === r.month ? " selected" : ""}>${esc(m)}</option>`).join("")}</select><a class="btn" href="/api/v1/reports/month?month=${encodeURIComponent(r.month)}&format=csv" download>CSV</a></div></div>
+      <div class="grid g3" style="margin:6px 0 14px"><div><div class="muted">AI spend</div><div class="stmt-big">${money(r.spend_usd)}</div></div><div><div class="muted">Saved by stops · estimate</div><div class="stmt-big" style="color:var(--green-text)">${money(r.saved_usd)}</div></div><div><div class="muted">Without ${esc(window.HD.brand)} · estimate</div><div class="stmt-big">${money(r.without_haltdog_usd)}</div></div></div>
+      <p><b>${esc(pay)}</b> ${plural(r.stops, "stop")} this month.</p>
+      <div class="mbars" aria-hidden="true">${bars}</div><p class="hint">Blue: spend. Green: saved by a stop (an estimate of what the task would have gone on to spend).</p>${rows}</div>`;
+  }
   async function healthReport() {
     const r = await api("/reports/weekly"), t = r.totals;
     const light = { red: pill("red", "Needs a look"), yellow: pill("orange", "Worth a look"), green: pill("green", "Healthy") };
