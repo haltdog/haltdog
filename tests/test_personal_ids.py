@@ -208,3 +208,35 @@ async def test_on_for_one_agent_only(tmp_path):
         r = await client.put("/api/v1/agents/bookkeeper/config", json={"enabled_rules": ["X09"], "disabled_rules": ["X09"]})
         assert r.status_code == 200
         assert (await client.post("/anthropic/v1/messages", headers=_hdr("o-3"), json=tfn)).status_code == 200
+
+
+async def test_still_refused_when_the_call_could_not_even_be_read(tmp_path, monkeypatch):
+    """D3-P0-02: the gate failed before it knew the call (no call context): the request is still checked."""
+    up = Upstream(lambda r: httpx.Response(200, json=anthropic_json([{"type": "text", "text": "ok"}])))
+    async with running_app(tmp_path, up, mode="enforce") as (app, client):
+        await _turn_on(client)
+        wd = app.state.wd
+
+        def broken_prepare(*a, **k):
+            raise RuntimeError("could not read the call")
+        monkeypatch.setattr(wd, "prepare", broken_prepare)
+        r = await client.post("/anthropic/v1/messages", headers=_hdr("p-1"), json=_ask("TFN 123 456 782 please"))
+        assert r.status_code == 403 and r.headers["x-haltdog-blocked"] == "personal_data" and up.requests == []
+        r = await client.post("/anthropic/v1/messages", headers=_hdr("p-2"), json=_ask("hello"))
+        assert r.status_code == 200 and len(up.requests) == 1  # the rest stays fail-open
+
+        def broken_guard(actor_id):
+            raise RuntimeError("settings unreadable")
+        monkeypatch.setattr(wd, "guardrails_for", broken_guard)
+        r = await client.post("/anthropic/v1/messages", headers=_hdr("p-3"), json=_ask("hello"))
+        assert r.status_code == 503 and len(up.requests) == 1  # cannot tell whether X09 is on: nothing is sent
+
+
+async def test_nothing_changes_when_the_guard_is_off_and_the_call_could_not_be_read(tmp_path, monkeypatch):
+    up = Upstream(lambda r: httpx.Response(200, json=anthropic_json([{"type": "text", "text": "ok"}])))
+    async with running_app(tmp_path, up, mode="enforce") as (app, client):
+        def broken_prepare(*a, **k):
+            raise RuntimeError("could not read the call")
+        monkeypatch.setattr(app.state.wd, "prepare", broken_prepare)
+        r = await client.post("/anthropic/v1/messages", headers=_hdr("q-1"), json=_ask("TFN 123 456 782 please"))
+        assert r.status_code == 200  # X09 is off: fail-open as before

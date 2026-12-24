@@ -359,11 +359,20 @@ class Forwarder:
                 if ctx is None:
                     return block_response(protocol, kind, stop)
                 return await self._refuse(ctx, stop, body, query)
-            # The personal-ID guard is fail-closed: it still runs (it needs no database) before anything is sent.
-            strict = await self.wd.personal_data_check(ctx) if ctx is not None else None
+            # The personal-ID guard is fail-closed: it still runs (it needs no database) before anything is sent,
+            # also when the gate failed before it knew the call (D3-P0-02).
+            if ctx is not None:
+                strict = await self.wd.personal_data_check(ctx)
+            else:
+                strict = await self.wd.personal_data_check_raw(request.headers, body)
             if strict is None and ctx is not None and ctx.pseudo is not None:
                 body, strict = await self.wd.pseudonymise(ctx, body)
                 open_pseudo = ctx.pseudo
+            if strict and ctx is None:
+                if strict.code == "watchdog_unavailable":
+                    return JSONResponse(block_payload(protocol, kind, strict.message, strict.code), status_code=503,
+                                        headers={"x-should-retry": "true"})
+                return block_response(protocol, kind, strict)
             if strict:
                 return await self._refuse(ctx, strict, body, query)
             if not self.wd.settings.fail_open:
