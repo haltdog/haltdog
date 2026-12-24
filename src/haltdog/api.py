@@ -608,6 +608,34 @@ async def rules(request: Request) -> list[dict[str, Any]]:
     return out
 
 
+@router.get("/rules/pack")
+async def rules_pack(request: Request) -> dict[str, Any]:
+    """What changed in the rules since the last upgrade, and the rules that watch before they stop anything."""
+    from .rules import pack as rule_pack
+
+    wd = wd_of(request)
+    state = wd.rule_pack or {}
+    hits = await wd.rule_pack_hits()
+    now = now_ms()
+
+    def newer(v: str) -> tuple[int, ...]:
+        return tuple(int(x) for x in re.findall(r"\d+", v)[:3])
+
+    prev = newer(state.get("previous") or "0")
+    notes = [{"version": v, "notes": n} for v, n in sorted(rule_pack.NOTES.items(), key=lambda kv: newer(kv[0]), reverse=True)
+             if newer(v) > prev and newer(v) <= newer(state.get("version") or __version__)]
+    trials = []
+    for rid, tr in sorted((state.get("trials") or {}).items(), key=lambda kv: -int(kv[1].get("since_ms") or 0)):
+        if tr.get("status") not in rule_pack.WATCHING or rid in wd.rule_configs:
+            continue
+        meta = RULES.get(rid, {})
+        trials.append({"rule_id": rid, "name": meta.get("name", rid), "desc": meta.get("desc", ""),
+                       "status": tr["status"], "hits": hits.get(rid, 0), "since_ms": tr.get("since_ms"),
+                       "days_left": max(0, -(-(int(tr.get("until_ms") or 0) - now) // 86_400_000))})
+    return {"version": state.get("version") or __version__, "previous": state.get("previous") or "",
+            "trial_days": rule_pack.TRIAL_DAYS, "notes": notes if state.get("previous") else [], "trials": trials}
+
+
 class RuleBody(BaseModel):
     enabled: bool = True
     mode: str = "inherit"

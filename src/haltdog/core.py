@@ -30,6 +30,7 @@ from .config import LIMITS, Settings, check_limit
 from .proxy.health import ProviderHealth
 from .proxy.protocols import RequestInfo, ResponseAccumulator, ToolCall, sha
 from .rules import constraints, danger
+from .rules import pack as rule_pack
 from .rules.engine import CRITICAL, INFO, RULES, WARN, Guardrails, RuleEngine, SignalDraft, StepInput, guardrails_from
 from .rules.fingerprints import command_of
 from .rules.mask import find_personal_ids, mask, personal_id_spans, secret_spans, sentence
@@ -253,6 +254,8 @@ class Watchdog:
         self.actor_cfg: dict[str, dict[str, Any]] = {}
         self.actor_names: dict[str, str] = {}
         self.rule_configs: dict[str, dict[str, Any]] = {}
+        self.rule_pack: dict[str, Any] = {}  # R1-03: rules new since the last upgrade watch first
+        self.trial_rules: set[str] = set()
         self.cost_today: dict[str, float] = {}
         self.today = day_of(now_ms())
         self.session_seq: dict[str, int] = {}
@@ -334,6 +337,7 @@ class Watchdog:
         self._writer = asyncio.create_task(self._writer_loop())
         await self._apply_saved_settings()
         self.rule_configs = await self.repo.get_rule_configs()
+        await self._start_rule_pack()
         for a in await self.repo.list_actors():
             self.actor_cfg[a["id"]] = a.get("config") or {}
             self.actor_names[a["id"]] = a["name"]
@@ -637,6 +641,40 @@ class Watchdog:
             self.publish({"type": "selfcheck", "ok": report.ok})
         return report
 
+    # ------------------------------------------------------------------ rule pack updates (R1-03)
+    async def _start_rule_pack(self) -> None:
+        from . import __version__
+        from .rules.engine import DEFAULT_OFF
+        self.rule_pack, new = rule_pack.on_start(self.settings.data_dir, RULES, __version__,
+                                                 configured=self.rule_configs, default_off=DEFAULT_OFF, now_ms=now_ms())
+        for rule_id in new:
+            await self.repo.audit("system", "rule_trial_started", {"rule": rule_id, "days": rule_pack.TRIAL_DAYS})
+        await self.settle_rule_pack()
+
+    async def rule_pack_hits(self) -> dict[str, int]:
+        trials = self.rule_pack.get("trials") or {}
+        if not trials:
+            return {}
+        since = min(int(t.get("since_ms") or 0) for t in trials.values())
+        hits: dict[str, int] = {}
+        for s in await self.repo.list_signals(since_ms=since, limit=50_000):
+            t = trials.get(s.get("rule_id"))
+            if t and s.get("disposition") == "shadow" and (s.get("created_ms") or 0) >= int(t.get("since_ms") or 0):
+                hits[s["rule_id"]] = hits.get(s["rule_id"], 0) + 1
+        return hits
+
+    async def settle_rule_pack(self, now: int | None = None) -> list[tuple[str, str]]:
+        """Trials whose week is up: a rule that would have stopped nothing turns on; one that found something waits
+        for the person (Rules page)."""
+        changed = rule_pack.settle(self.rule_pack, await self.rule_pack_hits(), now or now_ms())
+        if self.rule_pack:
+            rule_pack.save(self.settings.data_dir, self.rule_pack)
+        for rule_id, status in changed:
+            await self.repo.audit("system", "rule_trial_" + status, {"rule": rule_id,
+                                                                     "hits": self.rule_pack["trials"][rule_id]["hits"]})
+        self.trial_rules = rule_pack.watching(self.rule_pack, self.rule_configs)
+        return changed
+
     # ------------------------------------------------------------------ weekly health report
     WEEKLY_CHECK_S = 3600
     WEEKLY_HOUR = 9  # local time on Monday
@@ -703,6 +741,7 @@ class Watchdog:
         await asyncio.sleep(30)
         while True:
             try:
+                await self.settle_rule_pack()
                 await self.send_weekly()
             except asyncio.CancelledError:
                 raise
@@ -773,6 +812,8 @@ class Watchdog:
 
     def guardrails_for(self, actor_id: str) -> Guardrails:
         g = guardrails_from(self.settings, self.actor_cfg.get(actor_id), self.rule_configs, self.settings.mode)
+        for rule_id in self.trial_rules:  # new in this rule pack: Watch only for now
+            g.rule_modes.setdefault(rule_id, "shadow")
         bonus = self.budget_bonus.get(actor_id)
         if bonus and bonus[0] == day_of(now_ms()) and g.daily_budget_usd > 0:
             g.daily_budget_usd += bonus[1]
@@ -2554,6 +2595,9 @@ class Watchdog:
         await self.repo.set_rule_config(rule_id, enabled=enabled, mode=mode)
         self.rule_configs = await self.repo.get_rule_configs()
         await self.repo.audit(by, "rule_changed", {"rule": rule_id, "enabled": enabled, "mode": mode})
+        if rule_pack.decided(self.rule_pack, rule_id, now_ms()):
+            rule_pack.save(self.settings.data_dir, self.rule_pack)
+        self.trial_rules = rule_pack.watching(self.rule_pack, self.rule_configs)
 
     async def set_mode(self, mode: str, by: str = "dashboard") -> None:
         await self.update_settings({"mode": mode}, who=by)

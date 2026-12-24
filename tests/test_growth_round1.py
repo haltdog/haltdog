@@ -176,3 +176,61 @@ async def test_r102_month_statement_api(tmp_path, monkeypatch):
         monkeypatch.setattr(entitlements, "current_plan", lambda: {"plan": "pro", "label": "Pro", "price_usd": 39})
         r = (await client.get("/api/v1/reports/month")).json()
         assert r["plan"] == "pro" and r["price_usd"] == 39.0 and r["net_usd"] == -9.0
+
+
+# ---------------------------------------------------------------------------------------------- R1-03
+def test_r103_new_rules_watch_first_then_turn_on_or_wait(tmp_path):
+    from haltdog.rules import pack
+    s, new = pack.on_start(tmp_path, ["A1", "B1"], "0.3.1", configured=[], default_off=[], now_ms=1_000)
+    assert new == [] and s["known"] == ["A1", "B1"] and not s["trials"]  # a fresh install: rules as designed
+    s, new = pack.on_start(tmp_path, ["A1", "B1", "C1", "D1", "E1", "F1"], "0.3.2", configured=["D1"],
+                           default_off=["E1"], now_ms=2_000)
+    assert new == ["C1", "F1"] and s["previous"] == "0.3.1" and s["version"] == "0.3.2"
+    assert pack.watching(s, []) == {"C1", "F1"} and pack.watching(s, ["C1"]) == {"F1"}
+    assert pack.load(tmp_path)["trials"]["C1"]["until_ms"] == 2_000 + pack.TRIAL_DAYS * 86_400_000
+    s2, new2 = pack.on_start(tmp_path, ["A1", "B1", "C1", "D1", "E1", "F1"], "0.3.2", configured=[], default_off=[],
+                             now_ms=3_000)
+    assert new2 == [] and pack.watching(s2, []) == {"C1", "F1"}  # a restart does not start the week again
+    assert pack.settle(s2, {"F1": 2}, 3_000) == []  # not yet
+    end = 2_000 + pack.TRIAL_DAYS * 86_400_000
+    assert sorted(pack.settle(s2, {"F1": 2}, end)) == [("C1", "on"), ("F1", "waiting")]
+    assert pack.watching(s2, []) == {"F1"}  # found something: waits for the person
+    assert pack.decided(s2, "F1", end + 1) and pack.watching(s2, []) == set()
+    assert not pack.decided(s2, "C1", end + 1)
+
+
+async def test_r103_upgrade_puts_a_new_rule_in_watch_only_until_turned_on(tmp_path, monkeypatch):
+    import json
+
+    from haltdog import hook
+    from haltdog.rules.engine import RULES
+    (tmp_path / "rule-pack.json").write_text(json.dumps({"known": [r for r in RULES if r != "W08"], "version": "0.3.0",
+                                                         "trials": {}}))
+    async with running_app(tmp_path) as (app, client):
+        wd = app.state.wd
+        assert wd.trial_rules == {"W08"} and wd.guardrails_for("someone").rule_modes["W08"] == "shadow"
+        pk = (await client.get("/api/v1/rules/pack")).json()
+        assert pk["previous"] == "0.3.0" and [t["rule_id"] for t in pk["trials"]] == ["W08"]
+        assert pk["trials"][0]["status"] == "watching" and pk["trials"][0]["days_left"] == 7
+        assert any(n["version"] == "0.3.1" for n in pk["notes"])
+        # the hook watches the same rule
+        assert "W08" in hook.quiet_rules({"HALTDOG_DATA_DIR": str(tmp_path)})
+        # a week later with nothing found: on by itself
+        changed = await wd.settle_rule_pack(now=now_ms() + 8 * 86_400_000)
+        assert changed == [("W08", "on")] and wd.trial_rules == set()
+        assert "shadow" != wd.guardrails_for("someone").rule_modes.get("W08", "inherit")
+        assert (await client.get("/api/v1/rules/pack")).json()["trials"] == []
+        assert "W08" not in hook.quiet_rules({"HALTDOG_DATA_DIR": str(tmp_path)})
+
+
+async def test_r103_turn_on_now_ends_the_watch(tmp_path):
+    import json
+
+    from haltdog.rules.engine import RULES
+    (tmp_path / "rule-pack.json").write_text(json.dumps({"known": [r for r in RULES if r != "W08"], "version": "0.3.0",
+                                                         "trials": {}}))
+    async with running_app(tmp_path) as (app, client):
+        wd = app.state.wd
+        assert (await client.put("/api/v1/rules/W08", json={"enabled": True, "mode": "inherit"})).status_code == 200
+        assert wd.trial_rules == set() and "W08" not in wd.guardrails_for("x").rule_modes
+        assert json.loads((tmp_path / "rule-pack.json").read_text())["trials"]["W08"]["status"] == "decided"

@@ -27,6 +27,11 @@
   (an estimate), what the month would have cost without them, the agents behind it and a bar for each day, as a
   CSV too. It names the day the savings passed the price of Pro ("Pro would have paid for itself on 3 Dec, 3 days
   into the month"), measured against Pro Founder, the lowest price. `GET /api/v1/reports/month?month=2026-12`.
+- **New rules watch first** (R1-03). After an upgrade, each rule this computer has not had before runs Watch only for
+  7 days, the hook included, so an upgrade never stops someone's work by mistake. A rule that would have stopped
+  nothing in that week turns on by itself; one that found something waits on the Rules page until you turn it on or
+  keep it watch only. A fresh install, rules you set by hand and rules that start switched off are left alone. The
+  Rules page says what changed in the rules since your last version. `GET /api/v1/rules/pack`.
 
 ## 0.3.1 (2026-12-24)
 

@@ -675,12 +675,13 @@
   ];
   const openGroups = new Set();
   PAGES.rules = async () => {
-    const [rules, s] = await Promise.all([api("/rules"), api("/settings")]);
+    const [rules, s, pk] = await Promise.all([api("/rules"), api("/settings"), api("/rules/pack").catch(() => null)]);
     const on = rules.filter((r) => r.enabled).length;
     const protect = s.mode === "enforce";
     root.innerHTML = pageHead(protect ? `${esc(window.HD.brand)} stops runaway tasks.` : `${esc(window.HD.brand)} is watching only.`, "Choose how global rules handle the next request.") +
       `<div class="card" style="padding:14px 14px 16px"><div class="seg fill big" role="group" aria-label="Global mode"><button type="button" data-mode-set="shadow" aria-pressed="${!protect}">Watch only</button><button type="button" data-mode-set="enforce" aria-pressed="${protect}">Protect</button></div>
         <div class="mode-cap"><span>Record what would have stopped.</span><span>Stop critical activity and alert you.</span></div></div>
+${rulePackCard(pk)}
       <div class="section-head"><h2>Rules</h2><span class="aside">${on} of ${rules.length} enabled</span></div>
       <div class="acc rule-group">${GROUPS.map(([name, desc, ic, labels, ids], gi) => {
         const own = new Set(GROUPS.flatMap((g) => g[4] || []));
@@ -695,8 +696,19 @@
     $$("details[data-g]").forEach((d) => d.addEventListener("toggle", () => { d.open ? openGroups.add(+d.dataset.g) : openGroups.delete(+d.dataset.g); }));
     const save = async (id) => { const en = $(`[data-rule="${id}"]`).checked, mode = $(`[data-rmode="${id}"]`).value; await api(`/rules/${encodeURIComponent(id)}`, { method: "PUT", body: { enabled: en, mode } }); toast(`${id} saved.`); };
     $$("[data-rule]").forEach((i) => i.onchange = () => save(i.dataset.rule));
+    $$("[data-trial]").forEach((b) => b.onclick = async () => { await api(`/rules/${encodeURIComponent(b.dataset.trial)}`, { method: "PUT", body: { enabled: true, mode: b.dataset.to } }); toast(b.dataset.to === "shadow" ? "It stays watch only." : "It is on now."); render(true); });
     $$("[data-rmode]").forEach((i) => i.onchange = () => save(i.dataset.rmode));
   };
+
+  function rulePackCard(pk) {
+    if (!pk || (!pk.trials.length && !pk.notes.length)) return "";
+    const trial = pk.trials.map((r) => `<div class="field-row"><div class="t"><b>${esc(r.name)} <span class="muted">${esc(r.rule_id)}</span></b><small>${r.status === "waiting"
+        ? `Watched ${pk.trial_days} days and would have stopped ${plural(r.hits, "call")}. Look at them under Incidents, then turn it on or keep it watch only.`
+        : `New in this version. Watch only for ${plural(r.days_left, "more day")}, then it turns on by itself if it would have stopped nothing.${r.hits ? ` So far it would have stopped ${plural(r.hits, "call")}.` : ""}`}</small></div>
+        <div class="row nowrap"><button class="btn sm primary" type="button" data-trial="${esc(r.rule_id)}" data-to="inherit">Turn on now</button><button class="btn sm" type="button" data-trial="${esc(r.rule_id)}" data-to="shadow">Keep watch only</button></div></div>`).join("");
+    const notes = pk.notes.map((n) => `<p class="muted" style="font-size:14px;margin:8px 0 2px"><b>${esc(n.version)}</b></p><ul class="muted" style="font-size:14px;margin:0 0 6px 18px">${n.notes.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`).join("");
+    return `<div class="card" id="rule-pack"><h2>What changed in the rules${pk.previous ? ` since ${esc(pk.previous)}` : ""}</h2>${trial ? `<p class="muted" style="font-size:14px;margin:4px 0 8px">New rules watch for ${plural(pk.trial_days, "day")} first, so an upgrade never stops your work by mistake.</p>${trial}` : ""}${notes}</div>`;
+  }
 
   // ---------------- provider health
   const HEALTHY_LINES = { anthropic: "Responses are arriving on time.", openai: "Every request succeeded.", gemini: "No requests timed out.", deepseek: "No rate limits were reached.", ollama: "Your local model is responding." };

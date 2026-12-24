@@ -194,11 +194,15 @@ def quiet_rules(env: Mapping[str, str] | None = None) -> set[str]:
     those. Read from the local database; anything unreadable leaves every rule on."""
     env = os.environ if env is None else env
     prefix = brand.ENV_PREFIX
+    data = Path(env.get(f"{prefix}DATA_DIR") or Path.home() / ".haltdog").expanduser()
+    # R1-03: rules new since the last upgrade watch first (the server keeps the list in rule-pack.json)
+    from .rules import pack
+    trial = {r for r, t in (pack.load(data).get("trials") or {}).items() if t.get("status") in pack.WATCHING}
     if env.get(f"{prefix}DATABASE_URL"):
-        return set()
-    db = Path(env.get(f"{prefix}DATA_DIR") or Path.home() / ".haltdog").expanduser() / "haltdog.db"
+        return trial
+    db = data / "haltdog.db"
     if not db.is_file():
-        return set()
+        return trial
     try:
         con = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=0.5)
         try:
@@ -206,8 +210,9 @@ def quiet_rules(env: Mapping[str, str] | None = None) -> set[str]:
         finally:
             con.close()
     except Exception:
-        return set()
-    return {str(r) for r, enabled, mode in rows if not enabled or mode in ("shadow", "alert")}
+        return trial
+    set_by_hand = {str(r) for r, _, _ in rows}
+    return {str(r) for r, enabled, mode in rows if not enabled or mode in ("shadow", "alert")} | (trial - set_by_hand)
 
 
 def _flood(name: str, args: Any, session: str) -> tuple[str, str, str] | None:
