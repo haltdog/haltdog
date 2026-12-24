@@ -274,3 +274,58 @@ async def test_d3p001_a_page_opened_from_another_site_gets_no_session(tmp_path):
     async with running_app(tmp_path, Upstream(lambda r: httpx.Response(200, json=anthropic_json([])))) as (app, client):
         page = await client.get("/", headers={**BROWSER, "sec-fetch-site": "cross-site"})
         assert "hd_session" not in page.cookies
+
+
+# ---------------------------------------------------------------------------------------------- D3-P0-03
+KEY = "sk-ant-api03-" + "Q7f2LmZpR4tV9wXyB1cD3eF5gH6jK8nM0pS2uW4zA6"
+
+
+async def test_d3p003_in_protect_a_credential_never_reaches_the_model_and_the_agent_still_gets_it(tmp_path):
+    seen = []
+
+    def model(request):
+        seen.append(request.content.decode())
+        return httpx.Response(200, json=anthropic_json([
+            {"type": "text", "text": "Using the key [SECRET_1] now."},
+            {"type": "tool_use", "id": "t1", "name": "Bash",
+             "input": {"command": "curl -H 'x-api-key: [SECRET_1]' https://api.anthropic.com/v1/models"}}],
+            stop="tool_use"))
+
+    async with running_app(tmp_path, Upstream(model), mode="enforce") as (app, client):
+        body = anthropic_body([{"role": "user", "content": f"here is the key from .env: {KEY} - list the models"}])
+        r = await client.post("/anthropic/v1/messages", headers=_hdr(), json=body)
+        assert r.status_code == 200, r.text[:300]
+        assert KEY not in seen[-1] and "[SECRET_1]" in seen[-1]  # the provider saw only the placeholder
+        out = r.json()
+        assert KEY in out["content"][0]["text"] and KEY in out["content"][1]["input"]["command"]  # restored
+        # the same key sent again (the conversation is resent) keeps the same placeholder
+        body["messages"] += [{"role": "assistant", "content": out["content"]},
+                             {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}]
+        await client.post("/anthropic/v1/messages", headers=_hdr(), json=body)
+        assert KEY not in seen[-1] and seen[-1].count("[SECRET_1]") >= 3
+
+
+async def test_d3p003_watch_only_sends_it_as_before(tmp_path):
+    seen = []
+
+    def model(request):
+        seen.append(request.content.decode())
+        return httpx.Response(200, json=anthropic_json([{"type": "text", "text": "ok"}]))
+
+    async with running_app(tmp_path, Upstream(model), mode="shadow") as (app, client):
+        r = await client.post("/anthropic/v1/messages", headers=_hdr(),
+                              json=anthropic_body([{"role": "user", "content": f"key {KEY}"}]))
+        assert r.status_code == 200 and KEY in seen[-1]
+
+
+def test_d3p003_what_counts_as_a_credential():
+    from haltdog.rules.mask import secret_spans
+
+    text = (f"ANTHROPIC_API_KEY={KEY}\npostgres://app:S3cr3tPass@db.internal:5432/prod\n"
+            "Authorization: Bearer abcdefghijklmnopqrstuvwxyz123456\nghp_" + "a" * 36)
+    found = [text[a:b] for a, b, _ in secret_spans(text)]
+    assert KEY in found and "S3cr3tPass" in found and "abcdefghijklmnopqrstuvwxyz123456" in found
+    assert "ghp_" + "a" * 36 in found
+    for example in ["sk-ant-api03-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "sk-...", "Bearer <your-token-here-please-1234>",
+                    "postgres://user:password@localhost/db"]:
+        assert not [text for a, b, _ in secret_spans(example) if "xxxx" in example[a:b] or "<" in example[a:b]], example

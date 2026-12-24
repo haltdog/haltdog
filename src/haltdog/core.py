@@ -31,7 +31,7 @@ from .proxy.protocols import RequestInfo, ResponseAccumulator, ToolCall, sha
 from .rules import constraints, danger
 from .rules.engine import CRITICAL, INFO, RULES, WARN, Guardrails, RuleEngine, SignalDraft, StepInput, guardrails_from
 from .rules.fingerprints import command_of
-from .rules.mask import find_personal_ids, mask, personal_id_spans, sentence
+from .rules.mask import find_personal_ids, mask, personal_id_spans, secret_spans, sentence
 from .rules.pseudonym import Pseudonyms, Tables
 from .rules.stopwords import stop_phrase, what_was_typed
 from .store import Repository, StepWrite, day_of, new_id, now_ms
@@ -1572,18 +1572,26 @@ class Watchdog:
                      f"Remove or mask it, then send again. Do not retry the same request.", "personal_data", "X09",
                      detail=found)
 
+    def _secrets_out(self, g: Guardrails) -> bool:
+        """X01 in Protect: credentials in a call are swapped for placeholders before it leaves (D3-P0-03)."""
+        return "X01" not in g.disabled_rules and self._mode(g, "X01") == "enforce"
+
     async def personal_data_check(self, ctx: CallContext) -> Block | None:
-        """X09 when it is on in Protect for this agent; never raises."""
+        """X09 when it is on in Protect for this agent, and X01's credential placeholders; never raises."""
         try:
             g = ctx.guard
-            if "X09" in g.disabled_rules or self._mode(g, "X09") != "enforce":
-                return None
+            secrets = self._secrets_out(g)
+            ids = "X09" not in g.disabled_rules and self._mode(g, "X09") == "enforce"
         except Exception:
             return None
-        if getattr(g, "personal_id_action", "refuse") == "replace":
+        replace = ids and getattr(g, "personal_id_action", "refuse") == "replace"
+        if secrets or replace:
             # one table per agent, project and task (AUD-06): another agent naming the same task id gets its own
             # table, so it cannot send [TFN_1] and read back this task's number
             ctx.pseudo = self.pseudonyms.for_task(f"{ctx.actor_id}\x00{ctx.project or ''}\x00{ctx.session_id}")
+            ctx.pseudo.ids = replace
+            ctx.pseudo.secrets = secrets
+        if not ids or replace:
             return None
         return await self._personal_data_gate(ctx)
 
@@ -1634,13 +1642,15 @@ class Watchdog:
                 def run() -> tuple[bytes, list[str]]:
                     out = table.rewrite_request(body)
                     text = table.readable_text(out)
-                    spans = personal_id_spans(text, self._ID_SCAN_LIMIT)
+                    spans = personal_id_spans(text, self._ID_SCAN_LIMIT) if table.ids else []
                     if spans:  # a number whose label sits in the next string ({"field": "TFN", "value": ...})
                         for a, b, code in spans:
                             table.placeholder(text[a:b], code)
                         out = table.rewrite_request(body)  # known numbers are replaced wherever they are
                         text = table.readable_text(out)
-                    left = find_personal_ids(text, self._ID_SCAN_LIMIT)
+                    left = find_personal_ids(text, self._ID_SCAN_LIMIT) if table.ids else []
+                    if table.secrets and secret_spans(text, self._ID_SCAN_LIMIT):
+                        left = [*left, "credential"]
                     if not left:  # the later checks and the record see what was sent: placeholders
                         req = ctx.request
                         req.new_user_text = table.replace_text(req.new_user_text)
@@ -1651,8 +1661,18 @@ class Watchdog:
                 new, left = await asyncio.to_thread(run) if len(body) > self._ID_SCAN_INLINE else run()
                 found = f"a {', '.join(left)} it could not replace" if left else ""
         except Exception:
-            log.exception("personal data replacement failed; refusing the call (fail-closed)")
-            new, found = body, "data it could not check"
+            if table is not None and not table.ids:
+                # only credentials were to be replaced, in a body Python cannot read as JSON (nested too deep):
+                # it goes as it is when no credential is in it at all, else it is refused
+                try:
+                    raw = body.decode("utf-8", "replace")
+                    found = "a credential it could not replace" if secret_spans(raw, len(raw)) else ""
+                except Exception:  # noqa: BLE001
+                    found = "data it could not check"
+                new = body
+            else:
+                log.exception("personal data replacement failed; refusing the call (fail-closed)")
+                new, found = body, "data it could not check"
         if found:
             self.stats["personal_data_blocked"] = self.stats.get("personal_data_blocked", 0) + 1
             return body, Block(f"{brand.NAME} kept this request from the model: it contains {found}. Nothing was "
@@ -1660,6 +1680,8 @@ class Watchdog:
                                "personal_data", "X09", detail=found)
         if new != body:
             self.stats["personal_data_replaced"] = self.stats.get("personal_data_replaced", 0) + 1
+            if table is not None and table.secrets and any(ph.startswith("[SECRET_") for ph in table.to_value):
+                self.stats["secrets_replaced"] = self.stats.get("secrets_replaced", 0) + 1
         return new, None
 
     def dashboard_link(self) -> str:

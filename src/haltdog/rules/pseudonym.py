@@ -15,9 +15,9 @@ import time
 from collections import OrderedDict
 from typing import Any
 
-from .mask import original_span, personal_id_spans, plain
+from .mask import original_span, personal_id_spans, plain, secret_spans
 
-CODES = ("TFN", "MEDICARE", "IBAN", "CARD", "NINO", "HKID", "BSB", "SORTCODE", "ACCOUNT")
+CODES = ("TFN", "MEDICARE", "IBAN", "CARD", "NINO", "HKID", "BSB", "SORTCODE", "ACCOUNT", "SECRET")
 PLACEHOLDER = re.compile(r"\[(?:" + "|".join(CODES) + r")_\d{1,5}\]")
 # The same placeholder with its brackets written as JSON escapes (\u005b...\u005d), as a model may write it inside a
 # tool call's arguments: the agent decodes it to [TFN_1], so it is restored too (AUD-10)
@@ -44,19 +44,28 @@ class Pseudonyms:
     """One task's table: real value <-> placeholder."""
 
     def __init__(self) -> None:
+        self.ids = True  # personal identifiers are replaced (X09 replace)
+        self.secrets = False  # credentials are replaced too (X01 in Protect, D3-P0-03)
         self.to_placeholder: dict[str, str] = {}
         self.to_value: dict[str, str] = {}
         self._count: dict[str, int] = {}
         self._lock = threading.Lock()
         self._known: re.Pattern[str] | None = None  # every value in the table, however it is spaced
         self._known_n = 0
+        self._known_secrets: re.Pattern[str] | None = None
         # Agents resend the whole conversation on every call: long strings already rewritten are reused while
         # the table has not grown since.
         self._done: OrderedDict[str, tuple[int, str]] = OrderedDict()
         self._done_chars = 0
 
+    @staticmethod
+    def _key(value: str, code: str) -> str:
+        if code == "SECRET":
+            return "\x00" + value  # a credential is itself, letter for letter
+        return re.sub(r"[\s-]", "", plain(value)[0]).upper()  # "123 456 782", "123456782", "１２３…" are one number
+
     def placeholder(self, value: str, code: str) -> str:
-        key = re.sub(r"[\s-]", "", plain(value)[0]).upper()  # "123 456 782", "123456782", "１２３…" are one number
+        key = self._key(value, code)
         with self._lock:
             ph = self.to_placeholder.get(key)
             if ph is None:
@@ -91,7 +100,11 @@ class Pseudonyms:
         return out
 
     def _replace(self, text: str) -> str:
-        spans = personal_id_spans(text, _MAX_TEXT)
+        spans = personal_id_spans(text, _MAX_TEXT) if self.ids else []
+        if self.secrets:
+            secrets = secret_spans(text, _MAX_TEXT)
+            if secrets:
+                spans = sorted(spans + [x for x in secrets if not any(a < x[1] and x[0] < b for a, b, _ in spans)])
         if spans:
             out, last = [], 0
             for a, b, code in spans:
@@ -109,13 +122,18 @@ class Pseudonyms:
         value, and so is one spaced or dotted differently."""
         with self._lock:
             if self._known_n != len(self.to_placeholder):
-                keys = sorted(self.to_placeholder, key=len, reverse=True)
+                keys = sorted((k for k in self.to_placeholder if not k.startswith("\x00")), key=len, reverse=True)
                 alts = (_SEP.join(re.escape(c) for c in k) for k in keys)
                 # ASCII edges (AUD-07): Chinese or Japanese written right against the number is not part of it
                 self._known = (re.compile(r"(?<![A-Za-z0-9_])(?:" + "|".join(alts) + r")(?![A-Za-z0-9_])",
                                           re.IGNORECASE) if keys else None)
+                secrets = sorted((k[1:] for k in self.to_placeholder if k.startswith("\x00")), key=len, reverse=True)
+                self._known_secrets = re.compile("|".join(map(re.escape, secrets))) if secrets else None
                 self._known_n = len(self.to_placeholder)
             known = self._known
+            known_secrets = self._known_secrets
+        if known_secrets is not None:  # a credential already replaced, wherever it is sent again
+            text = known_secrets.sub(lambda m: self.to_placeholder.get("\x00" + m.group(0), m.group(0)), text)
         if known is None:
             return text
         flat, dropped = plain(text)

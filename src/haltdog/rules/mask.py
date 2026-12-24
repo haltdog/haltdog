@@ -129,6 +129,38 @@ def find_secrets(text: str) -> list[str]:
     return [name for name, rx in SECRET_PATTERNS if rx.search(text)]
 
 
+# credentials that are replaced before a call leaves (X01 in Protect): not a bare "Bearer ..." header value or a
+# connection string's whole address, only the secret itself
+_SENT_SECRETS = [(n, rx) for n, rx in SECRET_PATTERNS if n not in ("bearer", "conn_string")]
+_CONN_PASSWORD = re.compile(r"(?<![a-z0-9+.\-])[a-z][a-z0-9+.\-]{0,31}://[^\s:/@]{1,256}:([^\s@/]{1,512})@[^\s/]{1,256}", re.A)
+_BEARER_VALUE = re.compile(r"(?i)\bbearer\s+([A-Za-z0-9._\-]{20,})", re.A)
+_EXAMPLE_SECRET = re.compile(r"(?i)x{6,}|\.\.\.|<[^>]*>|your[_-]?|example|placeholder|changeme|dummy|redacted|\*{4,}")
+
+
+def secret_spans(text: str, limit: int = _MAX_SCAN) -> list[tuple[int, int, str]]:
+    """Where credentials are in ``text`` (API keys, tokens, private keys, a connection string's password, a
+    Bearer header's value), sorted and not overlapping. Examples from docs (sk-xxxx..., <your-key>) are left."""
+    text = (text or "")[:limit]
+    found: list[tuple[int, int, str]] = []
+    for _name, rx in _SENT_SECRETS:
+        for m in rx.finditer(text):
+            if not _EXAMPLE_SECRET.search(m.group(0)):
+                found.append((m.start(), m.end(), "SECRET"))
+    for rx in (_CONN_PASSWORD, _BEARER_VALUE):
+        for m in rx.finditer(text):
+            if not _EXAMPLE_SECRET.search(m.group(1)) and not m.group(1).startswith("["):
+                found.append((m.start(1), m.end(1), "SECRET"))
+    found.sort()
+    out: list[tuple[int, int, str]] = []
+    for a, b, code in found:
+        if out and a < out[-1][1]:
+            if b > out[-1][1]:
+                out[-1] = (out[-1][0], b, code)
+            continue
+        out.append((a, b, code))
+    return out
+
+
 _HKID = re.compile(r"(?<![A-Za-z0-9])([A-Z]{1,2})(\d{6}) ?\(?([0-9A])\)?(?![A-Za-z0-9])")
 _A = r"(?<![A-Za-z0-9_])"  # a word starts here, also right after Chinese, Japanese or Korean text
 _Z = r"(?![A-Za-z0-9_])"
