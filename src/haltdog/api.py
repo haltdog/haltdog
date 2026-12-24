@@ -611,7 +611,10 @@ async def rules(request: Request) -> list[dict[str, Any]]:
     for rid, meta in RULES.items():
         c = cfgs.get(rid, {})
         fired = [s for s in sigs if s["rule_id"] == rid]
-        out.append({"rule_id": rid, **meta, "enabled": c.get("enabled", rid not in DEFAULT_OFF), "mode": c.get("mode", "inherit"),
+        on = c.get("enabled", rid not in DEFAULT_OFF)
+        if rid == "X09" and getattr(wd.settings, "personal_id_action", "refuse") == "replace":
+            on = True  # D3-P1-08: choosing placeholders turns X09 on while that choice stands (guardrails_from)
+        out.append({"rule_id": rid, **meta, "enabled": on, "mode": c.get("mode", "inherit"),
                     "fired_7d": len(fired) + refused.count(rid),
                     "false_alarms": sum(1 for s in fired if s.get("feedback") == "incorrect"),
                     "confirmed": sum(1 for s in fired if s.get("feedback") == "correct")})
@@ -767,9 +770,6 @@ async def put_settings(body: dict[str, Any], request: Request) -> dict[str, Any]
         except (TypeError, ValueError):
             raise HTTPException(400, "project_budgets must map project names to dollar amounts") from None
     await wd.update_settings(clean)
-    if clean.get("personal_id_action") == "replace" and not (wd.rule_configs.get("X09") or {}).get("enabled"):
-        # D3-P1-08: the Rules page shows X09 on, as it now is
-        await wd.set_rule("X09", True, (wd.rule_configs.get("X09") or {}).get("mode") or "inherit", by="dashboard")
     return _settings_view(wd)
 
 

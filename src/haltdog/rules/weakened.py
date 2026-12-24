@@ -28,11 +28,26 @@ _PATH_KEYS = ("file_path", "path", "filename", "file", "target_file", "notebook_
 _COMMENT_LINE = re.compile(r"^\s*(?:#(?![\[!])|//|/\*|\*(?!\*?\s*$)|\*$|<!--|--\s).*$", re.M)
 _BLOCK = re.compile(r"/\*.*?\*/", re.S)
 _TRAILING = re.compile(r"(?<=\S)\s+(?:#(?![\[!])|//)\s.*$", re.M)
+# languages with /* ... */ comments (not Python, Ruby or Elixir, where "**/*.py" and "*/" are only text)
+_BLOCK_LANGS = re.compile(r"(?i)\.(?:[cm]?[jt]sx?|java|kt|kts|cs|go|swift|scala|php|rs|c|cc|cpp|h|hpp|dart|groovy)$")
+_STRING = re.compile(r"'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\"|`(?:[^`\\]|\\.)*`")
 
 
-def _code(text: str) -> str:
+def _drop_blocks(text: str) -> str:
+    """The text without its /* ... */ comments, found outside strings (a glob "src/**/*.ts" opens none)."""
+    blank = _STRING.sub(lambda m: m.group(0)[0] + "_" * (len(m.group(0)) - 2) + m.group(0)[-1], text)
+    out, at = [], 0
+    for m in _BLOCK.finditer(blank):
+        out.append(text[at:m.start()])
+        at = m.end()
+    return "".join(out) + text[at:]
+
+
+def _code(text: str, path: str = "") -> str:
     """The text without its comments, so a commented-out assertion or skip counts as gone."""
-    return _TRAILING.sub("", _COMMENT_LINE.sub("", _BLOCK.sub("", text)))
+    if not path or _BLOCK_LANGS.search(path):
+        text = _drop_blocks(text)
+    return _TRAILING.sub("", _COMMENT_LINE.sub("", text))
 
 
 def _edits(name: str, args: Any) -> list[tuple[str, str, str]]:
@@ -82,7 +97,7 @@ def weakened(name: str, args: Any) -> str | None:
     for path, old, new in _edits(name, args):
         if not _TEST_FILE.search(path):
             continue
-        old, new = _code(old), _code(new)
+        old, new = _code(old, path), _code(new, path)
         short = path.replace("\\", "/").rsplit("/", 2)
         where = "/".join(short[-2:])
         added_skips = len(_SKIPS.findall(new)) - len(_SKIPS.findall(old))

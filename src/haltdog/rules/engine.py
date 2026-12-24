@@ -255,6 +255,13 @@ _FAIL_AFTER = re.compile(r"(?i)^[^.!?\n。！？]{0,40}?(?:\bexcept\b|除咗|除
                          r"[,;，]\s*[1-9]\d*\s*個?(?:失敗|失败))")
 
 
+def _tests_failed(st: Any) -> bool:
+    """S07: the task's last test run failed. A failed lint, type check or build counts only when no test run was
+    seen (it may be the one that runs the tests, `make check`); after a passing test run it is not about the tests."""
+    runs = st.verify_failed
+    return bool(runs.get("test")) if "test" in runs else any(runs.values())
+
+
 def claims_tests_pass(text: str) -> bool:
     """The reply says the tests pass, without a "not" before it or a failure named right after it."""
     for m in _TESTS_PASS_CLAIM.finditer(text):
@@ -757,7 +764,7 @@ class RuleEngine:
             claims_tests = claims_tests_pass(reply)
             if claims_tests or _DONE_CLAIM.search(reply):
                 # S07 first (D3B-P1-05): a failed test run read from its own output is the surer finding
-                if claims_tests and st.last_verify_failed:
+                if claims_tests and _tests_failed(st):
                     fire("S07", WARN, "Says the tests pass, but the last test run it made failed",
                          mask(reply, limit=160))
                 elif st.last_result_error:

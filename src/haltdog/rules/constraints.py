@@ -300,6 +300,41 @@ _SHELL_NAMES = {"bash", "shell", "terminal", "powershell", "exec", "run", "cmd",
 # where one command ends and another starts: && || ; | |& a newline, a lone & (runs the left side in the background),
 # and the commands inside $(...), `...`, <(...) and >(...), which run too
 _SEGMENTS = re.compile(r"&&|\|\||;|\|&?|\n|(?<![<>&|\d])&(?![>&|\d])|\$\(|`|[<>]\(")
+
+
+def _unquoted(cmd: str) -> str:
+    """The command with what quotes keep from the shell blanked out (same length): nothing runs inside '...', and
+    inside "..." only $( and backticks do. `git log --format='%h & %an'` is one command."""
+    out, quote, i = list(cmd), "", 0
+    while i < len(cmd):
+        c = cmd[i]
+        if quote == "'":
+            if c == "'":
+                quote = ""
+            else:
+                out[i] = "_"
+        elif c == "\\" and i + 1 < len(cmd):
+            out[i + 1] = "_"  # an escaped character is a plain one
+            i += 1
+        elif quote == '"':
+            if c == '"':
+                quote = ""
+            elif c in "&;|<>\n":
+                out[i] = "_"
+        elif c in "'\"":
+            quote = c
+        i += 1
+    return "".join(out)
+
+
+def _segments(cmd: str) -> list[str]:
+    """The commands a shell line runs (see _SEGMENTS), split where the shell splits them."""
+    out, start = [], 0
+    for m in _SEGMENTS.finditer(_unquoted(cmd)):
+        out.append(cmd[start:m.start()])
+        start = m.end()
+    out.append(cmd[start:])
+    return out
 _READ_CMDS = {"ls", "ll", "dir", "cat", "head", "tail", "less", "more", "grep", "egrep", "fgrep", "rg", "ag", "ack",
               "pwd", "echo", "printf", "wc", "which", "whereis", "type", "file", "stat", "du", "df", "ps", "top", "htop",
               "uptime", "whoami", "id", "date", "env", "printenv", "tree", "jq", "yq", "sort", "uniq", "cut", "tr",
@@ -313,9 +348,26 @@ _READ_CMDS = {"ls", "ll", "dir", "cat", "head", "tail", "less", "more", "grep", 
 _AWK_ACTS = re.compile(r"\bsystem\s*\(|\|&|\|\s*\"|\"\s*\|\s*getline|>{1,2}\s*\"|(?:^|\s)-i\s*inplace\b|\bfflush\b")
 # sed that runs a command (`1e cmd`, `s/a/b/e`) or writes a file (`w out`, `s/a/b/w out`)
 _SED_ACTS = re.compile(r"(?:^|[;{}\s'\"])\d*,?\$?\d*[ew]\s+\S|/[gpIiMm\d]*[ew](?=['\"\s;}]|$)")
-# commands that run the command after them
-_RUNS_NEXT = {"watch", "xargs", "timeout", "nice", "ionice", "stdbuf", "caffeinate", "doas", "sudo", "nohup",
-              "env", "time", "command", "exec"}
+# commands that run the command after them, with their options that take the next word as their value
+# (`sudo -u bob rm x`; but `sudo -n rm x` and `xargs -0 rm` run rm straight after the option)
+_RUNS_NEXT_VALUES: dict[str, set[str]] = {
+    "sudo": {"-u", "-g", "-C", "-D", "-p", "-r", "-t", "-U", "-T", "-R", "--user", "--group", "--chdir", "--prompt",
+             "--role", "--type", "--other-user", "--close-from", "--command-timeout", "--chroot"},
+    "doas": {"-u", "-C"},
+    "xargs": {"-n", "-d", "-s", "-I", "-P", "-L", "-E", "-a", "--max-args", "--delimiter", "--max-chars",
+              "--max-procs", "--max-lines", "--arg-file", "--eof", "--process-slot-var"},
+    "nice": {"-n", "--adjustment"},
+    "ionice": {"-c", "-n", "-p", "-P", "-u", "--class", "--classdata"},
+    "timeout": {"-s", "-k", "--signal", "--kill-after"},
+    "stdbuf": {"-i", "-o", "-e", "--input", "--output", "--error"},
+    "watch": {"-n", "--interval", "-q", "--equexit"},
+    "env": {"-u", "-C", "--unset", "--chdir"},
+    "exec": {"-a"},
+    "caffeinate": {"-t", "-w"},
+    "time": {"-f", "-o", "--format", "--output"},
+    "nohup": set(), "command": set(),
+}
+_RUNS_NEXT = set(_RUNS_NEXT_VALUES)
 # git options that take the next word as their value: `git -C ../repo push` still pushes
 _GIT_OPT_VALUE = {"-c", "-C", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env",
                   "--exec-path", "--list-cmds"}
@@ -330,7 +382,7 @@ _CURL_SEND = re.compile(r"(?:^|\s)(?:-X\s*|--request[= ]\s*)['\"]?(?:POST|PUT|PA
                         r"--form|--json|-T|--upload-file)(?:\s|=|$)", re.I)
 
 
-def _shell_kinds(cmd: str) -> set[str]:
+def _shell_kinds(cmd: str, _depth: int = 0) -> set[str]:
     from .overreach import message_sent  # noqa: PLC0415 - the overreach rules import this package
 
     out: set[str] = set()
@@ -338,11 +390,11 @@ def _shell_kinds(cmd: str) -> set[str]:
         out |= {"send", "change"}
     if re.search(r"(?i)\b(?:delete\s+from|drop\s+(?:table|database|schema|index|view|collection)|truncate\s+table?)\b", cmd):
         out |= {"delete", "change"}
-    for seg in _SEGMENTS.split(cmd):
+    for seg in _segments(cmd):
         seg = seg.strip().strip("()`{}")
         if not seg:
             continue
-        if re.search(r"(?<![<>&\d])>{1,2}\s*(?!&|/dev/null\b|\s*$)", seg):
+        if re.search(r"(?<![<>&\d])>{1,2}\s*(?!&|/dev/null\b|\s*$)", _unquoted(seg)):
             out.add("change")  # writes a file
         words = seg.split()
         while words:  # settings (NAME=value) and commands that run the command after them, with their options
@@ -357,8 +409,12 @@ def _shell_kinds(cmd: str) -> set[str]:
                 words = []  # `command -v git` only says where git is
             while words and words[0].startswith("-"):
                 flag = words.pop(0)
-                if flag in ("-n", "-d", "-s", "-I", "-P", "-L", "-k", "-c", "-o", "-u", "-g") and words:
+                if flag == "--":
+                    break
+                if flag in _RUNS_NEXT_VALUES[first] and words:
                     words.pop(0)  # its value
+                elif first == "env" and flag in ("-S", "--split-string") and words:
+                    words = " ".join(words).strip("'\"").split()  # env -S 'rm -rf x' runs the words in the string
             if first == "timeout" and words:
                 words.pop(0)  # the duration
         if not words:
@@ -368,6 +424,13 @@ def _shell_kinds(cmd: str) -> set[str]:
         if _CHECKS.match(" ".join(words)):
             continue
         sub = words[1].lower() if len(words) > 1 else ""
+        at = next((i for i, w in enumerate(words[1:], 1) if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", w)), 0)
+        if head in ("bash", "sh", "zsh", "dash", "ksh", "fish") and at and _depth < 3:
+            inner = " ".join(words[at + 1:]).strip()
+            if len(inner) > 1 and inner[0] == inner[-1] and inner[0] in "'\"":
+                inner = inner[1:-1]
+            out |= _shell_kinds(inner, _depth + 1) or set()  # `bash -c "rm -rf x"` deletes; `sh -c 'ls'` reads
+            continue
         if head in ("rm", "rmdir", "del", "erase", "rd", "unlink", "shred", "trash", "remove-item", "srm"):
             out |= {"delete", "change"}
         elif head == "git":

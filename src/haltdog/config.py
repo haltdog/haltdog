@@ -263,13 +263,24 @@ def ollama_url(value: str, own_port: int) -> str | None:
     return f"{u.scheme}://{f'[{host}]' if ':' in host else host}:{port}{path}"
 
 
+# libpq settings hosts put in their addresses (Neon, Supabase, Heroku, Render): asyncpg takes sslmode as ssl and
+# target_session_attrs; the rest (channel_binding, application_name, connect_timeout ...) only matter to libpq
+_ASYNCPG_NAMES = {"sslmode": "ssl", "target_session_attrs": "target_session_attrs"}
+
+
 def database_url(url: str) -> str:
     """The address as SQLAlchemy's async engine needs it (D3B-P1-03): postgres:// and postgresql:// (what hosts
-    and `DATABASE_URL` give) use asyncpg, sqlite:/// uses aiosqlite. Addresses that name a driver are kept."""
+    and `DATABASE_URL` give) use asyncpg, sqlite:/// uses aiosqlite. Addresses that name a driver are kept.
+    A host's ``?sslmode=require`` becomes ``ssl=require`` and libpq-only settings are left out: asyncpg refuses
+    to connect with them."""
+    from urllib.parse import parse_qsl, urlencode
+
     url = url.strip()
     for bare in ("postgres://", "postgresql://"):
         if url.startswith(bare):
-            return "postgresql+asyncpg://" + url[len(bare):]
+            base, _, query = url[len(bare):].partition("?")
+            pairs = [(_ASYNCPG_NAMES[k], v) for k, v in parse_qsl(query, keep_blank_values=True) if k in _ASYNCPG_NAMES]
+            return "postgresql+asyncpg://" + base + ("?" + urlencode(pairs) if pairs else "")
     if url.startswith("sqlite://"):
         return "sqlite+aiosqlite://" + url[len("sqlite://"):]
     return url

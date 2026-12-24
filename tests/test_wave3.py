@@ -585,7 +585,7 @@ async def test_d3p203_ollama_openai_streams_ask_for_usage_too(tmp_path):
 # ---------------------------------------------------------------------------------------------- D3B-P1-03
 @pytest.mark.parametrize("given, used", [
     ("postgres://u:p@db:5432/hd", "postgresql+asyncpg://u:p@db:5432/hd"),
-    ("postgresql://u@db/hd?sslmode=require", "postgresql+asyncpg://u@db/hd?sslmode=require"),
+    ("postgresql://u@db/hd?sslmode=require", "postgresql+asyncpg://u@db/hd?ssl=require"),
     ("postgresql+asyncpg://u@db/hd", "postgresql+asyncpg://u@db/hd"),
     ("sqlite:////data/x.db", "sqlite+aiosqlite:////data/x.db"),
     ("sqlite+aiosqlite:///x.db", "sqlite+aiosqlite:///x.db"),

@@ -86,7 +86,8 @@ def _event(tool: str, cwd: str) -> dict[str, Any]:
         return {"hook_event_name": "beforeShellExecution", "cursor_version": "haltdog-test", "command": cmd,
                 "cwd": cwd, "conversation_id": "haltdog-test-signal"}
     if tool == "Copilot CLI":
-        return {"toolName": "bash", "toolArgs": json.dumps({"command": cmd}), "cwd": cwd}
+        return {"toolName": "bash", "toolArgs": json.dumps({"command": cmd}), "cwd": cwd,
+                "session_id": "haltdog-test-signal"}
     return {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": cwd,
             "session_id": "haltdog-test-signal"}
 
@@ -106,11 +107,13 @@ def run_hook(tool: str, command: str, timeout: float = 15.0) -> dict[str, Any]:
         argv = shlex.split(command, posix=os.name != "nt")
     except ValueError as e:
         return {"check": "hook", "ok": False, "detail": f"The hook line cannot be read ({e})."}
+    if os.name == "nt":  # the Windows split keeps the quotes: "C:\Users\Jo Smith\...\haltdog.exe" hook
+        argv = [a[1:-1] if len(a) > 1 and a[0] == a[-1] == '"' else a for a in argv]
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="haltdog-test-") as cwd:
         try:
             done = subprocess.run(argv, input=json.dumps(_event(tool, cwd)), capture_output=True, text=True,  # noqa: S603
-                                  timeout=timeout, check=False)
+                                  timeout=timeout, check=False, env={**os.environ, "HALTDOG_TEST_SIGNAL": "1"})
         except FileNotFoundError:
             return {"check": "hook", "ok": False, "detail": "The hook names a program that is not there, so commands "
                                                             "go through unchecked."}

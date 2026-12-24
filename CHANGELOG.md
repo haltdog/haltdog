@@ -122,6 +122,24 @@
   so Chinese and Japanese break between characters and stay on the card (the 3:4 card too), and a long agent
   description on the landscape card takes two lines instead of running off the edge. The weekly card's Share text
   gives the same 7 days as the card (it said "today"), and each caught-in-the-act card shares its own rule.
+- **From a code review of this release's work:**
+  - A model gateway on this computer (LiteLLM and the like on `localhost`) is no longer taken for a local model:
+    X09 still refuses personal IDs there, since the gateway passes them on to a cloud model. Only Ollama, or a
+    provider marked `local`, on this computer is let see them.
+  - Choosing "replace with placeholders" for personal IDs no longer saves X09 as on, so going back to "refuse"
+    leaves X09 as it was (off unless you turned it on). The Rules page shows it on while placeholders are chosen.
+  - S07 reads the last *test* run: a failing lint or build after passing tests is not "the tests failed". A failed
+    check still counts when no test run was seen (`make check` may be the one that runs them).
+  - "Don't change anything until I say" no longer holds read-only commands with `&`, `;` or `|` inside quotes
+    (`git log --format='%h & %an'`). `sudo -n rm ...`, `xargs -0 rm`, `env -S '...'` and `bash -c "rm ..."` are
+    read as the delete they run: each command's options that take a value are known one by one.
+  - S08 no longer takes `"**/*.py"` in a Python test for a block comment that hides assertions.
+  - In the Claude Code, Cursor and Copilot hooks, a rule on its first week after an upgrade, or set to record or
+    alert only, records what it found (as a watch-only finding), so the trial counts it before the rule turns on.
+  - Send test signal adds nothing to the dashboard in Watch only, and finds the hook on Windows when its path has
+    a space.
+  - `DATABASE_URL` from a host (`?sslmode=require&channel_binding=require`, as Neon and Supabase give it)
+    connects: sslmode is passed to asyncpg as `ssl`, and settings only libpq reads are left out.
 
 ## 0.3.1 (2026-12-24)
 

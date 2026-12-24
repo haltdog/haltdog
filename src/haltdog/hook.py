@@ -118,8 +118,15 @@ def verdict(name: str, args: Any, cwd: Any = None, guarded: Iterable[str] = (), 
     findings = (danger.check_tool_call(name, args, allowed_domains=domains, private_ok=private_ok)
                 or _script_findings(name, args, cwd) or _guard_write(name, args, cwd))
     if findings:
-        quiet = quiet_rules()
-        findings = [f for f in findings if f.rule_id not in quiet]
+        quiet, recorded = _rule_states()
+        kept = [f for f in findings if f.rule_id not in quiet]
+        if not kept:
+            # R1-03: a new rule on its trial week, or one set to record or alert only, stops nothing here, but
+            # what it found is kept as a watch-only finding (decide records it), so the trial counts it
+            f = next((x for x in findings if x.rule_id in recorded), None)
+            if f is not None:
+                _QUIET_FOUND[0] = (f.rule_id, f"{brand.NAME}: {sentence(f.summary)}")
+        findings = kept
     if findings:
         f = next((x for x in findings if not x.ask), findings[0])  # a refusal wins over a question
         _LAST_RULE[0] = f.rule_id
@@ -176,8 +183,14 @@ def decide(event: dict[str, Any], guarded: Iterable[str] = (),
         danger.set_data_dir(os.environ[f"{brand.ENV_PREFIX}DATA_DIR"])  # its key file, wherever it is (AUD-14)
     name, args, cwd, other = call
     _LAST_RULE[0] = ""
+    _QUIET_FOUND[0] = None
     session = str(event.get("session_id") or event.get("conversation_id") or "")
+    # Send test signal (connections.run_hook) checks the hook with a made-up call: nothing of it is recorded
+    test = session == TEST_SESSION or os.environ.get(f"{brand.ENV_PREFIX}TEST_SIGNAL") == "1"
     found = verdict(name, args, cwd, guarded, domains, other)
+    if found is None and _QUIET_FOUND[0] is not None and not test:
+        rule_id, short = _QUIET_FOUND[0]
+        _record_shadow(kind, session, name, short, rule_id)
     if found is None:
         found = _flood(name, args, session)
         if found is not None:
@@ -187,12 +200,15 @@ def decide(event: dict[str, Any], guarded: Iterable[str] = (),
         if found is not None:
             _LAST_RULE[0] = "U02"
     if found is not None and watch_only():
-        _record_shadow(kind, session, name, found[1], _LAST_RULE[0])  # D3-P1-09: shown as "would have stopped"
+        if not test:
+            _record_shadow(kind, session, name, found[1], _LAST_RULE[0])  # D3-P1-09: shown as "would have stopped"
         found = None  # Watch only: Haltdog records and stops nothing, the hook included
     return answer(kind, event, found)
 
 
 _LAST_RULE = [""]  # the rule behind the last verdict (this process checks one call)
+_QUIET_FOUND: list[tuple[str, str] | None] = [None]  # what a rule that only records found in the last verdict
+TEST_SESSION = "haltdog-test-signal"
 SHADOW_FILE = "hook-shadow.jsonl"
 _SHADOW_MAX = 512 * 1024
 
@@ -222,6 +238,12 @@ def watch_only(env: Mapping[str, str] | None = None) -> bool:
 def quiet_rules(env: Mapping[str, str] | None = None) -> set[str]:
     """Rules the person turned off, or set to alert or record only, on the Rules page: the hook does not ask for
     those. Read from the local database; anything unreadable leaves every rule on."""
+    return _rule_states(env)[0]
+
+
+def _rule_states(env: Mapping[str, str] | None = None) -> tuple[set[str], set[str]]:
+    """(the rules the hook does not ask for, those of them whose findings are recorded): a rule turned off is
+    neither; one set to record or alert only, or new and on its trial week (R1-03), is recorded."""
     env = os.environ if env is None else env
     prefix = brand.ENV_PREFIX
     data = Path(env.get(f"{prefix}DATA_DIR") or Path.home() / ".haltdog").expanduser()
@@ -233,10 +255,10 @@ def quiet_rules(env: Mapping[str, str] | None = None) -> set[str]:
     if pg.get("database") == "postgres":
         rows = pg.get("rules")  # Postgres: the server's copy (D3-P1-09)
         if not isinstance(rows, list):
-            return trial
+            return trial, trial
         rows = [tuple(r) for r in rows if isinstance(r, list) and len(r) == 3]
     elif env.get(f"{prefix}DATABASE_URL") or not db.is_file():
-        return trial
+        return trial, trial
     else:
         try:
             con = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=0.5)
@@ -245,9 +267,10 @@ def quiet_rules(env: Mapping[str, str] | None = None) -> set[str]:
             finally:
                 con.close()
         except Exception:
-            return trial
+            return trial, trial
     set_by_hand = {str(r) for r, _, _ in rows}
-    return {str(r) for r, enabled, mode in rows if not enabled or mode in ("shadow", "alert")} | (trial - set_by_hand)
+    recorded = {str(r) for r, enabled, mode in rows if enabled and mode in ("shadow", "alert")} | (trial - set_by_hand)
+    return {str(r) for r, enabled, mode in rows if not enabled} | recorded, recorded
 
 
 def _flood(name: str, args: Any, session: str) -> tuple[str, str, str] | None:
