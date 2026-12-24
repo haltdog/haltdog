@@ -699,7 +699,8 @@ def test_d3p103_common_models_have_a_price(model, key, verified):
 
 
 @pytest.mark.parametrize("model,key", [
-    ("openai/gpt-4o-mini", "gpt-4o-mini"), ("openrouter/openai/gpt-4o-mini:free", "gpt-4o-mini"),
+    ("openai/gpt-4o-mini", "gpt-4o-mini"), ("openrouter/openai/gpt-4o-mini:nitro", "gpt-4o-mini"),
+    ("openrouter/openai/gpt-4o-mini:free", ":free"),  # D4B1-P1-09: a free variant costs nothing
     ("google/gemini-2.5-flash", "gemini-2.5-flash"), ("models/gemini-2.5-flash", "gemini-2.5-flash"),
     ("deepseek/deepseek-chat", "deepseek-chat"), ("anthropic/claude-sonnet-5.6", "claude-sonnet-5-6"),
     ("anthropic/claude-haiku-4.5", "claude-haiku-4"), ("us.anthropic.claude-opus-4-1-20250805-v1:0", "claude-opus-4"),
