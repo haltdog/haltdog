@@ -193,10 +193,21 @@ async function download(request, env) {
   const name = kv ? await kv.get("pro-wheel-name") : null;
   const data = name && WHEEL.test(name) ? await kv.get("pro-wheel") : null;
   if (!data) return reply({ error: "Haltdog Pro is being updated. Try again in a few minutes." }, 503);
-  return new Response(unb64(data), {
+  const wheel = unb64(data);
+  return new Response(wheel, {
     headers: { "content-type": "application/octet-stream", "content-disposition": `attachment; filename="${name}"`,
-      "cache-control": "no-store" },
+      "cache-control": "no-store", ...(await signWheel(name, wheel, env)) },
   });
+}
+
+/** Haltdog checks these before it installs Pro (proinstall.signed_by_haltdog): the package's SHA-256, and the
+ * signing key's signature over "haltdog-pro-wheel:v1\n<file name>\n<sha256 hex>". */
+export async function signWheel(name, wheel, env) {
+  const digest = [...new Uint8Array(await crypto.subtle.digest("SHA-256", wheel))]
+    .map((b) => b.toString(16).padStart(2, "0")).join("");
+  const message = utf8.encode(`haltdog-pro-wheel:v1\n${name}\n${digest}`);
+  const sig = new Uint8Array(await crypto.subtle.sign({ name: "Ed25519" }, await privateKey(env.PRO_SIGNING_KEY), message));
+  return { "x-haltdog-sha256": digest, "x-haltdog-signature": `${env.PRO_KEY_ID || "k1"}.${b64url(sig)}` };
 }
 
 async function renew(request, env) {

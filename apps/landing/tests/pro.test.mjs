@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createHmac, webcrypto } from "node:crypto";
+import { createHash, createHmac, webcrypto } from "node:crypto";
 import { onRequestPost } from "../functions/api/paddle-webhook.js";
 import { licenseTerms, proPost, signLicense, verifyLicense, publicKeyOf, GRACE_DAYS, ONE_TIME_DAYS } from "../functions/api/pro.js";
 import worker from "../_worker.js";
@@ -110,6 +110,15 @@ test("only a valid key downloads Pro", async () => {
   assert.equal(r.status, 200);
   assert.match(r.headers.get("content-disposition"), /filename="haltdog_pro-0\.1\.0-py3-none-any\.whl"/);
   assert.equal(Buffer.from(await r.arrayBuffer()).toString(), "PK fake wheel");
+  // D3-P1-02: Haltdog installs it only with the SHA-256 and the signing key's signature over name and hash
+  const digest = createHash("sha256").update("PK fake wheel").digest("hex");
+  assert.equal(r.headers.get("x-haltdog-sha256"), digest);
+  const [kid, sigB64] = r.headers.get("x-haltdog-signature").split(".");
+  assert.equal(kid, env.PRO_KEY_ID || "k1");
+  const pub = await crypto.subtle.importKey("raw", Buffer.from(await publicKeyOf(env.PRO_SIGNING_KEY), "base64url"),
+    { name: "Ed25519" }, false, ["verify"]);
+  const signedText = new TextEncoder().encode(`haltdog-pro-wheel:v1\nhaltdog_pro-0.1.0-py3-none-any.whl\n${digest}`);
+  assert.ok(await crypto.subtle.verify({ name: "Ed25519" }, pub, Buffer.from(sigB64, "base64url"), signedText));
   const forged = await signLicense({ v: 1, kid: "k1", id: "lic_x", plan: "pro", seats: 1, to: "x", iat: 1, exp: 0 }, await testKey());
   r = await post("/api/pro/download", { key: forged }, env);
   assert.equal(r.status, 403);
