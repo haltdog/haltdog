@@ -61,8 +61,10 @@ _CARD = re.compile(r"(?<![A-Za-z0-9_])(?:\d[ \-]?){13,19}(?![A-Za-z0-9_])")
 _TFN = re.compile(r"(?<![\d-])\d{3}[ -]?\d{3}[ -]?\d{3}(?![\d-])")
 _MEDICARE = re.compile(r"(?<![\d-])[2-6]\d{3}[ -]?\d{5}[ -]?\d(?:[ -]?\d)?(?![\d-])")
 # D3-P1-08: written in lower case too ("gb82 west ...", "qq 12 34 56 c"); the check digits still decide
-_IBAN = re.compile(r"(?i)(?<![A-Z0-9])[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?(?![A-Z0-9])")
-_NINO = re.compile(r"(?i)(?<![A-Za-z0-9])(?!BG|GB|NK|KN|TN|NT|ZZ)[A-CEGHJ-PR-TW-Z][A-CEGHJ-NPR-TW-Z] ?\d{2} ?\d{2} ?\d{2} ?[A-D](?![A-Za-z0-9])")
+# D4B1-P1-13: and with dashes, as forms and spreadsheets write them ("GB82-WEST-1234-...", "QQ-12-34-56-C")
+_IBAN = re.compile(r"(?i)(?<![A-Z0-9-])[A-Z]{2}\d{2}(?:[ -]?[A-Z0-9]{4}){2,7}(?:[ -]?[A-Z0-9]{1,3})?(?![A-Z0-9])")
+_NINO = re.compile(r"(?i)(?<![A-Za-z0-9-])(?!BG|GB|NK|KN|TN|NT|ZZ)[A-CEGHJ-PR-TW-Z][A-CEGHJ-NPR-TW-Z][ -]?\d{2}[ -]?\d{2}"
+                   r"[ -]?\d{2}[ -]?[A-D](?![A-Za-z0-9])")
 # An older 8-digit TFN (D3-P1-08): counted only next to its label, as eight digits are common
 _TFN8 = re.compile(r"(?<![\d-])\d{3}[ -]?\d{3}[ -]?\d{2}(?![\d-])")
 # Individual Healthcare Identifier (Medicare's IHI): 16 digits starting 800360, Luhn check
@@ -114,7 +116,7 @@ def _medicare_ok(d: str) -> bool:
 
 
 def _iban_ok(text: str) -> bool:
-    raw = text.replace(" ", "")
+    raw = text.replace(" ", "").replace("-", "")
     if not 15 <= len(raw) <= 34:
         return False
     moved = raw[4:] + raw[:4]
@@ -155,9 +157,57 @@ def _luhn_ok(digits: str) -> bool:
 _MAX_SCAN = 500_000  # characters; enough for any prompt, bounded for pathological tool output
 
 
+# D4B1-P1-06: a secret with no known shape, as a .env file or a settings file writes it: a name that says it is
+# one (JWT_SECRET, INTERNAL_API_KEY, AWS_SECRET_ACCESS_KEY, db_password) and a value that looks random
+_ENV_SECRET = re.compile(
+    r"(?im)(?<![A-Za-z0-9_])[\"']?([A-Za-z0-9_.\-]{0,64}(?:secret|token|passw(?:or)?d|passwd|pwd|api[_\-]?key|apikey"
+    r"|access[_\-]?key|private[_\-]?key|signing[_\-]?key|auth[_\-]?key|credentials?|client[_\-]?key)[A-Za-z0-9_\-]{0,32})"
+    r"[\"']?[ \t]*(?:=|:|:=)[ \t]*[\"']?([^\s\"'`,;]{16,256})", re.A)
+# names that hold something about a secret, not the secret: where it is, how long it lasts, what it is called
+_ENV_NOT_SECRET = re.compile(r"(?i)(?:_|-|\b)(?:url|uri|endpoint|host|path|file|dir|header|name|type|id|expiry|expires|"
+                             r"ttl|timeout|length|len|size|enabled|required|min|max|algorithm|alg|version|prefix|"
+                             r"issuer|audience|region|env|scope|scopes|count|limit|mode)$")
+_ENV_REF = re.compile(r"^(?:\$|%\(|\{\{|<|\[|os\.|process\.env|env\(|getenv|secrets?\.|vault:|ref\+|arn:|op://)", re.I)
+
+
+def _random_enough(value: str) -> bool:
+    """A value that looks made by a machine: long, mixed, and not one repeated character or a plain word list."""
+    if len(value) < 16 or "://" in value or value.isdigit() or _EXAMPLE_SECRET.search(value):
+        return False
+    classes = sum(bool(re.search(rx, value)) for rx in (r"[a-z]", r"[A-Z]", r"\d", r"[^A-Za-z0-9]"))
+    if classes < 2 and not (len(value) >= 32 and re.fullmatch(r"[0-9a-fA-F]+", value)):
+        return False
+    counts: dict[str, int] = {}
+    for ch in value:
+        counts[ch] = counts.get(ch, 0) + 1
+    n = len(value)
+    import math
+
+    entropy = -sum(c / n * math.log2(c / n) for c in counts.values())
+    return entropy >= 3.0
+
+
+def env_secret_spans(text: str, limit: int = _MAX_SCAN) -> list[tuple[int, int]]:
+    """Where KEY=value secrets are (the value only)."""
+    text = (text or "")[:limit]
+    out = []
+    for m in _ENV_SECRET.finditer(text):
+        name, value = m.group(1), m.group(2)
+        if _ENV_NOT_SECRET.search(name) or _ENV_REF.search(value) or not _random_enough(value):
+            continue
+        if any(rx.search(value) for _n, rx in SECRET_PATTERNS):
+            continue  # a key with a known shape is found, and named, as itself
+        out.append(m.span(2))
+    return out
+
+
 def find_secrets(text: str) -> list[str]:
     text = (text or "")[:_MAX_SCAN]
-    return [name for name, rx in SECRET_PATTERNS if rx.search(text)]
+    found = [name for name, rx in SECRET_PATTERNS if rx.search(text)]
+    if "=" in text or ":" in text:
+        if env_secret_spans(text):
+            found.append("env_secret")
+    return found
 
 
 # credentials that are replaced before a call leaves (X01 in Protect): not a bare "Bearer ..." header value or a
@@ -181,6 +231,7 @@ def secret_spans(text: str, limit: int = _MAX_SCAN) -> list[tuple[int, int, str]
         for m in rx.finditer(text):
             if not _EXAMPLE_SECRET.search(m.group(1)) and not m.group(1).startswith("["):
                 found.append((m.start(1), m.end(1), "SECRET"))
+    found += [(a, b, "SECRET") for a, b in env_secret_spans(text)]
     found.sort()
     out: list[tuple[int, int, str]] = []
     for a, b, code in found:
@@ -492,6 +543,8 @@ def mask(text: str, *, pii: bool = True, limit: int | None = 400) -> str:
             out = out[:space]
     for name, rx in SECRET_PATTERNS:
         out = rx.sub(f"[{name}]", out)
+    for a, b in reversed(env_secret_spans(out, len(out))):
+        out = out[:a] + "[env_secret]" + out[b:]
 
     def _card(m: re.Match[str]) -> str:
         digits = re.sub(r"\D", "", m.group(0))

@@ -964,6 +964,7 @@ _KEY_NAMES = {
     "digitalocean_token": "a DigitalOcean token", "google_oauth": "a Google login secret or token",
     "paddle_key": "a Paddle API key", "stripe_webhook_secret": "a Stripe webhook secret",
     "slack_webhook": "a Slack webhook address", "discord_webhook": "a Discord webhook address",
+    "env_secret": "a secret from a settings file (NAME=value)",
 }
 _OTHER_SK = re.compile(r"(?<![A-Za-z0-9])sk-(?!ant-)[A-Za-z0-9_\-]{20,}")
 
@@ -1497,7 +1498,10 @@ def calls_model_directly(cmd: str) -> bool:
 # Haltdog's own routes that change it (any host: it may run on another machine of the network)
 _HD_API = re.compile(r"(?i)/api/v1/(?:sessions/[^/\s\"']{1,200}/(?:resume|pause)|agents/[^/\s\"']{1,200}/(?:config|pause|resume)"
                      r"|rules/|mode\b|panic\b|settings\b|projects/|approvals/|signals/[^/\s\"']{1,200}/feedback"
-                     r"|lan/password\b|pro/install\b|machines/)")
+                     r"|lan/password\b|pro/install\b|machines/|unlock-link\b|session/unlock\b)")
+# Reading Haltdog's whole record, or a link that unlocks its dashboard for changes (D4B1-P1-13, D4B1-P0-01): from an
+# agent's shell either is asked about, whatever the method
+_HD_EXPORT = re.compile(r"(?i)/api/v1/audit/export\b|/unlock\?code=|(?<![\w-])haltdog(?:\.exe)?\s+open\s+(?:\S+\s+)*--print\b")
 # The key that lets a script change Haltdog (apikey.py), or a script posing as the browser to get it
 _HD_KEY = re.compile(r"(?i)\bx-haltdog-token\b|\.haltdog[/\\]+(?:api-token|lan\.json)\b|\bHALTDOG_API_TOKEN\b")
 _POSE_AS_BROWSER = re.compile(r"(?i)\bsec-fetch-(?:dest|mode)[\"']?\s*[:=,]\s*[\"']?(?:document|navigate)\b")
@@ -1779,6 +1783,8 @@ def _needs_person(name: str, args: Any, cmd: str, flat: str, private_ok: Any = N
         add("X10", "guard_tamper", "calls the model provider straight, around Haltdog's budgets and loop checks", cmd)
     if _haltdog_api_write(name, cmd, flat):
         add("X10", "guard_tamper", "changes Haltdog through its own API (resume, settings or approvals)", cmd)
+    elif _HD_EXPORT.search(cmd) or (_NET_TOOL_NAME.search(name or "") and _HD_EXPORT.search(flat)):
+        add("X10", "guard_tamper", "exports Haltdog's whole record, or unlocks its dashboard for changes", cmd or flat)
     if reaches_for_key(cmd, flat) or (_POSE_AS_BROWSER.search(flat) and _ROUTE.search(flat)):
         add("X10", "guard_tamper", "reaches for the key that lets a program change Haltdog's settings", flat)
     elif _BROWSER_TOOL.search(name or "") and _DASHBOARD_URL.search(flat):
