@@ -215,9 +215,10 @@ def prices_from(overrides: dict[str, Any] | None) -> dict[str, Price]:
 
 
 def cost_usd(model: str | None, *, input_tokens: int = 0, output_tokens: int = 0, cache_read_tokens: int = 0,
-             cache_write_tokens: int = 0, extra: dict[str, Any] | None = None,
+             cache_write_tokens: int = 0, cache_write_1h_tokens: int = 0, extra: dict[str, Any] | None = None,
              when: datetime | None = None) -> tuple[float, bool]:
-    """Return (cost, estimated). ``input_tokens`` excludes cache reads and writes (Anthropic convention)."""
+    """Return (cost, estimated). ``input_tokens`` excludes cache reads and writes (Anthropic convention).
+    ``cache_write_1h_tokens`` are the part of ``cache_write_tokens`` kept for an hour, at twice the input price."""
     p = lookup(model, extra)
     if p.changed is not None and p.changes_on:
         day = (when or datetime.now(timezone.utc)).astimezone(timezone.utc).date().isoformat()
@@ -225,11 +226,13 @@ def cost_usd(model: str | None, *, input_tokens: int = 0, output_tokens: int = 0
             p = p.changed
     if p.long is not None and p.long_above and input_tokens + cache_read_tokens + cache_write_tokens > p.long_above:
         p = Price(p.long.input, p.long.output, p.long.cache_read, p.long.cache_write, p.verified, p.offpeak_factor)
+    hour = max(0, min(cache_write_1h_tokens, cache_write_tokens))
     total = (
         input_tokens * p.input
         + output_tokens * p.output
         + cache_read_tokens * p.cache_read
-        + cache_write_tokens * p.cache_write
+        + (cache_write_tokens - hour) * p.cache_write
+        + hour * p.input * 2
     ) / 1_000_000
     if p.offpeak_factor != 1.0 and not is_peak(when):
         total *= p.offpeak_factor

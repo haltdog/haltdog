@@ -1829,6 +1829,8 @@ class Watchdog:
             worst_in = min(raw_in, fresh)
         else:
             worst_in = raw_in
+        if info.cache_1h:
+            worst_in *= 2  # D4B1-P2-01: all of it may be written to an hour-long cache, at twice the input price
         return typical, max(typical, worst_in + out * per_out), worst_in, per_out
 
     _MIN_CAPPED_OUTPUT = 1024  # a call near the end of a budget can still write a useful answer
@@ -2351,7 +2353,8 @@ class Watchdog:
         model = acc.model or ctx.request.model
         cost, estimated = pricing.cost_usd(model, input_tokens=u.input_tokens, output_tokens=u.output_tokens,
                                            cache_read_tokens=u.cache_read_tokens,
-                                           cache_write_tokens=u.cache_write_tokens, extra=self.price_extra)
+                                           cache_write_tokens=u.cache_write_tokens,
+                                           cache_write_1h_tokens=u.cache_write_1h_tokens, extra=self.price_extra)
         estimated = estimated or not u.reported
         if status >= 400 and not u.reported:
             cost = 0.0

@@ -293,6 +293,60 @@ def stopped_response(ctx: CallContext, block: Block, body: bytes = b"", query: s
     return block_response(ctx.protocol, ctx.request.kind, block)
 
 
+def _cut_event(ctx: CallContext, acc: ResponseAccumulator, block: Block, sent: bool) -> bytes:
+    """What the client gets when a stream is stopped part way (D4B1-P2-02): the agent's customer reply, as a
+    whole answer did already, so a support bot's customer reads it instead of an error. Before anything was passed
+    on, the reply is the whole answer; after, it ends the answer already showing (Anthropic, OpenAI chat). Where it
+    cannot be added cleanly, or there is no reply, the error."""
+    text = ctx.guard.customer_reply
+    if text and not block.retry_after:
+        try:
+            if not sent:
+                built = customer_reply(ctx.protocol, ctx.request.kind, ctx.request.model, text, stream=True,
+                                       gemini_sse=True)
+                if built is not None:
+                    return built[0]
+            else:
+                tail = _reply_tail(ctx, acc, text)
+                if tail is not None:
+                    return tail
+        except Exception:  # noqa: BLE001 - the stop must hold: a broken reply falls back to the error
+            log.exception("customer reply failed in a stream; sending the stop as an error")
+    return sse_error_event(ctx.protocol, ctx.request.kind, block.message, block.code)
+
+
+def _reply_tail(ctx: CallContext, acc: ResponseAccumulator, text: str) -> bytes | None:
+    text = "\n\n" + text.strip()[:2000]
+    ev = lambda name, data: (f"event: {name}\n" if name else "") + "data: " + json.dumps(  # noqa: E731
+        data, ensure_ascii=False, separators=(",", ":")) + "\n\n"
+    if ctx.protocol == "anthropic" and ctx.request.kind == "chat":
+        open_blocks = dict(acc._blocks)  # noqa: SLF001 - the blocks the client has open
+        if any(b.get("type") != "text" for b in open_blocks.values()) or len(open_blocks) > 1:
+            return None  # a tool call held back or half shown: an error is clearer than a patched answer
+        out = []
+        if open_blocks:
+            idx = next(iter(open_blocks))
+        else:
+            idx = acc.next_block
+            out.append(ev("content_block_start", {"type": "content_block_start", "index": idx,
+                                                  "content_block": {"type": "text", "text": ""}}))
+        out += [ev("content_block_delta", {"type": "content_block_delta", "index": idx,
+                                           "delta": {"type": "text_delta", "text": text}}),
+                ev("content_block_stop", {"type": "content_block_stop", "index": idx}),
+                ev("message_delta", {"type": "message_delta", "delta": {"stop_reason": "end_turn",
+                                                                        "stop_sequence": None},
+                                     "usage": {"output_tokens": 0}}),
+                ev("message_stop", {"type": "message_stop"})]
+        return "".join(out).encode()
+    if ctx.protocol == "openai" and ctx.request.kind == "chat" and not acc._oa_calls:  # noqa: SLF001
+        base = {"id": "chatcmpl-haltdog", "object": "chat.completion.chunk", "created": int(time.time()),
+                "model": ctx.request.model or "haltdog"}
+        return (ev(None, {**base, "choices": [{"index": 0, "delta": {"content": text}, "finish_reason": None}]})
+                + ev(None, {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
+                + "data: [DONE]\n\n").encode()
+    return None
+
+
 def _feed_unframed(acc: ResponseAccumulator, text: bytes) -> None:
     """A stream sent as one plain body (a wrong content type, or compressed although identity was asked for): read
     its SSE events or JSON lines, so its tool calls are still checked and its tokens counted."""
@@ -660,6 +714,7 @@ class Forwarder:
         hold = _ToolHold(ctx.protocol, ctx.request.kind)
         ttft: float | None = None
         blocked = False
+        sent = False  # any of the provider's answer passed on to the client yet
         guard_on = True
         status = resp.status_code
         held_bytes = 0
@@ -679,7 +734,7 @@ class Forwarder:
                     frames = [rest] if rest else []
                 except _Stopped as stop:
                     blocked = True  # a tool call held for checking is dropped with the rest
-                    yield sse_error_event(ctx.protocol, ctx.request.kind, stop.block.message, stop.block.code)
+                    yield _cut_event(ctx, acc, stop.block, sent)
                     return
                 for raw in frames:
                     try:
@@ -688,7 +743,7 @@ class Forwarder:
                             block = self.wd.guard_tool_calls(ctx, [_deep_call(data)])
                             if block is not None:
                                 blocked = True
-                                yield sse_error_event(ctx.protocol, ctx.request.kind, block.message, block.code)
+                                yield _cut_event(ctx, acc, block, sent)
                                 return
                         before = len(acc.tool_calls)
                         if data not in (None, "[DONE]"):
@@ -722,10 +777,11 @@ class Forwarder:
                                 block = answer[0]
                             if block is not None:
                                 blocked = True
-                                yield sse_error_event(ctx.protocol, ctx.request.kind, block.message, block.code)
+                                yield _cut_event(ctx, acc, block, sent)
                                 return
                             watched.rebase()
                             for held in hold.held:
+                                sent = True
                                 yield held
                             hold.held.clear()
                             hold.active = False
@@ -744,7 +800,7 @@ class Forwarder:
                                     block = answer[0]
                                 if block is not None:
                                     blocked = True
-                                    yield sse_error_event(ctx.protocol, ctx.request.kind, block.message, block.code)
+                                    yield _cut_event(ctx, acc, block, sent)
                                     return
                                 watched.rebase()
                     except Exception:
@@ -770,10 +826,12 @@ class Forwarder:
                             return
                         if hold.held:
                             for held in hold.held:
+                                sent = True
                                 yield held
                             hold.held.clear()
                             hold.active = False
                             continue
+                    sent = True
                     yield raw
             if hold.held and guard_on and status < 400:
                 # the stream ended inside a tool call (no closing event): check what arrived before passing it on
@@ -786,9 +844,10 @@ class Forwarder:
                                   f"was not run. Do not retry it; stop and tell the user.", "dangerous_tool_call", "X04")
                 if block is not None:
                     blocked = True
-                    yield sse_error_event(ctx.protocol, ctx.request.kind, block.message, block.code)
+                    yield _cut_event(ctx, acc, block, sent)
                     return
             for held in hold.held:
+                sent = True
                 yield held
         finally:
             latency = (time.perf_counter() - t_start) * 1000

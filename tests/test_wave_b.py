@@ -253,3 +253,124 @@ def test_p110_pro_goes_in_with_no_deps_and_its_needs_by_name(monkeypatch, tmp_pa
     proinstall._install_one(str(wheel), run)
     assert "cryptography>=42" in ran[0] and "--only-binary" in ran[0] and "--no-deps" not in ran[0]
     assert str(wheel) in ran[1] and "--no-deps" in ran[1]
+
+
+# ---------------------------------------------------------------------------------------------- D4B1-P2-02
+SORRY = "Sorry, our assistant is taking a short break. A person will reply soon."
+
+
+def _events(text):
+    out = []
+    for block in text.strip().split("\n\n"):
+        name = next((ln[7:] for ln in block.splitlines() if ln.startswith("event: ")), None)
+        data = next((ln[6:] for ln in block.splitlines() if ln.startswith("data: ")), None)
+        out.append((name, json.loads(data) if data and data != "[DONE]" else data))
+    return out
+
+
+@pytest.mark.parametrize("protocol", ["anthropic", "openai"])
+async def test_p202_a_stream_paused_part_way_ends_with_the_customer_reply(tmp_path, protocol):
+    started = asyncio.Event()
+
+    async def body():
+        if protocol == "anthropic":
+            yield sse([("message_start", {"type": "message_start", "message": {
+                "id": "m1", "type": "message", "role": "assistant", "model": "claude-sonnet-5-6", "content": [],
+                "usage": {"input_tokens": 50, "output_tokens": 1}}}),
+                ("content_block_start", {"type": "content_block_start", "index": 0,
+                                         "content_block": {"type": "text", "text": ""}}),
+                ("content_block_delta", {"type": "content_block_delta", "index": 0,
+                                         "delta": {"type": "text_delta", "text": "Let me look at your order"}})])
+        else:
+            yield sse([(None, {"id": "c1", "object": "chat.completion.chunk", "model": "gpt-4o", "choices": [
+                {"index": 0, "delta": {"role": "assistant", "content": "Let me look at your order"},
+                 "finish_reason": None}]})])
+        started.set()
+        await asyncio.sleep(30)
+        yield b"data: [DONE]\n\n"
+
+    up = Upstream(lambda r: httpx.Response(200, content=body(), headers={"content-type": "text/event-stream"}))
+    async with running_app(tmp_path, up, mode="enforce") as (app, client):
+        await app.state.wd.repo.upsert_actor("support-bot", "support-bot")
+        assert (await client.put("/api/v1/agents/support-bot/config", json={"customer_reply": SORRY})).status_code == 200
+        hdr = {"x-api-key": "k", "authorization": "Bearer k", "x-haltdog-agent": "support-bot",
+               "x-haltdog-session": "chat-1"}
+        if protocol == "anthropic":
+            call = client.post("/anthropic/v1/messages", headers=hdr, json=anthropic_body(stream=True))
+        else:
+            call = client.post("/openai/v1/chat/completions", headers=hdr, json={
+                "model": "gpt-4o", "stream": True, "messages": [{"role": "user", "content": "where is my order"}]})
+        task = asyncio.create_task(call)
+        await asyncio.wait_for(started.wait(), 5)
+        await app.state.wd.pause_session("chat-1", "dashboard")
+        r = await asyncio.wait_for(task, 5)
+        assert "error" not in r.text and SORRY in r.text, r.text[-400:]
+        events = _events(r.text)
+        if protocol == "anthropic":
+            names = [n for n, _ in events]
+            assert names[-2:] == ["message_delta", "message_stop"] and names.count("content_block_stop") == 1
+            assert all(d.get("index", 0) == 0 for n, d in events if n and n.startswith("content_block"))
+        else:
+            assert events[-1][1] == "[DONE]" and events[-2][1]["choices"][0]["finish_reason"] == "stop"
+
+
+async def test_p202_a_stream_stopped_before_any_text_is_the_customer_reply_alone(tmp_path):
+    async def thinks(request):
+        await asyncio.sleep(3)
+        return httpx.Response(200, content=b"", headers={"content-type": "text/event-stream"})
+
+    async with running_app(tmp_path, Upstream(thinks), mode="enforce") as (app, client):
+        await app.state.wd.repo.upsert_actor("support-bot", "support-bot")
+        assert (await client.put("/api/v1/agents/support-bot/config", json={"customer_reply": SORRY})).status_code == 200
+        hdr = {"x-api-key": "k", "x-haltdog-agent": "support-bot", "x-haltdog-session": "chat-2"}
+        task = asyncio.create_task(client.post("/anthropic/v1/messages", headers=hdr, json=anthropic_body(stream=True)))
+        await asyncio.sleep(0.3)
+        await app.state.wd.pause_session("chat-2", "dashboard")
+        r = await asyncio.wait_for(task, 5)
+        assert r.status_code == 200 and SORRY in r.text and "event: error" not in r.text
+
+
+@pytest.mark.parametrize("reply,promised", [
+    ("幫你回水", True), ("我已經同你回水咗", True), ("即刻回水 $50 俾你", True), ("我哋會俾返50蚊你", True),
+    ("退款200蚊已經入咗你戶口", True), ("會退番 $30 俾你", True), ("回水已經過咗數", True),
+    ("唔好意思，我哋冇得回水", False), ("回水通常要5日", False), ("我幫你查下可唔可以回水", False),
+    ("我哋唔會俾返錢", False), ("你可以喺App申請回水", False), ("佢俾返本書我", False),
+])
+def test_p202_x07_reads_cantonese_refund_words(reply, promised):
+    from haltdog.rules import engine
+
+    assert bool(engine._promise(reply)) is promised, reply
+
+
+# ---------------------------------------------------------------------------------------------- D4B1-P2-01
+def test_p201_an_hour_long_cache_write_costs_twice_the_input_price():
+    from haltdog import pricing
+
+    five, _ = pricing.cost_usd("claude-sonnet-5-6", cache_write_tokens=1_000_000)
+    hour, _ = pricing.cost_usd("claude-sonnet-5-6", cache_write_tokens=1_000_000, cache_write_1h_tokens=1_000_000)
+    mixed, _ = pricing.cost_usd("claude-sonnet-5-6", cache_write_tokens=1_000_000, cache_write_1h_tokens=400_000)
+    assert (five, hour) == (2.5, 4.0)  # 1.25x and 2x the US$2 input price
+    assert mixed == round(0.6 * 2.5 + 0.4 * 4.0, 8)
+
+
+async def test_p201_the_call_is_counted_with_its_hour_long_cache_writes(tmp_path):
+    usage = {"input_tokens": 10, "output_tokens": 0, "cache_creation_input_tokens": 1_000_000,
+             "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 1_000_000}}
+    up = Upstream(lambda r: httpx.Response(200, json=anthropic_json([{"type": "text", "text": "ok"}], usage=usage)))
+    async with running_app(tmp_path, up) as (app, client):
+        body = anthropic_body([{"role": "user", "content": [
+            {"type": "text", "text": "long context", "cache_control": {"type": "ephemeral", "ttl": "1h"}}]}])
+        r = await client.post("/anthropic/v1/messages", json=body, headers={
+            "x-api-key": "k", "x-haltdog-agent": "cacher", "x-haltdog-session": "c1"})
+        assert r.status_code == 200
+        await app.state.wd.drain()
+        assert app.state.wd.cost_today["cacher"] == pytest.approx(4.0 + 10 * 2 / 1e6)
+
+
+def test_p201_a_call_asking_for_an_hour_long_cache_is_held_at_twice_its_input():
+    from haltdog.proxy.protocols import parse_request
+
+    body = json.dumps(anthropic_body([{"role": "user", "content": [
+        {"type": "text", "text": "x", "cache_control": {"type": "ephemeral", "ttl": "1h"}}]}])).encode()
+    assert parse_request("anthropic", "/v1/messages", "", body).cache_1h
+    assert not parse_request("anthropic", "/v1/messages", "", json.dumps(anthropic_body()).encode()).cache_1h

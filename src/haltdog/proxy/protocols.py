@@ -84,6 +84,7 @@ class RequestInfo:
     customer: str = ""
     max_output: int = 0  # the most output tokens the call asked for (max_tokens and the like), 0 when it did not say
     input_tokens_guess: int = 0  # about how many tokens the request is (see token_guess)
+    cache_1h: bool = False  # asks Anthropic to keep a cache for an hour: its writes cost twice the input price
 
     @property
     def conversation_key(self) -> str:
@@ -244,6 +245,9 @@ def _end_user(data: dict[str, Any], person_only: bool = False) -> str:
     return ""
 
 
+_CACHE_1H = re.compile(rb'"ttl"\s*:\s*"1h"')
+
+
 def token_guess(body: bytes) -> int:
     """About how many tokens a request is, before the provider says: a token is about four letters of English,
     but about one character of Chinese, Japanese or Korean, which UTF-8 writes in three bytes. Counted by bytes
@@ -263,6 +267,7 @@ def parse_request(protocol: str, path: str, query: str, body: bytes) -> RequestI
     info = RequestInfo(protocol=protocol, kind=kind, body_hash=sha(body.decode("utf-8", "ignore"), 24))
     info.total_chars = len(body)
     info.input_tokens_guess = token_guess(body)
+    info.cache_1h = protocol == "anthropic" and _CACHE_1H.search(body[:20_000_000]) is not None
     try:
         data = json.loads(body) if body else {}
     except RecursionError:  # nested deeper than Python parses: the gate still runs, and X09 reads every string
@@ -515,6 +520,7 @@ class Usage:
     output_tokens: int = 0
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
+    cache_write_1h_tokens: int = 0  # of the cache writes, those kept an hour (Anthropic: twice the input price)
     reported: bool = False  # True when the upstream told us (not estimated)
 
 
@@ -545,6 +551,7 @@ class ResponseAccumulator:
         self.content_started = False
         # streaming scratch
         self._blocks: dict[int, dict[str, Any]] = {}
+        self.next_block = 0  # Anthropic: the index a new content block would take
         self._oa_calls: dict[int, dict[str, Any]] = {}
         self._gm_call: dict[str, Any] | None = None  # a Gemini call whose arguments are still streaming
         self._resp_items: dict[str, dict[str, Any]] = {}
@@ -635,6 +642,7 @@ class ResponseAccumulator:
                         self.tool_calls.append(_block_call({**b, "json": ""}))
             elif t == "content_block_start":
                 block = _dict(data.get("content_block"))
+                self.next_block = max(self.next_block, _index(data.get("index", 0)) + 1)
                 self._blocks[_index(data.get("index", 0))] = {"type": block.get("type"), "name": block.get("name"),
                                                               "id": block.get("id"), "json": "",
                                                               "input": block.get("input")}
@@ -718,6 +726,11 @@ class ResponseAccumulator:
             self.usage.cache_read_tokens = _tokens(u.get("cache_read_input_tokens"))
         if "cache_creation_input_tokens" in u and (u["cache_creation_input_tokens"] or not delta):
             self.usage.cache_write_tokens = _tokens(u.get("cache_creation_input_tokens"))
+        split = u.get("cache_creation")
+        if isinstance(split, dict) and (split.get("ephemeral_1h_input_tokens") or not delta):
+            # D4B1-P2-01: a 1-hour cache write costs twice the input price, not the 5-minute 1.25 times
+            self.usage.cache_write_1h_tokens = min(_tokens(split.get("ephemeral_1h_input_tokens")),
+                                                   self.usage.cache_write_tokens)
         if "output_tokens" in u:
             self.usage.output_tokens = _tokens(u.get("output_tokens"))
 
