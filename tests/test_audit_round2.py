@@ -724,3 +724,34 @@ def test_d3bp102_tips_see_claude_through_openrouter():
              "created_ms": 1, "stop_reason": "end_turn"} for i in range(10)]
     out = tips.compute(rows, days=7, stopped_usd=0)
     assert any(t["id"] == "smaller_model" for t in out["tips"])
+
+
+# ---------------------------------------------------------------------------------------------- D3B-P1-01
+TG_TOKEN = "123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawQ"
+
+
+async def test_d3bp101_a_failed_telegram_send_never_shows_the_bot_token(tmp_path, caplog):
+    import logging
+
+    def down(request):
+        raise httpx.ConnectError(f"connection refused for url {request.url}", request=request)
+
+    async with running_app(tmp_path, None, alert_handler=down, telegram_bot_token=TG_TOKEN, telegram_chat_id="42",
+                           webhook_url="https://hooks.example.com/services/T000/B000/abcdefghijklmnopqrstuvwx") as (app, client):
+        caplog.set_level(logging.DEBUG)
+        r = await client.post("/api/v1/alerts/test")
+        logs = (await client.get("/api/v1/alerts/log")).text
+        assert "connection refused" in logs or "ConnectError" in logs
+        assert TG_TOKEN not in logs and "AAHdqTcv" not in logs
+        assert "abcdefghijklmnopqrstuvwx" not in logs  # a webhook's secret path either
+        assert TG_TOKEN not in r.text
+        from haltdog.redact import redact  # a token nobody set up here is masked by its shape
+        assert redact("GET https://api.telegram.org/bot987654321:ZZHdqTcvCH1vGWJxfSeofSAs0K5PALDsawQ/x") == \
+            "GET https://api.telegram.org/bot<TOKEN>/x"
+        logging.getLogger("haltdog.core").warning("poll failed for https://api.telegram.org/bot%s/getUpdates", TG_TOKEN)
+        try:
+            raise RuntimeError(f"boom at /bot{TG_TOKEN}/x")
+        except RuntimeError:
+            logging.getLogger("haltdog.alerts").exception("send failed")
+        text = caplog.text + "".join(rec.exc_text or "" for rec in caplog.records)
+        assert ("bot<TOKEN>" in text or "bot<SECRET>" in text) and TG_TOKEN not in text and "AAHdqTcv" not in text

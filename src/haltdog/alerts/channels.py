@@ -19,6 +19,7 @@ from typing import Any
 import httpx
 
 from .. import brand
+from ..redact import redact
 
 log = logging.getLogger("haltdog.alerts")
 
@@ -104,6 +105,10 @@ class Alert:
             "held": self.held_for or None,  # instruction | customer: refused, but the task was not stopped
             "ts": int(time.time()),
         }
+
+
+class TelegramError(httpx.HTTPError):
+    """A Bot API call failed; the message never holds the bot token."""
 
 
 class TelegramChannel:
@@ -249,14 +254,17 @@ class TelegramChannel:
             r = await self.client.post(self._url(method), json=payload, timeout=timeout)
             ok = r.status_code == 200 and r.json().get("ok", False)
             return ok, "ok" if ok else f"HTTP {r.status_code}: {r.text[:200]}"
-        except (httpx.HTTPError, ValueError) as exc:
-            return False, f"{type(exc).__name__}: {exc}"
+        except (httpx.HTTPError, ValueError) as exc:  # the error may name the address, token and all
+            return False, f"{type(exc).__name__}: {redact(exc, self.token)}"
 
     async def get_updates(self, offset: int, timeout: int = 25) -> list[dict[str, Any]]:
-        r = await self.client.post(self._url("getUpdates"),
-                                   json={"offset": offset, "timeout": timeout,
-                                         "allowed_updates": ["callback_query", "message"]},
-                                   timeout=timeout + 10)
+        try:
+            r = await self.client.post(self._url("getUpdates"),
+                                       json={"offset": offset, "timeout": timeout,
+                                             "allowed_updates": ["callback_query", "message"]},
+                                       timeout=timeout + 10)
+        except httpx.HTTPError as exc:
+            raise TelegramError(f"{type(exc).__name__}: {redact(exc, self.token)}") from None
         data = r.json()
         return data.get("result", []) if data.get("ok") else []
 
@@ -294,5 +302,5 @@ class WebhookChannel:
             r = await self.client.post(self.url, content=body, headers=headers, timeout=10)
             ok = 200 <= r.status_code < 300
             return ok, "ok" if ok else f"HTTP {r.status_code}"
-        except httpx.HTTPError as exc:
-            return False, f"{type(exc).__name__}: {exc}"
+        except httpx.HTTPError as exc:  # the address of a Slack or Discord webhook is its secret
+            return False, f"{type(exc).__name__}: {redact(exc, self.url, self.secret)}"

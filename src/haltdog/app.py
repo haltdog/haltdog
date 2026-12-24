@@ -14,7 +14,7 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 
-from . import __version__, apikey, brand
+from . import __version__, apikey, brand, redact
 from .config import ProviderConfig, Settings, load_settings
 from .core import Watchdog
 from .demo.fake_upstream import create_fake_app
@@ -48,13 +48,16 @@ class RedactSecretsInLogs(logging.Filter):
             msg = record.getMessage()
         except Exception:  # noqa: BLE001 - never break logging
             return True
-        clean = self._QUERY_SECRET.sub(r"\1•••", msg)
+        clean = redact.redact(self._QUERY_SECRET.sub(r"\1•••", msg))
         if clean != msg:
             record.msg, record.args = clean, ()
         return True
 
 
-def _redact_logs() -> None:
+def _redact_logs(settings: Settings | None = None) -> None:
+    redact.install()  # every logger, haltdog.core and add-ons too, and tracebacks (D3B-P1-01)
+    if settings is not None:
+        redact.remember(settings.telegram_bot_token, settings.webhook_url, settings.webhook_secret)
     f = RedactSecretsInLogs()
     for name in ("httpx", "httpcore", "uvicorn.access", "uvicorn.error", "haltdog"):
         lg = logging.getLogger(name)
@@ -117,7 +120,7 @@ class LocalGuard:
 def create_app(settings: Settings | None = None, *, upstream_transport: httpx.AsyncBaseTransport | None = None,
                alert_transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
     settings = settings or load_settings()
-    _redact_logs()
+    _redact_logs(settings)
     settings.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)  # holds prompts and audit data: owner only
     for name in settings.providers:
         if name in RESERVED:

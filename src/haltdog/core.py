@@ -24,6 +24,7 @@ from typing import Any
 import httpx
 
 from . import brand, pricing
+from .redact import redact, remember as remember_secret
 from .alerts.channels import Alert, TelegramChannel, WebhookChannel
 from .config import LIMITS, Settings, check_limit
 from .proxy.health import ProviderHealth
@@ -519,6 +520,7 @@ class Watchdog:
         await self.repo.set_settings(clean)
         redacted = {k: ("•••" if "token" in k or "secret" in k else v) for k, v in clean.items()}
         await self.repo.audit(who, "settings_changed", redacted)
+        remember_secret(self.settings.telegram_bot_token, self.settings.webhook_url, self.settings.webhook_secret)
         if {"telegram_bot_token", "telegram_chat_id"} & clean.keys():
             self.restart_poller()
         if clean.get("retention_days"):
@@ -2524,7 +2526,7 @@ class Watchdog:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # network blips: back off and retry
-                log.warning("telegram poll failed: %s", exc)
+                log.warning("telegram poll failed: %s", redact(exc, ch.token))
                 await asyncio.sleep(5)
 
     async def handle_telegram_update(self, ch: TelegramChannel, upd: dict[str, Any]) -> str | None:
