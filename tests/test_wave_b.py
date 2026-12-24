@@ -391,3 +391,53 @@ async def test_p203_offline_turning_pro_on_keeps_the_key_and_fetches_nothing(tmp
         assert r.status_code == 400 and "offline" in r.json()["detail"]
         assert fetched == []
         assert (tmp_path / proinstall.KEY_FILE).read_text().strip() == key
+
+
+# ---------------------------------------------------------------------------------------------- D4B1-P2-04
+async def test_p204_joining_needs_the_key_or_the_lan_password(tmp_path):
+    from test_lan_setup import _from
+
+    ok = Upstream(lambda r: httpx.Response(200, json=anthropic_json([{"type": "text", "text": "ok"}])))
+    async with running_app(tmp_path, ok) as (app, local):
+        bare = {"x-haltdog-token": ""}
+        assert (await local.post("/api/v1/join", json={"machine": "fake"}, headers=bare)).status_code == 401
+        async with _from(app, "172.17.0.5") as docker:  # a container reaching a hub started without --lan
+            r = await docker.post("/api/v1/join", json={"machine": "fake"}, headers=bare)
+            assert r.status_code == 401 and "--lan" in r.json()["detail"]
+        assert "fake" not in json.dumps((await local.get("/api/v1/office")).json())
+    async with running_app(tmp_path, ok, lan=True) as (app, local):
+        r = await local.post("/api/v1/join", json={"machine": "spoof"}, headers={"x-haltdog-token": ""})
+        assert r.status_code == 401 and "runs the hub" in r.json()["detail"]  # an agent here, no key
+
+
+def test_p204_the_hook_records_alert_only_findings_as_alerts(tmp_path, monkeypatch):
+    from haltdog import hook
+
+    monkeypatch.setenv("HALTDOG_DATA_DIR", str(tmp_path))
+    hook._record_shadow("claude", "s1", "Bash", "Haltdog: would ask", "X13", alert=True)
+    hook._record_shadow("claude", "s1", "Bash", "Haltdog: would ask", "X14")
+    rows = [json.loads(x) for x in (tmp_path / hook.SHADOW_FILE).read_text().splitlines()]
+    assert [r.get("alert", False) for r in rows] == [True, False]
+
+
+async def test_p204_the_server_turns_an_alert_only_hook_finding_into_an_alert(tmp_path):
+    sent = []
+
+    def tg(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={"ok": True, "result": {}})
+
+    async with running_app(tmp_path, alert_handler=tg, telegram_bot_token="1:a", telegram_chat_id="42") as (app, client):
+        wd = app.state.wd
+        (tmp_path / "hook-shadow.jsonl").write_text(json.dumps({
+            "ms": 1, "tool": "claude", "session": "s1", "name": "Bash", "rule_id": "X13", "alert": True,
+            "summary": "Haltdog: Adds an SSH key to authorized_keys"}) + "\n" + json.dumps({
+            "ms": 2, "tool": "claude", "session": "s1", "name": "Bash", "rule_id": "X14",
+            "summary": "Haltdog: Starts a program at login"}) + "\n")
+        assert await wd.ingest_hook_shadow() == 2
+        await wd.drain()
+        await asyncio.sleep(0.1)
+        sigs = {s["rule_id"]: s["disposition"] for s in await wd.repo.list_signals(limit=10)}
+        assert sigs == {"X13": "alerted", "X14": "shadow"}
+        assert [m for m in sent if "authorized_keys" in m.get("text", "")]
+        assert not [m for m in sent if "at login" in m.get("text", "")]

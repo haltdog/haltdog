@@ -235,8 +235,11 @@ async def test_aud04_the_key_survives_a_restart_and_join_stays_open(tmp_path):
         first = app.state.api_token
     async with running_app(tmp_path, _ok()) as (app, client):
         assert app.state.api_token == first
+        # D4B1-P2-04: join is not behind the API key's general check, but it asks for the key (or, from
+        # another computer on a --lan hub, the LAN password) itself
         r = await client.post("/api/v1/join", json={}, headers={"x-haltdog-token": ""})
-        assert r.status_code != 401
+        assert r.status_code == 401 and "nothing needs joining" in r.json()["detail"]
+        assert (await client.post("/api/v1/join", json={})).status_code == 200  # the helper sends the key
 
 
 def test_aud04_agents_reaching_for_the_key_are_asked_about():

@@ -762,11 +762,19 @@ class Watchdog:
                 rule = str(e.get("rule_id") or "")[:20] or "X01"
                 summary = str(e.get("summary") or "").removeprefix(f"{brand.NAME}: ").removeprefix(
                     f"{brand.NAME} blocked this: ")[:300]
-                await self.repo.add_signal({"session_id": sid, "actor_id": actor, "rule_id": rule,
-                                            "label": RULES.get(rule, {}).get("label", "policy_violation"),
-                                            "severity": "warn", "source": "hook", "suspected": False,
-                                            "summary": mask(summary, limit=300), "disposition": "shadow",
-                                            "created_ms": ms})
+                alerting = e.get("alert") is True  # D4B1-P2-04: a rule set to alert only, not Watch only
+                label = RULES.get(rule, {}).get("label", "policy_violation")
+                sig_id = await self.repo.add_signal({"session_id": sid, "actor_id": actor, "rule_id": rule,
+                                                     "label": label, "severity": "warn", "source": "hook",
+                                                     "suspected": False, "summary": mask(summary, limit=300),
+                                                     "disposition": "alerted" if alerting else "shadow",
+                                                     "created_ms": ms})
+                if alerting:
+                    alert = Alert(kind="alerted", agent=self.HOOK_TOOLS.get(tool, tool), label=label, rule_id=rule,
+                                  rule_name=RULES.get(rule, {}).get("name", rule), summary=mask(summary, limit=300),
+                                  session_id=sid, signal_id=sig_id, spent_usd=0.0, saved_usd=0.0, kill_ms=None,
+                                  dashboard_url=f"{self.settings.dashboard_url}/sessions/{sid}")
+                    self.spawn(self.send_alert(alert, signal_id=sig_id, session_id=sid))
                 n += 1
             except Exception:  # noqa: BLE001 - one bad line never stops the rest
                 log.debug("hook shadow line skipped", exc_info=True)

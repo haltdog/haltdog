@@ -17,7 +17,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
-from . import __version__, auditlog, brand, entitlements, pricing
+from . import __version__, apikey, auditlog, brand, entitlements, pricing
 from .alerts.channels import Alert, TelegramChannel
 from .config import LIMITS, check_limit
 from .core import SETTING_KEYS, Watchdog
@@ -252,7 +252,16 @@ async def join(body: JoinIn, request: Request) -> dict[str, Any]:
     wd = wd_of(request)
     client = request.client.host if request.client else ""
     lan = getattr(request.app.state, "lan", None)
-    if lan is not None and not is_this_computer(client):
+    # D4B1-P2-04: joining adds or renames a machine in the office, so it always needs the key or, from another
+    # computer on a --lan hub, the password shown on this computer. A program here with neither (an agent) could
+    # otherwise put a made-up machine in the office, and so could a container reaching the hub without --lan.
+    if not apikey.key_ok(request, getattr(request.app.state, "api_token", "")):
+        if lan is None:
+            raise HTTPException(401, f"Other computers can join only a {brand.NAME} started with --lan. On this "
+                                     f"computer nothing needs joining: its agents are already in the office.")
+        if is_this_computer(client):
+            raise HTTPException(401, "This computer runs the hub, so its agents are already in the office. Run "
+                                     "join on the other computer.")
         # D3-P1-09: anyone on the network could otherwise add or rename machines in the office. Agents' calls
         # still work without it; only joining asks for the password shown on this computer.
         given = body.password or request.headers.get("x-haltdog-lan-password", "")

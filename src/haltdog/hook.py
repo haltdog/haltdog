@@ -190,7 +190,8 @@ def decide(event: dict[str, Any], guarded: Iterable[str] = (),
     found = verdict(name, args, cwd, guarded, domains, other)
     if found is None and _QUIET_FOUND[0] is not None and not test:
         rule_id, short = _QUIET_FOUND[0]
-        _record_shadow(kind, session, name, short, rule_id)
+        # D4B1-P2-04: a rule set to alert only is recorded as an alert, and the server sends it
+        _record_shadow(kind, session, name, short, rule_id, alert=rule_id in _ALERTING[0])
     if found is None:
         found = _flood(name, args, session)
         if found is not None:
@@ -208,20 +209,24 @@ def decide(event: dict[str, Any], guarded: Iterable[str] = (),
 
 _LAST_RULE = [""]  # the rule behind the last verdict (this process checks one call)
 _QUIET_FOUND: list[tuple[str, str] | None] = [None]  # what a rule that only records found in the last verdict
+_ALERTING: list[set[str]] = [set()]  # the rules set to alert only, as the last _rule_states read them
 TEST_SESSION = "haltdog-test-signal"
 SHADOW_FILE = "hook-shadow.jsonl"
 _SHADOW_MAX = 512 * 1024
 
 
-def _record_shadow(kind: str, session: str, tool: str, short: str, rule_id: str) -> None:
+def _record_shadow(kind: str, session: str, tool: str, short: str, rule_id: str, *, alert: bool = False) -> None:
     """Watch only: what the hook would have asked about or blocked, for the server to show (it reads and empties
     data_dir/hook-shadow.jsonl). No command text, only the one-line summary the person would have seen."""
     try:
         path = Path(os.environ.get(f"{brand.ENV_PREFIX}DATA_DIR") or Path.home() / ".haltdog").expanduser() / SHADOW_FILE
         if path.is_file() and path.stat().st_size > _SHADOW_MAX:
             return  # the server is not running to read it; keep the file small
-        line = json.dumps({"ms": int(time.time() * 1000), "tool": kind, "session": session[:80], "name": str(tool)[:80],
-                           "rule_id": rule_id[:20], "summary": short[:300]})
+        row = {"ms": int(time.time() * 1000), "tool": kind, "session": session[:80], "name": str(tool)[:80],
+               "rule_id": rule_id[:20], "summary": short[:300]}
+        if alert:
+            row["alert"] = True
+        line = json.dumps(row)
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as f:
             f.write(line + "\n")
@@ -270,6 +275,7 @@ def _rule_states(env: Mapping[str, str] | None = None) -> tuple[set[str], set[st
             return trial, trial
     set_by_hand = {str(r) for r, _, _ in rows}
     recorded = {str(r) for r, enabled, mode in rows if enabled and mode in ("shadow", "alert")} | (trial - set_by_hand)
+    _ALERTING[0] = {str(r) for r, enabled, mode in rows if enabled and mode == "alert"}
     return {str(r) for r, enabled, mode in rows if not enabled} | recorded, recorded
 
 
