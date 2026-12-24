@@ -145,6 +145,7 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
                 log.warning("an add-on failed to start", exc_info=True)
         wd.otel = OtlpExporter.from_env(offline=settings.offline)
         if wd.otel is not None:
+            wd.otel.offline_check = lambda: wd.settings.offline
             wd.otel.start()
             log.info("exporting traces to %s", wd.otel.url)
         limits = httpx.Limits(max_connections=200, max_keepalive_connections=50)

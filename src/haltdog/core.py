@@ -852,6 +852,10 @@ class Watchdog:
                           project=project)
         if project:
             self.session_project[sid] = project
+        if "X09" not in ctx.guard.disabled_rules and self.upstream_on_this_machine(provider):
+            # D3-P1-05: a model on this computer (a local Ollama): a personal identifier never leaves it, so X09
+            # neither refuses nor stops the task (this call's own copy of the guardrails)
+            ctx.guard.disabled_rules.add("X09")
         if self.otel is not None:
             ctx.traceparent = headers.get("traceparent")
         try:
@@ -1134,6 +1138,8 @@ class Watchdog:
         if stop is not None:
             return stop
         self.note_instruction(ctx)
+        if ctx.billing == "local":  # D3-P1-05: your own hardware costs nothing, so a spent budget does not refuse it
+            return await self.personal_data_check(ctx)
         await self._first_calls_wait(ctx)
         spent = self._budget_block(ctx.actor_id, ctx.actor_name, ctx.project, ctx.guard, url, tg)
         if spent is None:
@@ -1161,12 +1167,13 @@ class Watchdog:
             return stop
         url = self.dashboard_link()
         tg = " or in Telegram" if self.settings.telegram_bot_token and self.settings.telegram_chat_id else ""
-        spent = self._budget_block(ctx.actor_id, ctx.actor_name, ctx.project, ctx.guard, url, tg)
-        if spent is not None:
-            return spent
-        spent = self._customer_block(ctx, url, tg)
-        if spent is not None:
-            return spent
+        if ctx.billing != "local":
+            spent = self._budget_block(ctx.actor_id, ctx.actor_name, ctx.project, ctx.guard, url, tg)
+            if spent is not None:
+                return spent
+            spent = self._customer_block(ctx, url, tg)
+            if spent is not None:
+                return spent
         return await self.personal_data_check(ctx)
 
     def user_stop(self, ctx: CallContext) -> Block | None:
@@ -1828,6 +1835,21 @@ class Watchdog:
         if not ids or replace:
             return None
         return await self._personal_data_gate(ctx)
+
+    def upstream_on_this_machine(self, provider: str) -> bool:
+        """The provider's address is this computer (127.0.0.1, ::1, localhost, or the Docker host from a container)."""
+        import ipaddress
+        from urllib.parse import urlparse
+        cfg = self.settings.providers.get(provider)
+        host = (urlparse(getattr(cfg, "base_url", "") or "").hostname or "").lower() if cfg else ""
+        if not host:
+            return False
+        if host in ("localhost", "host.docker.internal") or host.endswith(".localhost"):
+            return True
+        try:
+            return ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            return False
 
     _ID_SCAN_LIMIT = 5_000_000  # characters of new content per call; a bigger call is refused, not half-checked
     _ID_SCAN_INLINE = 64_000  # about 15 ms; bigger content is scanned off the event loop so other calls keep moving

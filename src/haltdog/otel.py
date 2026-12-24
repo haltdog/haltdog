@@ -205,6 +205,9 @@ class OtlpExporter:
         self.refused_status = 0
         self.paused_until = 0.0
         self._pause_s = 0.0
+        # D3-P1-05: offline mode turned on while Haltdog runs stops export to a collector on another machine
+        self.offline_check: Any = None  # a callable: is offline mode on now?
+        self._offline_said = False
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None, *, offline: bool = False,
@@ -300,6 +303,8 @@ class OtlpExporter:
     async def preflight(self) -> int:
         """An empty export at start: a collector that refuses the key is found before any span is lost. Returns the
         HTTP status (0 when unreachable; that is not a refusal, the collector may start later)."""
+        if self.blocked_offline():
+            return 0
         try:
             r = await self._post({"resourceSpans": []})
         except httpx.HTTPError as exc:
@@ -309,9 +314,29 @@ class OtlpExporter:
             self._refused(r.status_code)
         return r.status_code
 
+    def blocked_offline(self) -> bool:
+        try:
+            on = bool(self.offline_check and self.offline_check())
+        except Exception:  # noqa: BLE001 - cannot tell: do not send
+            on = True
+        if not on:
+            self._offline_said = False
+            return False
+        if (urlparse(self.url).hostname or "") in _LOOPBACK:
+            return False
+        if not self._offline_said:
+            log.warning("offline mode: trace export to %s stopped (only a collector on this machine is allowed)",
+                        urlparse(self.url).hostname)
+            self._offline_said = True
+        return True
+
     async def flush(self) -> bool:
         if not self.buffer:
             return True
+        if self.blocked_offline():
+            self.dropped += len(self.buffer)  # not kept: offline mode means it is never sent
+            self.buffer.clear()
+            return False
         if self.paused():
             return False  # the spans wait in the buffer (the oldest drop first when it is full)
         spans = [self.buffer.popleft() for _ in range(min(len(self.buffer), 512))]

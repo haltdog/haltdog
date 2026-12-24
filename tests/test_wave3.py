@@ -201,3 +201,72 @@ async def test_d3p201_the_header_reaches_the_span_through_the_proxy(tmp_path):
         await wd.drain()
         assert wd.otel.buffer[0]["parentSpanId"] == "00f067aa0ba902b7"
         await wd.otel.client.aclose()
+
+
+# ---------------------------------------------------------------------------------------------- D3-P1-05
+def _ollama_ok():
+    import httpx
+
+    from helpers import Upstream
+    return Upstream(lambda r: httpx.Response(200, json={"model": "qwen2.5:3b", "message": {"role": "assistant", "content": "ok"},
+                                                        "done": True, "done_reason": "stop", "prompt_eval_count": 10,
+                                                        "eval_count": 2}))
+
+
+async def test_d3p105_a_spent_cloud_budget_does_not_stop_a_local_model(tmp_path):
+    from haltdog.store.repository import now_ms
+    from helpers import running_app
+    async with running_app(tmp_path, _ollama_ok(), global_daily_budget_usd=1.0, daily_budget_usd=1.0) as (app, client):
+        wd = app.state.wd
+        head = {"x-haltdog-agent": "Mixed", "x-haltdog-session": "t1"}
+        wd.cost_today["mixed"] = 5.0
+        await wd.repo.meter_add(now_ms(), "mixed", cost_usd=5.0)
+        await wd._load_today()  # noqa: SLF001
+        r = await client.post("/anthropic/v1/messages", json={"model": "claude-sonnet-5-6", "max_tokens": 10,
+                                                              "messages": [{"role": "user", "content": "x"}]}, headers=head)
+        assert r.status_code in (402, 403, 429) and "spending limit set in Haltdog" in r.text  # cloud: stopped
+        r = await client.post("/ollama/api/chat", json={"model": "qwen2.5:3b", "stream": False,
+                                                        "messages": [{"role": "user", "content": "x"}]}, headers=head)
+        assert r.status_code == 200, r.text  # your own hardware: goes on
+
+
+async def test_d3p105_x09_refuse_lets_a_model_on_this_computer_see_it(tmp_path, monkeypatch):
+    from helpers import running_app
+    tfn = "123 456 782"
+    up = _ollama_ok()
+    async with running_app(tmp_path, up) as (app, client):
+        assert (await client.put("/api/v1/rules/X09", json={"enabled": True, "mode": "enforce"})).status_code == 200
+        r = await client.post("/ollama/api/chat", json={"model": "qwen2.5:3b", "stream": False,
+                                                        "messages": [{"role": "user", "content": f"My TFN is {tfn}"}]})
+        assert r.status_code == 200 and tfn.encode() in up.requests[-1].content  # it stays on this computer
+        wd = app.state.wd
+        assert wd.upstream_on_this_machine("ollama") and not wd.upstream_on_this_machine("anthropic")
+        monkeypatch.setattr(wd.settings.providers["ollama"], "base_url", "http://192.168.0.63:11434")  # another computer
+        r = await client.post("/ollama/api/chat", json={"model": "qwen2.5:3b", "stream": False,
+                                                        "messages": [{"role": "user", "content": f"My TFN is {tfn}"}]})
+        assert r.status_code == 403 and "kept this request from the model" in r.text and "tax file number" in r.text
+
+
+async def test_d3p105_offline_turned_on_while_running_stops_trace_export(tmp_path):
+    import httpx
+
+    from haltdog.otel import OtlpExporter
+    from helpers import running_app
+    posted = []
+    async with running_app(tmp_path) as (app, client):
+        wd = app.state.wd
+        exp = OtlpExporter("http://collector.example:4318/v1/traces", {}, protocol="http/json",
+                           client=httpx.AsyncClient(transport=httpx.MockTransport(lambda r: posted.append(r) or httpx.Response(200))))
+        exp.offline_check = lambda: wd.settings.offline
+        _span(exp)
+        assert await exp.flush() and len(posted) == 1
+        assert (await client.put("/api/v1/settings", json={"offline": True})).status_code == 200
+        _span(exp)
+        assert await exp.flush() is False and len(posted) == 1 and not exp.buffer
+        local = OtlpExporter("http://127.0.0.1:4318/v1/traces", {}, protocol="http/json",
+                             client=httpx.AsyncClient(transport=httpx.MockTransport(lambda r: posted.append(r) or httpx.Response(200))))
+        local.offline_check = lambda: wd.settings.offline
+        _span(local)
+        assert await local.flush() and len(posted) == 2  # a collector on this computer is fine offline
+        await exp.client.aclose()
+        await local.client.aclose()

@@ -48,6 +48,11 @@
   unreachable collector is not a refusal. On shutdown every waiting span is sent, not only the first 512 (D3B-P1-04).
 - **Spans join the agent's own trace** (D3-P2-01). A call that carries a W3C `traceparent` header is exported in
   that trace, under that parent span, so Haltdog's model call shows up inside the agent's trace in your tracing tool.
+- **A model on your own computer** (D3-P1-05). A spent dollar budget (an agent's, a project's, everyone's or a
+  customer's) no longer refuses calls to a local model such as Ollama, which costs nothing. X09 does not refuse or
+  stop a call whose model runs on this computer (127.0.0.1, `localhost`, the Docker host), as the identifier never
+  leaves it; an Ollama on another computer is still checked. Offline mode turned on in the dashboard now also stops
+  trace export to a collector on another computer at once, not only after a restart.
 
 ## 0.3.1 (2026-12-24)
 
