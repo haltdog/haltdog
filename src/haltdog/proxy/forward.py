@@ -201,6 +201,15 @@ def _is_usage_only_chunk(data: Any) -> bool:
 
 
 def block_response(ctx_protocol: str, kind: str, block: Block) -> JSONResponse:
+    if block.retry_after:  # D3B-P1-08: the calls on their way finish soon; SDKs wait and send it again by themselves
+        payload = block_payload(ctx_protocol, kind, block.message, block.code)
+        if ctx_protocol == "anthropic":
+            payload["error"]["type"] = "rate_limit_error"
+        elif ctx_protocol == "gemini":
+            payload["error"].update({"code": 429, "status": "RESOURCE_EXHAUSTED"})
+        return JSONResponse(payload, status_code=429,
+                            headers={"x-should-retry": "true", "x-haltdog-blocked": block.code,
+                                     "retry-after": str(block.retry_after)})
     return JSONResponse(
         block_payload(ctx_protocol, kind, block.message, block.code),
         status_code=403,
@@ -217,9 +226,10 @@ def _client_wants_usage(body: bytes) -> bool:
 
 
 def stopped_response(ctx: CallContext, block: Block, body: bytes = b"", query: str = "") -> Response:
-    """The agent's customer reply as a normal assistant message when it has one; otherwise the error."""
+    """The agent's customer reply as a normal assistant message when it has one; otherwise the error. A wait for
+    calls still on their way is never answered with it: the call goes through a moment later."""
     text = ctx.guard.customer_reply
-    if text:
+    if text and not block.retry_after:
         info = ctx.request
         try:
             usage_chunk = info.stream and not ctx.hide_usage_chunk and _client_wants_usage(body)

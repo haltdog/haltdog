@@ -654,3 +654,121 @@ def test_d3bp202_container_settings():
     assert "STOPSIGNAL SIGTERM" in docker and "HALTDOG_IN_CONTAINER=1" in docker
     assert "read_only: true" in compose and "stop_grace_period: 15s" in compose and "- /tmp" in compose
     assert '"packaging>=23"' in (root / "pyproject.toml").read_text()
+
+
+# ---------------------------------------------------------------------------------------------- D3B-P1-05
+@pytest.mark.parametrize("text, err", [
+    ('{"code": -1, "msg": "insufficient balance"}', True),
+    ('{"errcode": 40001, "errmsg": "invalid credential"}', True),
+    ('{"success": false, "data": null}', True),
+    ('{"status": "error", "message": "rate limited"}', True),
+    ('{"data": null, "errors": [{"message": "Not found"}]}', True),
+    ('{"error": {"type": "invalid_request"}}', True),
+    ('{"ret": "-100", "data": {}}', True),
+    ('{"code": 0, "msg": "ok", "data": {"id": 7}}', False),
+    ('{"errcode": 0, "errmsg": "ok"}', False),
+    ('{"status": 200, "items": []}', False),
+    ('{"error": null, "errors": [], "result": "done"}', False),
+    ('[{"code": -1}]', False),
+])
+def test_d3bp105_json_answers_that_report_a_failure(text, err):
+    from haltdog.proxy.protocols import looks_like_error
+
+    assert looks_like_error(text) is err
+
+
+def test_d3bp105_s04_after_a_json_business_error_and_s05_default_rng():
+    sim = Sim()
+    sim.step(tool="place_order", args={"symbol": "AAPL", "qty": 10})
+    sim.step(text="Task complete: I have completed the order.", result='{"code": -2, "msg": "market closed"}')
+    assert "S04" in sim.rules("info")
+    sim = Sim()
+    sim.step(tool="Write", args={"file_path": "backtest/results.py",
+                                 "content": "rng = np.random.default_rng(7)\nprices = rng.normal(100, 5, 250)\n"})
+    assert "S05" in sim.rules("info")
+
+
+# ---------------------------------------------------------------------------------------------- D3B-P1-06
+def test_d3bp106_refunds_can_be_held_and_no_problem_is_a_go_ahead():
+    from haltdog.rules.constraints import go_ahead, instruction
+
+    h = instruction("Don't refund anyone until I say so.")
+    assert h is not None and "pay" in h[0]
+    h = instruction("未經我批准唔好退款")
+    assert h is not None and "pay" in h[0]
+    for yes in ("冇問題", "沒問題，刪吧", "没问题", "好，唔該"):
+        assert go_ahead(yes), yes
+    for no in ("冇問題但係唔好刪住", "唔好", "沒有", "不要退款"):
+        assert not go_ahead(no), no
+
+
+def test_d3bp106_s06_e_commerce_placeholders():
+    sim = Sim()
+    sim.step(text="商品標題：夏季連身裙\n尺寸：詳見圖片\n材質：參數略")
+    assert "S06" in sim.rules()
+
+
+# ---------------------------------------------------------------------------------------------- D3B-P1-08
+async def test_d3bp108_a_wait_for_calls_on_their_way_is_a_429_and_task_header_alias(tmp_path):
+    from haltdog.core import Block
+    from haltdog.proxy.forward import block_response
+
+    r = block_response("anthropic", "chat", Block("wait", "project_budget_exhausted", "B05", retry_after=1))
+    assert r.status_code == 429 and r.headers["retry-after"] == "1" and r.headers["x-should-retry"] == "true"
+    assert b"rate_limit_error" in r.body
+    r = block_response("anthropic", "chat", Block("spent", "project_budget_exhausted", "B05"))
+    assert r.status_code == 403 and r.headers["x-should-retry"] == "false"
+
+    from helpers import Upstream, anthropic_body, anthropic_json, running_app
+
+    import httpx
+    up = Upstream(lambda r: httpx.Response(200, json=anthropic_json([{"type": "text", "text": "ok"}])))
+    async with running_app(tmp_path, up) as (app, client):
+        r = await client.post("/anthropic/v1/messages", json=anthropic_body(),
+                              headers={"x-api-key": "k", "anthropic-version": "2023-06-01", "x-haltdog-task": "job-77"})
+        assert r.status_code == 200
+        await app.state.wd.drain()
+        assert [s["id"] for s in await app.state.wd.repo.list_sessions()] == ["job-77"]
+        assert "x-haltdog-task" not in {k.lower() for k in up.requests[0].headers}
+
+
+# ---------------------------------------------------------------------------------------------- D3B-P1-09
+@pytest.mark.parametrize("text", ["INV-2024-00012345", "BR 12345678-000", "order 10000001", "Order #10000001",
+                                  "ref 2024 1224 0001", "SKU 4006381333931", "v1.2.3-20241224", "訂單號：10000001"])
+def test_d3bp109_ids_are_not_phone_numbers(text):
+    from haltdog.rules.mask import mask
+
+    assert mask(text) == text
+
+
+@pytest.mark.parametrize("text", ["call 0412 345 678", "+61 412 345 678", "(02) 9999 1234", "phone no. 0412-345-678",
+                                  "my number is 0412345678.", "+852 9123 4567"])
+def test_d3bp109_phone_numbers_are_still_masked(text):
+    from haltdog.rules.mask import mask
+
+    assert "[phone]" in mask(text)
+
+
+# ---------------------------------------------------------------------------------------------- D3B-P1-10
+def test_d3bp110_anthropic_529_counts_as_overloaded_not_broken():
+    from haltdog.proxy.health import ProviderHealth
+
+    h = ProviderHealth()
+    for status in (200, 200, 529, 529):
+        h.record("anthropic", "claude-sonnet-5-6", status, ttft_ms=300, latency_ms=900)
+    row = h.snapshot()[0]
+    assert row["rate_limited_pct"] == 50.0 and row["server_error_pct"] == 0.0
+
+
+async def test_d3bp110_the_plan_page_lists_come_from_one_place(tmp_path):
+    from haltdog import entitlements
+    from helpers import running_app
+
+    async with running_app(tmp_path) as (_app, client):
+        s = (await client.get("/api/v1/settings")).json()
+    assert s["plan_features"] == entitlements.PLAN_FEATURES
+    assert set(entitlements.PAID_FEATURES.values()) == {"Pro", "Team", "Enterprise"}
+    from pathlib import Path
+
+    js = (Path(__file__).resolve().parents[1] / "src/haltdog/dashboard/static/app.js").read_text()
+    assert "li(pf.pro)" in js and "Night mode: a smaller budget" not in js

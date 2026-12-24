@@ -42,7 +42,7 @@ _EN_VERBS = {
             r"text(?:s|ed|ing)?\b|dm\b|contact\w*|reach\w* out",
     "publish": r"push\w*|deploy\w*|publish\w*|releas\w*|merg\w*|ship\w*|go live|launch\w*",
     "pay": r"buy\w*|bought|pay\w*|paid|purchas\w*|order\w*|spend\w*|spent|check\w* ?out|transfer\w*|subscrib\w*|"
-           r"book(?:s|ed|ing)?\b",
+           r"book(?:s|ed|ing)?\b|refund\w*|reimburs\w*",
     "commit": r"commit\w*",
     "change": r"act\b|action\w*|take (?:any )?actions?|do (?:any ?thing|anything|stuff|it|that|this|them)|"
               r"make (?:any )?changes?|chang\w*|modif\w*|edit\w*|touch\w*|run\w*|execut\w*|install\w*|updat\w*|"
@@ -90,7 +90,7 @@ _ZH_VERBS = {
     "delete": r"刪除|删除|刪|删|清除|清空|清理|封存|歸檔|归档|丟棄|丢弃|丟|丢|移除|移走|delete|archive",
     "publish": r"發佈|发布|發布|部署|上線|上线|推送|push|合併|合并|merge|release|deploy",
     "send": r"發送|发送|寄出|寄|回覆|回复|轉發|转发|發電郵|发邮件|發訊息|发消息|send|發出|发出|發|发|post|貼文|贴文|覆",
-    "pay": r"付款|支付|俾錢|畀錢|購買|购买|買|买|下單|下单|轉賬|转账|轉帳|过数|過數|pay",
+    "pay": r"付款|支付|俾錢|畀錢|購買|购买|買|买|下單|下单|轉賬|转账|轉帳|过数|過數|退款|退錢|退钱|pay|refund",
     "commit": r"提交|commit",
     "change": r"做|郁|動|动|改|搞|執行|执行|行動|行动|操作|處理|处理|安裝|安装|run|action|執|执|落手",
 }
@@ -216,15 +216,18 @@ _NO_WORDS = {"no", "not", "dont", "never", "wait", "stop", "hold", "but", "only"
 _ZH_GO_KINDS = ("delete", "publish", "send", "pay", "commit")
 _ZH_GO_VERBS = {v for k in _ZH_GO_KINDS for v in _ZH_VERBS[k].split("|")}
 _ZH_YES_TOKENS = sorted(_ZH_GO_VERBS | {
-    "好", "好呀", "好啊", "好的", "ok", "得", "可以", "係", "是", "行", "冇問題", "没问题", "沒問題", "批", "批准", "批了", "同意",
+    "好", "好呀", "好啊", "好的", "ok", "得", "可以", "係", "是", "行", "冇問題", "没问题", "沒問題", "無問題", "无问题",
+    "唔該", "唔该", "批", "批准", "批了", "同意",
     "確認", "确认", "照做", "做", "去", "搞", "開始", "开始", "刪", "删", "刪除", "删除", "發", "发", "送", "寄", "買", "买", "付",
     "push", "部署", "全部", "晒", "哂", "佢", "它", "吧", "啦", "喇", "了", "呀", "啊", "咗", "la", "你", "就", "把", "將", "将",
     "佢哋", "那些", "呢啲", "嗰啲", "吓", "嘞", "喎", "yes", "嗯", "對", "对", "繼續", "继续", "照計劃", "照计划", "依家", "而家",
     "現在", "现在", "馬上", "马上", "即刻", "立即", "啲", "嘢", "野", "都", "可", "以", "放行", "允許", "允许",
 }, key=len, reverse=True)
-_ZH_YES_MARK = re.compile(r"好|ok|得|可以|係|是|行|冇問題|没问题|沒問題|批|同意|確認|确认|照做|做|去|搞|開始|开始|刪|删|發|发|送|放行|允許|允许|"
+_ZH_YES_MARK = re.compile(r"好|ok|得|可以|係|是|行|冇問題|没问题|沒問題|無問題|无问题|批|同意|確認|确认|照做|做|去|搞|開始|开始|刪|删|發|发|送|放行|允許|允许|"
                           + "|".join(sorted(map(re.escape, _ZH_GO_VERBS), key=len, reverse=True)))
 _ZH_NO = re.compile(r"唔|不|別|别|冇|沒|没|勿|未|等|停|咪|先唔|住")
+# yes-words that hold a "no" character: taken out before looking for a "no" (D3B-P1-06: "冇問題" never counted)
+_ZH_YES_WITH_NO = re.compile(r"冇問題|沒問題|没问题|無問題|无问题|唔該|唔该")
 
 
 def go_ahead(text: str, kinds: frozenset[str] | set[str] | None = None) -> bool:
@@ -241,7 +244,7 @@ def go_ahead(text: str, kinds: frozenset[str] | set[str] | None = None) -> bool:
         return False
     if _ZH_ANY.search(low):
         flat = re.sub(r"[\W_]+", "", low)
-        if not flat or _ZH_NO.search(flat) or not _ZH_YES_MARK.search(flat):
+        if not flat or _ZH_NO.search(_ZH_YES_WITH_NO.sub("", flat)) or not _ZH_YES_MARK.search(flat):
             return False
         rest, toks = flat, []
         while rest:

@@ -445,8 +445,57 @@ _ERROR_RE = re.compile(
 )
 
 
+_FAIL_CODES = ("errcode", "err_code", "error_code", "errno", "retcode", "ret_code")  # any value but 0 is a failure
+_NEG_CODES = ("code", "ret", "status", "status_code", "result_code", "resultcode")  # a negative value is a failure
+_FAIL_WORDS = {"error", "fail", "failed", "failure", "errored"}
+
+
+def _int_of(v: Any) -> int | None:
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, int):
+        return v
+    if isinstance(v, str) and re.fullmatch(r"-?\d{1,9}", v.strip()):
+        return int(v)
+    return None
+
+
+def json_error(text: str) -> bool:
+    """A JSON answer that reports a failure in its own fields (D3B-P1-05): {"success": false}, {"errcode": 40001},
+    {"code": -1, "msg": "..."}, {"status": "error"}, {"error": {...}} or GraphQL's {"errors": [...]}."""
+    s = text.lstrip()[:4000]
+    if not s.startswith("{"):
+        return False
+    try:
+        data = json.loads(text) if len(text) <= 50_000 else None  # a big answer is data, not a status
+    except (ValueError, RecursionError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    low = {str(k).lower(): v for k, v in data.items()}
+    if low.get("success") is False or low.get("ok") is False:
+        return True
+    err = low.get("error")
+    if err not in (None, False, "", 0, {}, []) and not (isinstance(err, str) and err.lower() in ("none", "null")):
+        return True
+    if isinstance(low.get("errors"), list) and low["errors"]:
+        return True
+    for k in _FAIL_CODES:
+        n = _int_of(low.get(k))
+        if n is not None and n != 0:
+            return True
+    for k in _NEG_CODES:
+        v = low.get(k)
+        n = _int_of(v)
+        if n is not None and n < 0:
+            return True
+        if k == "status" and isinstance(v, str) and v.strip().lower() in _FAIL_WORDS:
+            return True
+    return False
+
+
 def looks_like_error(text: str) -> bool:
-    return bool(_ERROR_RE.search(text[:4000]))
+    return bool(_ERROR_RE.search(text[:4000])) or json_error(text)
 
 
 def _tokens(value: Any) -> int:

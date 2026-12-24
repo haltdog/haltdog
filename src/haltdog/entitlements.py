@@ -15,17 +15,34 @@ FREE_FEATURES = {
     "shadow_mode", "per_agent_rules", "provider_health",
 }
 
-CLOUD_FEATURES = {
-    "cloud_sync": "Pro",
-    "multi_machine_dashboard": "Pro",
-    "hosted_semantic_audit": "Pro",
-    "slack_alerts": "Pro",
-    "monthly_roi_report": "Pro",
+# What each paid plan adds: one list, read by the Plan page (D3B-P1-10), so the dashboard can't promise more
+# than the add-on does. Pro is the haltdog-pro add-on; Team and Enterprise are not sold yet (waitlist / talk to us).
+PAID_FEATURES = {
+    "team_alerts": "Pro",
+    "night_mode": "Pro",
+    "monthly_report": "Pro",
+    "audit_pack": "Pro",
+    "machines_15": "Team",
     "team_roles": "Team",
     "cross_project_budgets": "Team",
     "multi_approver": "Team",
-    "audit_reports_180d": "Business",
+    "private_deployment": "Enterprise",
     "sso": "Enterprise",
+    "compliance_packs": "Enterprise",
+}
+
+# The Plan page's lists, in the order shown.
+PLAN_FEATURES = {
+    "free": ["Kill switch and every rule", "Telegram and webhook alerts", "Dashboard, demo and report cards",
+             "Unlimited local traffic", "Community support on GitHub"],
+    "pro": ["Everything in Free", "Team alerts in Slack, Microsoft Teams, Discord and email",
+            "Night mode: a smaller budget and quicker stops while you sleep",
+            "A monthly report of spend, savings and every stop, sent to your team on the 1st",
+            "A monthly audit pack your auditor can check offline",
+            "Turns on from your license key on your own computer, no account"],
+    "team": ["Everything in Pro", "Up to 15 machines", "Roles: admin, member, read-only",
+             "Shared budgets across projects", "Two-person approval for resumes"],
+    "enterprise": ["Private deployment", "Single sign-on", "Compliance report packs", "Dedicated support and onboarding"],
 }
 
 

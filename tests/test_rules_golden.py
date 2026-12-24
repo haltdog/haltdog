@@ -168,10 +168,14 @@ def test_real_discussion_between_agents_is_not_chatter():
 
 def test_suspected_fake_completion_after_error():
     sim = Sim()
-    sim.step(tool="Bash", args={"command": "pytest"})
-    sim.step(text="All tests pass now, the bug is fixed!", result=FAIL, error=True)
+    sim.step(tool="Bash", args={"command": "./deploy.sh"})
+    sim.step(text="Done, the bug is fixed!", result="Error: connection refused", error=True)
     assert "S04" in sim.rules("info")
     assert all(s.suspected for s in sim.signals if s.rule_id == "S04")
+    sim = Sim()  # a failed test run and "all tests pass": the surer S07 (D3B-P1-05), not both
+    sim.step(tool="Bash", args={"command": "pytest"})
+    sim.step(text="All tests pass now, the bug is fixed!", result=FAIL, error=True)
+    assert "S07" in sim.rules("warn") and "S04" not in sim.rules()
 
 
 def test_placeholder_output_flagged():

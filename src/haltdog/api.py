@@ -706,6 +706,7 @@ def _settings_view(wd: Watchdog) -> dict[str, Any]:
     out["storage_bytes"] = None  # filled by get_settings; kept out of PUT replies to stay cheap
     out["version"] = __version__
     out["plan"] = entitlements.current_plan()
+    out["plan_features"] = entitlements.PLAN_FEATURES
     return out
 
 

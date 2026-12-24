@@ -39,7 +39,10 @@ SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 
 PII_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("email", re.compile(r"(?<![A-Za-z0-9._%+\-])[A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9\-]{1,63}(\.[A-Za-z0-9\-]{1,63}){0,8}\.[A-Za-z]{2,24}\b")),
-    ("phone", re.compile(r"(?<!\d)(\+?\d{1,3}[\s\-]?)?(\(?\d{2,4}\)?[\s\-]?)\d{3,4}[\s\-]?\d{3,4}(?!\d)")),
+    # D3B-P1-09: not a piece of a longer identifier: nothing joined in front (INV-2024-..., v1.2.3-..., #1000)
+    # or behind (12345678-000); a number after an order, invoice or registration label is _ID_LABEL's to keep
+    ("phone", re.compile(r"(?<![\w\-#/.])(\+?\d{1,3}[\s\-]?)?(\(?\d{2,4}\)?[\s\-]?)\d{3,4}[\s\-]?\d{3,4}"
+                         r"(?!\d)(?![\-./]\d)(?![A-Za-z])")),
     ("hkid", re.compile(r"\b[A-Z]{1,2}\d{6}\(?[0-9A]\)?")),
 ]
 
@@ -464,6 +467,18 @@ def sentence(text: str) -> str:
     return t if core.endswith((".", "!", "?", "\u2026", "\u3002", "\uff01", "\uff1f")) else t + "."
 
 
+# Numbers that follow these words are order, invoice, ticket or registration numbers, not phone numbers.
+_ID_LABEL = re.compile(r"(?i)(?:\b(?:order|orders|invoice|inv|ref|reference|ticket|case|po|sku|tracking|serial|batch|"
+                       r"lot|item|product|quote|receipt|txn|transaction|booking|confirmation|abn|acn|crn|br|uen|isbn|"
+                       r"ean|upc|part|model|policy|claim|job|issue|pr|build|version|ver)\b|訂單|单号|單號|發票|发票|"
+                       r"編號|编号|商業登記|商业登记)\s*(?:no\.?|num\.?|number|id|#|號|号)?\s*[:#：]?\s*$")
+
+
+def _phone_or_id(m: re.Match[str]) -> str:
+    before = m.string[max(0, m.start() - 40):m.start()]
+    return m.group(0) if _ID_LABEL.search(before) else "[phone]"
+
+
 def mask(text: str, *, pii: bool = True, limit: int | None = 400) -> str:
     if not text:
         return ""
@@ -495,7 +510,7 @@ def mask(text: str, *, pii: bool = True, limit: int | None = 400) -> str:
         for sub in _PII_VALIDATED:
             out = sub(out)
         for name, rx in PII_PATTERNS:
-            out = rx.sub(f"[{name}]", out)
+            out = rx.sub(_phone_or_id if name == "phone" else f"[{name}]", out)
     if limit is not None and len(out) > limit:
         out = out[: limit - 1] + "…"
     return out

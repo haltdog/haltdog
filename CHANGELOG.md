@@ -101,6 +101,23 @@
 - **Container** (D3B-P2-02). The image stops on SIGTERM; `docker-compose.yml` runs it read-only with `/tmp` in
   memory and gives it 15 seconds to write its last calls. The licence check's `packaging` is a declared dev
   dependency.
+- **Failures an API reports in its own answer** (D3B-P1-05). A tool result such as `{"code": -1, "msg": ...}`,
+  `{"errcode": 40001}`, `{"success": false}`, `{"status": "error"}` or GraphQL `errors` counts as an error, so
+  "done" right after one is reported (S04). When the agent says the tests pass after a failed test run, the surer
+  S07 is reported instead of S04. Made-up data also covers `np.random.default_rng()` (S05).
+- **Refunds and "冇問題"** (D3B-P1-06). "Don't refund anyone until I say" (未經我批准唔好退款) holds refunds;
+  "冇問題", "沒問題" and "好，唔該" now count as a go-ahead (the "no" inside them stopped them before). Shop copy that
+  says 詳見圖片 or 參數略 instead of the details is flagged as a placeholder (S06).
+- **A budget wait is a 429** (D3B-P1-08). When only the calls already on their way would take an agent, project or
+  everyone past a budget, the call is answered 429 with `Retry-After: 1` (a rate limit error for Anthropic clients),
+  so SDKs send it again by themselves; a support bot's customer reply is kept for real stops. `x-haltdog-task`
+  names a task like `x-haltdog-session`.
+- **Order and invoice numbers are not phone numbers** (D3B-P1-09). `INV-2024-00012345`, `BR 12345678-000`,
+  "order 10000001" and other numbers after an order, invoice, ticket or registration label are kept as they are in
+  stored evidence; phone numbers are still masked.
+- **Anthropic's 529 means overloaded** (D3B-P1-10): provider health counts it with rate limits, not as a server
+  failure. The Plan page's lists come from one place in the code (`entitlements.PLAN_FEATURES`), with the same
+  words as before.
 
 ## 0.3.1 (2026-12-24)
 

@@ -11,6 +11,8 @@ import time
 from collections import deque
 from dataclasses import dataclass
 
+BUSY = (429, 529)  # rate limited, or (Anthropic) overloaded: the provider asks to slow down
+
 
 @dataclass
 class Sample:
@@ -51,8 +53,9 @@ class ProviderHealth:
             if not recent:
                 continue
             n = len(recent)
-            r429 = sum(1 for s in recent if s.status == 429) / n
-            r5xx = sum(1 for s in recent if s.status >= 500 or s.status == 0) / n
+            # D3B-P1-10: Anthropic's 529 "overloaded" is the provider asking to slow down, like 429, not a failure
+            r429 = sum(1 for s in recent if s.status in BUSY) / n
+            r5xx = sum(1 for s in recent if (s.status >= 500 and s.status not in BUSY) or s.status == 0) / n
             timeouts = sum(1 for s in recent if s.error_kind == "timeout") / n
             ttfts = [s.ttft_ms for s in recent if s.ttft_ms is not None and 200 <= s.status < 300]
             tps = [s.tokens_per_s for s in recent if s.tokens_per_s]

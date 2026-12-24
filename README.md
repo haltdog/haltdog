@@ -114,7 +114,7 @@ How much time Haltdog adds: `python scripts/bench_overhead.py` runs one Haltdog 
 100 agents calling it at once. On a 4-core cloud machine its own checks took 1.5 ms at the 95th percentile, and
 one worker took about 590 calls a second when the provider answered at once.
 
-Optional headers: `x-haltdog-agent: <name>` names the agent, `x-haltdog-session: <id>` (or `x-haltdog-run`, for
+Optional headers: `x-haltdog-agent: <name>` names the agent, `x-haltdog-session: <id>` (or `x-haltdog-task`, or `x-haltdog-run`, for
 example a LangGraph run id) groups calls into one task, `x-haltdog-project: <name>` shows the project in alerts and
 gives it its own budget, and `x-haltdog-user: <id>` keeps each end user's conversation apart for support bots (only
 hashed, never stored). Without them Haltdog detects agents and tasks automatically.

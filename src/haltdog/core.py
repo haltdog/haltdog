@@ -176,6 +176,7 @@ class Block:
     code: str
     rule_id: str | None = None
     detail: str = ""  # what was found, for the alert (never the data itself)
+    retry_after: int = 0  # seconds: a refusal that passes by itself (calls still on their way), answered 429
 
 
 @dataclass
@@ -919,7 +920,8 @@ class Watchdog:
             info.end_user = user[:200]  # only hashed into the automatic task id, never stored
         if user and not info.customer:
             info.customer = user[:200]
-        sid = (headers.get(f"{brand.HEADER_PREFIX}session") or headers.get(f"{brand.HEADER_PREFIX}run")
+        sid = (headers.get(f"{brand.HEADER_PREFIX}session") or headers.get(f"{brand.HEADER_PREFIX}task")  # D3B-P1-08
+               or headers.get(f"{brand.HEADER_PREFIX}run")
                or headers.get("x-claude-code-session-id") or headers.get("x-session-id")
                or headers.get("x-conversation-id"))
         if sid:
@@ -1780,10 +1782,12 @@ class Watchdog:
         held_a, held_p, worst_a, worst_p = self._held(ctx.actor_id, ctx.project)
         agent_block = Block(f"{_BUDGET_LEAD}agent '{ctx.actor_name}' would pass its daily budget of "
                             f"{self.money(agent_budget)} with the calls it already has running. Wait for them to finish; "
-                            f"a person can raise the budget at {url}{tg}.", "budget_exhausted", "B01")
+                            f"a person can raise the budget at {url}{tg}.", "budget_exhausted", "B01",
+                            retry_after=1)  # D3B-P1-08: it passes once those calls are counted
         project_block = Block(f"{_BUDGET_LEAD}project '{ctx.project}' would pass its daily budget of "
                               f"{self.money(project_budget)} with the calls already running. Wait for them to finish; a "
-                              f"person can raise the budget at {url}/agents{tg}.", "project_budget_exhausted", "B05")
+                              f"person can raise the budget at {url}/agents{tg}.", "project_budget_exhausted", "B05",
+                              retry_after=1)
         # (spent, likely on the way, most on the way, budget, the refusal)
         checks = []
         if agent_budget > 0:
@@ -1794,7 +1798,8 @@ class Watchdog:
         if global_budget > 0:
             global_block = Block(f"{_BUDGET_LEAD}all agents together would pass today's total budget of "
                                  f"{self.money(global_budget)} with the calls already running. Wait for them to finish; a "
-                                 f"person can raise it at {url}/settings{tg}.", "global_budget_exhausted", "B06")
+                                 f"person can raise it at {url}/settings{tg}.", "global_budget_exhausted", "B06",
+                                 retry_after=1)
             checks.append((self._global_spent(), sum(v[2] for v in self.holds.values()),
                            sum(v[3] for v in self.holds.values()), global_budget, global_block))
         for spent, held, _most, budget, block in checks:

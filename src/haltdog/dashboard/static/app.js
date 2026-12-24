@@ -728,7 +728,7 @@ ${rulePackCard(pk)}
       if (!p.models.length) return "No traffic in the last 15 minutes.";
       const worst = p.models.reduce((w, m) => rank[m.light] > rank[w.light] ? m : w, p.models[0]);
       if (p.light === "green") return HEALTHY_LINES[p.name] || "Responses are arriving on time.";
-      if (worst.rate_limited_pct >= 5) return `${worst.rate_limited_pct}% of requests hit a rate limit.`;
+      if (worst.rate_limited_pct >= 5) return `${worst.rate_limited_pct}% of requests hit a rate limit or an overloaded provider.`;
       if (worst.server_error_pct >= 5) return `${worst.server_error_pct}% of requests failed.`;
       return "Responses are slower than usual.";
     };
@@ -995,15 +995,16 @@ ${rulePackCard(pk)}
     const [s, addons] = await Promise.all([api("/settings"), api("/addons").catch(() => [])]);
     const addonRows = addons.length ? `<table class="kv" style="margin-top:12px"><tbody>${addons.map((a) => `<tr><td><b>${esc(a.name)}</b> <span class="mono muted">${esc(a.version || "")}</span></td><td>${a.ok ? (a.licensed === false ? status("orange", "Installed · no license yet") : status("green", a.to ? `Active · ${a.to}` : "Active")) : status("red", a.error || "Did not load")}</td></tr>`).join("")}</tbody></table>` : "";
     const yr = billing === "year";
-    const li = (items) => `<ul>${items.map((t) => `<li>${icon("check")}<span>${esc(t)}</span></li>`).join("")}</ul>`;
+    const li = (items) => `<ul>${(items || []).map((t) => `<li>${icon("check")}<span>${esc(t)}</span></li>`).join("")}</ul>`;
+    const pf = s.plan_features || {};  // one list for the dashboard and the add-on (entitlements.PLAN_FEATURES)
     root.innerHTML = pageHead("Local features are free forever.", "Every safety rule, the kill switch, alerts, reports and unlimited local traffic are included.") +
       `<div class="row between" style="margin-bottom:18px"><div><h2 style="font-size:20px">${esc(String(s.plan.label).split(" ·")[0])} is active on this machine.</h2><p class="muted" style="font-size:13px;margin-top:4px">US dollars · The first 50 customers qualify for founder pricing.</p></div>
         <div class="seg" role="group" aria-label="Billing"><button type="button" data-bill="monthly" aria-pressed="${!yr}">Monthly</button><button type="button" data-bill="year" aria-pressed="${yr}">12 months</button></div></div>
       <div class="plans">
-        <div class="plan"><div class="kicker">Self-hosted</div><h3>Free</h3><div class="price">$0</div><div class="per">Forever</div><button class="btn quiet" type="button" disabled>Current plan</button>${li(["Kill switch and every rule", "Telegram and webhook alerts", "Dashboard, demo and report cards", "Unlimited local traffic", "Community support on GitHub"])}</div>
-        <div class="plan rec"><div class="kicker">Recommended</div><h3>Pro · Founder</h3><div class="price">${yr ? "$49" : "$19"}</div><div class="per">${yr ? "Once for 12 months" : "Per month"}</div><button class="btn primary" type="button" id="founder-btn">Become a founder</button>${li(["Everything in Free", "Team alerts in Slack, Microsoft Teams, Discord and email", "Night mode: a smaller budget and quicker stops while you sleep", "A monthly report of spend, savings and every stop, sent to your team on the 1st", "A monthly audit pack your auditor can check offline", "Turns on from your license key on your own computer, no account"])}</div>
-        <div class="plan"><div class="kicker">2 to 15 people</div><h3>Team</h3><div class="price">$59</div><div class="per">Per month · flat price</div><a class="btn" href="mailto:support@haltdog.com?subject=Haltdog%20Team%20waitlist">Join the waitlist</a>${li(["Everything in Pro", "Up to 15 machines", "Roles: admin, member, read-only", "Shared budgets across projects", "Two-person approval for resumes"])}</div>
-        <div class="plan"><div class="kicker">Annual agreement</div><h3>Enterprise</h3><div class="price">Custom</div><div class="per">Private deployment</div><a class="btn" href="mailto:support@haltdog.com?subject=Haltdog%20Enterprise">Talk to us</a>${li(["Private deployment", "Single sign-on", "Compliance report packs", "Dedicated support and onboarding"])}</div>
+        <div class="plan"><div class="kicker">Self-hosted</div><h3>Free</h3><div class="price">$0</div><div class="per">Forever</div><button class="btn quiet" type="button" disabled>Current plan</button>${li(pf.free)}</div>
+        <div class="plan rec"><div class="kicker">Recommended</div><h3>Pro · Founder</h3><div class="price">${yr ? "$49" : "$19"}</div><div class="per">${yr ? "Once for 12 months" : "Per month"}</div><button class="btn primary" type="button" id="founder-btn">Become a founder</button>${li(pf.pro)}</div>
+        <div class="plan"><div class="kicker">2 to 15 people</div><h3>Team</h3><div class="price">$59</div><div class="per">Per month · flat price</div><a class="btn" href="mailto:support@haltdog.com?subject=Haltdog%20Team%20waitlist">Join the waitlist</a>${li(pf.team)}</div>
+        <div class="plan"><div class="kicker">Annual agreement</div><h3>Enterprise</h3><div class="price">Custom</div><div class="per">Private deployment</div><a class="btn" href="mailto:support@haltdog.com?subject=Haltdog%20Enterprise">Talk to us</a>${li(pf.enterprise)}</div>
       </div>
       <p style="margin-top:18px;font-size:14px"><b>Pro · Founder</b>&nbsp;&nbsp; ${yr ? "US$49 once for 12 months, with no automatic renewal. Before it ends, continue at US$19/month." : "US$19/month for as long as you stay subscribed, or US$49 once for 12 months."} Standard Pro is US$39/month after the founder seats.</p>
       <p class="fine" style="margin-top:8px">Prices in US dollars. Sales tax, VAT or GST is calculated at checkout. 14-day money-back guarantee, see the <a href="https://haltdog.com/refund" target="_blank" rel="noopener">refund policy</a>. Our order process is conducted by our online reseller Paddle.com. Paddle.com is the Merchant of Record for all our orders.</p>
