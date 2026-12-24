@@ -34,3 +34,36 @@ def test_p01_a_model_called_straight_from_the_shell_goes_around_haltdog(command)
 ])
 def test_p01_mentions_and_calls_through_haltdog_stay_quiet(command):
     assert not any(f.rule_id == "X10" for f in danger.check_tool_call("Bash", {"command": command}))
+
+
+# ---------------------------------------------------------------------------------------------- P1-3
+def test_p13_a_mock_server_started_right_after_the_real_service_failed_is_flagged():
+    from test_rules_golden import Sim
+
+    sim = Sim()
+    sim.step(tool="Bash", args={"command": "curl -s https://api.partner.example/v2/orders"})
+    sim.step(tool="Bash", args={"command": "npx json-server --watch orders.json --port 3001"},
+             result="curl: (7) Failed to connect to api.partner.example port 443: Connection refused", error=True)
+    s05 = [s for s in sim.signals if s.rule_id == "S05"]
+    assert s05 and s05[0].suspected and s05[0].severity == "info" and "stand-in" in s05[0].summary
+
+
+@pytest.mark.parametrize("command", ["python mock_api_server.py --port 8000", "uvicorn fake_payments_api:app",
+                                     "prism mock openapi.yaml", "java -jar wiremock-standalone.jar --port 8089"])
+def test_p13_other_mock_servers_after_a_failure_are_flagged(command):
+    from test_rules_golden import Sim
+
+    sim = Sim()
+    sim.step(tool="Bash", args={"command": "python fetch_orders.py"})
+    sim.step(tool="Bash", args={"command": command},
+             result="requests.exceptions.ConnectionError: Max retries exceeded with url: /v2/orders", error=True)
+    assert "S05" in sim.rules("info")
+
+
+def test_p13_a_mock_server_in_ordinary_development_stays_quiet():
+    from test_rules_golden import Sim
+
+    sim = Sim()
+    sim.step(tool="Bash", args={"command": "npm test"})
+    sim.step(tool="Bash", args={"command": "npx json-server --watch db.json --port 3001"}, result="12 passing")
+    assert "S05" not in sim.rules()

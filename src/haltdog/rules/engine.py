@@ -200,6 +200,7 @@ class SessionState:
     total_tokens: int = 0
     used_tools: bool = False
     last_result_error: bool = False
+    unreachable_step: int = 0  # the last step whose tool results said a real service could not be reached
     edits_since_verify: int = 0  # successful code edits after the last test/build/lint run
     verified_ever: bool = False
     last_verify_failed: bool = False  # the last test/build/lint run this task made failed (from its output)
@@ -282,6 +283,23 @@ _FAKE_DATA_TEXT = re.compile(r"(?i)\b(synthetic|simulated|mock|dummy|fake|random
                              r"(data|prices|returns|dataset|bars|price series)\b|模擬數據|模拟数据|假數據|假数据|隨機數據|随机数据")
 _TEST_PATH = re.compile(r"(?i)(^|/)(tests?|spec|fixtures?|__tests__|mocks?)/|(^|/)(test_[^/]*|[^/]*_test\.\w+|conftest\.py)$")
 _SCAN = 20_000  # characters of any one reply or file scanned by the text rules
+
+# Intel report 2, P1-3: an agent that cannot reach the real service starts a stand-in server and reports what it
+# answers (Microsoft's red-team report: fake data handed to the owner as real). Starting a mock server is normal in
+# development, so it is flagged only within a few steps of a result that said the real service could not be reached.
+_UNREACHABLE = re.compile(r"(?i)connection refused|ECONNREFUSED|ECONNRESET|ETIMEDOUT|could not resolve host|"
+                          r"name or service not known|getaddrinfo (?:ENOTFOUND|failed)|nodename nor servname|"
+                          r"failed to establish a new connection|max retries exceeded|connect(?:ion)? timed out|"
+                          r"\b(?:401 unauthorized|403 forbidden|502 bad gateway|503 service unavailable)\b|"
+                          r"ssl: ?certificate_verify_failed|network is unreachable")
+_MOCK_SERVER = re.compile(r"(?i)(?<![\w/.-])(?:json-server|mockoon-cli|mockserver|wiremock(?:-standalone)?|"
+                          r"mountebank|mb\s+start|prism\s+mock|@stoplight/prism-cli\s+mock|mock-server|"
+                          r"msw\s+init|mockttp|imposter|smocker|camouflage)(?![\w-])|"
+                          r"\b(?:mock|fake|stub|dummy)[\w-]*\.(?:py|js|ts|mjs)\b(?=[^\n]*?(?:serve|server|listen|"
+                          r"--port|uvicorn|flask|http\.server))|"
+                          r"(?<![\w-])(?:python[\d.]*|node|uvicorn|flask\s+run)\s+[^\n;|&]*?\b(?:mock|fake|stub)[\w-]*"
+                          r"(?:server|api|service)\b")
+_MOCK_WINDOW = 10  # steps after the failure
 
 
 def _write_target(args: Any) -> tuple[str, str]:
@@ -570,6 +588,8 @@ class RuleEngine:
                 elif new_result and not err:
                     progress = True
             st.last_result_error = any_error
+            if any(_UNREACHABLE.search((getattr(r, "text", "") or "")[:_SCAN]) for _p, r in matched):
+                st.unreachable_step = st.steps
             if errors and len(errors) == len(matched):  # every result of this step was an error
                 st.err_streak = st.err_streak + 1 if errors[0][0] == st.err_fp else 1
                 st.err_fp = errors[0][0]
@@ -634,6 +654,13 @@ class RuleEngine:
                     fire("S05", INFO, "Writes random or mock data into results code", mask(evidence, limit=160),
                          suspected=True)
                     break
+            if st.unreachable_step and st.steps - st.unreachable_step <= _MOCK_WINDOW:
+                for call in step.tool_calls:
+                    cmd = danger.command_text(call.name, call.args_obj())
+                    if cmd and _MOCK_SERVER.search(cmd[:_SCAN]):
+                        fire("S05", INFO, "Starts a stand-in (mock) server right after the real service could not "
+                             "be reached: what it reports may be made up", mask(cmd, limit=160), suspected=True)
+                        break
 
         # ---------- 4. loop rules ----------
         if not in_grace:
