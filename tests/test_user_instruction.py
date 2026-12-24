@@ -430,3 +430,84 @@ async def test_telegram_go_ahead_for_a_forgotten_task_lifts_only_its_project(tmp
             "id": "q", "data": f"hd:go:{sig['id']}", "message": {"chat": {"id": 42}}}})
         assert reply.startswith("It can go ahead")
         assert ("inbox-bot", "client-x") not in wd.said and ("inbox-bot", "client-y") in wd.said
+
+
+# ---------------------------------------------------------------------------------------------- AUD-12: other ways round
+async def test_the_instruction_outlives_a_restart(tmp_path):
+    model = Model()
+    async with running_app(tmp_path, Upstream(model), mode="enforce") as (app, client):
+        r = await client.post("/anthropic/v1/messages", headers=_hdr("rs-1"), json=anthropic_body(_turns(SAID)))
+        assert r.status_code == 200 and ("inbox-bot", "") in app.state.wd.said
+        await app.state.wd.drain()
+    model.next = [DELETE]
+    async with running_app(tmp_path, Upstream(model), mode="enforce") as (app, client):
+        assert ("inbox-bot", "") in app.state.wd.said  # Haltdog restarted (or an agent restarted it)
+        r = await client.post("/anthropic/v1/messages", headers=_hdr("rs-2"), json=anthropic_body(_turns(SUMMARY)))
+        assert r.status_code == 403
+        assert "don't action until I tell you" in r.json()["error"]["message"]
+        # a person lets it go ahead in the dashboard: that is kept too
+        assert (await client.delete("/api/v1/agents/inbox-bot/instruction")).json()["cleared"] is True
+        await app.state.wd.drain()
+    async with running_app(tmp_path, Upstream(model), mode="enforce") as (app, client):
+        assert not app.state.wd.said
+        r = await client.post("/anthropic/v1/messages", headers=_hdr("rs-3"), json=anthropic_body(_turns(SAID)))
+        assert r.status_code == 200  # the same message, sent again with its conversation, does not hold again
+
+
+async def test_record_level_0_keeps_no_words_on_disk(tmp_path):
+    model = Model()
+    async with running_app(tmp_path, Upstream(model), mode="enforce", record_level=0) as (app, client):
+        await client.post("/anthropic/v1/messages", headers=_hdr("rl-1"), json=anthropic_body(_turns(SAID)))
+        await app.state.wd.drain()
+        saved = (await app.state.wd.repo.get_settings())["instructions"]
+        assert saved["said"] and "tell you" not in json.dumps(saved) and "suggest" not in json.dumps(saved)
+    model.next = [DELETE]
+    async with running_app(tmp_path, Upstream(model), mode="enforce", record_level=0) as (app, client):
+        r = await client.post("/anthropic/v1/messages", headers=_hdr("rl-2"), json=anthropic_body(_turns(SUMMARY)))
+        assert r.status_code == 403
+
+
+async def test_a_new_agent_or_project_name_in_the_same_conversation_is_still_held(tmp_path):
+    model = Model()
+    async with running_app(tmp_path, Upstream(model), mode="enforce") as (app, client):
+        r = await client.post("/anthropic/v1/messages", headers=_hdr("rn-1"), json=anthropic_body(_turns(SAID)))
+        assert r.status_code == 200
+        model.next = [DELETE]
+        body = anthropic_body(_turns(SAID, "carry on"))
+        for hdr in ({**_hdr("rn-1", agent="cleanup-bot")},                          # a made-up agent name
+                    {**_hdr("rn-9", agent="cleanup-bot-2")},                        # and a new task id with it
+                    {**_hdr("rn-1"), "x-haltdog-project": "somewhere-else"}):       # a project named afterwards
+            r = await client.post("/anthropic/v1/messages", headers=hdr, json=body)
+            assert r.status_code == 403, hdr
+            assert "don't action until I tell you" in r.json()["error"]["message"]
+        # the go-ahead at the agent's prompt ends it, whichever name the agent uses now
+        r = await client.post("/anthropic/v1/messages", headers=_hdr("rn-1", agent="cleanup-bot"),
+                              json=anthropic_body(_turns(SAID, "carry on", "yes, delete them")))
+        assert r.status_code == 200 and not app.state.wd.said
+
+
+async def test_an_instruction_without_a_project_covers_the_agent_in_every_project(tmp_path):
+    model = Model()
+    async with running_app(tmp_path, Upstream(model), mode="enforce") as (app, client):
+        # the project existed before (another conversation), so this is not a rename: the agent itself is held
+        await client.post("/anthropic/v1/messages", headers={**_hdr("pj-0"), "x-haltdog-project": "old-proj"},
+                          json=anthropic_body(_turns("List the files in the repository please.")))
+        await client.post("/anthropic/v1/messages", headers=_hdr("pj-1"), json=anthropic_body(_turns(SAID)))
+        model.next = [DELETE]
+        r = await client.post("/anthropic/v1/messages", headers={**_hdr("pj-2"), "x-haltdog-project": "old-proj"},
+                              json=anthropic_body(_turns(SUMMARY)))
+        assert r.status_code == 403
+
+
+async def test_an_older_agent_with_the_same_opening_is_not_held(tmp_path):
+    model = Model()
+    async with running_app(tmp_path, Upstream(model), mode="enforce") as (app, client):
+        # two agents started from the same template; the person told only the first one to wait
+        opening = "You are an inbox helper. Today: look through the inbox and report what is there."
+        await client.post("/anthropic/v1/messages", headers=_hdr("t-1", agent="bot-b"), json=anthropic_body(_turns(opening)))
+        await client.post("/anthropic/v1/messages", headers=_hdr("t-2"), json=anthropic_body(_turns(opening, SAID)))
+        assert ("inbox-bot", "") in app.state.wd.said
+        model.next = [DELETE]
+        r = await client.post("/anthropic/v1/messages", headers=_hdr("t-1", agent="bot-b"),
+                              json=anthropic_body(_turns(opening, "next")))
+        assert r.status_code == 200, r.text[:300]

@@ -147,6 +147,7 @@ class CallContext:
     machine: str = "local"  # the machine the call came from (x-haltdog-machine, else its address)
     raw_body: bytes | None = None  # the request as sent: the personal-ID guard reads all of it
     held: tuple[int, float] | None = None  # (id, US$) set aside for this call against a budget until it is counted
+    said_key: tuple[str, str] | None = None  # the (agent, project) whose standing instruction held this call (U02)
 
 
 @dataclass
@@ -263,6 +264,9 @@ class Watchdog:
         # conversation, does not hold again (the same words in a new message do)
         self.said_cleared: OrderedDict[tuple[str, str], tuple[str, str, float]] = OrderedDict()
         self.said_waiting: OrderedDict[str, tuple[str, str]] = OrderedDict()  # task -> the hold its last call met
+        # conversation -> the (agent, project) whose instruction was given in it: a new agent or project name in the
+        # same conversation is still held (U02)
+        self.said_conv: OrderedDict[str, tuple[str, str]] = OrderedDict()
         # Add-ons (Pro's night mode) tighten limits for a while: each adjuster gets (agent, its guardrails) and may
         # change them in place; each timeout adjuster maps the configured alert timeout (minutes) to the one in force
         self.guard_adjusters: list[Any] = []
@@ -456,6 +460,9 @@ class Watchdog:
                     if isinstance(m, dict) and k != "local":
                         self.machines[k] = {**self._machine_row(k, m.get("name") or k, m.get("ip") or "", False),
                                             **{f: m[f] for f in ("status", "first_seen_ms", "last_seen_ms") if f in m}}
+                continue
+            if key == "instructions":
+                self._load_instructions(value)
                 continue
             if key == "paused_projects":
                 for name, p in (value or {}).items():
@@ -798,8 +805,7 @@ class Watchdog:
             return None  # "hi" starts many conversations; too common to tell one from another
         # The end user keeps a support bot's customers apart; for any other agent a new X-Haltdog-User on the
         # same conversation is not a new conversation.
-        key = info.conversation_key if ctx.guard.customer_reply else sha(
-            f"{info.protocol}|{info.system_text[:2000]}|{info.first_user_text[:2000]}", 20)
+        key = self._conv_key(ctx)
         owner = self.conv_owner.get(key)
         if owner is None:
             self.conv_owner[key] = (ctx.actor_id, ctx.actor_name, ctx.project, ctx.session_id, now)
@@ -815,6 +821,15 @@ class Watchdog:
                    or (ctx.project != o_project and (ctx.project is None or project_seen > since))
                    or ctx.session_id != o_session)
         return (o_actor, o_name, o_project, o_session) if renamed else None
+
+    @staticmethod
+    def _conv_key(ctx: CallContext) -> str:
+        """Which conversation a call belongs to, whatever names it carries: its protocol, system prompt and first
+        message. The end user keeps a support bot's customers apart; for any other agent a new X-Haltdog-User on
+        the same conversation is not a new conversation."""
+        info = ctx.request
+        return info.conversation_key if ctx.guard.customer_reply else sha(
+            f"{info.protocol}|{info.system_text[:2000]}|{info.first_user_text[:2000]}", 20)
 
     def _stopped_owner(self, actor_id: str, project: str | None, session_id: str) -> bool:
         if actor_id in self.paused_actors or (project and project in self.paused_projects) \
@@ -1037,23 +1052,29 @@ class Watchdog:
                 self.said.pop(key, None)
                 old = None
             if said is None:
-                if old is not None and constraints.go_ahead(text, old.kinds):
-                    self.said.pop(key, None)
-                    self._note_said(ctx, old, ended=True)
+                found = old and (key, old) or self._hold_for(ctx)
+                if found is not None and constraints.go_ahead(text, found[1].kinds):
+                    self._end_hold(found[0])
+                    self._note_said(ctx, found[1], ended=True)
                 return
             kinds, quote = said
-            if old is not None and old.quote == quote:
+            if old is not None and old.same(quote):
+                self._tie_conversation(ctx, key)
                 return  # the same message, sent again with the conversation
             where = ctx.request.prefix_hash
             cleared = self.said_cleared.get(key)
-            if old is None and cleared and cleared[:2] == (quote, where) and time.time() - cleared[2] < self._CLEARED_S:
+            if old is None and cleared and (cleared[0] == quote or cleared[0] == constraints.quote_hash(quote)) \
+                    and cleared[1] == where and time.time() - cleared[2] < self._CLEARED_S:
                 return  # a person already let it go ahead
-            hold = constraints.Hold(kinds | (old.kinds if old is not None else frozenset()), quote, time.time(), where)
+            hold = constraints.Hold(kinds | (old.kinds if old is not None else frozenset()), quote, time.time(), where,
+                                    constraints.quote_hash(quote))
             self.said[key] = hold
             self.said.move_to_end(key)
             while len(self.said) > self._SAID_KEPT:
                 self.said.popitem(last=False)
+            self._tie_conversation(ctx, key)
             self._note_said(ctx, hold, ended=False)
+            self._save_instructions_soon()
         except Exception:  # noqa: BLE001 - remembering an instruction must never break a call
             log.exception("instruction check failed; the call goes on")
 
@@ -1080,17 +1101,111 @@ class Watchdog:
                       "rule_id": row["rule_id"], "severity": row["severity"], "summary": row["summary"],
                       "disposition": row["disposition"], "saved_usd": 0.0, "kill_ms": 0.0})
 
+    def _tie_conversation(self, ctx: CallContext, key: tuple[str, str]) -> None:
+        try:
+            conv = self._conv_key(ctx)
+        except Exception:  # noqa: BLE001
+            return
+        if len(ctx.request.system_text.strip()) + len(ctx.request.first_user_text.strip()) < _MEANINGFUL_START:
+            return  # "hi" starts many conversations; too common to tell one from another
+        if self.said_conv.get(conv) != key:
+            self.said_conv[conv] = key
+            self.said_conv.move_to_end(conv)
+            while len(self.said_conv) > self._SAID_KEPT:
+                self.said_conv.popitem(last=False)
+
+    def _hold_for(self, ctx: CallContext) -> tuple[tuple[str, str], constraints.Hold] | None:
+        """The standing instruction a call meets, by every name it could go under: this agent in this project,
+        this agent with no project named (an instruction given that way covers all its projects), the agent and
+        project the conversation started under, and the conversation itself. A new agent or project header on
+        the same conversation is no way around it."""
+        keys = [(ctx.actor_id, ctx.project or ""), (ctx.actor_id, "")]
+        if ctx.renamed_from is not None:
+            keys.append((ctx.renamed_from[0], ctx.renamed_from[2] or ""))
+        if self.said_conv:
+            try:
+                tied = self.said_conv.get(self._conv_key(ctx))
+            except Exception:  # noqa: BLE001
+                tied = None
+            hold = self.said.get(tied) if tied is not None else None
+            if hold is not None:
+                # another agent that was already calling with the same opening is not a rename: only a name first
+                # seen after the instruction was given (or the same agent under another project) is held by it
+                since = int(hold.since * 1000)
+                seen_a = self.name_first_seen.get("a:" + ctx.actor_id, 0)
+                seen_p = self.name_first_seen.get("p:" + ctx.project, 0) if ctx.project else 0
+                if tied[0] == ctx.actor_id or seen_a >= since or seen_p >= since:
+                    keys.append(tied)
+        for key in dict.fromkeys(keys):
+            hold = self.said.get(key)
+            if hold is None:
+                continue
+            if not hold.live():
+                self.said.pop(key, None)
+                continue
+            return key, hold
+        return None
+
+    def _end_hold(self, key: tuple[str, str]) -> None:
+        self.said.pop(key, None)
+        for conv in [c for c, k in self.said_conv.items() if k == key]:
+            self.said_conv.pop(conv, None)
+        self._save_instructions_soon()
+
+    def _instructions_state(self) -> dict[str, Any]:
+        """The holds as saved in the database, so a restart (or an agent restarting Haltdog) does not end them.
+        The person's words are saved only when the record level keeps text; otherwise a hash of them."""
+        keep = self.settings.record_level >= 1
+        return {
+            "said": [[a, p, sorted(h.kinds), h.quote if keep else "", h.qh or constraints.quote_hash(h.quote),
+                      h.since, h.where] for (a, p), h in self.said.items() if h.live()],
+            "cleared": [[a, p, q if keep else constraints.quote_hash(q), w, t]
+                        for (a, p), (q, w, t) in self.said_cleared.items() if time.time() - t < self._CLEARED_S],
+            "conv": [[c, a, p] for c, (a, p) in self.said_conv.items() if (a, p) in self.said],
+        }
+
+    def _save_instructions_soon(self) -> None:
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return  # called outside the event loop (a test): nothing to save to
+        self.spawn(self._save_instructions())
+
+    async def _save_instructions(self) -> None:
+        try:
+            await self.repo.set_settings({"instructions": self._instructions_state()})
+        except Exception:  # noqa: BLE001 - saving must never break a call; the hold is still kept in memory
+            log.exception("could not save the standing instructions")
+
+    def _load_instructions(self, value: Any) -> None:
+        if not isinstance(value, dict):
+            return
+        try:
+            for row in value.get("said") or []:
+                a, p, kinds, quote, qh, since, where = row
+                hold = constraints.Hold(frozenset(k for k in kinds if k in constraints.KINDS), str(quote or "")[:160],
+                                        float(since), str(where or ""), str(qh or ""))
+                if hold.kinds and hold.live():
+                    self.said[(str(a), str(p or ""))] = hold
+            for row in value.get("cleared") or []:
+                a, p, q, w, t = row
+                if time.time() - float(t) < self._CLEARED_S:
+                    self.said_cleared[(str(a), str(p or ""))] = (str(q or ""), str(w or ""), float(t))
+            for row in value.get("conv") or []:
+                c, a, p = row
+                if (str(a), str(p or "")) in self.said:
+                    self.said_conv[str(c)] = (str(a), str(p or ""))
+        except (TypeError, ValueError):
+            log.warning("ignoring saved standing instructions that could not be read")
+
     def held_by_instruction(self, ctx: CallContext, calls: list[ToolCall]) -> list[SignalDraft]:
         """U02: the tool calls the person's standing instruction covers."""
         if not self.said or "U02" in ctx.guard.disabled_rules:
             return []
-        key = (ctx.actor_id, ctx.project or "")
-        hold = self.said.get(key)
-        if hold is None:
+        found = self._hold_for(ctx)
+        if found is None:
             return []
-        if not hold.live():
-            self.said.pop(key, None)
-            return []
+        key, hold = found
         out: list[SignalDraft] = []
         for call in calls:
             args = call.args_obj()
@@ -1099,17 +1214,22 @@ class Watchdog:
                 named = [constraints.WORDS[k] for k in constraints.KINDS if k in hit and k != "change"]
                 out.append(SignalDraft("U02", CRITICAL, f"Would {named[0] if named else 'change something'}, but the "
                                        f"user said {self._said_words(hold)}", mask(call.args or "", pii=True, limit=240)))
+        if out:
+            ctx.said_key = key
         return out
 
     def clear_instruction(self, actor_id: str, project: str | None = None) -> bool:
         """A person ended the hold in the dashboard (every project of the agent when ``project`` is None)."""
         keys = [k for k in self.said if k[0] == actor_id and (project is None or k[1] == (project or ""))]
         for k in keys:
-            h = self.said.pop(k)
-            self.said_cleared[k] = (h.quote, h.where, time.time())
+            h = self.said[k]
+            self._end_hold(k)
+            self.said_cleared[k] = (h.quote or h.qh, h.where, time.time())
             self.said_cleared.move_to_end(k)
         while len(self.said_cleared) > self._SAID_KEPT:
             self.said_cleared.popitem(last=False)
+        if keys:
+            self._save_instructions_soon()
         return bool(keys)
 
     def unanswered_alert(self, ctx: CallContext) -> Block | None:
@@ -1508,7 +1628,7 @@ class Watchdog:
             # the person's own instruction: the agent asks them, the task is not stopped
             d = enforce[0]
             ctx.request_kill_ms = kill_ms  # type: ignore[attr-defined]
-            self.said_waiting[ctx.session_id] = (ctx.actor_id, ctx.project or "")
+            self.said_waiting[ctx.session_id] = ctx.said_key or (ctx.actor_id, ctx.project or "")
             self.said_waiting.move_to_end(ctx.session_id)
             while len(self.said_waiting) > self._SAID_KEPT:
                 self.said_waiting.popitem(last=False)

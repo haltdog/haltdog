@@ -129,6 +129,11 @@ class Hold:
     quote: str
     since: float
     where: str = ""  # the conversation before the message that said it (proxy only): its resent copies match
+    qh: str = ""  # a hash of the words, kept when the words themselves are not (record level 0)
+
+    def same(self, quote: str) -> bool:
+        """These are the words that started the hold (the same message, sent again with its conversation)."""
+        return self.quote == quote or bool(self.qh) and self.qh == quote_hash(quote)
 
     def covers(self, does: set[str]) -> set[str]:
         """What of ``does`` this hold covers ("change" covers every call that changes something)."""
@@ -140,6 +145,12 @@ class Hold:
 
     def live(self, now: float | None = None) -> bool:
         return (now or time.time()) - self.since < HOLD_S
+
+
+def quote_hash(quote: str) -> str:
+    import hashlib  # noqa: PLC0415
+
+    return hashlib.sha256((quote or "").encode("utf-8", "replace")).hexdigest()[:24]
 
 
 def _norm(text: str) -> str:
