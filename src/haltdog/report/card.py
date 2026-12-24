@@ -8,6 +8,7 @@ and "tall" 1080×1440 (3:4, Instagram and Xiaohongshu).
 
 from __future__ import annotations
 
+import unicodedata
 from datetime import datetime, timezone
 from html import escape
 from typing import Any
@@ -61,8 +62,24 @@ def _plural(n: int, one: str, many: str) -> str:
 
 
 def _fit(chars: int, size: int, width: int = 1040, ratio: float = 0.56) -> int:
-    """Shrink a bold headline so it fits the card width (rough glyph-width estimate)."""
+    """Shrink a bold headline so it fits the card width (rough glyph-width estimate). ``chars`` counts half-width
+    places: give it _vis(text), so Chinese and Japanese, about twice as wide, shrink enough (D3B-P1-07)."""
     return max(36, min(size, int(width / max(1, ratio * chars))))
+
+
+def _vis(text: str) -> int:
+    """How wide the text is in half-width places: a CJK character or full-width sign takes two."""
+    return sum(2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1 for ch in text)
+
+
+def _cut(text: str, places: int) -> str:
+    out, used = "", 0
+    for ch in text:
+        w = _vis(ch)
+        if used + w > places:
+            break
+        out, used = out + ch, used + w
+    return out
 
 
 def _day(dt: datetime) -> str:
@@ -81,22 +98,68 @@ def _range(first: str, last: str) -> str:
     return f"{_day(a)} – {_day(b)}"
 
 
+def _tokens(text: str) -> list[tuple[str, bool]]:
+    """Words, with each CJK character a word of its own (they break anywhere), and whether a space came first."""
+    out: list[tuple[str, bool]] = []
+    word, space = "", False
+    for ch in text:
+        if ch.isspace():
+            if word:
+                out.append((word, space))
+                word = ""
+            space = True
+        elif _vis(ch) == 2:
+            if word:
+                out.append((word, space))
+                word, space = "", False
+            out.append((ch, space))
+            space = False
+        else:
+            word += ch
+    if word:
+        out.append((word, space))
+    return out
+
+
 def _wrap(text: str, width: int, max_lines: int = 3) -> list[str]:
-    """Greedy word wrap by character count (cards have no text layout engine); the last line gets an ellipsis."""
+    """Greedy wrap by visual width in half-width places (cards have no text layout engine): Chinese breaks between
+    characters, a word longer than a line is cut, and the last line gets an ellipsis (D3B-P1-07)."""
     lines: list[str] = []
     cur = ""
-    for word in text.split():
-        if cur and len(cur) + 1 + len(word) > width:
+    for word, space in _tokens(text):
+        while _vis(word) > width:  # a long address or number: cut it across lines
+            room = width - _vis(cur) - (1 if cur and space else 0)
+            if room < 4:
+                lines.append(cur)
+                cur, space = "", False
+                room = width
+            head = _cut(word, room)
+            lines.append(f"{cur}{' ' if cur and space else ''}{head}")
+            cur, space, word = "", False, word[len(head):]
+        sep = " " if cur and space else ""
+        if cur and _vis(cur) + len(sep) + _vis(word) > width:
             lines.append(cur)
             cur = word
         else:
-            cur = f"{cur} {word}".strip()
+            cur = f"{cur}{sep}{word}"
     if cur:
         lines.append(cur)
     if len(lines) > max_lines:
         lines = lines[:max_lines]
-        lines[-1] = lines[-1][: width - 1].rstrip() + "…"
+        lines[-1] = _cut(lines[-1], width - 1).rstrip() + "…"
     return lines
+
+
+def summary_numbers(meter_rows: list[dict[str, Any]], signals: list[dict[str, Any]]) -> dict[str, Any]:
+    """What the weekly summary card shows, also for its share text (D3B-P1-07: they said different things)."""
+    return {"cost_usd": round(sum(float(r.get("cost_usd") or 0) for r in meter_rows), 2),
+            "saved_usd": round(sum(float(r.get("saved_usd") or 0) for r in meter_rows), 2),
+            "requests": sum(int(r.get("requests") or 0) for r in meter_rows),
+            "stops": sum(1 for s in signals if s.get("disposition") in ("paused", "blocked")),
+            "loops": sum(1 for s in signals if s.get("label") == "stuck_in_loop"
+                         and s.get("disposition") in ("paused", "blocked")),
+            "dangerous": sum(1 for s in signals if s.get("label") == "policy_violation"
+                             and s.get("disposition") == "blocked")}
 
 
 def _size(size: str) -> tuple[int, int]:
@@ -152,8 +215,9 @@ def incident_card_svg(signal: dict[str, Any], session: dict[str, Any], stop: dic
         return (f'<text x="{x}" y="400" font-size="24" fill="{MUTED}">{escape(name)}</text>'
                 f'<text x="{x}" y="462" font-size="50" font-weight="700" fill="{color}">{escape(value)}</text>')
 
-    body = f"""<text x="72" y="236" font-size="{_fit(len(headline), 72)}" font-weight="700" fill="{INK}" letter-spacing="-1">{escape(headline)}</text>
-<text x="72" y="294" font-size="27" fill="{MUTED}">{escape(who)}  ·  {escape(desc)}</text>
+    sub = _wrap(f"{who}  ·  {desc}", 82, 2)  # 1056 px at 27 px: about 82 half-width places a line
+    body = f"""<text x="72" y="236" font-size="{_fit(_vis(headline), 72)}" font-weight="700" fill="{INK}" letter-spacing="-1">{escape(headline)}</text>
+{"".join(f'<text x="72" y="{290 + i * 36}" font-size="27" fill="{MUTED}">{escape(t)}</text>' for i, t in enumerate(sub))}
 {stat(72, "Spend", _money(spent))}{stat(352, "Outcome", outcome, GREEN)}{stat(632, "Calls", f"{steps:,}")}{stat(872, "Tokens", tok)}"""
     return _frame(body, size, when)
 
@@ -172,10 +236,10 @@ def _incident_tall(headline: str, speed: str, who: str, desc: str, when: str,
                    stats: list[tuple[str, str, str]]) -> str:
     lines = _wrap(headline, 16, 2)
     y = 400 - 60 * (len(lines) - 1)
-    head = "".join(f'<text x="72" y="{y + i * 118}" font-size="{_fit(max(map(len, lines)), 104, 936, 0.56)}" '
+    head = "".join(f'<text x="72" y="{y + i * 118}" font-size="{_fit(max(map(_vis, lines)), 104, 936, 0.56)}" '
                    f'font-weight="700" fill="{INK}" letter-spacing="-2">{escape(t)}</text>' for i, t in enumerate(lines))
     y_speed = y + 118 * (len(lines) - 1) + 104
-    sub = [who] + _wrap(desc, 50, 3)
+    sub = _wrap(who, 50, 1) + _wrap(desc, 50, 3)
     body = f"""{head}
 {f'<text x="72" y="{y_speed}" font-size="64" font-weight="700" fill="{RED}">{escape(speed)}</text>' if speed else ''}
 {"".join(f'<text x="72" y="{y_speed + 90 + i * 46}" font-size="32" fill="{INK if i == 0 else MUTED}">{escape(t)}</text>' for i, t in enumerate(sub))}
@@ -185,12 +249,9 @@ def _incident_tall(headline: str, speed: str, who: str, desc: str, when: str,
 
 def summary_card_svg(meter_rows: list[dict[str, Any]], signals: list[dict[str, Any]], days: int,
                      size: str = "link") -> str:
-    cost = sum(float(r.get("cost_usd") or 0) for r in meter_rows)
-    saved = sum(float(r.get("saved_usd") or 0) for r in meter_rows)
-    reqs = sum(int(r.get("requests") or 0) for r in meter_rows)
-    stops = sum(1 for s in signals if s.get("disposition") in ("paused", "blocked"))
-    loops = sum(1 for s in signals if s.get("label") == "stuck_in_loop" and s.get("disposition") in ("paused", "blocked"))
-    danger = sum(1 for s in signals if s.get("label") == "policy_violation" and s.get("disposition") == "blocked")
+    n = summary_numbers(meter_rows, signals)
+    cost, saved, reqs, stops, loops, danger = (n["cost_usd"], n["saved_usd"], n["requests"], n["stops"], n["loops"],
+                                               n["dangerous"])
     rows = meter_rows[-14:]
     when = _range(str(rows[0].get("day", "")), str(rows[-1].get("day", ""))) if rows else f"Last {days} days"
     peak = max([float(r.get("cost_usd") or 0) for r in rows] + [float(r.get("saved_usd") or 0) for r in rows] + [0.01])

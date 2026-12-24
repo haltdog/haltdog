@@ -772,3 +772,41 @@ async def test_d3bp110_the_plan_page_lists_come_from_one_place(tmp_path):
 
     js = (Path(__file__).resolve().parents[1] / "src/haltdog/dashboard/static/app.js").read_text()
     assert "li(pf.pro)" in js and "Night mode: a smaller budget" not in js
+
+
+# ---------------------------------------------------------------------------------------------- D3B-P1-07
+def test_d3bp107_card_text_wraps_by_how_wide_it_is():
+    from haltdog.report.card import _vis, _wrap
+
+    zh = _wrap("客服機械人「小美」在同一個任務上花費超過每日預算，而且重複呼叫同一個工具超過二十次", 50, 3)
+    assert len(zh) == 2 and all(_vis(line) <= 50 for line in zh)
+    long = _wrap("see https://example.com/" + "a/" * 60, 30, 3)
+    assert len(long) == 3 and long[-1].endswith("…") and all(_vis(line) <= 30 for line in long)
+    assert _wrap("short one", 50) == ["short one"]
+
+
+def test_d3bp107_a_long_subtitle_stays_on_the_landscape_card():
+    import re
+
+    from haltdog.report.card import _vis, incident_card_svg
+
+    sig = {"label": "token_burn_spike", "rule_id": "B01", "created_ms": 1_766_000_000_000, "disposition": "paused"}
+    svg = incident_card_svg(sig, {"cost_usd": 3.2, "steps": 40}, None, agent_name="報稅助手（會計部）", size="link")
+    lines = re.findall(r'font-size="27" fill="[^"]+">([^<]+)<', svg)
+    assert 1 <= len(lines) <= 2 and all(_vis(x) <= 82 for x in lines)
+
+
+async def test_d3bp107_the_weekly_card_and_its_share_text_say_the_same(tmp_path):
+    import httpx
+
+    from helpers import Upstream, anthropic_body, anthropic_json, running_app
+
+    up = Upstream(lambda r: httpx.Response(200, json=anthropic_json([{"type": "text", "text": "ok"}])))
+    async with running_app(tmp_path, up) as (app, client):
+        await client.post("/anthropic/v1/messages", json=anthropic_body(),
+                          headers={"x-api-key": "k", "anthropic-version": "2023-06-01"})
+        await app.state.wd.drain()
+        n = (await client.get("/api/v1/reports/summary?days=7")).json()
+        svg = (await client.get("/api/v1/reports/summary.svg?days=7")).text
+    assert n["requests"] == 1 and n["days"] == 7
+    assert f"{n['stops']} runaway tasks stopped" in svg and f"{n['requests']:,} model calls" in svg

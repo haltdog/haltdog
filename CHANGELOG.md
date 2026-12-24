@@ -118,6 +118,10 @@
 - **Anthropic's 529 means overloaded** (D3B-P1-10): provider health counts it with rate limits, not as a server
   failure. The Plan page's lists come from one place in the code (`entitlements.PLAN_FEATURES`), with the same
   words as before.
+- **Cards in Chinese, and share text that matches the card** (D3B-P1-07). Card text is wrapped by how wide it is,
+  so Chinese and Japanese break between characters and stay on the card (the 3:4 card too), and a long agent
+  description on the landscape card takes two lines instead of running off the edge. The weekly card's Share text
+  gives the same 7 days as the card (it said "today"), and each caught-in-the-act card shares its own rule.
 
 ## 0.3.1 (2026-12-24)
 

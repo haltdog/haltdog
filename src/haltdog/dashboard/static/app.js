@@ -793,17 +793,19 @@ ${rulePackCard(pk)}
     const SIZES = { link: ["Link preview", 1200, 630], x: ["X post · 16:9", 1200, 675], tall: ["Instagram · 3:4", 1080, 1440] };
     const size = SIZES[localStorage.getItem("hd-card-size")] ? localStorage.getItem("hd-card-size") : "link";
     const [, cw, ch] = SIZES[size], dims = `${cw} × ${ch}`;
-    const share = shareText(ov);
-    const frame = (src, title, meta, dl) => `<div class="card report-frame${size === "tall" ? " tall" : ""}"><img src="${src}" alt="${esc(title)} card" width="${cw}" height="${ch}">
+    const frame = (src, title, meta, dl, share) => `<div class="card report-frame${size === "tall" ? " tall" : ""}"><img src="${src}" alt="${esc(title)} card" width="${cw}" height="${ch}">
       <div class="report-foot"><div class="t"><b>${esc(title)}</b><small>${esc(meta)}</small></div><button class="btn primary" type="button" data-share="${esc(share)}">Share</button><a class="btn" href="${src}" download="${esc(dl)}.svg">Download SVG</a><button class="btn" type="button" data-png="${src}" data-name="${esc(dl)}">Download PNG</button></div>
       <button class="link-btn" type="button" data-copy="${esc(share)}" data-copied="Share text copied">Share text</button></div>`;
     let body;
     if (reportTab === "health") body = await healthReport();
     else if (reportTab === "month") body = await monthStatement();
-    else if (reportTab === "week") body = frame(`/api/v1/reports/summary.svg?days=7&size=${size}&ts=${Date.now()}`, "Weekly summary", `${dims} · Names hidden`, `haltdog-week-${size}`);
+    else if (reportTab === "week") {
+      const n = await api("/reports/summary?days=7").catch(() => null);  // the card's own numbers (D3B-P1-07)
+      body = frame(`/api/v1/reports/summary.svg?days=7&size=${size}&ts=${Date.now()}`, "Weekly summary", `${dims} · Names hidden`, `haltdog-week-${size}`, weekShareText(n));
+    }
     else {
       const list = want ? [...stops.filter((s) => s.id === want), ...stops.filter((s) => s.id !== want)] : stops;
-      body = list.length ? list.slice(0, 6).map((s) => frame(`/api/v1/reports/incident/${encodeURIComponent(s.id)}.svg?show_agent=${showName}&size=${size}`, `${s.agent || "Agent"} · ${s.rule_name || s.rule_id}`, `${dims} · ${showName ? "Names shown, client names taken out" : "Names hidden"} · ${ago(s.created_ms)}`, `haltdog-${s.id}-${size}`)).join("")
+      body = list.length ? list.slice(0, 6).map((s) => frame(`/api/v1/reports/incident/${encodeURIComponent(s.id)}.svg?show_agent=${showName}&size=${size}`, `${s.agent || "Agent"} · ${s.rule_name || s.rule_id}`, `${dims} · ${showName ? "Names shown, client names taken out" : "Names hidden"} · ${ago(s.created_ms)}`, `haltdog-${s.id}-${size}`, incidentShareText(s))).join("")
         : `<div class="card"><div class="empty">${icon("chart", "ic-big")}<h2>No stops in the last 24 hours</h2><p>Run the demo to see a caught-in-the-act card.</p><div class="row"><a class="btn primary" href="/demo">Try the demo</a></div></div></div>`;
     }
     root.innerHTML = pageHead("Agent names are hidden by default.", "Reports omit prompts, commands, file paths, code and keys.") +
@@ -853,9 +855,16 @@ ${rulePackCard(pk)}
     return `<div class="card"><div class="card-head"><h2>Agent health · ${esc(r.first_day)} to ${esc(r.last_day)}</h2>${r.channels ? `<button class="btn" type="button" id="weekly-send">Send it now</button>` : ""}</div>
       <p class="muted" style="font-size:14px;margin:0 0 12px">${t.agents} ${t.agents === 1 ? "agent" : "agents"} · ${t.calls.toLocaleString("en-US")} model calls · ${money(t.spend_usd)} spent (${chg(t.spend_change_pct)} on the week before) · ${money(t.saved_usd)} saved · ${plural(t.stops, "stop")}. ${esc(when)}</p>${rows}</div>`;
   }
-  function shareText(ov) {
-    const n = ov.today.stops;
-    return `${window.HD.brand} stopped ${plural(n, "runaway AI agent task")} today and saved an estimated ${money(ov.today.saved_usd)}. Sleep-safe kill switch for AI agents. haltdog.com`;
+  // What each card says, in words to paste next to it: the weekly card's 7 days, a stop's own rule (D3B-P1-07).
+  // No agent names: the card shows them only when asked, with client names taken out.
+  function weekShareText(n) {
+    const tail = "Sleep-safe kill switch for AI agents. haltdog.com";
+    if (!n) return `${window.HD.brand}: my AI agents this week. ${tail}`;
+    return `${window.HD.brand} stopped ${plural(n.stops, "runaway AI agent task")} in the last 7 days and saved an estimated ${money(n.saved_usd)}. ${tail}`;
+  }
+  function incidentShareText(s) {
+    const what = s.disposition === "blocked" ? "blocked the action" : s.disposition === "paused" ? "stopped the task" : "flagged it";
+    return `${window.HD.brand} caught an AI agent: ${s.rule_name || s.rule_id}. It ${what}. Sleep-safe kill switch for AI agents. haltdog.com`;
   }
   async function svgToPng(url, name) {
     const svg = await (await fetch(url)).text();

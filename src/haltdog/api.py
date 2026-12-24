@@ -24,7 +24,7 @@ from .lan import is_this_computer, lan_addresses
 from .office import office, this_computer
 from .money import fmt as money_fmt
 from .report.card import SIZES as CARD_SIZES
-from .report.card import incident_card_svg, summary_card_svg
+from .report.card import incident_card_svg, summary_card_svg, summary_numbers
 from .report.statement import FOUNDER_USD, month_days, month_statement, statement_csv
 from .report.tips import compute as savings_tips
 from .report.weekly import safe_name
@@ -1036,6 +1036,16 @@ async def incident_card(signal_id: str, request: Request, show_agent: bool = Fal
                             size=_card_size(size))
     return Response(svg, media_type="image/svg+xml",
                     headers={"content-disposition": f'inline; filename="{brand.SLUG}-incident-{signal_id}.svg"'})
+
+
+@router.get("/reports/summary")
+async def summary_numbers_route(request: Request, days: int = 7) -> dict[str, Any]:
+    """The weekly summary card's numbers, for its share text (D3B-P1-07)."""
+    wd = wd_of(request)
+    days = max(1, min(days, 90))
+    rows = await wd.repo.meter_range(_days(days))
+    sigs = await wd.repo.list_signals(since_ms=now_ms() - days * 86_400_000, limit=5000)
+    return {"days": days, **summary_numbers(rows, sigs)}
 
 
 @router.get("/reports/summary.svg")
