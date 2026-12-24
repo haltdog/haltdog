@@ -209,3 +209,53 @@ async def test_an_upgrade_from_a_version_without_the_rule_pack_shows_the_notes(t
         assert pk["previous"] == "" and any(n["version"] == "0.3.1" for n in pk["notes"]) and not pk["trials"]
     state = pack.on_start(tmp_path, ["A1"], "9.9.9", configured=[], default_off=[], now_ms=2)[0]
     assert state["previous"] != "0.3.0" and "previous_unknown" not in state  # the next upgrade knows its version
+
+
+# ------------------------------------------------------------------ D3-P1-08 closed: "replace" alone, every protocol
+@pytest.mark.parametrize("mode", ["enforce", "shadow"])
+@pytest.mark.parametrize("which", range(4))
+async def test_replace_alone_keeps_a_tfn_and_a_card_from_every_provider(tmp_path, mode, which):
+    """Only Settings > personal IDs = replace (X09 never turned on by hand), in Protect and Watch only (whole-app modes):
+    the provider never sees the TFN or the card number, and the agent gets them back."""
+    from test_customer_reply import _read_back
+    from test_pseudonyms import CARD, STREAMS, TFN, Upstream, _with_text
+    from helpers import running_app
+
+    protocol, path, kind, body, stream = STREAMS[which]
+    seen = []
+
+    def answer(request):
+        seen.append(request.content)
+        content, media = stream()
+        return httpx.Response(200, content=content, headers={"content-type": media})
+
+    hdr = {"authorization": "Bearer k", "x-goog-api-key": "k", "x-haltdog-agent": "bookkeeper",
+           "x-haltdog-session": f"s-{protocol}{kind}{mode}"}
+    async with running_app(tmp_path, Upstream(answer), mode=mode) as (app, client):
+        assert (await client.put("/api/v1/settings", json={"personal_id_action": "replace"})).status_code == 200
+        assert "X09" not in app.state.wd.rule_configs
+        r = await client.post(path, headers=hdr, json=_with_text(protocol, kind, body,
+                                                                 f"Lodge TFN {TFN} and charge card {CARD}"))
+        assert r.status_code == 200, r.text
+        assert seen and TFN.encode() not in seen[-1] and b"4111" not in seen[-1] and b"[TFN_1]" in seen[-1]
+        acc = _read_back(protocol, kind, r.content, r.headers["content-type"].split(";")[0])
+        assert acc.text.endswith(f"Lodged {TFN}; charged {CARD}.")
+
+
+@pytest.mark.parametrize("mode", ["enforce", "shadow"])
+async def test_replace_alone_on_anthropic(tmp_path, mode):
+    from helpers import Upstream, anthropic_body, anthropic_json, running_app
+    from test_pseudonyms import CARD, TFN
+
+    def answer(request):
+        assert TFN.encode() not in request.content and b"4111" not in request.content
+        return httpx.Response(200, json=anthropic_json([{"type": "text", "text": "Charged [CARD_1] for [TFN_1]."}]))
+
+    up = Upstream(answer)
+    hdr = {"x-api-key": "k", "x-haltdog-agent": "bookkeeper", "x-haltdog-session": "a-" + mode}
+    async with running_app(tmp_path, up, mode=mode) as (app, client):
+        assert (await client.put("/api/v1/settings", json={"personal_id_action": "replace"})).status_code == 200
+        r = await client.post("/anthropic/v1/messages", headers=hdr, json=anthropic_body(
+            [{"role": "user", "content": f"TFN {TFN}, card {CARD}"}]))
+        assert r.status_code == 200, r.text
+        assert r.json()["content"][0]["text"] == f"Charged {CARD} for {TFN}."

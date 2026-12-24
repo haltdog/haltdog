@@ -110,9 +110,19 @@ directly instead of failing; in code, `haltdog.failopen.pick_base_url(proxy_url,
 direct_url).transport()` is an httpx transport that goes direct as soon as a call can't reach Haltdog and back
 once it answers again. While Haltdog is down nothing is watched, which is why this is opt-in.
 
-How much time Haltdog adds: `python scripts/bench_overhead.py` runs one Haltdog in front of a stand-in provider and
-100 agents calling it at once. On a 4-core cloud machine its own checks took 1.5 ms at the 95th percentile, and
-one worker took about 590 calls a second when the provider answered at once.
+How much time Haltdog adds: `python scripts/bench_overhead.py` runs one Haltdog in front of a stand-in provider
+that answers in 800 ms, with as many agents calling it at once as you ask for. On a 4-core cloud machine
+(December 2026, 95th percentile):
+
+| | Haltdog's own checks (the rule layer) | the whole call, compared with calling the provider directly |
+|---|---|---|
+| one agent, one stream | 1.8 ms | 10 ms more |
+| 100 agents at once | 3.5 ms (5.5 ms at the 99th percentile) | 31 ms more |
+
+So on a single stream the rule layer stays under 5 ms. One worker took about 590 calls a second when the provider
+answered at once. Stopping an answer that is already streaming in is slower by design: a pause or Stop all agents
+cuts it within about 200 ms (the stream checks every 0.2 s; `scripts/smoke_test.py` measured 202 ms), while a
+dangerous tool call in a stream is held until its block ends and never reaches the agent.
 
 Optional headers: `x-haltdog-agent: <name>` names the agent, `x-haltdog-session: <id>` (or `x-haltdog-task`, or `x-haltdog-run`, for
 example a LangGraph run id) groups calls into one task, `x-haltdog-project: <name>` shows the project in alerts and
