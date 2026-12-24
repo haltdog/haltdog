@@ -317,3 +317,49 @@ async def test_aud22_a_customer_who_hangs_up_early_is_still_counted(tmp_path):
         wd.count_unread(ctx)
         assert wd.cost_today_customer[("support", wd._customer(ctx))] == pytest.approx(held)
         assert not wd.holds
+
+
+# ---------------------------------------------------------------------------------------------- AUD-23
+async def test_aud23_a_credential_is_refused_when_the_gate_failed_before_it_knew_the_call(tmp_path, monkeypatch):
+    up = Upstream(lambda r: httpx.Response(200, json=anthropic_json([{"type": "text", "text": "ok"}])))
+    async with running_app(tmp_path, up, mode="enforce") as (app, client):
+        wd = app.state.wd
+        assert wd._secrets_out(wd.guardrails_for(""))  # X01 in Protect, X09 off (the defaults)
+
+        def broken_prepare(*a, **k):
+            raise RuntimeError("could not read the call")
+        monkeypatch.setattr(wd, "prepare", broken_prepare)
+        r = await client.post("/anthropic/v1/messages", headers=_hdr(session="r3-23a"), json=anthropic_body(
+            [{"role": "user", "content": f"deploy with {KEY}"}]))
+        assert r.status_code == 403 and up.requests == [] and KEY not in r.text
+        assert r.headers["x-haltdog-blocked"] == "personal_data"
+        r = await client.post("/anthropic/v1/messages", headers=_hdr(session="r3-23b"), json=anthropic_body(
+            [{"role": "user", "content": "hello"}]))
+        assert r.status_code == 200 and len(up.requests) == 1  # the rest stays fail-open
+
+
+async def test_aud23_a_pause_cuts_a_long_answer_that_is_not_streamed(tmp_path):
+    started = asyncio.Event()
+
+    async def slow_body():
+        yield b'{"id": "msg_1", "type": "message", "role": "assistant", "model": "claude-sonnet-5-6", "content": ['
+        started.set()
+        for _ in range(100):  # the model writes for 10 s
+            await asyncio.sleep(0.1)
+            yield b" "
+        yield b'{"type": "text", "text": "done"}], "stop_reason": "end_turn", "usage": {"input_tokens": 10, ' \
+              b'"output_tokens": 5}}'
+
+    up = Upstream(lambda r: httpx.Response(200, content=slow_body(), headers={"content-type": "application/json"}))
+    async with running_app(tmp_path, up, mode="enforce") as (app, client):
+        wd = app.state.wd
+        call = asyncio.create_task(client.post("/anthropic/v1/messages", headers=_hdr(session="r3-23c"),
+                                               json=anthropic_body()))
+        await asyncio.wait_for(started.wait(), 5)
+        t0 = asyncio.get_running_loop().time()
+        await wd.pause_session("r3-23c", "dashboard")
+        r = await asyncio.wait_for(call, 5)
+        took = asyncio.get_running_loop().time() - t0
+        assert r.status_code >= 400 and "done" not in r.text and "cut this answer off" in r.text, r.text[:200]
+        assert took < 2, took
+        assert wd.stats.get("streams_cut", 0) >= 1 and not wd.holds

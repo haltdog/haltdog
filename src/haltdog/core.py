@@ -1959,12 +1959,16 @@ class Watchdog:
             guards = [self.guardrails_for(slug(named))] if named else []
             guards.append(self.guardrails_for(""))
             on = [g for g in guards if "X09" not in g.disabled_rules and self._mode(g, "X09") == "enforce"]
+            # AUD-23: X01 in Protect never lets a credential out either; without a call context there is no table
+            # to replace it with a placeholder, so a request that holds one is refused
+            secrets = any(self._secrets_out(g) for g in guards)
         except Exception:  # noqa: BLE001 - cannot tell whether it is on: refuse rather than send unchecked
             log.exception("personal data check could not start; refusing the call (fail-closed)")
             return Block(f"{brand.NAME} could not check this request for personal identifiers, so nothing was sent. "
                          f"Try again in a moment.", "watchdog_unavailable", "X09")
-        if not on:
+        if not on and not secrets:
             return None
+        rule = "X09" if on else "X01"
         try:
             try:
                 outgoing = Pseudonyms.readable_text(body)
@@ -1973,8 +1977,15 @@ class Watchdog:
             if len(outgoing) > self._ID_SCAN_LIMIT:
                 found = "more text than it can check in one call"
             else:
-                ids = await asyncio.to_thread(find_personal_ids, outgoing, self._ID_SCAN_LIMIT) \
-                    if len(outgoing) > self._ID_SCAN_INLINE else find_personal_ids(outgoing, self._ID_SCAN_LIMIT)
+                def scan() -> list[str]:
+                    ids = find_personal_ids(outgoing, self._ID_SCAN_LIMIT) if on else []
+                    if secrets and secret_spans(outgoing, self._ID_SCAN_LIMIT):
+                        ids.append("credential")
+                    return ids
+
+                ids = await asyncio.to_thread(scan) if len(outgoing) > self._ID_SCAN_INLINE else scan()
+                if ids == ["credential"]:
+                    rule = "X01"
                 found = f"a {', '.join(ids)}" if ids else ""
         except Exception:  # noqa: BLE001
             log.exception("personal data check failed; refusing the call (fail-closed)")
@@ -1983,7 +1994,7 @@ class Watchdog:
             return None
         self.stats["personal_data_blocked"] = self.stats.get("personal_data_blocked", 0) + 1
         return Block(f"{brand.NAME} kept this request from the model: it contains {found}. Nothing was sent. "
-                     f"Remove or mask it, then send again. Do not retry the same request.", "personal_data", "X09",
+                     f"Remove or mask it, then send again. Do not retry the same request.", "personal_data", rule,
                      detail=found)
 
     def _secrets_out(self, g: Guardrails) -> bool:

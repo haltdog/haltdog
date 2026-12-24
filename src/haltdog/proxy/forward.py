@@ -81,6 +81,16 @@ def _move_query_key(query: str, headers: dict[str, str]) -> str:
     return "&".join(keep)
 
 
+async def _iter_decoded(resp: httpx.Response) -> AsyncIterator[bytes]:
+    """A whole (not streamed) answer in pieces, with any content-encoding undone, as ``aread`` gives it."""
+    if resp.is_stream_consumed:
+        if resp.content:
+            yield resp.content
+        return
+    async for chunk in resp.aiter_bytes():
+        yield chunk
+
+
 async def _iter_raw(resp: httpx.Response) -> AsyncIterator[bytes]:
     if resp.is_stream_consumed:  # some transports hand back an already-read body
         if resp.content:
@@ -509,8 +519,19 @@ class Forwarder:
         return JSONResponse(payload, status_code=status)
 
     async def _buffered(self, ctx: CallContext, resp: httpx.Response, t_start: float, encoding: str) -> Response:
+        # Read in pieces, looking for a person's stop like a stream (AUD-23): a model writing a long answer for a
+        # minute is cut within STOP_POLL_S of a pause, and the provider stops writing when the connection closes.
+        watched = _Watched(_iter_decoded(resp), self.wd, ctx)
+        parts: list[bytes] = []
+        cut: Block | None = None
         try:
-            raw = resp.content if resp.is_stream_consumed else await resp.aread()
+            while True:
+                try:
+                    parts.append(await watched.next())
+                except StopAsyncIteration:
+                    break
+        except _Stopped as stop:
+            cut = stop.block
         except asyncio.CancelledError:
             self.wd.count_unread(ctx)  # the client hung up: the provider still writes the answer and charges for it
             raise
@@ -518,10 +539,16 @@ class Forwarder:
             self.wd.release_hold(ctx)  # the provider failed: nothing to count
             raise
         finally:
+            await watched.close()
             await resp.aclose()
+        raw = b"".join(parts)
         t_end = time.perf_counter()
         latency = (t_end - t_start) * 1000
         acc = ResponseAccumulator(ctx.protocol, ctx.request.kind)
+        if cut is not None:
+            self.wd.evaluate(ctx, acc, status=resp.status_code, latency_ms=latency, ttft_ms=latency, stream=False,
+                             blocked_stream=True)
+            return stopped_response(ctx, cut)
         self.wd.mark_evaluating(ctx.session_id)
         deep: ToolCall | None = None
         try:
