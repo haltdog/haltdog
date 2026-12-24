@@ -52,6 +52,7 @@
   }
 
   function buy(planKey) {
+    if (/^founder/.test(planKey) && foundersGone) planKey = "proMonthly";  // a page opened before the last seat went
     var priceId = (cfg.prices || {})[planKey];
     if (!ready || !priceId) {
       soon();
@@ -78,16 +79,22 @@
     });
   }
 
+  var foundersGone = false;
   function seats() {
     var total = cfg.founderSeatsTotal || 50;
     var paint = function (taken) {
       taken = Math.max(0, Math.min(total, taken | 0));
       var left = total - taken;
+      foundersGone = left === 0;
       document.querySelectorAll("[data-seats-left]").forEach(function (el) { el.textContent = String(left); });
+      document.querySelectorAll("[data-seats-word]").forEach(function (el) { el.textContent = left === 1 ? "seat" : "seats"; });
       document.querySelectorAll("[data-seats-bar]").forEach(function (el) { el.style.width = (100 * taken / total).toFixed(1) + "%"; });
-      if (left === 0) {
-        document.querySelectorAll("[data-buy^='founder']").forEach(function (b) { b.disabled = true; b.textContent = "Founder seats are gone"; });
-      }
+      // D3-P1-11: once the founder seats are gone, Pro is offered at its standard monthly price instead
+      var gone = left === 0;
+      document.querySelectorAll("[data-founder-only]").forEach(function (el) { el.hidden = gone; });
+      document.querySelectorAll("[data-after-founders]").forEach(function (el) { el.hidden = !gone; });
+      document.querySelectorAll("[data-pro-name]").forEach(function (el) { el.textContent = gone ? "Pro" : "Pro · Founder"; });
+      document.querySelectorAll("[data-buy^='founder']").forEach(function (b) { b.disabled = gone; });
     };
     paint(cfg.founderSeatsTaken || 0);
     fetch("/api/founder-seats", { headers: { accept: "application/json" } })

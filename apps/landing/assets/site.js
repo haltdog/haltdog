@@ -1,6 +1,8 @@
 /* haltdog.com: theme, menu, copy buttons, the interactive preview, the 3 a.m. demo and legal tables of contents.
    Plain JavaScript, no dependencies, nothing sent anywhere. */
 (function () {
+  // D3-P1-11: /pricing and /prices land on the price list, also where _redirects is not applied
+  if (/^\/(pricing|prices)\/?$/i.test(location.pathname)) { location.replace("/#pricing"); return; }
   "use strict";
   var root = document.documentElement;
   var reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;

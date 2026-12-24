@@ -135,8 +135,8 @@ haltdog demo loop</pre></div>
 <section id="pricing" aria-labelledby="pr-title"><div class="wrap">
   <h2 class="h-sec center" id="pr-title">Local features are free forever.</h2>
   <div class="plans-head">
-    <div><h3>Choose a plan</h3><p>US dollars · Founder pricing for the first 50 customers: <b data-seats-left>50</b> seats left.</p></div>
-    <div class="seg" role="group" aria-label="Billing"><button type="button" data-billing="monthly" aria-pressed="true">Monthly</button><button type="button" data-billing="year" aria-pressed="false">12 months</button></div>
+    <div><h3>Choose a plan</h3><p data-founder-only>US dollars · Founder pricing for the first 50 customers: <b data-seats-left>50</b> <span data-seats-word>seats</span> left.</p><p data-after-founders hidden>US dollars · The 50 founder seats are taken.</p></div>
+    <div class="seg" role="group" aria-label="Billing" data-founder-only><button type="button" data-billing="monthly" aria-pressed="true">Monthly</button><button type="button" data-billing="year" aria-pressed="false">12 months</button></div>
   </div>
   <div class="plans">
     <div class="plan">
@@ -146,9 +146,11 @@ haltdog demo loop</pre></div>
       <ul><li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>Kill switch and every rule</span></li><li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>Telegram and webhook alerts</span></li><li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>Dashboard, demo and report cards</span></li><li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>Unlimited local traffic</span></li><li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>Community support on GitHub</span></li></ul>
     </div>
     <div class="plan rec">
-      <div class="kicker">Recommended</div><h3>Pro · Founder</h3>
-      <div class="price" data-show="monthly">$19</div><div class="per" data-show="monthly">Per month</div><div class="price" data-show="year" hidden>$49</div><div class="per" data-show="year" hidden>Once for 12 months · no auto-renewal</div>
-      <button class="btn primary block" type="button" data-show="monthly" data-buy="founderMonthly">Become a founder</button><button class="btn primary block" type="button" data-show="year" data-buy="founderFirstYear" hidden>Become a founder</button>
+      <div class="kicker">Recommended</div><h3 data-pro-name>Pro · Founder</h3>
+      <div data-founder-only><div class="price" data-show="monthly">$19</div><div class="per" data-show="monthly">Per month</div><div class="price" data-show="year" hidden>$49</div><div class="per" data-show="year" hidden>Once for 12 months · no auto-renewal</div>
+      <button class="btn primary block" type="button" data-show="monthly" data-buy="founderMonthly">Become a founder</button><button class="btn primary block" type="button" data-show="year" data-buy="founderFirstYear" hidden>Become a founder</button></div>
+      <div data-after-founders hidden><div class="price">$39</div><div class="per">Per month</div>
+      <button class="btn primary block" type="button" data-buy="proMonthly">Get Pro</button></div>
       <ul><li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>Everything in Free</span></li><li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>Team alerts in Slack, Microsoft Teams, Discord and email</span></li><li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>Night mode: a smaller budget and quicker stops while you sleep</span></li><li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>A monthly report of spend, savings and every stop, sent to your team on the 1st</span></li><li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>A monthly audit pack your auditor can check offline</span></li><li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span>Your license key on screen the moment you pay; Haltdog installs Pro from it and checks it on your machine, no account</span></li></ul>
     </div>
     <div class="plan">
@@ -165,7 +167,8 @@ haltdog demo loop</pre></div>
     </div>
   </div>
   <p class="founder-note"><b>Plain pricing.</b>&nbsp;&nbsp; Free, Pro and Team are flat prices, not per request, per agent or per token. Your call history stays on your own machine: keep everything, or choose how many days to keep in Settings. When an agent reaches a budget you set, Haltdog stops it and tells you. There is never an overage fee.</p>
-  <p class="founder-note"><b>Pro · Founder</b>&nbsp;&nbsp; US$19/month for as long as you stay subscribed, or US$49 once for 12 months. Standard Pro is US$39/month after the founder seats.</p>
+  <p class="founder-note" data-founder-only><b>Pro · Founder</b>&nbsp;&nbsp; US$19/month for as long as you stay subscribed, or US$49 once for 12 months with no automatic renewal: before it ends, continue at US$19/month. Standard Pro is US$39/month after the founder seats.</p>
+  <p class="founder-note" data-after-founders hidden><b>Pro</b>&nbsp;&nbsp; US$39/month. Founders keep their founder price for as long as they stay subscribed.</p>
   <p class="fine">Prices in US dollars. Sales tax, VAT or GST is calculated at checkout. Buying for a business? Add your company's tax number (ABN, VAT or GST ID) at checkout, and Paddle emails an invoice for every order. 14-day money-back guarantee, see the <a href="/refund">refund policy</a>. Our order process is conducted by our online reseller Paddle.com. Paddle.com is the Merchant of Record for all our orders.</p>
 </div></section>
 
@@ -191,7 +194,7 @@ haltdog demo loop</pre></div>
   <nav class="foot-links" aria-label="Footer"><a href="#pricing">Pricing</a><a href="/terms">Terms of Service</a><a href="/privacy">Privacy Policy</a><a href="/refund">Refund Policy</a></nav>
 </div></footer>
 <script src="/assets/config.js?v=20261223a"></script>
-<script src="/assets/checkout.js?v=20261224a"></script>
-<script src="/assets/site.js?v=20261225c"></script>
+<script src="/assets/checkout.js?v=20261225d"></script>
+<script src="/assets/site.js?v=20261225d"></script>
 </body>
 </html>
