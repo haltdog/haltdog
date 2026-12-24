@@ -10,6 +10,12 @@ DeepSeek prices were read from api-docs.deepseek.com/quick_start/pricing on 2026
 charges half outside its peak hours (01:00-04:00 and 06:00-10:00 UTC, Monday to Friday); the table
 holds peak prices and ``cost_usd`` halves them off-peak. Chinese public holidays are off-peak too
 but are not tracked, so a holiday call is costed at the higher peak price, never under.
+gpt-4o and gpt-4o-mini were read from developers.openai.com/api/docs/pricing.md on 2026-12-24. The o-series (o1,
+o3, o4-mini...) and Gemini 2.5 Flash are no longer on those pages; they keep their last published prices and are
+marked estimated, which is far closer than the fallback (a gpt-4o-mini call costed at the fallback was 20 times
+too high). Names as routers and clouds send them are read too: OpenRouter's ``openai/gpt-4o-mini`` and
+``anthropic/claude-sonnet-4.5``, ``:free``/``:nitro`` variants, Gemini's ``models/...``, Bedrock's
+``us.anthropic.claude-...``.
 Other providers change prices often: add or correct them in ``haltdog.yaml`` under ``pricing:``
 (model-name prefix -> ``input``, ``output``, optional ``cache_read``, ``cache_write``, ``offpeak_factor``,
 US$ per million tokens), or in the ``HALTDOG_PRICING`` variable as JSON. A model with no known price is costed with ``FALLBACK`` and flagged as
@@ -18,11 +24,12 @@ estimated, so the dashboard never shows a guessed number as exact.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
-PRICES_AS_OF = "2026-12-23"
+PRICES_AS_OF = "2026-12-24"
 
 
 @dataclass(frozen=True)
@@ -64,6 +71,8 @@ PRICES: dict[str, Price] = {
     "deepseek-v4-flash": Price(0.30, 1.20, 0.006, 0.30, offpeak_factor=0.5),
     "deepseek-v4-pro": Price(1.32, 3.96, 0.044, 1.32, offpeak_factor=0.5),
     # Older aliases (deepseek-chat, deepseek-reasoner) are not on the price page: estimate them as Flash.
+    "deepseek-chat": Price(0.30, 1.20, 0.006, 0.30, verified=False, offpeak_factor=0.5),
+    "deepseek-reasoner": Price(0.30, 1.20, 0.006, 0.30, verified=False, offpeak_factor=0.5),
     "deepseek": Price(0.30, 1.20, 0.006, 0.30, verified=False, offpeak_factor=0.5),
     # OpenAI, Standard tier. Cached input as listed; OpenAI reports no cache writes, so they cost the input price.
     "gpt-5.6-sol": _long(Price(5.00, 30.00, 0.50, 5.00), 272_000, 10.00, 45.00, 1.00),
@@ -79,6 +88,17 @@ PRICES: dict[str, Price] = {
     "gpt-5.2-pro": Price(21.00, 168.00, 21.00, 21.00),
     "gpt-5.1": Price(1.25, 10.00, 0.125, 1.25),
     "gpt-4.1": Price(2.00, 8.00, 0.50, 2.00),
+    "gpt-4o": Price(2.50, 10.00, 1.25, 2.50),
+    "gpt-4o-mini": Price(0.15, 0.60, 0.075, 0.15),
+    # o-series reasoning models: last published prices, no longer on OpenAI's page (D3-P1-03). Their hidden
+    # reasoning tokens are billed as output and are in the usage OpenAI reports.
+    "o1": Price(15.00, 60.00, 7.50, 15.00, verified=False),
+    "o1-mini": Price(1.10, 4.40, 0.55, 1.10, verified=False),
+    "o1-pro": Price(150.00, 600.00, 150.00, 150.00, verified=False),
+    "o3": Price(2.00, 8.00, 0.50, 2.00, verified=False),
+    "o3-mini": Price(1.10, 4.40, 0.55, 1.10, verified=False),
+    "o3-pro": Price(20.00, 80.00, 20.00, 20.00, verified=False),
+    "o4-mini": Price(1.10, 4.40, 0.275, 1.10, verified=False),
     # Gemini, paid tier, text input. Implicit cache hits cost the context caching price.
     "gemini-4-carbon": Price(4.00, 20.00, 0.20, 4.00),
     "gemini-4-neon": Price(3.00, 15.00, 0.15, 3.00),
@@ -89,6 +109,7 @@ PRICES: dict[str, Price] = {
     "gemini-3.1-flash-lite": Price(0.25, 1.50, 0.025, 0.25),
     "gemini-3-flash": Price(0.50, 3.00, 0.05, 0.50),
     "gemini-2.5-flash-lite": Price(0.10, 0.40, 0.01, 0.10),
+    "gemini-2.5-flash": Price(0.30, 2.50, 0.03, 0.30, verified=False),  # last published; output $2.50 still listed
     # Demo models used by the built-in simulator (priced like Opus 5.6 so the demo is realistic).
     "demo-opus": Price(4, 20, 0.20, 5),
     "demo-sonnet": Price(2, 10, 0.10, 2.5),
@@ -105,18 +126,44 @@ def is_peak(when: datetime | None = None) -> bool:
     return t.weekday() < 5 and any(a <= t.hour < b for a, b in _DEEPSEEK_PEAK)
 
 
+# a router's variant of a model (OpenRouter): priced as the model
+_VARIANT = re.compile(r":(?:free|nitro|floor|online|thinking|extended|beta|exacto)$")
+# Bedrock: an optional region, then the vendor, then the model (us.anthropic.claude-sonnet-4-5-...)
+_VENDOR_DOT = re.compile(r"^(?:(?:us|eu|apac|global|us-gov|jp|au)\.)?(?:anthropic|meta|amazon|mistral|cohere|ai21|"
+                         r"deepseek|openai|google|qwen|writer)\.")
+
+
+def canonical(model: str | None) -> str:
+    """The model's own name, as the price table has it (D3B-P1-02): without a router's or cloud's provider part
+    (openai/gpt-4o-mini, models/gemini-2.5-flash, us.anthropic.claude-...), a variant (:free) or dots in a
+    Claude version (claude-sonnet-4.5 is claude-sonnet-4-5)."""
+    name = model.strip().lower() if isinstance(model, str) else ""
+    name = _VARIANT.sub("", name)
+    if "/" in name:
+        name = name.rsplit("/", 1)[1]
+    name = _VENDOR_DOT.sub("", name)
+    if name.startswith("claude-"):
+        name = re.sub(r"(?<=\d)\.(?=\d)", "-", name)
+    return name
+
+
 def _match(model: str | None, extra: dict[str, Any] | None) -> tuple[str, Price]:
-    """(the matching table key or "", its price). Longest prefix wins; the user's entries replace built-in ones."""
-    name = model.lower() if isinstance(model, str) else ""
+    """(the matching table key or "", its price). Longest prefix wins; the user's entries replace built-in ones.
+    A name as the user wrote it in haltdog.yaml (openrouter/my-model) is looked for first, then the model's own
+    name: costing openai/gpt-4o-mini at the fallback price made it 20 times too dear."""
+    raw = model.strip().lower() if isinstance(model, str) else ""
     table: dict[str, Price] = dict(PRICES)
     for key, value in (extra or {}).items():
         table[key.lower()] = Price(**value) if isinstance(value, dict) else value
-    best = ""
-    for prefix in table:
-        if name.startswith(prefix) and len(prefix) > len(best):
-            best = prefix
-    if best:
-        return best, table[best]
+    name = canonical(model)
+    passes = ([(raw, {k.lower() for k in (extra or {})})] if raw != name else []) + [(name, set(table))]
+    for text, keys in passes:
+        best = ""
+        for prefix in keys:
+            if text.startswith(prefix) and len(prefix) > len(best):
+                best = prefix
+        if best:
+            return best, table[best]
     # Anthropic models are sometimes addressed with a date suffix or an alias (claude-opus-latest)
     for family in ("fable", "opus", "sonnet", "haiku"):
         if family in name:

@@ -679,3 +679,48 @@ async def test_d3p101_one_unreadable_event_does_not_switch_the_guard_off(tmp_pat
     async with running_app(tmp_path, up, mode="enforce") as (app, client):
         r = await client.post("/anthropic/v1/messages", headers=_hdr("coder"), json=anthropic_body(stream=True))
         assert "rm -rf" not in r.text.replace("\\", "") and "event: error" in r.text  # the later call was still checked
+
+
+# ---------------------------------------------------------------------------------------------- D3-P1-03, D3B-P1-02
+@pytest.mark.parametrize("model,key,verified", [
+    ("gpt-4o", "gpt-4o", True), ("gpt-4o-2024-08-06", "gpt-4o", True), ("gpt-4o-mini", "gpt-4o-mini", True),
+    ("o3-mini", "o3-mini", False), ("o4-mini-2025-04-16", "o4-mini", False), ("o1", "o1", False),
+    ("o1-pro", "o1-pro", False), ("gemini-2.5-flash", "gemini-2.5-flash", False),
+    ("gemini-2.5-flash-lite", "gemini-2.5-flash-lite", True), ("deepseek-chat", "deepseek-chat", False)])
+def test_d3p103_common_models_have_a_price(model, key, verified):
+    from haltdog import pricing
+
+    found, price = pricing._match(model, None)
+    assert found == key and price.verified is verified and price is not pricing.FALLBACK
+
+
+@pytest.mark.parametrize("model,key", [
+    ("openai/gpt-4o-mini", "gpt-4o-mini"), ("openrouter/openai/gpt-4o-mini:free", "gpt-4o-mini"),
+    ("google/gemini-2.5-flash", "gemini-2.5-flash"), ("models/gemini-2.5-flash", "gemini-2.5-flash"),
+    ("deepseek/deepseek-chat", "deepseek-chat"), ("anthropic/claude-sonnet-5.6", "claude-sonnet-5-6"),
+    ("anthropic/claude-haiku-4.5", "claude-haiku-4"), ("us.anthropic.claude-opus-4-1-20250805-v1:0", "claude-opus-4"),
+    ("x-ai/grok-4:nitro", "")])
+def test_d3bp102_router_and_cloud_names_are_priced_as_the_model(model, key):
+    from haltdog import pricing
+
+    assert pricing._match(model, None)[0] == key
+
+
+def test_d3bp102_openrouter_gpt_4o_mini_is_no_longer_20_times_too_dear():
+    from haltdog import pricing
+
+    direct, _ = pricing.cost_usd("gpt-4o-mini", input_tokens=100_000, output_tokens=2_000)
+    routed, _ = pricing.cost_usd("openai/gpt-4o-mini", input_tokens=100_000, output_tokens=2_000)
+    assert routed == direct and direct < 0.02
+    yours = {"openai/gpt-4o-mini": pricing.Price(0.2, 0.8, 0.1, 0.2)}  # what a person wrote in haltdog.yaml wins
+    assert pricing._match("openai/gpt-4o-mini", yours)[0] == "openai/gpt-4o-mini"
+
+
+def test_d3bp102_tips_see_claude_through_openrouter():
+    from haltdog.report import tips
+
+    rows = [{"session_id": "s", "seq": i, "model": "anthropic/claude-opus-5.6", "input_tokens": 3000,
+             "output_tokens": 50, "cache_read_tokens": 0, "cache_write_tokens": 0, "cost_usd": 0.5,
+             "created_ms": 1, "stop_reason": "end_turn"} for i in range(10)]
+    out = tips.compute(rows, days=7, stopped_usd=0)
+    assert any(t["id"] == "smaller_model" for t in out["tips"])

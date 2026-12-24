@@ -41,7 +41,7 @@ def _price(model: str | None, extra: dict[str, Any] | None) -> pricing.Price:
 
 
 def _family(model: str | None) -> str | None:
-    name = (model or "").lower()
+    name = pricing.canonical(model)  # anthropic/claude-opus-4.1 through OpenRouter is a Claude model too
     for fam in SMALLER:
         if fam in name and name.startswith("claude"):
             return fam
@@ -74,7 +74,7 @@ def compute(rows: Iterable[dict[str, Any]], *, days: int, stopped_usd: float,
             u, cr, cw = int(r.get("input_tokens") or 0), int(r.get("cache_read_tokens") or 0), int(r.get("cache_write_tokens") or 0)
             prompt = u + cr + cw
             p = _price(r.get("model"), extra_prices)
-            if (r.get("model") or "").lower().startswith("claude") and prompt >= MIN_CACHE_PROMPT:
+            if pricing.canonical(r.get("model")).startswith("claude") and prompt >= MIN_CACHE_PROMPT:
                 if prev_prompt and p.verified and p.cache_read < p.input:
                     # the part of this prompt the call before already sent, billed at full price again
                     repeated = min(u, max(0, min(prev_prompt, prompt) - cr))
