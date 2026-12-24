@@ -950,6 +950,35 @@ class Watchdog:
                          f"Do not retry; stop and tell the user.", "task_paused", p.rule_id)
         return self.identity_block(ctx)
 
+    def stop_marks(self, ctx: CallContext) -> frozenset[tuple[str, int]]:
+        """The stops on this call right now: all agents, its machine, agent, project and task (each pause by its
+        identity, so pausing again after a resume counts as new)."""
+        marks: set[tuple[str, int]] = set()
+        for kind, p in (("all", self.global_pause), ("agent", self.paused_actors.get(ctx.actor_id)),
+                        ("project", self.paused_projects.get(ctx.project) if ctx.project else None),
+                        ("task", self.paused_sessions.get(ctx.session_id))):
+            if p is not None:
+                marks.add((kind, id(p)))
+        m = self.machines.get(ctx.machine)
+        if m is not None and m.get("status") == "blocked":
+            marks.add(("machine", 0))
+        return frozenset(marks)
+
+    def stopped_mid_answer(self, ctx: CallContext, before: frozenset[tuple[str, int]]) -> Block | None:
+        """A stop put on this call after its answer started coming in (D3-P1-01): the stream is cut there, so the
+        agent gets no more of it and the provider stops writing (and charging) when the connection closes."""
+        try:
+            if not (self.stop_marks(ctx) - before):
+                return None
+            b = self.pause_block(ctx)
+        except Exception:  # noqa: BLE001 - a pause that cannot be read is not a reason to cut a stream
+            return None
+        if b is None:
+            return None
+        self.stats["streams_cut"] = self.stats.get("streams_cut", 0) + 1
+        return Block(f"{brand.NAME} cut this answer off while it was coming in, because a person stopped it. "
+                     f"{b.message}", b.code, b.rule_id)
+
     async def gate(self, ctx: CallContext) -> Block | None:
         ev = self.pending_eval.get(ctx.session_id)
         if ev is not None and not ev.is_set():

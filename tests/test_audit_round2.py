@@ -606,3 +606,76 @@ async def test_d3bp007_no_total_budget_by_default(tmp_path):
             r = await client.post("/anthropic/v1/messages", headers=_hdr(f"worker-{i}"), json=anthropic_body())
             assert r.status_code == 200
             await app.state.wd.drain()
+
+
+# ---------------------------------------------------------------------------------------------- D3-P1-01
+def _slow_stream(started: asyncio.Event, gap_s: float = 30.0):
+    from helpers import sse
+
+    async def body():
+        yield sse([("message_start", {"type": "message_start", "message": {
+            "id": "m1", "type": "message", "role": "assistant", "model": "claude-sonnet-5-6", "content": [],
+            "usage": {"input_tokens": 50, "output_tokens": 1}}}),
+            ("content_block_start", {"type": "content_block_start", "index": 0,
+                                     "content_block": {"type": "text", "text": ""}}),
+            ("content_block_delta", {"type": "content_block_delta", "index": 0,
+                                     "delta": {"type": "text_delta", "text": "Starting the long job"}})])
+        started.set()
+        await asyncio.sleep(gap_s)  # the model keeps working (or thinking) a long time
+        yield sse([("content_block_delta", {"type": "content_block_delta", "index": 0,
+                                            "delta": {"type": "text_delta", "text": " LATER TEXT"}})])
+
+    return body()
+
+
+async def test_d3p101_a_pause_cuts_the_answer_while_it_streams_in(tmp_path):
+    import time as _t
+
+    started = asyncio.Event()
+    up = Upstream(lambda r: httpx.Response(200, content=_slow_stream(started),
+                                           headers={"content-type": "text/event-stream"}))
+    async with running_app(tmp_path, up, mode="enforce") as (app, client):
+        hdr = {**_hdr("writer"), "x-haltdog-session": "long-1"}
+        call = asyncio.create_task(client.post("/anthropic/v1/messages", headers=hdr,
+                                               json=anthropic_body(stream=True)))
+        await asyncio.wait_for(started.wait(), 5)
+        t0 = _t.monotonic()
+        await app.state.wd.pause_session("long-1", "dashboard")
+        r = await asyncio.wait_for(call, 5)
+        assert _t.monotonic() - t0 < 2  # cut at once, not after the provider's next 30 seconds
+        assert "Starting the long job" in r.text and "LATER TEXT" not in r.text
+        assert "event: error" in r.text and "cut this answer off" in r.text
+        assert app.state.wd.stats.get("streams_cut") == 1
+
+
+async def test_d3p101_panic_cuts_every_stream(tmp_path):
+    started = asyncio.Event()
+    up = Upstream(lambda r: httpx.Response(200, content=_slow_stream(started),
+                                           headers={"content-type": "text/event-stream"}))
+    async with running_app(tmp_path, up, mode="enforce") as (app, client):
+        call = asyncio.create_task(client.post("/anthropic/v1/messages", headers=_hdr("writer"),
+                                               json=anthropic_body(stream=True)))
+        await asyncio.wait_for(started.wait(), 5)
+        await app.state.wd.set_global_pause(True, "dashboard")
+        r = await asyncio.wait_for(call, 5)
+        assert "LATER TEXT" not in r.text and "all agents are paused" in r.text
+
+
+async def test_d3p101_one_unreadable_event_does_not_switch_the_guard_off(tmp_path, monkeypatch):
+    from haltdog.proxy.protocols import ResponseAccumulator
+    from test_killswitch import dangerous_stream
+
+    real = ResponseAccumulator.on_event
+    seen = {"n": 0}
+
+    def flaky(self, event, data):
+        seen["n"] += 1
+        if seen["n"] == 2:  # an event early in the answer that the parser chokes on
+            raise ValueError("odd event")
+        return real(self, event, data)
+
+    monkeypatch.setattr(ResponseAccumulator, "on_event", flaky)
+    up = Upstream(lambda r: httpx.Response(200, content=dangerous_stream(), headers={"content-type": "text/event-stream"}))
+    async with running_app(tmp_path, up, mode="enforce") as (app, client):
+        r = await client.post("/anthropic/v1/messages", headers=_hdr("coder"), json=anthropic_body(stream=True))
+        assert "rm -rf" not in r.text.replace("\\", "") and "event: error" in r.text  # the later call was still checked

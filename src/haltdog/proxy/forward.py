@@ -53,6 +53,7 @@ HOP_BY_HOP = {
 }
 RESPONSE_DROP = {"connection", "keep-alive", "transfer-encoding", "content-length", "proxy-connection"}
 OVERHEAD_HEADER = brand.HEADER_PREFIX + "overhead-ms"  # time Haltdog itself added to this call
+STOP_POLL_S = 0.2  # while an answer streams in, a pause a person makes cuts it within this many seconds
 KEEPALIVE_S = 5.0  # while a held call waits for a person, keep the stream open with a ping this often
 
 
@@ -86,6 +87,49 @@ async def _iter_raw(resp: httpx.Response) -> AsyncIterator[bytes]:
         return
     async for chunk in resp.aiter_raw():
         yield chunk
+
+
+class _Stopped(Exception):
+    def __init__(self, block: Block) -> None:
+        super().__init__(block.code)
+        self.block = block
+
+
+class _Watched:
+    """The upstream's chunks, looking for a stop a person made while the answer streams in (D3-P1-01): between
+    chunks, and every STOP_POLL_S while the provider sends nothing (a model thinking for a minute)."""
+
+    def __init__(self, chunks: AsyncIterator[bytes], wd: Watchdog, ctx: CallContext) -> None:
+        self.chunks = chunks
+        self.wd = wd
+        self.ctx = ctx
+        self.before = wd.stop_marks(ctx)
+        self.task: asyncio.Future[bytes] | None = None
+
+    def rebase(self) -> None:
+        """The guard just ran on this answer and let it go on: a stop it made and lifted is not a person's."""
+        self.before = self.wd.stop_marks(self.ctx)
+
+    async def next(self) -> bytes:
+        if self.task is None:
+            self.task = asyncio.ensure_future(anext(self.chunks))
+        while True:
+            done, _ = await asyncio.wait({self.task}, timeout=STOP_POLL_S)
+            block = self.wd.stopped_mid_answer(self.ctx, self.before)
+            if block is not None:
+                raise _Stopped(block)
+            if done:
+                task, self.task = self.task, None
+                return task.result()  # raises StopAsyncIteration at the end
+
+    async def close(self) -> None:
+        task, self.task = self.task, None
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except BaseException:  # noqa: BLE001 - the upstream read was cut on purpose
+                pass
 
 
 def _response_headers(resp: httpx.Response) -> dict[str, str]:
@@ -500,12 +544,12 @@ class Forwarder:
         guard_on = True
         status = resp.status_code
         held_bytes = 0
+        watched = _Watched(_iter_raw(resp), self.wd, ctx)
         try:
-            chunks = _iter_raw(resp)
             ended = False
             while not ended:
                 try:
-                    frames = framer.feed(await anext(chunks))
+                    frames = framer.feed(await watched.next())
                     if framer.pending > MAX_EVENT_BYTES:
                         blocked = True
                         yield sse_error_event(ctx.protocol, ctx.request.kind, _TOO_BIG, "stream_too_big")
@@ -514,6 +558,10 @@ class Forwarder:
                     ended = True
                     rest = framer.flush()  # a last event with no blank line after it: clients still act on it
                     frames = [rest] if rest else []
+                except _Stopped as stop:
+                    blocked = True  # a tool call held for checking is dropped with the rest
+                    yield sse_error_event(ctx.protocol, ctx.request.kind, stop.block.message, stop.block.code)
+                    return
                 for raw in frames:
                     try:
                         event, data = parse_block(raw)
@@ -557,6 +605,7 @@ class Forwarder:
                                 blocked = True
                                 yield sse_error_event(ctx.protocol, ctx.request.kind, block.message, block.code)
                                 return
+                            watched.rebase()
                             for held in hold.held:
                                 yield held
                             hold.held.clear()
@@ -578,10 +627,19 @@ class Forwarder:
                                     blocked = True
                                     yield sse_error_event(ctx.protocol, ctx.request.kind, block.message, block.code)
                                     return
+                                watched.rebase()
                     except Exception:
-                        guard_on = False  # fail open for the rest of this stream
+                        # fail open for this event only (D3-P1-01): one event the guard cannot read no longer
+                        # switches it off for the rest of the answer, where a later tool call would go unchecked
                         self.wd.stats["fail_open"] += 1
-                        log.exception("stream guard failed; passing the rest through")
+                        log.exception("stream guard failed on one event; checking it the crude way")
+                        if not hold.held and danger.looks_destructive(raw.decode("utf-8", "replace")):
+                            blocked = True
+                            yield sse_error_event(ctx.protocol, ctx.request.kind,
+                                                  f"{brand.NAME} could not fully check a tool call that looks "
+                                                  f"destructive, so it was not run. Do not retry it; stop and tell "
+                                                  f"the user.", "dangerous_tool_call")
+                            return
                         if hold.held and hold.held[-1] is not raw:
                             hold.held.append(raw)  # the event that failed still goes to the client, after the held ones
                         if hold.held and danger.looks_destructive(b"".join(hold.held).decode("utf-8", "replace")):
@@ -617,6 +675,7 @@ class Forwarder:
             latency = (time.perf_counter() - t_start) * 1000
             self.wd.mark_evaluating(ctx.session_id)
             try:
+                await watched.close()
                 await resp.aclose()  # raises again when the client hung up: the evaluation still runs
             finally:
                 self.wd.evaluate(ctx, acc, status=status, latency_ms=latency, ttft_ms=ttft, stream=True,
@@ -670,14 +729,32 @@ class Forwarder:
                         blocked = True
                         payload = block_payload(ctx.protocol, ctx.request.kind, block.message, block.code)
                         return (json.dumps(payload) + "\n").encode()
+                    watched.rebase()
             except Exception:
-                guard_on = False  # fail open for the rest of this stream
+                # this line only (D3-P1-01): the guard stays on for the lines after it
                 self.wd.stats["fail_open"] += 1
-                log.exception("stream guard failed; passing the rest through")
+                log.exception("stream guard failed on one line; checking it the crude way")
+                if danger.looks_destructive(line.decode("utf-8", "replace")):
+                    blocked = True
+                    payload = block_payload(ctx.protocol, ctx.request.kind,
+                                            f"{brand.NAME} could not fully check a tool call that looks destructive, "
+                                            f"so it was not run. Do not retry it; stop and tell the user.",
+                                            "dangerous_tool_call")
+                    return (json.dumps(payload) + "\n").encode()
             return None
 
+        watched = _Watched(_iter_raw(resp), self.wd, ctx)
         try:
-            async for chunk in _iter_raw(resp):
+            while True:
+                try:
+                    chunk = await watched.next()
+                except StopAsyncIteration:
+                    break
+                except _Stopped as stop:
+                    blocked = True
+                    payload = block_payload(ctx.protocol, ctx.request.kind, stop.block.message, stop.block.code)
+                    yield (json.dumps(payload) + "\n").encode()
+                    return
                 try:
                     lines = split(chunk)
                 except _TooBig:
@@ -697,6 +774,7 @@ class Forwarder:
             latency = (time.perf_counter() - t_start) * 1000
             self.wd.mark_evaluating(ctx.session_id)
             try:
+                await watched.close()
                 await resp.aclose()  # raises again when the client hung up: the evaluation still runs
             finally:
                 self.wd.evaluate(ctx, acc, status=status, latency_ms=latency, ttft_ms=ttft, stream=True,
