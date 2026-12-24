@@ -72,6 +72,28 @@
   - `/as/<agent>/...` works under any Host name, such as Docker's (P1-12).
   - UK National Insurance numbers and IBANs written with dashes are found (P1-13). An agent's shell reading the
     whole audit export, or making a dashboard unlock link, is asked about (X10).
+- **From the Day 4 test batch, second wave (D4B1):**
+  - Each streamed chunk no longer starts a task of its own, and the upstream pool allows 500 connections with a
+    5-second wait, so a few hundred agents streaming at once are not slowed by Haltdog (P1-03).
+  - When the total budget for all agents runs out, Telegram says every agent was stopped and offers "➕ $10 to
+    today's total"; the extra lasts the budget day, survives a restart, and a button pressed twice counts once
+    (P1-04).
+  - A model on this computer (Ollama and the like, which costs nothing) is not held by the budget rules B01, B05
+    and B06 (P1-07).
+  - An output cap goes to other services as `max_tokens` (only OpenAI and Azure get `max_completion_tokens`), and
+    Haltdog only ever lowers a cap the agent set (P1-08).
+  - The Pro package is checked with its own signing keys, apart from licence keys, and pip installs it with
+    `--no-deps` (its one dependency, `cryptography`, from wheels only). The plan for signing it offline is in
+    docs/pro-wheel-signing.md (P1-10).
+  - Anthropic's 1-hour prompt cache writes are costed at twice the input price (P2-01).
+  - A call paused while streaming ends with the agent's customer reply, if it has one, in a well-formed stream;
+    refund promises in Cantonese ("回水", "退返", "俾返") are read by X07 (P2-02).
+  - Turning on Pro with `offline` set no longer fetches anything; the key is kept for later (P2-03).
+  - `POST /api/v1/join` needs the API key, or the LAN password from another computer on a `--lan` hub, so an agent
+    can't add a made-up machine to the office. A rule set to "alert only" that the Claude Code hook finds is
+    recorded as an alert and sent, not kept as Watch only (P2-04).
+  - `scripts/benchmark_golden.py` writes a versioned JSON report of the golden set (caught, missed, false alarms,
+    check time, by rule) that holds no case text; CI keeps it for each Python (P2-05).
 - **"Tests pass" is checked against the last test run, not the last lint** (AUD-16). A lint, build or type check
   that passes after failing tests no longer makes S07 think the tests passed; each kind of run keeps its own
   result. S08 reads test edits without their comments, so `# assert total == 3` (or `//`, `/* */`) counts as an
