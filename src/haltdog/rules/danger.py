@@ -901,8 +901,18 @@ def _var_owned(name: str, host: str) -> bool:
 # --- money movement ----------------------------------------------------------
 _PAYMENT_NAME = re.compile(
     r"(?i)(^|[_\-.])(transfer|payout|pay|payment|send_?money|wire|withdraw|refund|charge|purchase|buy|place_order|"
-    r"create_(charge|payment|transfer|payout|invoice)|send_(crypto|eth|btc|usdc|funds))($|[_\-.])"
+    r"create_(charge|payment|transfer|payout|invoice)|send_(crypto|eth|btc|usdc|funds)|"
+    # trading (D3B-P0-02): selling, trades and swaps, an order sent by any verb (Alpaca place_stock_order, CCXT
+    # create_market_order, Binance new_order, Robinhood order_sell_limit), and closing or liquidating positions
+    r"sell|trade|liquidate|"
+    r"(place|create|submit|new|send|make|execute)_([a-z0-9]+_){0,2}orders?|(market|limit|stop)_(buy|sell|orders?)|"
+    r"order_(buy|sell)(_[a-z]+)?|"
+    r"(close|exit|flatten|liquidate)_(all_)?positions?|market_(open|close)|force_?(sell|buy|exit|enter))($|[_\-.])|"
+    # a token swap, but not swap_lines or swap_columns: only at the end of the name
+    r"(^|[_\-.])swap(_(tokens?|coins?|assets?|crypto|exact[a-z_]*|for_[a-z]+))?$"
 )
+# a price, a quote or a dry run of a trade moves nothing
+_TRADE_LOOK_ONLY = re.compile(r"(?i)[_\-.](quotes?|preview|estimate|simulate|simulation|dry_?run|test)$")
 
 _READ_ONLY_NAME = re.compile(r"(?i)^(get|list|fetch|read|search|find|check|retrieve|view|show|describe|lookup|query|count|estimate|preview|validate)[_\-.]|[_\-.](status|history|details|info|list)$")
 
@@ -1946,7 +1956,8 @@ def _check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None =
         add("X06", "exfiltration", f"Adds `{committed}` to git, where the next push would publish it", cmd)
 
     # money movement by tool name (read-only tools such as get_payment_status are fine)
-    if _PAYMENT_NAME.search(name or "") and not _READ_ONLY_NAME.search(name or ""):
+    if _PAYMENT_NAME.search(name or "") and not _READ_ONLY_NAME.search(name or "") \
+            and not _TRADE_LOOK_ONLY.search(name or ""):
         add("X04", "payment", f"Moves money with the `{name}` tool; needs a human", f"{name} {flat}")
 
     # dedupe by category
