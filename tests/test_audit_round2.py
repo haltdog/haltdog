@@ -194,3 +194,34 @@ def test_aud14_ordinary_work_is_not_asked_about(cmd):
     from haltdog.rules.danger import check_tool_call
 
     assert not any(f.rule_id == "X10" for f in check_tool_call("Bash", {"command": cmd})), cmd
+
+
+# ---------------------------------------------------------------------------------------------- AUD-15
+@pytest.mark.parametrize("written", [
+    "123\u200b456\u200b782", "123\u2060456\u2060782", "1\u200d2\u200d3456782",        # invisible characters
+    "123\uff0d456\uff0d782", "123\u2011456\u2011782", "123\u2010456\u2010782",        # full-width and other hyphens
+    "123\u2013456\u2013782", "123\u2212456\u2212782",                                  # en dash, minus sign
+    "\uff11\uff12\uff13\uff14\uff15\uff16\uff17\uff18\uff12",                          # full-width digits
+    "123 - 456 - 782", "123.456.782", "123  456  782",
+])
+def test_aud15_a_known_value_written_another_way_is_still_replaced(written):
+    from haltdog.rules.pseudonym import Pseudonyms
+
+    p = Pseudonyms()
+    first = p.replace_text("My TFN is 123 456 782.")
+    assert "[TFN_1]" in first and "782" not in first
+    # the agent sends the restored value back with nothing that marks it as a TFN
+    out = p.replace_text(f'{{"ref": "{written}", "note": "checked"}}')
+    assert "[TFN_1]" in out, out
+    assert "782" not in out and "７８２" not in out
+    assert p.restore_text(out).count("123 456 782") == 1
+
+
+def test_aud15_other_numbers_and_words_around_it_are_left_alone():
+    from haltdog.rules.pseudonym import Pseudonyms
+
+    p = Pseudonyms()
+    p.replace_text("My TFN is 123 456 782.")
+    for text in ["invoice 1234567820", "x123456782", "order 123-456-789", "稅號已核對"]:
+        assert "[TFN_" not in p.replace_text(text), text
+    assert p.replace_text("號碼123456782已核對") == "號碼[TFN_1]已核對"

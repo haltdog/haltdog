@@ -15,7 +15,7 @@ import time
 from collections import OrderedDict
 from typing import Any
 
-from .mask import personal_id_spans, plain
+from .mask import original_span, personal_id_spans, plain
 
 CODES = ("TFN", "MEDICARE", "IBAN", "CARD", "NINO", "HKID", "BSB", "SORTCODE", "ACCOUNT")
 PLACEHOLDER = re.compile(r"\[(?:" + "|".join(CODES) + r")_\d{1,5}\]")
@@ -37,11 +37,7 @@ class TableFull(ValueError):
 _BLOB = re.compile(r"(?:data:[\w.+-]{1,100}/[\w.+-]{1,100}(?:;[\w.=-]{1,100}){0,5},)?[A-Za-z0-9+/=_-]{400,}")
 
 
-def _char(c: str) -> str:
-    """One character of a known value, also as its fullwidth form (１２３ for 123)."""
-    if c.isascii() and c.isalnum():
-        return "[" + re.escape(c) + chr(ord(c) + 0xFEE0) + "]"
-    return re.escape(c)
+_SEP = r"[\s.-]{0,3}"  # between two characters of a known value, once the text is plain: "123 456", "123.456"
 
 
 class Pseudonyms:
@@ -108,11 +104,13 @@ class Pseudonyms:
     def _replace_known(self, text: str) -> str:
         """A value already in the table, also where nothing marks it as one: the agent sends back earlier
         answers and tool calls that hold the restored value (``{"tfn": "123456782"}``), and the model must
-        keep seeing the placeholder there."""
+        keep seeing the placeholder there. Read as ``plain`` text (AUD-15): a value written with invisible
+        characters between its digits, full-width digits, or dashes other than "-" (‐ ‑ – — − －) is the same
+        value, and so is one spaced or dotted differently."""
         with self._lock:
             if self._known_n != len(self.to_placeholder):
                 keys = sorted(self.to_placeholder, key=len, reverse=True)
-                alts = (r"[\s-]?".join(_char(c) for c in k) for k in keys)
+                alts = (_SEP.join(re.escape(c) for c in k) for k in keys)
                 # ASCII edges (AUD-07): Chinese or Japanese written right against the number is not part of it
                 self._known = (re.compile(r"(?<![A-Za-z0-9_])(?:" + "|".join(alts) + r")(?![A-Za-z0-9_])",
                                           re.IGNORECASE) if keys else None)
@@ -120,11 +118,20 @@ class Pseudonyms:
             known = self._known
         if known is None:
             return text
-
-        def swap(m: re.Match[str]) -> str:
-            return self.to_placeholder.get(re.sub(r"[\s-]", "", plain(m.group(0))[0]).upper(), m.group(0))
-
-        return known.sub(swap, text)
+        flat, dropped = plain(text)
+        out: list[str] = []
+        last = 0
+        for m in known.finditer(flat):
+            ph = self.to_placeholder.get(re.sub(r"[\s.-]", "", m.group(0)).upper())
+            if ph is None:
+                continue
+            a, b = original_span(dropped, m.start(), m.end())
+            out += [text[last:a], ph]
+            last = b
+        if not out:
+            return text
+        out.append(text[last:])
+        return "".join(out)
 
     def replace_json(self, value: Any) -> Any:
         """Every string in a request body (messages, tool results, system prompt), keys left alone."""
