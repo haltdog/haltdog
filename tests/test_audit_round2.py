@@ -487,3 +487,88 @@ async def test_d3bp004_replace_keeps_fps_out_and_gives_it_back(tmp_path):
                               json=anthropic_body([{"role": "user", "content": "pay HK$300 to 轉數快 1234567"}]))
         assert r.status_code == 200 and "1234567" not in seen[-1] and "[FPS_1]" in seen[-1]
         assert "1234567" in r.json()["content"][0]["text"]
+
+
+# ---------------------------------------------------------------------------------------------- D3B-P0-06
+def _crew_step(engine, session, tool, args, n, t, project=None):
+    from haltdog.proxy.protocols import RequestInfo, ToolCall, ToolResult
+    from haltdog.rules.engine import Guardrails, StepInput
+
+    req = RequestInfo(protocol="openai", kind="chat", model="gpt-4o", new_user_text="do the task" if n == 1 else "",
+                      tool_results=[ToolResult(text=f"answer {n}", is_error=False, tool_use_id=f"x{n - 1}",
+                                               name=tool)] if n > 1 else [],
+                      body_hash=f"{session}{n}", tools_available=3)
+    sigs, _ = engine.evaluate(StepInput(
+        session_id=session, actor_id="crew", request=req, tool_calls=[ToolCall(name=tool, args=json.dumps(args),
+                                                                                id=f"x{n}")],
+        output_text="", stop_reason="tool_use", input_tokens=2000, output_tokens=100, cost_usd=0.01, ts=t,
+        project=project), Guardrails())
+    return sigs
+
+
+def test_d3bp006_crewai_agents_kicking_the_same_task_back_and_forth_are_stopped():
+    from haltdog.rules.engine import RuleEngine
+
+    engine = RuleEngine()
+    t, fired = 1_000_000.0, []
+    task = "Write the market summary for Q3 with sources and a chart"
+    for n in range(1, 7):
+        who, to = ("s-manager", "Senior Researcher") if n % 2 else ("s-researcher", "Crew Manager")
+        wording = task if n % 3 else task + " please"
+        sigs = _crew_step(engine, who, "Delegate work to coworker", {"task": wording, "context": "", "coworker": to},
+                          n, t + n * 20, project="reports")
+        fired += [(n, s.rule_id, s.severity, s.scope) for s in sigs if s.rule_id == "C1"]
+    assert fired[0][:3] == (4, "C1", "warn")
+    assert fired[-1] == (6, "C1", "critical", "project")  # the whole crew stops, not one of its conversations
+
+
+def test_d3bp006_transfer_handoffs_back_and_forth():
+    from haltdog.rules.engine import RuleEngine
+
+    engine = RuleEngine()
+    fired = []
+    for n in range(1, 11):
+        tool = "transfer_to_billing" if n % 2 else "transfer_to_triage"
+        sigs = _crew_step(engine, f"s{n % 2}", tool, {}, n, 2_000_000.0 + n * 5)
+        fired += [(n, s.severity, s.scope) for s in sigs if s.rule_id == "C1"]
+    assert fired[0][:2] == (6, "warn") and fired[-1] == (10, "critical", "actor")
+
+
+def test_d3bp006_a_manager_handing_out_different_work_is_fine():
+    from haltdog.rules.engine import RuleEngine
+
+    engine = RuleEngine()
+    tasks = ["Research competitor pricing in Australia", "Draft the blog post outline from the research notes",
+             "Check the outline for factual errors against sources", "Write the final post of 800 words",
+             "Collect three customer quotes from the support inbox", "Proofread the final post and fix typos",
+             "Make a social media thread from the post", "Pick a title that fits under 60 characters"]
+    for n, task in enumerate(tasks, 1):
+        to = "Researcher" if n % 2 else "Writer"
+        sigs = _crew_step(engine, "s-manager", "delegate_work_to_coworker", {"task": task, "coworker": to}, n,
+                          3_000_000.0 + n * 30)
+        assert not [s for s in sigs if s.rule_id == "C1"], task
+
+
+async def test_d3bp006_through_the_proxy_the_crew_is_stopped(tmp_path):
+    task = "Write the market summary for Q3 with sources and a chart"
+    turn = {"n": 0}
+
+    def model(request):
+        turn["n"] += 1
+        to = "Senior Researcher" if turn["n"] % 2 else "Crew Manager"
+        return httpx.Response(200, json=anthropic_json([{"type": "tool_use", "id": f"d{turn['n']}",
+                                                          "name": "Delegate work to coworker",
+                                                          "input": {"task": task, "context": "", "coworker": to}}],
+                                                        stop="tool_use"))
+
+    async with running_app(tmp_path, Upstream(model), mode="enforce") as (app, client):
+        codes = []
+        for n in range(1, 9):
+            role = "Crew Manager" if n % 2 else "Senior Researcher"
+            body = anthropic_body([{"role": "user", "content": f"Current task: {task} (round {n})"}])
+            body["system"] = f"You are {role}. You work in a crew writing reports. Your personal goal is: good reports"
+            r = await client.post("/anthropic/v1/messages", headers=_hdr("crew", "reports"), json=body)
+            codes.append(r.status_code)
+        await app.state.wd.drain()
+        assert codes[:5] == [200] * 5 and 403 in codes[5:]
+        assert "reports" in app.state.wd.paused_projects

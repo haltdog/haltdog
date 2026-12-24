@@ -380,6 +380,8 @@ class RuleEngine:
         self.sessions: dict[str, SessionState] = {}
         # per (agent, project): (time, call and error, task) of failed calls, across its tasks
         self.failures: OrderedDict[tuple[str, str], deque] = OrderedDict()
+        # per (agent, project): (time, task, to whom, what) of work handed to another agent, across its tasks
+        self.delegations: OrderedDict[tuple[str, str], deque] = OrderedDict()
 
     def state(self, session_id: str) -> SessionState:
         st = self.sessions.get(session_id)
@@ -395,6 +397,9 @@ class RuleEngine:
         for key in [k for k in self.failures if (actor_id is not None and k[0] == actor_id)
                     or (project is not None and k[1] == project)]:
             self.failures.pop(key, None)
+        for key in [k for k in self.delegations if (actor_id is not None and k[0] == actor_id)
+                    or (project is not None and k[1] == project)]:
+            self.delegations.pop(key, None)
 
     def grant_grace(self, session_id: str, steps: int = 10) -> None:
         st = self.state(session_id)
@@ -716,6 +721,8 @@ class RuleEngine:
                 fire("C1", CRITICAL, f"{st.handoffs_np} hand-offs between agents with no progress")
             elif st.handoffs_np >= 4:
                 fire("C1", WARN, f"{st.handoffs_np} hand-offs between agents with no progress")
+        if step.tool_calls and not in_grace:
+            self._delegation_pingpong(step, fire)
 
         # ---------- 7. credentials sent to the model ----------
         outgoing = req.new_user_text + "\n" + "\n".join(r.text for r in req.tool_results)
@@ -790,6 +797,59 @@ class RuleEngine:
                      scope="project" if step.project else "actor")
                 return
 
+    def _delegation_pingpong(self, step: StepInput, fire: Any) -> None:
+        """Agents of one crew handing the same work to each other (D3B-P0-06). Each CrewAI agent has its own
+        conversation and every answer from a coworker reads as new information, so the per-task hand-off count
+        never grew: this one counts per agent and project, across tasks. The same task delegated again and again
+        (reworded too), or two agents transferring to each other back and forth, within 10 minutes."""
+        calls = [c for c in step.tool_calls if _DELEGATE_TOOL.search(c.name or "")]
+        if not calls:
+            return
+        now = step.ts
+        key = (step.actor_id, step.project or "")
+        q = self.delegations.get(key)
+        if q is None:
+            q = self.delegations[key] = deque(maxlen=64)
+            while len(self.delegations) > _FAIL_ACTORS_KEPT:
+                self.delegations.popitem(last=False)
+        else:
+            self.delegations.move_to_end(key)
+        where = f" in project '{step.project}'" if step.project else ""
+        scope = "project" if step.project else "actor"
+        for c in calls:
+            to, task = _delegation(c)
+            h = simhash(task) if len(task) >= 12 else None
+            q.append((now, step.session_id, to, h))
+            recent = [e for e in q if now - e[0] <= DELEGATE_WINDOW_S]
+            if h is not None:
+                same = [e for e in recent if e[3] is not None and similar(h, e[3])]
+                n = len(same)
+                if n >= DELEGATE_SAME_STOP or n >= DELEGATE_SAME_WARN:
+                    sev = CRITICAL if n >= DELEGATE_SAME_STOP else WARN
+                    fire("C1", sev, f"The same task was handed between agents {n} times within 10 minutes{where}, "
+                                    f"last to {to or 'a coworker'}", mask(task, limit=160),
+                         scope=scope if sev == CRITICAL else "session")
+                    return
+            # two agents transferring to each other with nothing to do: A, B, A, B ... (a manager handing out
+            # different tasks to two coworkers in turn is fine: tasks are counted above)
+            run = 0
+            pair: set[str] = set()
+            prev = None
+            for e in reversed(recent):
+                if not e[2] or e[2] == prev or e[3] is not None:
+                    break
+                pair.add(e[2])
+                if len(pair) > 2:
+                    break
+                run += 1
+                prev = e[2]
+            if len(pair) == 2 and run >= DELEGATE_BOUNCE_WARN:
+                sev = CRITICAL if run >= DELEGATE_BOUNCE_STOP else WARN
+                a, b = sorted(pair)
+                fire("C1", sev, f"{run} hand-offs back and forth between {a} and {b} within 10 minutes{where}",
+                     f"last to {to}", scope=scope if sev == CRITICAL else "session")
+                return
+
     @staticmethod
     def _loop_evidence(st: SessionState) -> str:
         labels = [label for _, label in list(st.actions)[-st.np_steps or None:]] if st.np_steps else []
@@ -798,6 +858,38 @@ class RuleEngine:
             return (f"{st.np_steps} steps without progress, mostly `{top}` "
                     f"({labels.count(top)}×); ${st.np_cost:,.2f} spent since the last progress")
         return f"{st.np_steps} steps without progress; ${st.np_cost:,.2f} spent since the last progress"
+
+
+DELEGATE_WINDOW_S = 600.0
+DELEGATE_SAME_WARN = 4  # the same task handed over this many times: alert
+DELEGATE_SAME_STOP = 6  # ... and stop the crew
+DELEGATE_BOUNCE_WARN = 6  # transfers back and forth between the same two agents
+DELEGATE_BOUNCE_STOP = 10
+# CrewAI "Delegate work to coworker" / "Ask question to coworker", OpenAI Agents SDK, Swarm, AutoGen and LangGraph
+# handoffs (transfer_to_billing, transfer_back_to_supervisor), delegate_task, handoff_to_x
+_DELEGATE_TOOL = re.compile(r"(?i)(?:^|__|\.)(?:delegate[ _]work[ _]to[ _]co-?worker|ask[ _]question[ _]to[ _]co-?worker"
+                            r"|delegate(?:_task|_work|_to_\w+)?|transfer_(?:back_)?to_\w+|hand_?off_to_\w+)$")
+_DELEGATE_TARGET_KEYS = ("coworker", "co_worker", "agent", "agent_name", "to", "assignee", "recipient", "target")
+_DELEGATE_TASK_KEYS = ("task", "question", "message", "instructions", "instruction", "input", "request", "query")
+
+
+def _delegation(call: ToolCall) -> tuple[str, str]:
+    """(to whom, what) of a hand-off call: CrewAI names the coworker in its arguments, transfer_to_x in the name."""
+    args = call.args_obj()
+    to = task = ""
+    if isinstance(args, dict):
+        for k in _DELEGATE_TARGET_KEYS:
+            if isinstance(args.get(k), str) and args[k].strip():
+                to = args[k]
+                break
+        for k in _DELEGATE_TASK_KEYS:
+            if isinstance(args.get(k), str) and args[k].strip():
+                task = args[k]
+                break
+    if not to:
+        m = re.search(r"(?i)to_(\w+)$", call.name or "")
+        to = m.group(1) if m and m.group(1).lower() not in ("coworker", "co_worker") else ""
+    return re.sub(r"\s+", " ", to).strip().lower()[:80], task[:2000]
 
 
 FLOOD_WINDOW_S = 600
