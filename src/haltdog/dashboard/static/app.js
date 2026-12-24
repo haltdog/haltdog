@@ -973,6 +973,8 @@
           <div class="field-row"><div class="t"><b>Fail open</b><small>If ${esc(window.HD.brand)} fails, allow traffic to pass through.</small></div><label class="switch"><input type="checkbox" role="switch" name="fail_open" aria-label="Fail open"${s.fail_open ? " checked" : ""}><span class="track"></span></label></div>
           ${fld("daily_budget_usd", "Daily budget per agent (US$)")}
           <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:2px 0 14px"><div class="seg" role="group" aria-label="Budget presets">${[0.5, 1, 5, 20].map((v) => `<button type="button" data-budget="${v}" aria-pressed="${+s.daily_budget_usd === v}">$${v < 1 ? v.toFixed(2) : v}</button>`).join("")}</div><small class="muted">Warns at 80%, stops at 100%.</small></div>
+          ${fld("global_daily_budget_usd", "Daily budget for all agents together (US$)")}
+          <p class="hint" style="margin:-6px 0 12px">Counts every agent, also one that shows up under a new name. 0 = no limit.</p>
           ${fld("burst_cost_usd", "Stop after wasting (US$)")}${fld("spend_per_minute_usd", "Max spend per minute (US$)")}${fld("loop_repeat", "Identical calls in a row", "1")}${fld("drift_steps", "Steps without progress", "1")}${fld("max_steps_per_session", "Max model calls per task", "1")}
           <div class="field-row"><label class="t" for="s-approval_wait_s"><b>Ask me before dangerous actions</b><small>Seconds to wait for Allow once. 0 blocks at once. No answer = not run.</small></label><input id="s-approval_wait_s" type="number" min="0" max="300" step="1" name="approval_wait_s" value="${esc(s.approval_wait_s)}"></div>
           <div class="field-row"><label class="t" for="s-alert_timeout_min"><b>Pause if nobody answers an alert</b><small>Minutes before a looping or costly task you were alerted about is paused, if it keeps going. 0 = never.</small></label><input id="s-alert_timeout_min" type="number" min="0" max="1440" step="1" name="alert_timeout_min" value="${esc(s.alert_timeout_min)}"></div>
@@ -1056,7 +1058,7 @@
     $("#set-form").onsubmit = async (e) => {
       e.preventDefault();
       const f = e.target, body = {};
-      ["daily_budget_usd", "burst_cost_usd", "spend_per_minute_usd", "loop_repeat", "drift_steps", "max_steps_per_session", "approval_wait_s", "alert_timeout_min"].forEach((k) => body[k] = f[k].value);
+      ["daily_budget_usd", "global_daily_budget_usd", "burst_cost_usd", "spend_per_minute_usd", "loop_repeat", "drift_steps", "max_steps_per_session", "approval_wait_s", "alert_timeout_min"].forEach((k) => body[k] = f[k].value);
       body.guarded_tools = f.guarded_tools.value; body.allowed_domains = f.allowed_domains.value;
       body.private_folders_ok = f.private_folders_ok.value;
       body.allowed_agents = f.allowed_agents.value; body.allowed_projects = f.allowed_projects.value;

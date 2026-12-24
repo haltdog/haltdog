@@ -572,3 +572,37 @@ async def test_d3bp006_through_the_proxy_the_crew_is_stopped(tmp_path):
         await app.state.wd.drain()
         assert codes[:5] == [200] * 5 and 403 in codes[5:]
         assert "reports" in app.state.wd.paused_projects
+
+
+# ---------------------------------------------------------------------------------------------- D3B-P0-07
+_BIG = {"input_tokens": 100_000, "output_tokens": 20_000, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}
+
+
+async def test_d3bp007_a_new_agent_name_per_call_does_not_get_round_the_total_budget(tmp_path):
+    up = Upstream(lambda r: httpx.Response(200, json=anthropic_json([{"type": "text", "text": "ok"}], usage=_BIG)))
+    async with running_app(tmp_path, up, mode="enforce", daily_budget_usd=1.0, global_daily_budget_usd=2.0) as (app, client):
+        wd = app.state.wd
+        codes = []
+        for i in range(10):  # each call under a fresh agent name: each agent's own budget is untouched
+            body = anthropic_body([{"role": "user", "content": f"job {i}"}], model="claude-sonnet-5-6")
+            r = await client.post("/anthropic/v1/messages", headers=_hdr(f"worker-{i}"), json=body)
+            codes.append(r.status_code)
+            await wd.drain()
+        assert codes[0] == 200 and codes[-1] == 403
+        assert sum(wd.cost_today.values()) < 2.0 * 1.6  # stopped near the total, not after ten agents' budgets
+        r = await client.post("/anthropic/v1/messages", headers=_hdr("brand-new"), json=anthropic_body())
+        assert r.status_code == 403 and "today's total budget" in r.json()["error"]["message"]
+        assert any(s["rule_id"] == "B06" for s in await wd.repo.list_signals())
+        # a person raises it: everyone goes again
+        assert (await client.put("/api/v1/settings", json={"global_daily_budget_usd": 100})).status_code == 200
+        r = await client.post("/anthropic/v1/messages", headers=_hdr("brand-new-2"), json=anthropic_body())
+        assert r.status_code == 200
+
+
+async def test_d3bp007_no_total_budget_by_default(tmp_path):
+    up = Upstream(lambda r: httpx.Response(200, json=anthropic_json([{"type": "text", "text": "ok"}], usage=_BIG)))
+    async with running_app(tmp_path, up, mode="enforce", daily_budget_usd=1.0) as (app, client):
+        for i in range(6):
+            r = await client.post("/anthropic/v1/messages", headers=_hdr(f"worker-{i}"), json=anthropic_body())
+            assert r.status_code == 200
+            await app.state.wd.drain()

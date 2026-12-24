@@ -96,6 +96,9 @@ class Settings(BaseModel):
     # B03: each customer a support bot talks to (OpenAI user/safety_identifier, Anthropic metadata.user_id,
     # x-haltdog-user) may spend this much a day; past it only that customer is refused. 0 = no limit.
     customer_daily_budget_usd: float = 0.0
+    # B06: what all agents together may spend a day. Per-agent budgets alone can be got round by sending each call
+    # under a new agent name (each new name gets a fresh budget); this one counts every agent. 0 = no limit.
+    global_daily_budget_usd: float = 0.0
     project_budgets: dict[str, float] = Field(default_factory=dict)
     # Delete finished tasks (their steps, signals and alert records) older than this many days, once at start
     # and every 6 hours. 0 = keep everything. Paused tasks, daily totals and the audit log are always kept.
@@ -167,6 +170,7 @@ _ENV_CASTS: dict[str, Any] = {
     "retention_days": int,
     "project_daily_budget_usd": float,
     "customer_daily_budget_usd": float,
+    "global_daily_budget_usd": float,
     "currency": lambda v: "AUD" if v.strip().upper() == "AUD" else "USD",
     "burst_cost_usd": float,
     "burst_tokens": int,
@@ -192,6 +196,7 @@ LIMITS: dict[str, tuple[float, float, bool, str]] = {
     "daily_budget_usd": (0, 1e9, False, "Daily budget (US$)"),  # 0 = no daily budget
     "project_daily_budget_usd": (0, 1e9, False, "Project daily budget (US$)"),
     "customer_daily_budget_usd": (0, 1e9, False, "Daily budget per customer of a support bot (US$)"),
+    "global_daily_budget_usd": (0, 1e9, False, "Daily budget for all agents together (US$)"),
     "burst_cost_usd": (0.01, 1e9, False, "Stop after wasting (US$)"),
     "spend_per_minute_usd": (0.01, 1e9, False, "Max spend per minute (US$)"),
     "burst_tokens": (1_000, 10_000_000_000, True, "Stop after wasting (tokens)"),

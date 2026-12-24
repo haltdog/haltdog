@@ -61,7 +61,7 @@ SETTING_KEYS = {
     "mode", "fail_open", "record_level", "daily_budget_usd", "burst_cost_usd", "burst_tokens", "drift_steps",
     "loop_repeat", "spend_per_minute_usd", "max_steps_per_session", "telegram_bot_token", "telegram_chat_id",
     "webhook_url", "webhook_secret", "public_url", "offline", "retention_days", "global_pause", "currency",
-    "aud_per_usd", "approval_wait_s", "project_daily_budget_usd", "customer_daily_budget_usd", "project_budgets", "guarded_tools", "private_folders_ok",
+    "aud_per_usd", "approval_wait_s", "project_daily_budget_usd", "customer_daily_budget_usd", "global_daily_budget_usd", "project_budgets", "guarded_tools", "private_folders_ok",
     "allowed_domains", "personal_id_action", "allowed_agents", "allowed_projects", "alert_timeout_min",
 }
 
@@ -73,7 +73,7 @@ WRITE_BATCH = 500  # most calls per transaction
 WRITE_QUEUE_MAX = 20_000  # plain steps beyond this are dropped (counted, logged); stops and alerts never are
 # Budget stops are held by the gate's budget check, which lifts at midnight UTC or when a person raises the
 # budget. Pausing the agent or task as well would keep it stopped after that, until someone resumed it by hand.
-GATE_HELD = frozenset({"B01", "B03", "B05"})
+GATE_HELD = frozenset({"B01", "B03", "B05", "B06"})
 # Alerts that pause their task when nobody answers them within settings.alert_timeout_min while it keeps going:
 # a runaway the person was told about while asleep. A critical signal in Alert only counts too. Budgets have
 # their own hold; quality hints (fake completion, shortcuts) never pause.
@@ -472,7 +472,7 @@ class Watchdog:
         self.today = day_of(now_ms())
         self.cost_today = {}
         meters = await self.repo.meter_by_actor(self.today)
-        for a in self.known_actors:
+        for a in [*self.known_actors, *(m for m in meters if m not in self.known_actors)]:  # all count for B06
             self.cost_today[a] = float((meters.get(a) or {}).get("cost_usd") or 0.0)
             if self.cost_today[a] > 0:
                 self.counted.add(a)  # this agent's calls already have a cost today
@@ -865,6 +865,9 @@ class Watchdog:
                 or session_id in self.paused_sessions:
             return True
         try:
+            gb = self._global_budget()
+            if gb > 0 and self._global_spent() >= gb:
+                return True
             budget = self.guardrails_for(actor_id).daily_budget_usd
             if budget > 0 and self.cost_today.get(actor_id, 0.0) >= budget:
                 return True
@@ -1379,6 +1382,18 @@ class Watchdog:
                           and self._mode(g, "B05") == "enforce" else 0.0)
         return float(agent_budget or 0), float(project_budget or 0)
 
+    def _global_budget(self) -> float:
+        """B06, what all agents together may spend today; 0 when there is none or it only alerts. Its switch and
+        mode are those of agents in general: an agent's own sheet cannot take itself out of it."""
+        budget = float(self.settings.global_daily_budget_usd or 0.0)
+        if budget <= 0:
+            return 0.0
+        g = self.guardrails_for("")
+        return budget if "B06" not in g.disabled_rules and self._mode(g, "B06") == "enforce" else 0.0
+
+    def _global_spent(self) -> float:
+        return sum(self.cost_today.values())
+
     _UNSURE = 4  # how far off the estimate for an agent whose calls have no cost yet may be
 
     def _near_budget(self, ctx: CallContext) -> bool:
@@ -1391,6 +1406,9 @@ class Watchdog:
         held_a, held_p, _wa, _wp = self._held(ctx.actor_id, ctx.project)
         if agent_budget > 0 and self.cost_today.get(ctx.actor_id, 0.0) + held_a + est > agent_budget:
             return True
+        gb = self._global_budget()
+        if gb > 0 and self._global_spent() + sum(v[2] for v in self.holds.values()) + est > gb:
+            return True
         return project_budget > 0 and self.cost_today_project.get(ctx.project or "", 0.0) + held_p + est > project_budget
 
     async def _first_calls_wait(self, ctx: CallContext) -> None:
@@ -1398,7 +1416,7 @@ class Watchdog:
         is counted (AUD-03): twenty calls at once that do not say how much they may write could each cost far more
         than the request suggests. Far from the budget nothing waits. Each call waits at most two minutes, then
         goes on to the budget check, which counts what the calls on their way are likely to cost."""
-        if ctx.actor_id in self.counted or not any(self._budgeted(ctx)):
+        if ctx.actor_id in self.counted or not (any(self._budgeted(ctx)) or self._global_budget()):
             return
         deadline = time.monotonic() + self._FIRST_CALL_WAIT_S
         while (ctx.actor_id not in self.counted and any(v[0] == ctx.actor_id for v in self.holds.values())
@@ -1446,7 +1464,8 @@ class Watchdog:
         even that does not fit and other calls are on their way, it waits for them. A call with nothing else on
         its way always goes: the budget check after it is counted stops the next."""
         agent_budget, project_budget = self._budgeted(ctx)
-        if agent_budget <= 0 and project_budget <= 0:
+        global_budget = self._global_budget()
+        if agent_budget <= 0 and project_budget <= 0 and global_budget <= 0:
             return None
         try:
             est, worst, worst_in, per_out = self._costs(ctx)
@@ -1466,6 +1485,12 @@ class Watchdog:
         if project_budget > 0:
             checks.append((self.cost_today_project.get(ctx.project or "", 0.0), held_p, worst_p, project_budget,
                            project_block))
+        if global_budget > 0:
+            global_block = Block(f"{brand.NAME}: all agents together would pass today's total budget of "
+                                 f"${global_budget:,.2f} with the calls already running. Wait for them to finish; a "
+                                 f"person can raise it at {url}/settings{tg}.", "global_budget_exhausted", "B06")
+            checks.append((self._global_spent(), sum(v[2] for v in self.holds.values()),
+                           sum(v[3] for v in self.holds.values()), global_budget, global_block))
         for spent, held, _most, budget, block in checks:
             if spent + held >= budget:
                 return block  # the calls on their way already reach the budget
@@ -1549,6 +1574,11 @@ class Watchdog:
 
     def _budget_block(self, actor_id: str, actor_name: str, project: str | None, g: Guardrails, url: str,
                       tg: str) -> Block | None:
+        gb = self._global_budget()
+        if gb > 0 and self._global_spent() >= gb:
+            return Block(f"{brand.NAME}: all agents together reached today's total budget of ${gb:,.2f}, so every "
+                         f"agent is stopped, under any name. It starts again at midnight UTC, or when a person raises "
+                         f"it at {url}/settings{tg}. Do not retry.", "global_budget_exhausted", "B06")
         if project:
             budget = self.project_budget(project)
             if budget > 0 and self.cost_today_project.get(project, 0.0) >= budget \
@@ -1887,7 +1917,13 @@ class Watchdog:
         self.health.record(ctx.provider, model, status, ttft_ms=ttft_ms, latency_ms=latency_ms,
                            tokens_per_s=tps, error_kind=error_kind)
 
+        all_before = self._global_spent()
         self.cost_today[ctx.actor_id] = self.cost_today.get(ctx.actor_id, 0.0) + cost
+        global_over = None
+        gb = float(self.settings.global_daily_budget_usd or 0.0)
+        if gb > 0 and all_before < gb <= all_before + cost:
+            global_over = SignalDraft("B06", CRITICAL, f"All agents together reached today's total budget of "
+                                      f"${gb:,.2f}; every agent is stopped until midnight UTC", scope="global")
         if status < 400 and not error_kind:
             self.counted.add(ctx.actor_id)
         self.release_hold(ctx)
@@ -1924,6 +1960,8 @@ class Watchdog:
             drafts.append(project_over)
         if customer_over is not None and "B03" not in ctx.guard.disabled_rules:
             drafts.append(customer_over)
+        if global_over is not None and "B06" not in self.guardrails_for("").disabled_rules:
+            drafts.append(global_over)
         rule_ms = (time.perf_counter() - t0) * 1000
         self.stats["rule_ms_max"] = max(self.stats["rule_ms_max"], rule_ms)
         self.stats["requests"] += 1
@@ -1985,8 +2023,8 @@ class Watchdog:
                 key = f"{ctx.actor_id}@{ctx.project}" if ctx.project else ctx.actor_id
                 q = self.recent_pauses.setdefault(key, deque(maxlen=10))
                 q.append(time.time())
-                if d.scope == "project" and ctx.project:
-                    pass  # the gate's project budget check already holds the whole project
+                if (d.scope == "project" and ctx.project) or d.scope == "global":
+                    pass  # the gate's project or total budget check already holds it
                 elif d.rule_id in ("U02", "B03"):
                     q.pop()  # the agent asks the person, or one customer is held: not a stop of the agent
                 elif len([t for t in q if time.time() - t < 3600]) >= 3:
