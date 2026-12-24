@@ -168,6 +168,32 @@ async def test_p102_near_the_total_budget_known_agents_wait_for_new_agents_first
         assert wd._global_spent() <= 0.50 * 1.1, wd._global_spent()
 
 
+async def test_p102_the_testers_fifty_cold_agents_spend_no_more_than_the_total_budget(tmp_path):
+    """BUG-M10-D4-03 with the tester's own numbers: 50 new agents at once, $1.00 total budget, each call really costs
+    $0.50 (40,000 tokens in and out on gpt-4o) though its prompt is short. 0.3.1 let 4 through ($2.00); since
+    6e39e7a (AUD-13) the first calls of agents Haltdog has not seen wait for each other."""
+    import asyncio
+
+    async def answer(request):
+        await asyncio.sleep(0.08)
+        return httpx.Response(200, json={"id": "c", "object": "chat.completion", "model": "gpt-4o", "choices": [
+            {"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 40000, "completion_tokens": 40000, "total_tokens": 80000}})
+
+    async with running_app(tmp_path, Upstream(answer), mode="enforce", daily_budget_usd=10000.0) as (app, client):
+        assert (await client.put("/api/v1/settings", json={"global_daily_budget_usd": 1.00})).status_code == 200
+
+        async def one(i):
+            return await client.post("/openai/v1/chat/completions", headers={
+                "authorization": "Bearer k", "x-haltdog-agent": f"fleet-agent-{i}"},
+                json={"model": "gpt-4o", "messages": [{"role": "user", "content": "x" * 2000}]})
+
+        rs = await asyncio.gather(*[one(i) for i in range(50)])
+        assert sum(r.status_code == 200 for r in rs) <= 2
+        assert app.state.wd._global_spent() <= 1.00 + 1e-9
+        assert {r.status_code for r in rs} <= {200, 403}
+
+
 # ---------------------------------------------------------------------------------------------- D4B1-P1-06
 ENV_FILE = """# .env
 AWS_SECRET_ACCESS_KEY=Kq8vT2mZ9xR4pL7wN1sB6yH3jF5dG0cA8eU2iO4t
