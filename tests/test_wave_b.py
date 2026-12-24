@@ -198,3 +198,58 @@ async def test_p104_added_budget_and_pressed_buttons_survive_a_restart(tmp_path)
         assert wd.global_budget_today() == 60.0
         assert (await _press(wd, f"hd:b:{sig['id']}", update_id=11)).startswith("Already added")
         assert wd.guardrails_for("night-job").daily_budget_usd == 6.0
+
+
+# ---------------------------------------------------------------------------------------------- D4B1-P1-10
+def test_p110_package_keys_are_apart_from_license_keys(monkeypatch):
+    from haltdog import proinstall
+
+    assert proinstall.LICENSE_PUBLIC_KEYS["k1"] == "k0QzKokOtFjLhoyYs8FEt0IjYl3hmb5OpEHf60iq8wI"
+    monkeypatch.setattr(proinstall, "WHEEL_PUBLIC_KEYS", {})
+    assert proinstall.wheel_keys() == proinstall.LICENSE_PUBLIC_KEYS  # until an offline key is made
+    monkeypatch.setattr(proinstall, "WHEEL_PUBLIC_KEYS", {"w1": "A" * 43})
+    assert proinstall.wheel_keys() == {"w1": "A" * 43}  # then the online license key no longer signs code
+
+
+def test_p110_a_package_signed_by_the_license_key_is_refused_once_an_offline_key_exists(monkeypatch):
+    import hashlib
+
+    from haltdog import proinstall
+
+    crypto = pytest.importorskip("cryptography.hazmat.primitives.asymmetric.ed25519")
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+    import base64
+
+    def b64(b):
+        return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+    online, offline = (crypto.Ed25519PrivateKey.from_private_bytes(bytes([i]) * 32) for i in (7, 9))
+    pub = {k: b64(v.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)) for k, v in (("k1", online), ("w1", offline))}
+    name, data = "haltdog_pro-0.1.0-py3-none-any.whl", b"PK wheel"
+    digest = hashlib.sha256(data).hexdigest()
+    msg = proinstall.SIGNED + name.encode() + b"\n" + digest.encode()
+    by_online = {"x-haltdog-sha256": digest, "x-haltdog-signature": "k1." + b64(online.sign(msg))}
+    by_offline = {"x-haltdog-sha256": digest, "x-haltdog-signature": "w1." + b64(offline.sign(msg))}
+    monkeypatch.setattr(proinstall, "LICENSE_PUBLIC_KEYS", {"k1": pub["k1"]})
+    monkeypatch.setattr(proinstall, "WHEEL_PUBLIC_KEYS", {})
+    assert proinstall.signed_by_haltdog(name, data, by_online)
+    monkeypatch.setattr(proinstall, "WHEEL_PUBLIC_KEYS", {"w1": pub["w1"]})
+    assert not proinstall.signed_by_haltdog(name, data, by_online)
+    assert proinstall.signed_by_haltdog(name, data, by_offline)
+
+
+def test_p110_pro_goes_in_with_no_deps_and_its_needs_by_name(monkeypatch, tmp_path):
+    from haltdog import proinstall
+
+    wheel = tmp_path / "haltdog_pro-0.1.0-py3-none-any.whl"
+    assert all("--no-deps" in c for c in proinstall._pip_commands(wheel) if "ensurepip" not in c)
+    ran = []
+    monkeypatch.setattr(proinstall, "_missing_dependencies", lambda: ["cryptography>=42"])
+
+    def run(cmd):
+        ran.append(cmd)
+        return 0, ""
+    proinstall._install_one("cryptography>=42", run, deps=True)
+    proinstall._install_one(str(wheel), run)
+    assert "cryptography>=42" in ran[0] and "--only-binary" in ran[0] and "--no-deps" not in ran[0]
+    assert str(wheel) in ran[1] and "--no-deps" in ran[1]

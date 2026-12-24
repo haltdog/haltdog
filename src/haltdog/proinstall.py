@@ -30,10 +30,25 @@ URL = "https://haltdog.com/api/pro/download"
 _KEY = re.compile(r"HDPRO-[A-Za-z0-9_-]{20,3000}\.[A-Za-z0-9_-]{40,200}")
 _WHEEL = re.compile(r"haltdog_pro-[0-9][\w.+-]{0,40}-py3-none-any\.whl")
 
-# The public halves of the keys haltdog.com signs Pro (and Pro license keys) with; the same list as
-# haltdog_pro.license.PUBLIC_KEYS. A download is installed only with a signature from one of these (D3-P1-02).
-PUBLIC_KEYS = {"k1": "k0QzKokOtFjLhoyYs8FEt0IjYl3hmb5OpEHf60iq8wI"}
+# D4B1-P1-10: two kinds of signing key, kept apart.
+# - License keys are signed online, at purchase, by haltdog.com (the PRO_SIGNING_KEY secret); the same list as
+#   haltdog_pro.license.PUBLIC_KEYS.
+# - The Pro package should be signed offline when it is built, by a key that never sits on a server, so that a stolen
+#   online key cannot ship code that Haltdog installs (docs/pro-wheel-signing.md). None is made yet: until one is
+#   listed here, a download signed by the license key is accepted, as 0.3.x did; once one is, only it is.
+LICENSE_PUBLIC_KEYS = {"k1": "k0QzKokOtFjLhoyYs8FEt0IjYl3hmb5OpEHf60iq8wI"}
+WHEEL_PUBLIC_KEYS: dict[str, str] = {}
+PUBLIC_KEYS = LICENSE_PUBLIC_KEYS  # the older name
 SIGNED = b"haltdog-pro-wheel:v1\n"  # what is signed: this, the file name, a newline, its SHA-256 in hex
+# What the Pro package needs that Haltdog does not bring. Installed by name, from PyPI, only when missing: the
+# package itself goes in with --no-deps, so nothing its metadata names is fetched on its say-so (D4B1-P1-10).
+PRO_DEPENDENCIES = ("cryptography>=42",)
+_DEP_MODULES = {"cryptography>=42": "cryptography"}
+
+
+def wheel_keys() -> dict[str, str]:
+    """The keys a downloaded Pro package may be signed with."""
+    return dict(WHEEL_PUBLIC_KEYS) if WHEEL_PUBLIC_KEYS else dict(LICENSE_PUBLIC_KEYS)
 
 Fetch = Callable[[str, bytes], tuple[int, dict[str, str], bytes]]
 Runner = Callable[[list[str]], tuple[int, str]]
@@ -105,16 +120,32 @@ def _run(cmd: list[str]) -> tuple[int, str]:
     return p.returncode, (p.stdout + p.stderr)[-2000:]
 
 
-def _pip_commands(wheel: Path) -> list[list[str]]:
-    """Ways to install into the Python Haltdog runs on: pip if it has one, else uv (uv tool installs have no pip)."""
+def _pip_commands(wheel: Path | str, *, deps: bool = False) -> list[list[str]]:
+    """Ways to install into the Python Haltdog runs on: pip if it has one, else uv (uv tool installs have no pip).
+    The Pro package goes in with --no-deps; its few needs are installed by name (``deps``), as wheels only."""
     py = sys.executable
-    cmds = [[py, "-m", "pip", "install", "--disable-pip-version-check", "--quiet", str(wheel)]]
+    extra = ["--only-binary", ":all:"] if deps else ["--no-deps"]
+    cmds = [[py, "-m", "pip", "install", "--disable-pip-version-check", "--quiet", *extra, str(wheel)]]
     uv = shutil.which("uv")
     if uv:
-        cmds.append([uv, "pip", "install", "--quiet", "--python", py, str(wheel)])
+        cmds.append([uv, "pip", "install", "--quiet", *extra, "--python", py, str(wheel)])
     cmds.append([py, "-m", "ensurepip", "--upgrade"])  # then pip again
     cmds.append(cmds[0])
     return cmds
+
+
+def _missing_dependencies() -> list[str]:
+    return [req for req in PRO_DEPENDENCIES if importlib.util.find_spec(_DEP_MODULES.get(req, req)) is None]
+
+
+def _install_one(target: str, run: Runner, *, deps: bool = False) -> tuple[bool, str]:
+    last = ""
+    for cmd in _pip_commands(target, deps=deps):
+        code, out = run(cmd)
+        if code == 0 and "ensurepip" not in cmd:
+            return True, ""
+        last = out
+    return False, last
 
 
 def _unb64(text: str) -> bytes:
@@ -129,7 +160,7 @@ def signed_by_haltdog(name: str, data: bytes, headers: dict[str, str], keys: dic
     if headers.get("x-haltdog-sha256", "").strip().lower() != digest:
         return False
     kid, _, sig = headers.get("x-haltdog-signature", "").strip().partition(".")
-    pub = (keys if keys is not None else PUBLIC_KEYS).get(kid)
+    pub = (keys if keys is not None else wheel_keys()).get(kid)
     if not pub or not sig:
         return False
     try:
@@ -179,14 +210,17 @@ def install(key: str, data_dir: Path, *, url: str | None = None, fetch: Fetch = 
     except zipfile.BadZipFile as exc:
         wheel.unlink(missing_ok=True)
         raise ProError("The download was damaged. Try again.") from exc
-    last = ""
-    for cmd in _pip_commands(wheel):
-        code, out = run(cmd)
-        if code == 0 and "ensurepip" not in cmd:
-            return "Haltdog Pro is installed and your license key is saved."
-        last = out
+    for need in _missing_dependencies():
+        ok, last = _install_one(need, run, deps=True)
+        if not ok:
+            raise ProError(f"Haltdog Pro needs {need}, which did not install: "
+                           f"{last.strip().splitlines()[-1][:200] if last.strip() else 'no installer'}. "
+                           f"Install it by hand: {sys.executable} -m pip install '{need}'")
+    ok, last = _install_one(str(wheel), run)
+    if ok:
+        return "Haltdog Pro is installed and your license key is saved."
     raise ProError(f"Haltdog Pro downloaded but did not install: {last.strip().splitlines()[-1][:200] if last.strip() else 'no installer'}. "
-                   f"Install it by hand: {sys.executable} -m pip install {wheel}")
+                   f"Install it by hand: {sys.executable} -m pip install --no-deps {wheel}")
 
 
 def under_service() -> bool:

@@ -194,10 +194,21 @@ async function download(request, env) {
   const data = name && WHEEL.test(name) ? await kv.get("pro-wheel") : null;
   if (!data) return reply({ error: "Haltdog Pro is being updated. Try again in a few minutes." }, 503);
   const wheel = unb64(data);
+  // D4B1-P1-10: a package signed offline when it was built comes with its signature ("w1.<sig>", KV pro-wheel-sig);
+  // the online key signs only while no such signature is stored
+  const presigned = await kv.get("pro-wheel-sig");
+  const proof = presigned ? await presignedHeaders(wheel, presigned) : await signWheel(name, wheel, env);
   return new Response(wheel, {
     headers: { "content-type": "application/octet-stream", "content-disposition": `attachment; filename="${name}"`,
-      "cache-control": "no-store", ...(await signWheel(name, wheel, env)) },
+      "cache-control": "no-store", ...proof },
   });
+}
+
+/** The headers for a package signed offline: its SHA-256, worked out here, and the signature stored with it. */
+export async function presignedHeaders(wheel, signature) {
+  const digest = [...new Uint8Array(await crypto.subtle.digest("SHA-256", wheel))]
+    .map((b) => b.toString(16).padStart(2, "0")).join("");
+  return { "x-haltdog-sha256": digest, "x-haltdog-signature": String(signature).trim() };
 }
 
 /** Haltdog checks these before it installs Pro (proinstall.signed_by_haltdog): the package's SHA-256, and the

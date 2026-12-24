@@ -158,3 +158,16 @@ test("the public key is what haltdog_pro.license.PUBLIC_KEYS will list", async (
   const pub = await publicKeyOf(raw);
   assert.match(pub, /^[A-Za-z0-9_-]{43}$/);
 });
+
+test("a package signed offline is served with its own signature, not the online key's (D4B1-P1-10)", async () => {
+  const { kv, env } = await setup();
+  await onRequestPost({ request: signed(paid("txn_01testorder0009", PRO, { subscription_id: "sub_7" })), env });
+  const key = await kv.get("lic:txn_01testorder0009");
+  await kv.put("pro-wheel-name", "haltdog_pro-0.1.0-py3-none-any.whl");
+  await kv.put("pro-wheel", Buffer.from("PK fake wheel").toString("base64"));
+  await kv.put("pro-wheel-sig", "w1.c2lnbmVkLW9mZmxpbmU");
+  const r = await post("/api/pro/download", { key }, env);
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get("x-haltdog-signature"), "w1.c2lnbmVkLW9mZmxpbmU");
+  assert.equal(r.headers.get("x-haltdog-sha256"), createHash("sha256").update("PK fake wheel").digest("hex"));
+});
