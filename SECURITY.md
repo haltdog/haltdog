@@ -76,8 +76,11 @@ operating-system boundary: run agents in a container or as another user.
 - The dashboard listens on 127.0.0.1 and refuses requests from other web sites and DNS-rebinding host names.
   With `--lan` it also listens on the network, and other computers need the password from Settings > Other
   computers.
-- Every change through the API (`/api/v1/...` other than reading) needs the key in the data folder's `api-token`
-  file, sent as `X-Haltdog-Token` or `Authorization: Bearer`. The dashboard's own pages carry it; scripts read it
-  from the file. This keeps web pages and other users out; a program running as you can still read the file.
+- Every use of the API (`/api/v1/...`, reading too, other than `hello` and `join`) needs the key in the data
+  folder's `api-token` file, sent as `X-Haltdog-Token` or `Authorization: Bearer`, or a dashboard session. Scripts
+  read the key from the file. A browser opening a dashboard page gets a 12-hour session cookie (HttpOnly,
+  SameSite=Strict, good only for requests from the dashboard's own pages), never the key: a request that says it
+  is a program (curl, Python, Node...) or comes from another site gets none. This keeps web pages and other users
+  out; a program running as you can still read the file, and an agent that tries is asked about first (X10).
 - Settings changes, stops and approvals go into a hash-chained audit log that anyone can verify offline with
   `haltdog audit verify FILE`.

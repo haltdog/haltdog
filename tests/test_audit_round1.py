@@ -213,21 +213,21 @@ async def test_aud04_a_program_without_the_key_cannot_change_haltdog(tmp_path):
             assert r.status_code == 401 and r.json()["code"] == "api_key_needed", (path, r.status_code)
         r = await client.post("/api/v1/mode", json={"mode": "watch"}, headers={"x-haltdog-token": "wrong" * 10})
         assert r.status_code == 401
-        assert (await client.get("/api/v1/settings", headers=bare)).status_code == 200  # reading needs no key
+        assert (await client.get("/api/v1/settings", headers=bare)).status_code == 401  # reading too (D3-P0-01)
         r = await client.post("/api/v1/mode", json={"mode": "shadow"},
                               headers={"x-haltdog-token": "", "authorization": f"Bearer {key}"})
         assert r.status_code == 200
         assert (await client.post("/api/v1/mode", json={"mode": "enforce"})).status_code == 200  # the helper's key
 
 
-async def test_aud04_only_a_browser_page_carries_the_key(tmp_path):
+async def test_aud04_no_page_carries_the_key(tmp_path):
     async with running_app(tmp_path, _ok()) as (app, client):
         key = app.state.api_token
         script = await client.get("/settings", headers={"x-haltdog-token": ""})
         assert script.status_code == 200 and key not in script.text
         page = await client.get("/settings", headers={"x-haltdog-token": "", "sec-fetch-dest": "document",
                                                        "sec-fetch-mode": "navigate"})
-        assert key in page.text
+        assert key not in page.text  # D3-P0-01: a browser gets a session cookie, never the key
 
 
 async def test_aud04_the_key_survives_a_restart_and_join_stays_open(tmp_path):

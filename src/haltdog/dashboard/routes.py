@@ -56,13 +56,18 @@ def mount_dashboard(app: FastAPI) -> None:
         extra = getattr(request.app.state, "addon_pages", [])
         nav = NAV if not extra else [*NAV[:-3], *extra, *NAV[-3:]]  # add-on pages sit above Plan and Settings
         title = PAGES.get(page) or next((p["label"] for p in extra if p["key"] == page), page)
-        return templates.TemplateResponse(request, "base.html", {
+        resp = templates.TemplateResponse(request, "base.html", {
             "page": "sessions" if page == "session" else page, "view": page, "title": title, "nav": nav,
             "brand": brand, "version": __version__, "item_id": item_id,
             "addon_scripts": getattr(request.app.state, "addon_scripts", []),
-            # the key that lets this page change settings; a script downloading the page does not get it
-            "api_token": getattr(request.app.state, "api_token", "") if apikey.browser_page(request) else "",
+            "api_token": "",  # never in the page (D3-P0-01): the browser gets a session cookie instead
         })
+        sessions = getattr(request.app.state, "browser_sessions", None)
+        if sessions is not None and not sessions.ok(request.cookies.get(apikey.SESSION_COOKIE)) \
+                and apikey.may_start_session(request):
+            resp.set_cookie(apikey.SESSION_COOKIE, sessions.start(), max_age=apikey.SESSION_S, httponly=True,
+                            samesite="strict", secure=request.url.scheme == "https", path="/")
+        return resp
 
     app.state.dashboard_render = render
 

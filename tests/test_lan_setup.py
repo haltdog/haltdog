@@ -44,7 +44,7 @@ async def test_other_computers_need_the_password_for_the_dashboard_not_for_their
             assert (await remote.get("/api/v1/office")).status_code == 200  # the cookie is kept by the client
             assert (await remote.get("/api/v1/lan")).json()["password"] is None  # shown on this computer only
             assert (await remote.post("/api/v1/lan/password")).status_code == 401  # no key: not the dashboard
-            key = {"x-haltdog-token": app.state.api_token}  # a signed-in browser's page carries the key
+            key = {"x-haltdog-token": app.state.api_token}  # a script on that computer with the key
             assert (await remote.post("/api/v1/lan/password", headers=key)).status_code == 403
             new = (await local.post("/api/v1/lan/password")).json()["password"]
             assert new != password
@@ -65,7 +65,9 @@ async def test_too_many_wrong_passwords_wait(tmp_path):
 async def test_without_lan_nothing_changes(tmp_path):
     async with running_app(tmp_path, _ok()) as (app, local):
         async with _from(app, "172.17.0.1") as docker:  # a container on this computer, as before
-            assert (await docker.get("/api/v1/office")).status_code == 200
+            r = await docker.get("/api/v1/office")
+            assert r.status_code == 401 and r.json()["code"] == "api_key_needed"  # no LAN password asked for
+            assert (await docker.get("/api/v1/office", headers={"x-haltdog-token": app.state.api_token})).status_code == 200
         assert (await local.get("/api/v1/lan")).json() == {**(await local.get("/api/v1/lan")).json(), "on": False}
 
 

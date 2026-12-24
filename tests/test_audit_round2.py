@@ -225,3 +225,52 @@ def test_aud15_other_numbers_and_words_around_it_are_left_alone():
     for text in ["invoice 1234567820", "x123456782", "order 123-456-789", "稅號已核對"]:
         assert "[TFN_" not in p.replace_text(text), text
     assert p.replace_text("號碼123456782已核對") == "號碼[TFN_1]已核對"
+
+
+# ---------------------------------------------------------------------------------------------- D3-P0-01
+BROWSER = {"x-haltdog-token": "", "sec-fetch-dest": "document", "sec-fetch-mode": "navigate", "sec-fetch-site": "none",
+           "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 Safari/605.1.15"}
+
+
+async def test_d3p001_reading_the_api_needs_the_key_or_a_dashboard_session(tmp_path):
+    async with running_app(tmp_path, Upstream(lambda r: httpx.Response(200, json=anthropic_json([])))) as (app, client):
+        bare = {"x-haltdog-token": ""}
+        for path in ["/api/v1/settings", "/api/v1/sessions", "/api/v1/agents", "/api/v1/signals", "/api/v1/events"]:
+            assert (await client.get(path, headers=bare)).status_code == 401, path
+        assert (await client.get("/api/v1/settings")).status_code == 200  # the helper sends the key
+        assert (await client.get("/api/v1/hello", headers=bare)).status_code != 401  # other computers find their hub
+
+
+async def test_d3p001_a_browser_gets_a_session_never_the_key(tmp_path):
+    async with running_app(tmp_path, Upstream(lambda r: httpx.Response(200, json=anthropic_json([])))) as (app, client):
+        key = app.state.api_token
+        page = await client.get("/settings", headers=BROWSER)
+        assert key not in page.text
+        sid = page.cookies.get("hd_session")
+        assert sid and key not in sid
+        cookie = page.headers["set-cookie"].lower()
+        assert "httponly" in cookie and "samesite=strict" in cookie
+        own = {"x-haltdog-token": "", "sec-fetch-site": "same-origin", "cookie": f"hd_session={sid}"}
+        assert (await client.get("/api/v1/settings", headers=own)).status_code == 200
+        assert (await client.post("/api/v1/mode", json={"mode": "shadow"}, headers=own)).status_code == 200
+        # the session does not work from another site, and a made-up one does not work at all
+        assert (await client.post("/api/v1/mode", json={"mode": "enforce"}, headers={
+            **own, "sec-fetch-site": "cross-site"})).status_code == 401
+        assert (await client.post("/api/v1/mode", json={"mode": "enforce"}, headers={
+            **own, "origin": "https://evil.example"})).status_code in (401, 403)
+        assert (await client.get("/api/v1/settings", headers={**own, "cookie": "hd_session=made-up"})).status_code == 401
+
+
+@pytest.mark.parametrize("ua", ["curl/8.7.1", "python-requests/2.32", "Python-urllib/3.12", "node-fetch/1.0",
+                                "Go-http-client/1.1", "Wget/1.21", ""])
+async def test_d3p001_a_script_dressed_up_as_a_browser_gets_no_session(tmp_path, ua):
+    async with running_app(tmp_path, Upstream(lambda r: httpx.Response(200, json=anthropic_json([])))) as (app, client):
+        page = await client.get("/", headers={**BROWSER, "user-agent": ua})
+        assert page.status_code == 200 and "hd_session" not in page.cookies
+        assert app.state.api_token not in page.text
+
+
+async def test_d3p001_a_page_opened_from_another_site_gets_no_session(tmp_path):
+    async with running_app(tmp_path, Upstream(lambda r: httpx.Response(200, json=anthropic_json([])))) as (app, client):
+        page = await client.get("/", headers={**BROWSER, "sec-fetch-site": "cross-site"})
+        assert "hd_session" not in page.cookies
