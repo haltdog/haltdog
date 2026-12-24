@@ -319,7 +319,8 @@
     if (noTraffic) {
       html += `<div class="card"><div class="empty">${icon("plug", "ic-big")}<h2>No traffic yet</h2><p>Point your agent at ${esc(window.HD.brand)}. The first request will show up here.</p>
         <div class="row"><a class="btn primary" href="/connect">Connect an agent</a><a class="btn" href="/demo">Try the demo</a></div></div></div>`;
-      root.innerHTML = html; return;
+      html += `<div id="conn-slot"></div>`;
+      root.innerHTML = html; loadConnections(); return;
     }
     const series = ov.series || [];
     html += `<div class="card flush"><div class="stats">
@@ -340,6 +341,7 @@
       <div class="card"><div class="card-head"><h2>Last 7 days</h2>${pill("blue", "Spend")}${pill("green", "Saved · est.")}</div>${bars(series)}</div>
     </div>
     <div id="tips-slot"></div>
+    <div id="conn-slot"></div>
     <div id="perf" class="stack" hidden>
       <div class="card"><div class="kpis" style="grid-template-columns:repeat(3,minmax(0,1fr))">
         <div class="kpi"><div class="label">Time to stop · median</div><div class="value">${ms(ov.kill_ms_median)}</div></div>
@@ -351,7 +353,35 @@
       </div></div>`;
     root.innerHTML = html;
     loadTips();
+    loadConnections();
   };
+  // ---------------- R1-04: the agent tools on this computer, and a test signal for each that costs nothing
+  async function loadConnections() {
+    const slot = $("#conn-slot");
+    if (!slot) return;
+    let c;
+    try { c = await api("/connections"); } catch (e) { return; }
+    if (!c.this_computer || !(c.tools || []).length) { slot.innerHTML = ""; return; }
+    const label = { connected: ["green", "Connected"], problem: ["orange", "Needs a look"], not_connected: ["blue", "Not connected"] };
+    slot.innerHTML = `<div class="card flush"><div class="card-head" style="padding:20px 22px 0;margin:0"><h2>Agent tools on this computer</h2><a href="/connect">Connect another</a></div>
+      ${c.tools.map((t) => {
+        const [col, txt] = label[t.status] || ["blue", t.status];
+        const last = t.last_test;
+        const said = last ? `${last.ok ? "Test signal passed" : "Test signal failed"} ${ago(last.at * 1000).toLowerCase()}` : t.detail;
+        const act = t.can_test ? `<button class="btn sm" type="button" data-test-tool="${esc(t.tool)}">Send test signal</button>` : `<a class="btn sm" href="/connect">Connect</a>`;
+        return `<div class="quiet-row"><span class="grow"><b>${esc(t.tool)}</b> ${status(col, txt)}<br><span class="sub">${esc(said)}</span></span>${act}</div>`;
+      }).join("")}
+      <p class="sub" style="padding:0 22px 16px">A test signal never reaches your AI provider and costs nothing.</p></div>`;
+    slot.querySelectorAll("[data-test-tool]").forEach((b) => b.addEventListener("click", async () => {
+      b.disabled = true; b.textContent = "Testing…";
+      try {
+        const r = await api("/connections/test", { method: "POST", body: { tool: b.dataset.testTool } });
+        const bad = (r.checks || []).find((x) => !x.ok);
+        toast(`${r.tool}: ${r.ok ? (r.checks || []).map((x) => x.detail).join(" ") : (bad || r).detail}`);
+      } catch (e) { toast(String(e.message || e)); }
+      loadConnections();
+    }));
+  }
   // ---------------- savings tips (read-only): money Haltdog stopped vs lasting cuts the owner can make
   let tipsCache = null;
   async function loadTips() {

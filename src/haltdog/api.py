@@ -244,6 +244,37 @@ async def run_selfcheck(request: Request) -> dict[str, Any]:
     return (await wd_of(request).run_selfcheck(by="dashboard")).public()
 
 
+@router.get("/connections")
+async def get_connections(request: Request) -> dict[str, Any]:
+    """R1-04: the agent tools on this computer, whether each goes through Haltdog, and its last test signal."""
+    from . import connections
+
+    wd = wd_of(request)
+    here = is_this_computer(request.client.host if request.client else None)
+    items = await asyncio.to_thread(connections.tools, Path(wd.settings.data_dir), wd.selfcheck_home) if here else []
+    for it in items:
+        it["last_test"] = wd.connection_tests.get(it["tool"])
+        it["signal_at"] = wd.test_signals.get(it["tool"])
+    return {"this_computer": here, "tools": items}
+
+
+class ConnectionTestIn(BaseModel):
+    tool: str
+
+
+@router.post("/connections/test")
+async def test_connection(body: ConnectionTestIn, request: Request) -> dict[str, Any]:
+    """Send a test signal the way the tool reaches Haltdog (its address, its hook). No AI provider is called."""
+    from . import connections
+
+    if not is_this_computer(request.client.host if request.client else None):
+        raise HTTPException(403, "test the agents on the computer Haltdog runs on")
+    wd = wd_of(request)
+    result = await connections.test(Path(wd.settings.data_dir), wd.selfcheck_home, body.tool[:40])
+    wd.connection_tests[body.tool[:40]] = result
+    return result
+
+
 class ReconnectIn(BaseModel):
     tool: str
 

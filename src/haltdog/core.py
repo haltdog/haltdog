@@ -233,6 +233,11 @@ class PauseInfo:
     signal_id: str | None = None
 
 
+# R1-04: a budget refusal says first that it is Haltdog, and a limit the person set: an agent (or a person reading
+# its error) took "reached its daily budget" for the provider declining their card
+_BUDGET_LEAD = f"{brand.NAME} stopped this call (a spending limit set in {brand.NAME}, not a card or billing "\
+               "problem with your provider): "
+
 class Watchdog:
     def __init__(self, settings: Settings, repo: Repository, *, alert_client: httpx.AsyncClient | None = None) -> None:
         self.settings = settings
@@ -315,6 +320,8 @@ class Watchdog:
         self._hold_seq = 0
         self.call_cost: dict[str, float] = {}  # agent -> a running average of what one call costs
         self.counted: set[str] = set()  # agents with at least one call counted: their calls' cost is known
+        self.test_signals: dict[str, float] = {}  # R1-04: tool -> when its test signal reached Haltdog
+        self.connection_tests: dict[str, dict[str, Any]] = {}  # R1-04: tool -> its last test from the dashboard
         self._turns: dict[str, asyncio.Event] = {}  # agent -> set when one of its calls on the way is counted
         self.stats = {"requests": 0, "gate_ms_total": 0.0, "rule_ms_max": 0.0, "fail_open": 0}
         self.otel: Any = None  # OtlpExporter when OTEL_EXPORTER_OTLP_ENDPOINT is set
@@ -1519,10 +1526,10 @@ class Watchdog:
         except Exception:  # noqa: BLE001 - an unknown price holds nothing rather than stopping the call
             est = worst = None
         held_a, held_p, worst_a, worst_p = self._held(ctx.actor_id, ctx.project)
-        agent_block = Block(f"{brand.NAME}: agent '{ctx.actor_name}' would pass its daily budget of "
+        agent_block = Block(f"{_BUDGET_LEAD}agent '{ctx.actor_name}' would pass its daily budget of "
                             f"${agent_budget:,.2f} with the calls it already has running. Wait for them to finish; "
                             f"a person can raise the budget at {url}{tg}.", "budget_exhausted", "B01")
-        project_block = Block(f"{brand.NAME}: project '{ctx.project}' would pass its daily budget of "
+        project_block = Block(f"{_BUDGET_LEAD}project '{ctx.project}' would pass its daily budget of "
                               f"${project_budget:,.2f} with the calls already running. Wait for them to finish; a "
                               f"person can raise the budget at {url}/agents{tg}.", "project_budget_exhausted", "B05")
         # (spent, likely on the way, most on the way, budget, the refusal)
@@ -1533,7 +1540,7 @@ class Watchdog:
             checks.append((self.cost_today_project.get(ctx.project or "", 0.0), held_p, worst_p, project_budget,
                            project_block))
         if global_budget > 0:
-            global_block = Block(f"{brand.NAME}: all agents together would pass today's total budget of "
+            global_block = Block(f"{_BUDGET_LEAD}all agents together would pass today's total budget of "
                                  f"${global_budget:,.2f} with the calls already running. Wait for them to finish; a "
                                  f"person can raise it at {url}/settings{tg}.", "global_budget_exhausted", "B06")
             checks.append((self._global_spent(), sum(v[2] for v in self.holds.values()),
@@ -1615,7 +1622,7 @@ class Watchdog:
         who = self._customer(ctx)
         if who is None or self.cost_today_customer.get((ctx.actor_id, who), 0.0) < budget:
             return None
-        return Block(f"{brand.NAME}: this customer reached their daily budget of ${budget:,.2f} with agent "
+        return Block(f"{_BUDGET_LEAD}this customer reached their daily budget of ${budget:,.2f} with agent "
                      f"'{ctx.actor_name}'. The agent keeps answering other customers. It starts again at midnight "
                      f"UTC, or a person can raise it at {url}/agents{tg}. Do not retry.",
                      "customer_budget_exhausted", "B03")
@@ -1624,19 +1631,19 @@ class Watchdog:
                       tg: str) -> Block | None:
         gb = self._global_budget()
         if gb > 0 and self._global_spent() >= gb:
-            return Block(f"{brand.NAME}: all agents together reached today's total budget of ${gb:,.2f}, so every "
+            return Block(f"{_BUDGET_LEAD}all agents together reached today's total budget of ${gb:,.2f}, so every "
                          f"agent is stopped, under any name. It starts again at midnight UTC, or when a person raises "
                          f"it at {url}/settings{tg}. Do not retry.", "global_budget_exhausted", "B06")
         if project:
             budget = self.project_budget(project)
             if budget > 0 and self.cost_today_project.get(project, 0.0) >= budget \
                     and "B05" not in g.disabled_rules and self._mode(g, "B05") == "enforce":
-                return Block(f"{brand.NAME}: project '{project}' reached its daily budget of ${budget:,.2f}. "
+                return Block(f"{_BUDGET_LEAD}project '{project}' reached its daily budget of ${budget:,.2f}. "
                              f"Other projects keep running. It stays stopped until midnight UTC, or until a person "
                              f"raises the budget at {url}/agents{tg}. Do not retry.", "project_budget_exhausted", "B05")
         if g.daily_budget_usd > 0 and self.cost_today.get(actor_id, 0.0) >= g.daily_budget_usd \
                 and "B01" not in g.disabled_rules and self._mode(g, "B01") == "enforce":
-            return Block(f"{brand.NAME}: agent '{actor_name}' reached its daily budget of "
+            return Block(f"{_BUDGET_LEAD}agent '{actor_name}' reached its daily budget of "
                          f"${g.daily_budget_usd:,.2f}. It stays stopped until midnight UTC, or until a person raises "
                          f"the budget at {url}{tg}. Do not retry.", "budget_exhausted", "B01")
         return None

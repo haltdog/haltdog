@@ -6,6 +6,7 @@ import asyncio
 import ipaddress
 import logging
 import re
+import time
 from contextlib import asynccontextmanager
 from typing import Any
 from urllib.parse import parse_qs, quote, urlsplit
@@ -289,6 +290,14 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
         if cfg is None:
             return JSONResponse({"error": {"message": f"Unknown provider '{provider}'. "
                                            f"Use one of: {', '.join(settings.providers)}"}}, status_code=404)
+        if request.headers.get(f"{brand.HEADER_PREFIX}test") == "signal":
+            # R1-04: the dashboard's test signal, sent to the address an agent tool calls. Answered here: nothing
+            # goes to the provider and nothing is spent.
+            who = (request.headers.get(f"{brand.HEADER_PREFIX}agent") or provider)[:100]
+            request.app.state.wd.test_signals[who] = time.time()
+            return JSONResponse({"ok": True, "name": brand.NAME, "version": __version__, "provider": provider,
+                                 "message": f"{brand.NAME} received this test signal. Nothing was sent to the "
+                                            f"provider."}, headers={f"{brand.HEADER_PREFIX}test": "ok"})
         return await request.app.state.forwarder.handle(request, provider, cfg, path)
 
     return app
