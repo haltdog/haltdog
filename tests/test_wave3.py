@@ -312,3 +312,56 @@ async def test_d3p106_plus_five_twice_adds_five_once_and_the_button_changes(tmp_
             "id": "q3", "data": f"hd:b:{sig2}", "message": {"chat": {"id": 42}}}})
         assert reply == "Added US$5 to today's budget and resumed."  # another stop: another $5
         assert wd.guardrails_for("night-job").daily_budget_usd == 11.0
+
+
+# ---------------------------------------------------------------------------------------------- D3-P1-07
+def test_d3p107_money_reads_in_the_persons_currency():
+    from haltdog.money import fmt
+    assert fmt(10) == "$10.00" and fmt(10, "AUD", 1.55) == "A$15.50" and fmt(1234.5, "AUD", 1.0, 0) == "A$1,234"
+    assert fmt(None) == "$0.00"
+
+
+async def test_d3p107_budget_stops_say_a_dollars_and_the_local_midnight(tmp_path):
+    import httpx
+
+    from helpers import Upstream, anthropic_body, anthropic_json, running_app
+    usage = {"input_tokens": 300_000, "output_tokens": 10, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}
+    up = Upstream(lambda r: httpx.Response(200, json=anthropic_json([{"type": "text", "text": "ok"}], usage=usage)))
+    async with running_app(tmp_path, up, daily_budget_usd=1.0, currency="AUD", aud_per_usd=1.5) as (app, client):
+        assert (await client.put("/api/v1/settings", json={"timezone": "Mars/Olympus"})).status_code == 400
+        assert (await client.put("/api/v1/settings", json={"timezone": "Australia/Sydney"})).status_code == 200
+        head = {"x-haltdog-agent": "Night job", "x-haltdog-session": "j1"}
+        texts = []
+        for i in range(4):
+            r = await client.post("/anthropic/v1/messages", json=anthropic_body([{"role": "user", "content": f"s{i}"}]),
+                                  headers=head)
+            texts.append(r.text)
+            await app.state.wd.drain()
+        stop = next(t for t in texts if "daily budget" in t)
+        assert "A$1.50" in stop and "midnight Australia/Sydney time" in stop and "$1.00" not in stop
+        sigs = await app.state.wd.repo.list_signals()
+        assert any("A$" in s["summary"] for s in sigs if s["rule_id"] == "B01")
+
+
+async def test_d3p107_a_local_budget_day_counts_from_local_midnight(tmp_path):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from helpers import running_app
+    async with running_app(tmp_path) as (app, client):
+        wd = app.state.wd
+        # 2026-12-24 10:30 UTC is 21:30 in Sydney: the Sydney day began at 13:00 UTC the day before
+        ms = int(datetime(2026, 12, 24, 10, 30, tzinfo=ZoneInfo("UTC")).timestamp() * 1000)
+        assert wd.budget_day(ms)[0] == "2026-12-24"
+        wd.settings.timezone = "Australia/Sydney"
+        day, midnight = wd.budget_day(ms)
+        assert day == "2026-12-24" and midnight == int(datetime(2026, 12, 23, 13, 0, tzinfo=ZoneInfo("UTC")).timestamp() * 1000)
+        late = int(datetime(2026, 12, 24, 13, 30, tzinfo=ZoneInfo("UTC")).timestamp() * 1000)  # 00:30 on the 25th
+        assert wd.budget_day(late)[0] == "2026-12-25"  # a new budget day though UTC is still the 24th
+        wd.settings.timezone = "Nowhere/Nothing"
+        assert wd.budget_day(ms)[0] == "2026-12-24" and wd.midnight_words() == "midnight UTC"  # unknown zone: UTC
+        # spend since local midnight is what counts
+        wd.settings.timezone = "Australia/Sydney"
+        await wd.repo.upsert_actor("a1", "A")
+        await wd.repo.upsert_session("s1", "a1", started_ms=1, last_ms=1)
+        assert await wd.repo.cost_by_actor_since(0) == {}

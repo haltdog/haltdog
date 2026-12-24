@@ -1081,7 +1081,8 @@ ${rulePackCard(pk)}
           <div class="card"><h2 style="margin-bottom:16px">Appearance</h2><div class="seg fill" role="group" aria-label="Appearance">${["system", "light", "dark"].map((k) => `<button type="button" data-theme-set="${k}" aria-pressed="${pref === k}">${cap(k)}</button>`).join("")}</div>
             <div class="field-row" style="border:0;margin-top:8px;padding-bottom:0"><div class="t"><b>Show money in</b><small>Providers bill in US$. Limits stay in US$.</small></div><div class="seg" role="group" aria-label="Currency">${[["USD", "US$"], ["AUD", "A$"]].map(([k, t]) => `<button type="button" data-cur="${k}" aria-pressed="${(s.currency || "USD") === k}">${t}</button>`).join("")}</div></div>
             <input type="hidden" name="currency" value="${esc(s.currency || "USD")}">
-            <div class="field-row" id="aud-rate"${s.currency === "AUD" ? "" : " hidden"}><label class="t" for="s-aud_per_usd"><b>A$ per US$1</b><small>Your rate. Nothing is looked up online.</small></label><input id="s-aud_per_usd" type="number" min="0.1" max="10" step="0.0001" name="aud_per_usd" value="${esc(s.aud_per_usd)}"></div></div>
+            <div class="field-row" id="aud-rate"${s.currency === "AUD" ? "" : " hidden"}><label class="t" for="s-aud_per_usd"><b>A$ per US$1</b><small>Your rate. Nothing is looked up online.</small></label><input id="s-aud_per_usd" type="number" min="0.1" max="10" step="0.0001" name="aud_per_usd" value="${esc(s.aud_per_usd)}"></div>
+            <div class="field-row"><label class="t" for="s-timezone"><b>Daily budgets start again at</b><small>Midnight in this time zone. Empty for midnight UTC.</small></label><input id="s-timezone" type="text" name="timezone" list="tz-list" value="${esc(s.timezone || "")}" placeholder="UTC" style="max-width:220px"><datalist id="tz-list">${["Australia/Sydney", "Australia/Melbourne", "Australia/Brisbane", "Australia/Perth", "Asia/Hong_Kong", "Asia/Singapore", "Asia/Tokyo", "Europe/London", "America/New_York", "America/Los_Angeles", (Intl.DateTimeFormat().resolvedOptions().timeZone || "")].filter((z, i, a) => z && a.indexOf(z) === i).map((z) => `<option value="${esc(z)}">`).join("")}</datalist></div></div>
         </div></div>
         <div class="row"><button class="btn primary" type="submit">Save settings</button><span class="hint" style="margin:0 0 0 8px">Changes apply to the next request and appear in the audit log.</span></div></form>
       <div class="acc">
@@ -1151,7 +1152,7 @@ ${rulePackCard(pk)}
       body.fail_open = f.fail_open.checked; body.offline = f.offline.checked; body.weekly_report = f.weekly_report.checked;
       body.share_hide_words = f.share_hide_words.value;
       body.record_level = (f.querySelector("[name=record_level]:checked") || {}).value || 1;
-      body.currency = f.currency.value; body.aud_per_usd = f.aud_per_usd.value;
+      body.currency = f.currency.value; body.aud_per_usd = f.aud_per_usd.value; body.timezone = f.timezone.value.trim();
       setCur(await api("/settings", { method: "PUT", body })); toast("Settings saved."); render(true);
     };
   };

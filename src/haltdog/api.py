@@ -22,6 +22,7 @@ from .config import LIMITS, check_limit
 from .core import SETTING_KEYS, Watchdog
 from .lan import is_this_computer, lan_addresses
 from .office import office, this_computer
+from .money import fmt as money_fmt
 from .report.card import SIZES as CARD_SIZES
 from .report.card import incident_card_svg, summary_card_svg
 from .report.statement import FOUNDER_USD, month_days, month_statement, statement_csv
@@ -134,7 +135,7 @@ async def _upgrade_hint(wd: Watchdog, stops_today: int) -> dict[str, Any] | None
         wd._hint_totals = cached  # noqa: SLF001
     _at, saved, blocked = cached
     if saved >= 19:
-        return {"reason": "saved", "title": f"{brand.NAME} has saved you about ${saved:,.0f} so far.", "text": _HINT_PRO}
+        return {"reason": "saved", "title": f"{brand.NAME} has saved you about {money_fmt(saved, wd.settings.currency, wd.settings.aud_per_usd, 0)} so far.", "text": _HINT_PRO}
     if blocked or stops_today:
         return {"reason": "first_stop", "title": f"{brand.NAME} has stopped its first runaway call.", "text": _HINT_PRO}
     if wd.settings.webhook_url:
@@ -730,6 +731,12 @@ async def put_settings(body: dict[str, Any], request: Request) -> dict[str, Any]
         raise HTTPException(400, "mode must be shadow or enforce")
     if "currency" in clean and clean["currency"] not in ("USD", "AUD"):
         raise HTTPException(400, "currency must be USD or AUD")
+    if clean.get("timezone"):
+        try:
+            from zoneinfo import ZoneInfo
+            ZoneInfo(str(clean["timezone"]))
+        except Exception:  # noqa: BLE001
+            raise HTTPException(400, "timezone must be a time zone name such as Australia/Sydney, or empty for UTC") from None
     if "personal_id_action" in clean and clean["personal_id_action"] not in ("refuse", "replace"):
         raise HTTPException(400, "personal_id_action must be refuse or replace")
     if "guarded_tools" in clean:

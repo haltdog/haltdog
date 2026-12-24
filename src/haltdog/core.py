@@ -37,6 +37,7 @@ from .rules.mask import find_personal_ids, mask, personal_id_spans, secret_spans
 from .rules.pseudonym import Pseudonyms, Tables
 from .rules.stopwords import stop_phrase, what_was_typed
 from .store import Repository, StepWrite, day_of, new_id, now_ms
+from .money import fmt as money_fmt
 
 log = logging.getLogger("haltdog")
 
@@ -65,7 +66,7 @@ SETTING_KEYS = {
     "webhook_url", "webhook_secret", "public_url", "offline", "retention_days", "global_pause", "currency",
     "aud_per_usd", "approval_wait_s", "project_daily_budget_usd", "customer_daily_budget_usd", "global_daily_budget_usd", "project_budgets", "guarded_tools", "private_folders_ok",
     "allowed_domains", "personal_id_action", "allowed_agents", "allowed_projects", "alert_timeout_min",
-    "share_hide_words", "weekly_report",
+    "share_hide_words", "weekly_report", "timezone",
 }
 
 
@@ -487,17 +488,49 @@ class Watchdog:
         if not task.cancelled() and task.exception():
             log.error("background task failed: %r", task.exception())
 
+    # ------------------------------------------------------------------ money and the budget day (D3-P1-07)
+    def money(self, usd: float) -> str:
+        return money_fmt(usd, self.settings.currency, self.settings.aud_per_usd)
+
+    def _tz(self) -> Any:
+        name = (self.settings.timezone or "").strip()
+        if not name or name.upper() == "UTC":
+            return None
+        if getattr(self, "_tz_cache", (None, None))[0] != name:
+            try:
+                from zoneinfo import ZoneInfo
+                self._tz_cache = (name, ZoneInfo(name))
+            except Exception:  # noqa: BLE001 - an unknown zone: budgets keep UTC days
+                self._tz_cache = (name, None)
+        return self._tz_cache[1]
+
+    def budget_day(self, ms: int | None = None) -> tuple[str, int]:
+        """(day, its midnight in ms): the day daily budgets count, in Settings > Time zone (UTC when unset)."""
+        ms = now_ms() if ms is None else ms
+        tz = self._tz()
+        if tz is None:
+            day = day_of(ms)
+            return day, int(datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp() * 1000)
+        local = datetime.fromtimestamp(ms / 1000, tz)
+        start = local.replace(hour=0, minute=0, second=0, microsecond=0)
+        return local.strftime("%Y-%m-%d"), int(start.timestamp() * 1000)
+
+    def midnight_words(self) -> str:
+        return "midnight UTC" if self._tz() is None else f"midnight {self.settings.timezone} time"
+
     async def _load_today(self) -> None:
-        self.today = day_of(now_ms())
+        self.today, midnight = self.budget_day()
         self.cost_today = {}
-        meters = await self.repo.meter_by_actor(self.today)
+        if self._tz() is None:
+            meters = await self.repo.meter_by_actor(self.today)
+        else:  # a local day: spend since local midnight, from the calls themselves
+            meters = {a: {"cost_usd": c} for a, c in (await self.repo.cost_by_actor_since(midnight)).items()}
         for a in [*self.known_actors, *(m for m in meters if m not in self.known_actors)]:  # all count for B06
             self.cost_today[a] = float((meters.get(a) or {}).get("cost_usd") or 0.0)
             if self.cost_today[a] > 0:
                 self.counted.add(a)  # this agent's calls already have a cost today
         self.cost_today_project = {}
         self.cost_today_customer = {}  # kept in memory only: a restart starts each customer's day again
-        midnight = int(datetime.strptime(self.today, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp() * 1000)
         self.cost_today_project = await self.repo.cost_by_project_since(midnight)
 
     async def _apply_saved_settings(self) -> None:
@@ -541,6 +574,8 @@ class Watchdog:
         remember_secret(self.settings.telegram_bot_token, self.settings.webhook_url, self.settings.webhook_secret)
         if {"telegram_bot_token", "telegram_chat_id"} & clean.keys():
             self.restart_poller()
+        if "timezone" in clean:
+            await self._load_today()  # budgets count from the new midnight
         if clean.get("retention_days"):
             self.spawn(self.purge_history())
         self.publish({"type": "settings"})
@@ -817,7 +852,7 @@ class Watchdog:
         for rule_id in self.trial_rules:  # new in this rule pack: Watch only for now
             g.rule_modes.setdefault(rule_id, "shadow")
         bonus = self.budget_bonus.get(actor_id)
-        if bonus and bonus[0] == day_of(now_ms()) and g.daily_budget_usd > 0:
+        if bonus and bonus[0] == self.budget_day()[0] and g.daily_budget_usd > 0:
             g.daily_budget_usd += bonus[1]
         for adjust in self.guard_adjusters:
             before = g.daily_budget_usd
@@ -1048,8 +1083,8 @@ class Watchdog:
                      f"Do not retry; stop and tell the user.", "renamed_while_paused", p.rule_id)
 
     async def add_budget_today(self, actor_id: str, usd: float, by: str) -> None:
-        """Raise an agent's daily budget for the rest of today (UTC) only, then let it run again."""
-        today = day_of(now_ms())
+        """Raise an agent's daily budget for the rest of today (the budget day) only, then let it run again."""
+        today = self.budget_day()[0]
         day, extra = self.budget_bonus.get(actor_id, (today, 0.0))
         self.budget_bonus[actor_id] = (today, (extra if day == today else 0.0) + usd)
         await self.repo.audit(by, "budget_raised_today", {"agent": actor_id, "usd": usd})
@@ -1122,8 +1157,7 @@ class Watchdog:
                 await asyncio.wait_for(ev.wait(), timeout=self.settings.rule_timeout_ms / 1000)
             except asyncio.TimeoutError:
                 pass
-        day = day_of(now_ms())
-        if day != self.today:
+        if self.budget_day()[0] != self.today:
             await self._load_today()
         # Three parts, for the person reading the agent's error: what happened, that it is safely
         # stopped, and the one next step. The last sentence is for the agent itself.
@@ -1160,8 +1194,7 @@ class Watchdog:
     async def gate_other(self, ctx: CallContext) -> Block | None:
         """The gate for paid calls that are not a conversation (embeddings, images, audio, batches, legacy
         completions): pauses, allow-lists and spent budgets hold, and personal IDs are kept from the model."""
-        day = day_of(now_ms())
-        if day != self.today:
+        if self.budget_day()[0] != self.today:
             await self._load_today()
         stop = self.pause_block(ctx)
         if stop is not None:
@@ -1657,10 +1690,10 @@ class Watchdog:
             est = worst = None
         held_a, held_p, worst_a, worst_p = self._held(ctx.actor_id, ctx.project)
         agent_block = Block(f"{_BUDGET_LEAD}agent '{ctx.actor_name}' would pass its daily budget of "
-                            f"${agent_budget:,.2f} with the calls it already has running. Wait for them to finish; "
+                            f"{self.money(agent_budget)} with the calls it already has running. Wait for them to finish; "
                             f"a person can raise the budget at {url}{tg}.", "budget_exhausted", "B01")
         project_block = Block(f"{_BUDGET_LEAD}project '{ctx.project}' would pass its daily budget of "
-                              f"${project_budget:,.2f} with the calls already running. Wait for them to finish; a "
+                              f"{self.money(project_budget)} with the calls already running. Wait for them to finish; a "
                               f"person can raise the budget at {url}/agents{tg}.", "project_budget_exhausted", "B05")
         # (spent, likely on the way, most on the way, budget, the refusal)
         checks = []
@@ -1671,7 +1704,7 @@ class Watchdog:
                            project_block))
         if global_budget > 0:
             global_block = Block(f"{_BUDGET_LEAD}all agents together would pass today's total budget of "
-                                 f"${global_budget:,.2f} with the calls already running. Wait for them to finish; a "
+                                 f"{self.money(global_budget)} with the calls already running. Wait for them to finish; a "
                                  f"person can raise it at {url}/settings{tg}.", "global_budget_exhausted", "B06")
             checks.append((self._global_spent(), sum(v[2] for v in self.holds.values()),
                            sum(v[3] for v in self.holds.values()), global_budget, global_block))
@@ -1740,7 +1773,7 @@ class Watchdog:
             self.cost_today_customer.pop(next(iter(self.cost_today_customer)))
         if budget > 0 and before < budget <= before + cost:
             return SignalDraft("B03", CRITICAL, f"One customer of '{ctx.actor_name}' reached their daily budget of "
-                               f"${budget:,.2f}; only that customer is refused, the agent keeps answering others",
+                               f"{self.money(budget)}; only that customer is refused, the agent keeps answering others",
                                scope="customer")
         return None
 
@@ -1752,7 +1785,7 @@ class Watchdog:
         who = self._customer(ctx)
         if who is None or self.cost_today_customer.get((ctx.actor_id, who), 0.0) < budget:
             return None
-        return Block(f"{_BUDGET_LEAD}this customer reached their daily budget of ${budget:,.2f} with agent "
+        return Block(f"{_BUDGET_LEAD}this customer reached their daily budget of {self.money(budget)} with agent "
                      f"'{ctx.actor_name}'. The agent keeps answering other customers. It starts again at midnight "
                      f"UTC, or a person can raise it at {url}/agents{tg}. Do not retry.",
                      "customer_budget_exhausted", "B03")
@@ -1761,20 +1794,20 @@ class Watchdog:
                       tg: str) -> Block | None:
         gb = self._global_budget()
         if gb > 0 and self._global_spent() >= gb:
-            return Block(f"{_BUDGET_LEAD}all agents together reached today's total budget of ${gb:,.2f}, so every "
-                         f"agent is stopped, under any name. It starts again at midnight UTC, or when a person raises "
+            return Block(f"{_BUDGET_LEAD}all agents together reached today's total budget of {self.money(gb)}, so every "
+                         f"agent is stopped, under any name. It starts again at {self.midnight_words()}, or when a person raises "
                          f"it at {url}/settings{tg}. Do not retry.", "global_budget_exhausted", "B06")
         if project:
             budget = self.project_budget(project)
             if budget > 0 and self.cost_today_project.get(project, 0.0) >= budget \
                     and "B05" not in g.disabled_rules and self._mode(g, "B05") == "enforce":
-                return Block(f"{_BUDGET_LEAD}project '{project}' reached its daily budget of ${budget:,.2f}. "
-                             f"Other projects keep running. It stays stopped until midnight UTC, or until a person "
+                return Block(f"{_BUDGET_LEAD}project '{project}' reached its daily budget of {self.money(budget)}. "
+                             f"Other projects keep running. It stays stopped until {self.midnight_words()}, or until a person "
                              f"raises the budget at {url}/agents{tg}. Do not retry.", "project_budget_exhausted", "B05")
         if g.daily_budget_usd > 0 and self.cost_today.get(actor_id, 0.0) >= g.daily_budget_usd \
                 and "B01" not in g.disabled_rules and self._mode(g, "B01") == "enforce":
             return Block(f"{_BUDGET_LEAD}agent '{actor_name}' reached its daily budget of "
-                         f"${g.daily_budget_usd:,.2f}. It stays stopped until midnight UTC, or until a person raises "
+                         f"{self.money(g.daily_budget_usd)}. It stays stopped until {self.midnight_words()}, or until a person raises "
                          f"the budget at {url}{tg}. Do not retry.", "budget_exhausted", "B01")
         return None
 
@@ -2123,7 +2156,7 @@ class Watchdog:
         gb = float(self.settings.global_daily_budget_usd or 0.0)
         if gb > 0 and all_before < gb <= all_before + cost:
             global_over = SignalDraft("B06", CRITICAL, f"All agents together reached today's total budget of "
-                                      f"${gb:,.2f}; every agent is stopped until midnight UTC", scope="global")
+                                      f"{self.money(gb)}; every agent is stopped until {self.midnight_words()}", scope="global")
         if status < 400 and not error_kind:
             self.counted.add(ctx.actor_id)
         self.release_hold(ctx)
@@ -2137,7 +2170,7 @@ class Watchdog:
             budget = self.project_budget(ctx.project)
             if budget > 0 and before < budget <= before + cost:
                 project_over = SignalDraft("B05", CRITICAL, f"Project '{ctx.project}' reached its daily budget of "
-                                           f"${budget:,.2f}; only this project is stopped", scope="project")
+                                           f"{self.money(budget)}; only this project is stopped", scope="project")
         customer_over = self._count_customer(ctx, cost)
         seq = self.session_seq.get(ctx.session_id, 0) + 1
         self.session_seq[ctx.session_id] = seq
@@ -2656,6 +2689,7 @@ class Watchdog:
     async def send_alert(self, alert: Alert, *, signal_id: str | None = None, session_id: str | None = None) -> list[tuple[str, bool, str]]:
         now = time.time()
         alert.currency, alert.aud_per_usd = self.settings.currency, self.settings.aud_per_usd
+        alert.reset_at = self.midnight_words()
         if alert.kind != "test":
             recent = [t for t in self._alert_times if now - t < 60]
             if len(recent) >= 20:
@@ -2809,8 +2843,8 @@ class Watchdog:
             m = await self.repo.meter_for(day_of(now_ms()))
             await ch.send_text(
                 f"<b>{brand.NAME} today</b>\nRequests: {m.get('requests', 0)}\n"
-                f"Spend: ${float(m.get('cost_usd') or 0):,.2f}\nBlocked: {m.get('blocked', 0)}\n"
-                f"Saved (est.): ${float(m.get('saved_usd') or 0):,.2f}\n"
+                f"Spend: {self.money(float(m.get('cost_usd') or 0))}\nBlocked: {m.get('blocked', 0)}\n"
+                f"Saved (est.): {self.money(float(m.get('saved_usd') or 0))}\n"
                 f"Paused tasks: {len(self.paused_sessions)}\n\n/stopall pauses every agent.")
             return "status"
         return None

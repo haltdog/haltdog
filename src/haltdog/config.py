@@ -81,6 +81,8 @@ class Settings(BaseModel):
     # Safe-Share: words taken out of agent names on report cards others will see (client brands), besides
     # project names, which are always taken out
     share_hide_words: list[str] = Field(default_factory=list)
+    # IANA time zone for when daily budgets start again ("Australia/Sydney"); empty = midnight UTC (D3-P1-07)
+    timezone: str = ""
     weekly_report: bool = True  # Mondays from 09:00 local time: last week's agent health to the alert channels
     # X09 (personal IDs, opt-in): "refuse" the call, or "replace" each ID with a placeholder such as [TFN_1]
     # before it is sent and put the real value back in the answer. The table stays in memory only.
@@ -187,6 +189,7 @@ _ENV_CASTS: dict[str, Any] = {
     "guarded_tools": lambda v: [t.strip() for t in v.split(",") if t.strip()],  # HALTDOG_GUARDED_TOOLS=a,b*
     "private_folders_ok": lambda v: [t.strip() for t in v.split(",") if t.strip()],  # HALTDOG_PRIVATE_FOLDERS_OK
     "allowed_domains": lambda v: [t.strip() for t in re.split(r"[\s,]+", v) if t.strip()],  # HALTDOG_ALLOWED_DOMAINS
+    "timezone": lambda v: v.strip(),  # HALTDOG_TIMEZONE
     "share_hide_words": lambda v: [t.strip() for t in v.split(",") if t.strip()],  # HALTDOG_SHARE_HIDE_WORDS
     "personal_id_action": lambda v: "replace" if v.strip().lower() == "replace" else "refuse",
     "allowed_agents": lambda v: [t.strip() for t in v.split(",") if t.strip()],  # HALTDOG_ALLOWED_AGENTS=a,b*

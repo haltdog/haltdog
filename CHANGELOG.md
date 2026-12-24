@@ -56,6 +56,11 @@
 - **Telegram's ➕ $5 counts once** (D3-P1-06). Pressing "➕ $5 today" (or "➕ 10 steps") twice, or two presses
   arriving together, adds it once per alert; the alert's buttons then change to "✅ $5 added · resumed" so nobody
   presses it again. A later stop gets its own ➕.
+- **A$ everywhere, and budgets that start again at your midnight** (D3-P1-07). With the currency set to AUD,
+  refusals, rule findings, Telegram's /status and the Overview note show A$ like the dashboard does (budgets are
+  still set in US$). Settings > Daily budgets start again at takes a time zone such as `Australia/Sydney`
+  (`HALTDOG_TIMEZONE`): every daily budget then counts from local midnight and the messages say so; empty keeps
+  midnight UTC.
 
 ## 0.3.1 (2026-12-24)
 

@@ -102,6 +102,12 @@ class Guardrails:
     allowed_domains: set[str] = field(default_factory=set)
     disabled_rules: set[str] = field(default_factory=set)
     rule_modes: dict[str, str] = field(default_factory=dict)  # rule_id -> shadow | alert | enforce
+    currency: str = "USD"  # how the person reads money (display only)
+    aud_per_usd: float = 1.0
+
+    def money(self, usd: float) -> str:
+        from ..money import fmt
+        return fmt(usd, self.currency, self.aud_per_usd)
     customer_reply: str = ""  # said to the agent's users instead of an error when it is stopped (support bots)
     customer_daily_budget_usd: float = 0.0  # B03: per customer (end user) of this agent, per day; 0 = none
     guarded_tools: set[str] = field(default_factory=set)  # tool-name patterns that always need a person (X08)
@@ -624,7 +630,7 @@ class RuleEngine:
         if not in_grace:
             if st.np_steps >= 2 and (st.np_cost >= guard.burst_cost_usd or st.np_tokens >= guard.burst_tokens):
                 fire("L01", CRITICAL,
-                     f"{st.np_steps} steps with no progress burned ${st.np_cost:,.2f} ({st.np_tokens:,} tokens)",
+                     f"{st.np_steps} steps with no progress burned {guard.money(st.np_cost)} ({st.np_tokens:,} tokens)",
                      self._loop_evidence(st))
             if st.np_steps >= guard.drift_steps * 2:
                 fire("L02", CRITICAL, f"{st.np_steps} steps in a row without progress", self._loop_evidence(st))
@@ -643,7 +649,7 @@ class RuleEngine:
                 if res is not None or n >= 3:
                     fire("W03", CRITICAL,
                          f"Repeated `{label}` {n} times in a row with the same result",
-                         f"{n}× {label}; no new result; ${st.np_cost:,.2f} spent since last progress")
+                         f"{n}× {label}; no new result; {guard.money(st.np_cost)} spent since last progress")
             last10 = [fp for fp, _ in list(st.actions)[-10:]]
             if len(last10) >= 8:
                 top = max(set(last10), key=last10.count)
@@ -673,8 +679,8 @@ class RuleEngine:
         # ---------- 5. spend rules ----------
         rate = st.spend_rate_per_min(now)
         if st.steps >= 3 and rate >= guard.spend_per_minute_usd:
-            fire("B02", CRITICAL, f"Spending ${rate:,.2f}/min (limit ${guard.spend_per_minute_usd:,.2f}/min)",
-                 f"${st.total_cost:,.2f} spent in this task so far")
+            fire("B02", CRITICAL, f"Spending {guard.money(rate)}/min (limit {guard.money(guard.spend_per_minute_usd)}/min)",
+                 f"{guard.money(st.total_cost)} spent in this task so far")
         if st.last_input_tokens and step.input_tokens > 50_000 and step.input_tokens > st.last_input_tokens * 1.5 \
                 and step.input_tokens - st.last_input_tokens > 50_000:
             fire("W01", WARN,
@@ -686,10 +692,10 @@ class RuleEngine:
         if guard.daily_budget_usd > 0:
             used = step.actor_cost_today
             if used >= guard.daily_budget_usd:
-                fire("B01", CRITICAL, f"Daily budget used: ${used:,.2f} of ${guard.daily_budget_usd:,.2f}",
+                fire("B01", CRITICAL, f"Daily budget used: {guard.money(used)} of {guard.money(guard.daily_budget_usd)}",
                      scope="actor")
             elif used >= guard.daily_budget_usd * 0.8:
-                fire("B01", WARN, f"80% of daily budget used: ${used:,.2f} of ${guard.daily_budget_usd:,.2f}",
+                fire("B01", WARN, f"80% of daily budget used: {guard.money(used)} of {guard.money(guard.daily_budget_usd)}",
                      scope="actor")
 
         # ---------- 6. chatter rules ----------
@@ -950,6 +956,8 @@ def guardrails_from(settings: Any, actor_config: dict[str, Any] | None, rule_con
                                                         *(cfg.get("guarded_tools") or [])] if str(t).strip()},
         private_ok={str(t).strip() for t in [*(getattr(settings, "private_folders_ok", None) or []),
                                              *(cfg.get("private_folders_ok") or [])] if str(t).strip()},
+        currency="AUD" if getattr(settings, "currency", "USD") == "AUD" else "USD",
+        aud_per_usd=float(getattr(settings, "aud_per_usd", 1.0) or 1.0),
     )
     for rule_id in DEFAULT_OFF:
         if not (rule_configs.get(rule_id) or {}).get("enabled", False):

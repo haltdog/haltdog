@@ -44,6 +44,7 @@ class Alert:
     expires_s: int | None = None
     currency: str = "USD"  # how the person reads money (display only; webhooks always carry US$)
     aud_per_usd: float = 1.0
+    reset_at: str = "midnight UTC"  # when daily budgets start again (Settings > Time zone)
     customer_reply: str = ""  # what the agent's users are told while it is stopped (support bots)
     pause_after_min: int = 0  # kind "alerted": nobody answering within this many minutes pauses the task
     report: dict[str, Any] | None = None  # kind "weekly": the weekly health report
@@ -51,7 +52,7 @@ class Alert:
     def money(self, usd: float) -> str:
         if self.currency == "AUD":
             return f"A${usd * self.aud_per_usd:,.2f}"
-        return f"${usd:,.2f}"
+        return f"${usd:,.2f}"  # same as money.fmt
 
     @property
     def budget_stop(self) -> bool:
@@ -204,7 +205,7 @@ class TelegramChannel:
             lines.append("Next: Let it go ahead if the user has said yes, or leave it held.")
         elif alert.held_for == "customer":
             lines.append("")
-            lines.append("✅ Only this customer is refused until midnight UTC. The bot keeps answering everyone else.")
+            lines.append(f"✅ Only this customer is refused until {alert.reset_at}. The bot keeps answering everyone else.")
             if alert.customer_reply:
                 lines.append(f"💬 This customer gets your reply: “{e(quote)}”")
             lines.append("Next: nothing, unless this was a real customer. Their budget is in the agent's settings.")

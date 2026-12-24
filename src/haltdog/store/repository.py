@@ -142,6 +142,10 @@ class Repository(ABC):
     async def cost_by_project_since(self, since_ms: int) -> dict[str, float]:
         """Spend per project from the calls made since since_ms."""
 
+    async def cost_by_actor_since(self, since_ms: int) -> dict[str, float]:
+        """Spend per agent from the calls made since since_ms (a budget day that is not a UTC day)."""
+        raise NotImplementedError
+
     # steps / signals / actions
     @abstractmethod
     async def add_step(self, step: dict[str, Any]) -> str: ...
@@ -427,6 +431,12 @@ class SqlRepository(Repository):
                 .where(steps.c.created_ms >= since_ms, sessions.c.project.isnot(None))
                 .group_by(sessions.c.project))
         return {r["project"]: float(r["cost"] or 0.0) for r in await self._fetchall(stmt)}
+
+    async def cost_by_actor_since(self, since_ms: int) -> dict[str, float]:
+        stmt = (select(sessions.c.actor_id, func.sum(steps.c.cost_usd).label("cost"))
+                .select_from(steps.join(sessions, steps.c.session_id == sessions.c.id))
+                .where(steps.c.created_ms >= since_ms).group_by(sessions.c.actor_id))
+        return {r["actor_id"]: float(r["cost"] or 0.0) for r in await self._fetchall(stmt)}
 
     async def cost_by_session_since(self, since_ms: int) -> dict[str, float]:
         stmt = (select(steps.c.session_id, func.sum(steps.c.cost_usd).label("cost"))
