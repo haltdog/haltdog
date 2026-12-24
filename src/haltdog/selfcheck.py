@@ -118,8 +118,7 @@ def _hook_entries(tool: str, data: dict[str, Any]) -> list[Any]:
     if tool == "Claude Code":
         return hooks.get("PreToolUse") if isinstance(hooks.get("PreToolUse"), list) else []
     if tool == "Cursor":
-        flat = [h for e in ("beforeShellExecution", "beforeMCPExecution") for h in (hooks.get(e) or [])
-                if isinstance(hooks.get(e), list)]
+        flat = [h for e in wire.CURSOR_EVENTS for h in (hooks.get(e) or []) if isinstance(hooks.get(e), list)]
         return [{"hooks": flat}]
     if tool == "Copilot CLI":
         return [{"hooks": hooks.get("preToolUse") or []}] if isinstance(hooks.get("preToolUse"), list) else []
@@ -154,6 +153,27 @@ def _fix_hooks(tool: str, path: Path, data: dict[str, Any], data_dir: Path, home
     w = wire.Wiring(home, data_dir, base)
     w._write(tool, path, json.dumps(data, indent=2, ensure_ascii=False) + "\n",  # noqa: SLF001
              "the hook was pointed at this Haltdog (the program it named had moved)")
+    w._save()  # noqa: SLF001
+    return True
+
+
+def _add_cursor_events(path: Path, data: dict[str, Any], data_dir: Path, home: Path, base: str) -> bool:
+    """A Cursor connected before Haltdog checked the files it reads gets that hook too (AUD-14), recorded like
+    setup's changes so undo takes it out."""
+    hooks = data.get("hooks")
+    if not isinstance(hooks, dict) or not _runnable(wire.hook_command()) or wire.temporary_install():
+        return False
+    added = False
+    for event in wire.CURSOR_EVENTS:
+        entries = hooks.setdefault(event, [])
+        if isinstance(entries, list) and not _our_hooks([{"hooks": entries}]):
+            entries.append({"command": wire.hook_command(), "timeout": 10})
+            added = True
+    if not added:
+        return False
+    w = wire.Wiring(home, data_dir, base)
+    w._write("Cursor", path, json.dumps(data, indent=2, ensure_ascii=False) + "\n",  # noqa: SLF001
+             "the files Cursor reads are checked too")
     w._save()  # noqa: SLF001
     return True
 
@@ -193,6 +213,8 @@ def wiring(data_dir: Path, home: Path, fix: bool = True) -> list[Item]:
                 else:
                     problems.append("the hook names a Haltdog program that is no longer there, so commands go "
                                     "through unchecked")
+            elif tool == "Cursor" and fix and _add_cursor_events(path, data, data_dir, home, base):
+                fixed = "The files Cursor reads are now checked too, so it cannot hand a private key to the model."
         elif tool == "Codex CLI":
             url = _toml_value(text, "openai_base_url")
             if not wire._ours_url(url, bases):  # noqa: SLF001

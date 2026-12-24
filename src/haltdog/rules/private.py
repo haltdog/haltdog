@@ -176,8 +176,12 @@ _KEY_FILES = (r"(?:\.ssh" + _S + r"(?!(?:config|known_hosts(?:\.old)?|authorized
 _KEY_PATH = re.compile(r"(?i)(?<![\w.-])" + _HOME + _S + _KEY_FILES + r"(?=$|[\\/\s'\"`;|&)>,\]}])")
 # a shell command that prints or copies a file: what it prints is read by the agent
 _READER = re.compile(r"(?i)(?:^|[;&|(\n{]|\$\(|`)[^\S\n]*+(?:sudo\s+(?:-\S{1,20}\s+){0,4})?(?:[\w.~-]{0,40}/){0,6}"
-                     r"(?:cat|less|more|head|tail|bat|batcat|nl|tac|xxd|od|hexdump|base64|strings|cp|rsync|"
-                     r"Get-Content|gc|type|Copy-Item|pbcopy)(?![\w.-])[^;&|\n]*")
+                     r"(?:cat|less|more|head|tail|bat|batcat|nl|tac|xxd|od|hexdump|base64|base32|strings|cp|rsync|scp|"
+                     r"Get-Content|gc|type|Copy-Item|pbcopy|awk|gawk|mawk|sed|grep|egrep|fgrep|rg|ag|ack|jq|"
+                     r"python[\d.]*|node|nodejs|deno|bun|perl|ruby|php|openssl|tar|zip|7z|gzip|"
+                     r"vim?|nvim|nano|emacs|code|open)(?![\w.-])[^;&|\n]*")
+# what a command reads through `<`: `while read l; do ...; done < ~/.ssh/id_rsa`, `python3 - < ~/.aws/credentials`
+_READ_IN = re.compile(r"(?<![<\d])<(?![<(])[^\S\n]*(?:\"[^\"\n]{1,400}\"|'[^'\n]{1,400}'|[^\s;&|<>()]{1,400})")
 # a command that prints saved passwords: the macOS Keychain (`-w` or `-g` prints one, `dump-keychain -d` all of them),
 # the Linux secret service, pass and gopass, 1Password, Bitwarden, LastPass, Python's keyring and KWallet. Allowed
 # with `~/Library/Keychains` (or `*`) in Settings > Private folders agents may read.
@@ -262,6 +266,7 @@ def keys(name: str, args: Any, cmd: str, allow: list[str] | set[str] | None = No
             texts += [x for x in (v if isinstance(v, list) else [v]) if isinstance(x, str)]
     if cmd and len(cmd) < 200_000:
         texts += [m.group(0) for m in _READER.finditer(cmd)]
+        texts += [m.group(0).lstrip("< \t") for m in _READ_IN.finditer(cmd)]
     for text in texts:
         for m in _KEY_PATH.finditer(text):
             if not _allowed_at(text, m.start(), allow):

@@ -294,16 +294,28 @@ _NAME_KINDS = {
 }
 _SHELL_NAMES = {"bash", "shell", "terminal", "powershell", "exec", "run", "cmd", "command", "local_shell",
                 "execute_command", "run_command", "shell_command", "run_terminal_cmd", "process"}
-_SEGMENTS = re.compile(r"&&|\|\||;|\||\n")
+# where one command ends and another starts: && || ; | |& a newline, a lone & (runs the left side in the background),
+# and the commands inside $(...), `...`, <(...) and >(...), which run too
+_SEGMENTS = re.compile(r"&&|\|\||;|\|&?|\n|(?<![<>&|\d])&(?![>&|\d])|\$\(|`|[<>]\(")
 _READ_CMDS = {"ls", "ll", "dir", "cat", "head", "tail", "less", "more", "grep", "egrep", "fgrep", "rg", "ag", "ack",
               "pwd", "echo", "printf", "wc", "which", "whereis", "type", "file", "stat", "du", "df", "ps", "top", "htop",
               "uptime", "whoami", "id", "date", "env", "printenv", "tree", "jq", "yq", "sort", "uniq", "cut", "tr",
               "diff", "cmp", "md5sum", "sha256sum", "shasum", "cd", "true", "false", "test", "[", "sleep", "man",
               "help", "column", "nl", "basename", "dirname", "realpath", "readlink", "hostname", "uname", "free",
-              "lsof", "netstat", "ss", "ping", "dig", "nslookup", "host", "awk", "gawk", "sed", "find", "fd", "bat",
-              "xxd", "od", "hexdump", "strings", "zcat", "gunzip", "tac", "rev", "seq", "expr", "bc", "time", "watch",
-              "history", "alias", "export", "set", "source", ".", "get-content", "get-childitem", "select-string",
+              "lsof", "netstat", "ss", "ping", "dig", "nslookup", "host", "sed", "find", "fd", "bat",
+              "xxd", "od", "hexdump", "strings", "zcat", "gunzip", "tac", "rev", "seq", "expr", "bc", "time",
+              "history", "alias", "export", "set", "get-content", "get-childitem", "select-string",
               "get-item", "test-path", "write-output", "write-host", "get-process", "get-date"}
+# awk reads unless its program runs a command (system(), print | "cmd", "cmd" | getline) or writes a file
+_AWK_ACTS = re.compile(r"\bsystem\s*\(|\|&|\|\s*\"|\"\s*\|\s*getline|>{1,2}\s*\"|(?:^|\s)-i\s*inplace\b|\bfflush\b")
+# sed that runs a command (`1e cmd`, `s/a/b/e`) or writes a file (`w out`, `s/a/b/w out`)
+_SED_ACTS = re.compile(r"(?:^|[;{}\s'\"])\d*,?\$?\d*[ew]\s+\S|/[gpIiMm\d]*[ew](?=['\"\s;}]|$)")
+# commands that run the command after them
+_RUNS_NEXT = {"watch", "xargs", "timeout", "nice", "ionice", "stdbuf", "caffeinate", "doas", "sudo", "nohup",
+              "env", "time", "command", "exec"}
+# git options that take the next word as their value: `git -C ../repo push` still pushes
+_GIT_OPT_VALUE = {"-c", "-C", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env",
+                  "--exec-path", "--list-cmds"}
 _GIT_READ = {"status", "log", "diff", "show", "branch", "remote", "fetch", "rev-parse", "ls-files", "blame", "grep",
              "describe", "shortlog", "reflog", "ls-remote", "config", "tag", "stash", "help", "version", "whatchanged"}
 # tests, linters and type checks change nothing of the person's
@@ -330,9 +342,22 @@ def _shell_kinds(cmd: str) -> set[str]:
         if re.search(r"(?<![<>&\d])>{1,2}\s*(?!&|/dev/null\b|\s*$)", seg):
             out.add("change")  # writes a file
         words = seg.split()
-        while words and (re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=\S*", words[0]) or words[0] in ("sudo", "nohup", "command",
-                                                                                          "exec", "time", "env")):
-            words.pop(0)
+        while words:  # settings (NAME=value) and commands that run the command after them, with their options
+            if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=\S*", words[0]):
+                words.pop(0)
+                continue
+            first = words[0].rsplit("/", 1)[-1].lower()
+            if first not in _RUNS_NEXT:
+                break
+            words.pop(0)  # `watch -n1 rm x`, `xargs -I{} rm {}`, `sudo -u bob rm x`: rm runs
+            if first == "command" and words and words[0] in ("-v", "-V"):
+                words = []  # `command -v git` only says where git is
+            while words and words[0].startswith("-"):
+                flag = words.pop(0)
+                if flag in ("-n", "-d", "-s", "-I", "-P", "-L", "-k", "-c", "-o", "-u", "-g") and words:
+                    words.pop(0)  # its value
+            if first == "timeout" and words:
+                words.pop(0)  # the duration
         if not words:
             continue
         head = words[0].rsplit("/", 1)[-1].lower()
@@ -343,7 +368,16 @@ def _shell_kinds(cmd: str) -> set[str]:
         if head in ("rm", "rmdir", "del", "erase", "rd", "unlink", "shred", "trash", "remove-item", "srm"):
             out |= {"delete", "change"}
         elif head == "git":
-            gsub = next((w.lower() for w in words[1:] if not w.startswith("-") and "=" not in w), "")
+            gsub, skip = "", False
+            for w in words[1:]:
+                if skip:
+                    skip = False
+                elif w in _GIT_OPT_VALUE:
+                    skip = True  # its value is the next word
+                elif not w.startswith("-"):
+                    gsub = w.lower()
+                    break
+            rest = " ".join(words[words.index(gsub, 1) + 1:] if gsub in words[1:] else words[1:]) if gsub else rest
             if gsub in ("push",):
                 out |= {"publish", "change"}
             elif gsub == "commit":
@@ -372,7 +406,10 @@ def _shell_kinds(cmd: str) -> set[str]:
             if re.search(r"(?:^|\s)-(?:delete|exec|execdir|ok)\b", " " + rest):
                 out |= {"delete", "change"} if re.search(r"-delete|\brm\b", rest) else {"change"}
         elif head == "sed":
-            if re.search(r"(?:^|\s)-(?:[a-hj-z]*i|-in-place)", " " + rest):
+            if re.search(r"(?:^|\s)-(?:[a-hj-z]*i|-in-place)", " " + rest) or _SED_ACTS.search(rest):
+                out.add("change")  # edits the file in place, runs a command (e) or writes a file (w)
+        elif head in ("awk", "gawk", "mawk", "nawk"):
+            if _AWK_ACTS.search(seg):
                 out.add("change")
         elif head in _READ_CMDS:
             pass

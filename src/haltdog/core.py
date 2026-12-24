@@ -1450,16 +1450,32 @@ class Watchdog:
         if ctx.actor_id in self.counted or not (any(self._budgeted(ctx)) or self._global_budget()):
             return
         deadline = time.monotonic() + self._FIRST_CALL_WAIT_S
-        while (ctx.actor_id not in self.counted and any(v[0] == ctx.actor_id for v in self.holds.values())
-               and self._near_budget(ctx)):
+        while ctx.actor_id not in self.counted and self._unknown_ahead(ctx) and self._near_budget(ctx):
             left = deadline - time.monotonic()
             if left <= 0:
                 return
-            turn = self._turns.setdefault(ctx.actor_id, asyncio.Event())
+            turn = self._turns.setdefault(self._ANY_TURN, asyncio.Event())
             try:
                 await asyncio.wait_for(turn.wait(), timeout=left)
             except asyncio.TimeoutError:
                 return
+
+    _ANY_TURN = "\x00any"  # set when any call on its way is counted: waiting calls look again
+
+    def _unknown_ahead(self, ctx: CallContext) -> bool:
+        """A call on its way whose cost is not known yet shares a budget with this one: one of this agent's, or
+        (AUD-13) a new agent's in the same project, or any new agent's under the total budget. Twenty new agent
+        names in one project each sent their first call at once, and none of them waited for the others."""
+        project_budget = self._budgeted(ctx)[1]
+        all_budget = self._global_budget()
+        for v in self.holds.values():
+            if v[0] == ctx.actor_id:
+                return True
+            if v[0] in self.counted:
+                continue
+            if project_budget and ctx.project and v[1] == ctx.project or all_budget:
+                return True
+        return False
 
     def _estimate(self, ctx: CallContext) -> float:
         """What this call is likely to cost (see _costs)."""
@@ -1562,9 +1578,10 @@ class Watchdog:
         if ctx is not None and ctx.held is not None:
             self.holds.pop(ctx.held[0], None)
             ctx.held = None
-            turn = self._turns.pop(ctx.actor_id, None)
-            if turn is not None:
-                turn.set()  # calls of this agent waiting for its first to be counted look again
+            for key in (ctx.actor_id, self._ANY_TURN):
+                turn = self._turns.pop(key, None)
+                if turn is not None:
+                    turn.set()  # calls waiting for a first call to be counted look again
 
     _CUSTOMERS_KEPT = 50_000
 

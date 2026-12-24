@@ -15,14 +15,20 @@
 - **U02 holds survive a restart and a new name** (AUD-12). "Don't delete anything until I say" is saved with the
   settings, and the hold is found for the agent with no project, for the names a conversation started under and for
   the conversation itself, so another `x-haltdog-agent` or `x-haltdog-project` on the same conversation does not
-  step round it.
+  step round it. The shell commands it holds are read more closely: `git -C ../repo push`, a command after a lone
+  `&` or inside `$(...)`, backticks or `<(...)`, `awk` running `system()` or writing a file, `sed` with `e` or `w`,
+  `source`/`.`, and what `watch`, `xargs`, `timeout`, `nice` and `sudo -u` run.
 - **Budgets hold with many calls at once** (AUD-13). A call on its way is set aside at its likely and its largest
   cost; near a budget the largest counts. A call that would pass the budget has its `max_tokens` lowered (never below
   1,024) or waits for calls in flight, so a day ends near the budget instead of 1.5 times over it. Chinese, Japanese
-  and Korean prompts are costed at about a token a character.
+  and Korean prompts are costed at about a token a character. New agent names in one project (or under the total
+  budget) send their first calls one at a time near the budget, as one new agent already did.
 - **More ways to Haltdog's key file are asked about** (AUD-14): quotes the shell drops, folder and name apart,
   wildcards and whole-folder copies, `find`/`locate`, a moved data folder, and a browser the agent drives opening
-  the dashboard.
+  the dashboard. A private key (`~/.ssh/id_*`, cloud credentials) printed by `awk`, `sed`, `grep`, `python`, `node`,
+  `openssl` or read through `< file` is asked about too. `haltdog setup` now registers Cursor's
+  `beforeReadFile` hook, so Cursor cannot read such a file into the conversation; a Cursor connected by an earlier
+  version gets it from the self-check by itself (undo takes it out).
 - **A replaced number written another way is still replaced** (AUD-15): zero-width characters, full-width or
   non-breaking hyphens, en dashes and minus signs between the digits.
 - **Reading the API needs the key** (D3-P0-01); pages never carry it. A browser gets a 12-hour HttpOnly,
@@ -61,7 +67,7 @@
   marked as estimates (D3-P1-03).
 - **Router names are priced as the model** (D3B-P1-02): `openrouter/openai/gpt-4o`, `anthropic/claude-3.5-sonnet`,
   `:free` variants and Bedrock region prefixes no longer fall back to a family price 10 to 35 times off; the savings
-  tips use the same names.
+  tips use the same names, and the off-peak tip counts each model's own off-peak price.
 
 ### Tests and release
 

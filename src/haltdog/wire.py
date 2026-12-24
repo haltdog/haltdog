@@ -6,7 +6,7 @@ changed) so `haltdog setup --undo` puts everything back:
 * Claude Code: ``~/.claude/settings.json``: ``env.ANTHROPIC_BASE_URL`` and the ``haltdog hook`` PreToolUse hook.
 * Codex CLI: ``~/.codex/config.toml``: ``openai_base_url``.
 * OpenClaw: ``~/.openclaw/.env``: ``ANTHROPIC_BASE_URL`` and ``OPENAI_BASE_URL`` (its gateway reads them at start).
-* Cursor: ``~/.cursor/hooks.json``: the hook for shell commands and MCP calls.
+* Cursor: ``~/.cursor/hooks.json``: the hook for shell commands, MCP calls and files it reads.
 * GitHub Copilot CLI: ``~/.copilot/hooks/haltdog.json``: the hook.
 """
 
@@ -65,6 +65,11 @@ def detect(home: Path) -> list[str]:
     if (home / ".ollama").is_dir() or shutil.which("ollama"):
         found.append("ollama")
     return found
+
+
+# Cursor hooks Haltdog registers: shell commands, MCP calls, and files the agent reads (a private key read is
+# handed to the model, AUD-14)
+CURSOR_EVENTS = ("beforeShellExecution", "beforeMCPExecution", "beforeReadFile")
 
 
 class Wiring:
@@ -171,11 +176,12 @@ class Wiring:
         hooks = data.setdefault("hooks", {})
         if not isinstance(hooks, dict):
             return
-        for event in ("beforeShellExecution", "beforeMCPExecution"):
+        for event in CURSOR_EVENTS:
             entries = hooks.setdefault(event, [])
             if isinstance(entries, list) and not _refresh_hooks([{"hooks": entries}], hook_command()):
                 entries.append({"command": hook_command(), "timeout": 10})
-        self._write("Cursor", path, json.dumps(data, indent=2) + "\n", "shell commands and MCP calls are checked")
+        self._write("Cursor", path, json.dumps(data, indent=2) + "\n",
+                    "shell commands, MCP calls and the files it reads are checked")
 
     def copilot(self) -> None:
         path = self.home / ".copilot" / "hooks" / "haltdog.json"
@@ -329,7 +335,7 @@ def _take_out(tool: str, target: Path, current: str, before: str | None, bases: 
                     data.pop("env", None)
             events = ["PreToolUse"]
         else:
-            events = ["beforeShellExecution", "beforeMCPExecution"]
+            events = list(CURSOR_EVENTS)
         hooks, old_hooks = data.get("hooks"), old.get("hooks") if isinstance(old.get("hooks"), dict) else {}
         if isinstance(hooks, dict):
             for event in events:
