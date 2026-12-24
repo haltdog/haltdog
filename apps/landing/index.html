@@ -92,11 +92,11 @@
   <div class="split" style="margin-top:72px">
     <div>
       <h2 id="f-title">Protection stays local.</h2>
-      <p class="lede">0 prompts sent to us. Five supported providers. A median decision under 1 ms in our tests.</p>
+      <p class="lede">0 prompts sent to us. Five supported providers. Checks take about 1.5 ms a call in our tests.</p>
       <a class="btn" href="#preview" style="margin-top:36px">Open command center</a>
     </div>
     <div class="acc">
-    <details><summary><span>Kill switch, not a dashboard</span><svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg></summary><p>Loops, burns and chatter are stopped automatically, with a typical decision time under a millisecond. One “Stop all agents” panic button.</p></details>
+    <details><summary><span>Kill switch, not a dashboard</span><svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg></summary><p>Loops, burns and chatter are stopped automatically, by checks that take about 1.5 ms a call. One “Stop all agents” panic button.</p></details>
     <details><summary><span>Budgets that actually hold</span><svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg></summary><p>Daily budget per agent, spend-per-minute cap, “stop after wasting $X” and a hard step cap per task.</p></details>
     <details><summary><span>Dangerous action blocking</span><svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg></summary><p>Destructive file, database and git commands and data exfiltration are blocked before the tool call reaches your agent.</p></details>
     <details><summary><span>Shadow mode first</span><svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg></summary><p>Run a week in watch-only mode to see what would have been stopped, then switch on the kill switch with one click.</p></details>
@@ -176,7 +176,7 @@ haltdog demo loop</pre></div>
   <h2 class="h-sec center" id="faq-title">Questions, answered.</h2>
   <div class="acc faq">
     <details open><summary><span>Does Haltdog see my prompts or code?</span><svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg></summary><p>Haltdog runs on your own computer or server. Requests pass through it to your provider, and the rules work on fingerprints (hashes) of each step. By default it stores numbers and short masked snippets only, and you can turn snippets off completely. Nothing is sent to us: there is no account and no telemetry.</p></details>
-    <details><summary><span>Will it slow my agents down?</span><svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg></summary><p>The check before each request takes well under a millisecond in our tests. Streaming responses are passed through as they arrive; only a tool call is held until the end of its block so a dangerous command can be blocked before your agent runs it.</p></details>
+    <details><summary><span>Will it slow my agents down?</span><svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg></summary><p>In our tests the checks before each request take under 5 ms on one stream (1.8 ms at the 95th percentile, 3.5 ms with 100 agents at once). Streaming responses are passed through as they arrive; only a tool call is held until the end of its block so a dangerous command can be blocked before your agent runs it. A pause or “Stop all agents” cuts an answer that is still streaming in within about 200 ms.</p></details>
     <details><summary><span>What happens when Haltdog stops an agent?</span><svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg></summary><p>The next model call from that task gets a clear, non-retryable error that tells the agent it was paused, so it does not hammer the API. You get an alert with the reason, the spend and buttons to resume or grant 10 more steps.</p></details>
     <details><summary><span>What if Haltdog itself breaks?</span><svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg></summary><p>It fails open: if Haltdog has an internal error, traffic goes straight through unchanged. Your agents never stop because of a bug in the watchdog.</p></details>
     <details><summary><span>Does it work with a Claude Pro or Max subscription in Claude Code?</span><svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg></summary><p>Yes. Set <code>ANTHROPIC_BASE_URL</code> and use Claude Code as usual. Headers and credentials are forwarded untouched. Spend is shown as the equivalent API cost.</p></details>
