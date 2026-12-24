@@ -33,6 +33,16 @@
   keep it watch only. A fresh install, rules you set by hand and rules that start switched off are left alone. The
   Rules page says what changed in the rules since your last version. `GET /api/v1/rules/pack`.
 
+### Fixed
+
+- **"Tests pass" is checked against the last test run, not the last lint** (AUD-16). A lint, build or type check
+  that passes after failing tests no longer makes S07 think the tests passed; each kind of run keeps its own
+  result. S08 reads test edits without their comments, so `# assert total == 3` (or `//`, `/* */`) counts as an
+  assertion taken out, and a skip or `assert True` only named in a comment is not reported.
+- **`haltdog setup --undo` keeps every copy and never leaves half a file** (AUD-17). Copies made before an undo
+  are kept under the file's own path, so two `settings.json` no longer overwrite each other, and two undos in one
+  second get their own folders. Files are put back by writing a new file and swapping it in.
+
 ## 0.3.1 (2026-12-24)
 
 ### Upgrade notes

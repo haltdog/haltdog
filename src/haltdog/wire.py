@@ -217,7 +217,7 @@ class Wiring:
             old = []
         old = old if isinstance(old, list) else []
         self.data_dir.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(old + [c.__dict__ for c in self.changes], indent=2), encoding="utf-8")
+        _atomic_write(path, json.dumps(old + [c.__dict__ for c in self.changes], indent=2))
 
 
 def _refresh_hooks(entries: list[Any], command: str) -> bool:
@@ -241,6 +241,39 @@ def temporary_install() -> bool:
     return any(mark in where for mark in _TEMPORARY)
 
 
+def _atomic_write(target: Path, text: str) -> None:
+    """Write a file so that it is either the old one or the new one, never half of each (AUD-17)."""
+    tmp = target.with_name(target.name + ".haltdog-tmp")
+    tmp.write_text(text, encoding="utf-8")
+    try:
+        if target.exists():
+            shutil.copymode(target, tmp)
+        os.replace(tmp, target)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _atomic_copy(src: Path, target: Path) -> None:
+    tmp = target.with_name(target.name + ".haltdog-tmp")
+    shutil.copy2(src, tmp)
+    try:
+        os.replace(tmp, target)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _undo_copy(folder: Path, target: Path) -> Path:
+    """Where undo keeps a copy of a file it changes: under the file's path from the home folder (or from the root),
+    so two files with the same name (two settings.json) never overwrite each other (AUD-17)."""
+    try:
+        rel = target.resolve().relative_to(Path.home().resolve())
+    except (OSError, ValueError):
+        rel = Path(*target.resolve().parts[1:]) if len(target.resolve().parts) > 1 else Path(target.name)
+    return folder / rel
+
+
 def undo(data_dir: Path) -> list[str]:
     """Put every file `setup` or `join` changed back the way it was. A file nobody touched since is restored from
     its first copy; one changed since (a setting the person added later) keeps those changes and only loses what
@@ -261,6 +294,10 @@ def undo(data_dir: Path) -> list[str]:
             last[f] = c
     done: list[str] = []
     stamp = time.strftime("%Y%m%d-%H%M%S")
+    folder, n = data_dir / "backups" / f"undo-{stamp}", 1
+    while folder.exists():  # two undos within one second keep both copies
+        n += 1
+        folder = data_dir / "backups" / f"undo-{stamp}-{n}"
     for f, c in first.items():
         target = Path(f)
         tool = c.get("tool")
@@ -275,16 +312,16 @@ def undo(data_dir: Path) -> list[str]:
                     done.append(f"{tool}: {target} was changed since, so it was left as it is; take the Haltdog "
                                 "address and `haltdog hook` out of it by hand")
                     continue
-                copy = data_dir / "backups" / f"undo-{stamp}" / target.name
+                copy = _undo_copy(folder, target)
                 copy.parent.mkdir(parents=True, exist_ok=True)
                 copy.write_text(current, encoding="utf-8")
                 if kept == "":
                     target.unlink()
                 else:
-                    target.write_text(kept, encoding="utf-8")
-                done.append(f"{tool}: Haltdog taken out of {target}; your later changes kept (copy in {copy.parent})")
+                    _atomic_write(target, kept)
+                done.append(f"{tool}: Haltdog taken out of {target}; your later changes kept (copy in {folder})")
             elif c.get("backup"):
-                shutil.copy2(c["backup"], target)
+                _atomic_copy(Path(c["backup"]), target)
                 done.append(f"{tool}: {target} restored")
             elif target.exists():
                 target.unlink()

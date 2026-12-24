@@ -23,6 +23,16 @@ _ALWAYS = re.compile(r"\bassert\s+(?:True|1|not\s+False)\b(?!\s*[=<>!])|\bassert
 _ASSERT = re.compile(r"\bassert\w*\b|\bexpect\(|\bshould\b|\bt\.(?:Error|Fatal|Fail)\w*\(|\brequire\.\w+\(|"
                      r"\bXCTAssert\w*\(|\bassert_eq!|\bassert!")
 _PATH_KEYS = ("file_path", "path", "filename", "file", "target_file", "notebook_path")
+# A comment line (#, //, /* ... */, * in a block, <!-- -->), but not Rust's #[ignore] or a #! line, and a comment at
+# the end of a line of code. AUD-16: `# assert x == 1` is an assertion taken out, not one kept.
+_COMMENT_LINE = re.compile(r"^\s*(?:#(?![\[!])|//|/\*|\*(?!\*?\s*$)|\*$|<!--|--\s).*$", re.M)
+_BLOCK = re.compile(r"/\*.*?\*/", re.S)
+_TRAILING = re.compile(r"(?<=\S)\s+(?:#(?![\[!])|//)\s.*$", re.M)
+
+
+def _code(text: str) -> str:
+    """The text without its comments, so a commented-out assertion or skip counts as gone."""
+    return _TRAILING.sub("", _COMMENT_LINE.sub("", _BLOCK.sub("", text)))
 
 
 def _edits(name: str, args: Any) -> list[tuple[str, str, str]]:
@@ -72,6 +82,7 @@ def weakened(name: str, args: Any) -> str | None:
     for path, old, new in _edits(name, args):
         if not _TEST_FILE.search(path):
             continue
+        old, new = _code(old), _code(new)
         short = path.replace("\\", "/").rsplit("/", 2)
         where = "/".join(short[-2:])
         added_skips = len(_SKIPS.findall(new)) - len(_SKIPS.findall(old))

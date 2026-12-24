@@ -59,7 +59,7 @@ def test_undo_keeps_what_the_person_changed_after_setup(tmp_path):
     assert after["env"]["OPENAI_BASE_URL"] == "http://127.0.0.1:9000/v1"
     cmds = [h["command"] for e in after["hooks"]["PreToolUse"] for h in e["hooks"]]
     assert cmds == ["~/bin/guard.sh", "fmt"]  # theirs, old and new; Haltdog's gone
-    assert list((data / "backups").glob("undo-*/settings.json"))  # the file as it was before the undo
+    assert list((data / "backups").glob("undo-*/**/.claude/settings.json"))  # the file as it was before the undo
 
 
 def test_undo_puts_back_an_address_the_person_had_before(tmp_path):

@@ -36,11 +36,12 @@ from .fingerprints import (
     loose_tokens,
     near,
     result_fp,
-    similar,
     simhash,
+    similar,
     state_fp,
     verification_improved,
     verification_signature,
+    verify_kind,
 )
 from .mask import find_personal_ids, find_secrets, mask
 from .weakened import weakened
@@ -155,6 +156,7 @@ class Pending:
     wait: bool
     state: str | None
     edit: bool = False
+    verify_kind: str = ""  # test | check (build, lint, type check)
 
 
 @dataclass
@@ -195,6 +197,7 @@ class SessionState:
     edits_since_verify: int = 0  # successful code edits after the last test/build/lint run
     verified_ever: bool = False
     last_verify_failed: bool = False  # the last test/build/lint run this task made failed (from its output)
+    verify_failed: dict[str, bool] = field(default_factory=dict)  # by kind: the last run of each kind failed
     fired: dict[str, int] = field(default_factory=dict)  # rule_id -> highest level fired (1 warn, 2 critical)
     grace_until_step: int = 0  # after a human resumes or extends, keep loop rules quiet until this step
     started: float = field(default_factory=time.time)
@@ -538,7 +541,9 @@ class RuleEngine:
                         st.edits_since_verify = 0
                         st.verified_ever = True
                         sig = verification_signature(r.text)
-                        st.last_verify_failed = _run_failed(r.text, err, sig)
+                        # each kind keeps its own result: a lint that passes after failing tests leaves them failed
+                        st.verify_failed[p.verify_kind or "check"] = _run_failed(r.text, err, sig)
+                        st.last_verify_failed = any(st.verify_failed.values())
                         if verification_improved(st.verify_sig, sig):
                             progress = True
                             st.last_progress_summary = "tests or build improved"
@@ -584,6 +589,8 @@ class RuleEngine:
             p = Pending(call=call, fp=action_fp(call.name, args), mutating=is_mutating(call.name, args),
                         verify=is_verify(call.name, args), wait=is_wait(call.name, args), state=None,
                         edit=is_code_edit(call.name, args))
+            if p.verify:
+                p.verify_kind = verify_kind(call.name, args)
             if p.mutating:
                 p.state = state_fp(call.name, args)
                 target = action_fp("target:" + call.name, (args or {}).get("path") or (args or {}).get("file_path") or "") if isinstance(args, dict) else None

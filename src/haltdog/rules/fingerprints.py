@@ -280,6 +280,20 @@ def is_verify(name: str, args: Any) -> bool:
     return bool(cmd and _VERIFY.search(cmd))
 
 
+_TEST_RUN = re.compile(r"\b(pytest|py\.test|unittest|npm (run )?test|yarn test|pnpm test|bun test|deno test|go test|"
+                       r"cargo test|make (test|check)|jest|vitest|mvn (test|verify)|gradlew? (test|check)|dotnet test|"
+                       r"rspec|phpunit|swift test|manage\.py test|playwright test|node --test|tox|nox|ctest|bazel test)\b")
+
+
+def verify_kind(name: str, args: Any) -> str:
+    """"test" for a test run, "check" for a build, lint or type check (AUD-16: a passing lint after failing tests must
+    not make the tests look passed)."""
+    cmd = command_of(name, args)
+    if (cmd and _TEST_RUN.search(cmd)) or re.search(r"(^|_)(test|tests)($|_)", name or "", re.I):
+        return "test"
+    return "check"
+
+
 def state_fp(name: str, args: Any) -> str:
     """Target + new content: returning to an earlier hash means the agent is flip-flopping."""
     return action_fp("state:" + (name or ""), args)
