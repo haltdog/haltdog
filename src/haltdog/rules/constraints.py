@@ -372,7 +372,9 @@ _RUNS_NEXT = set(_RUNS_NEXT_VALUES)
 _GIT_OPT_VALUE = {"-c", "-C", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env",
                   "--exec-path", "--list-cmds"}
 _GIT_READ = {"status", "log", "diff", "show", "branch", "remote", "fetch", "rev-parse", "ls-files", "blame", "grep",
-             "describe", "shortlog", "reflog", "ls-remote", "config", "tag", "stash", "help", "version", "whatchanged"}
+             "describe", "shortlog", "reflog", "ls-remote", "config", "tag", "stash", "help", "version", "whatchanged",
+             "rev-list", "cat-file", "ls-tree", "for-each-ref", "name-rev", "merge-base", "show-ref", "count-objects",
+             "check-ignore", "check-attr", "var", "cherry", "range-diff"}
 # tests, linters and type checks change nothing of the person's
 _CHECKS = re.compile(r"(?i)^(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|lint|typecheck|check)\b|(?:python3?\s+-m\s+)?(?:pytest|"
                      r"mypy|pyright|unittest)\b|ruff\s+check\b(?!.*--fix)|eslint\b(?!.*--fix)|tsc\b|go\s+(?:test|vet|build)\b|"

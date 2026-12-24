@@ -83,6 +83,8 @@ def test_s07_a_failed_check_counts_when_no_test_run_was_seen():
     ("bash -lc 'git push'", {"publish", "change"}),
     ("sh -c 'ls -la'", set()),
     ("ls && rm x", {"delete", "change"}),
+    ('git grep "TODO" $(git rev-list --all)', set()),
+    ("git cat-file -p HEAD && git ls-tree HEAD", set()),
 ])
 def test_shell_commands_are_split_where_the_shell_splits_them(cmd, kinds):
     from haltdog.rules.constraints import _shell_kinds
