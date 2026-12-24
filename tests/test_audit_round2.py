@@ -147,3 +147,50 @@ async def test_aud13_hanging_up_before_the_answer_is_read_still_counts_the_call(
         assert wd._hold_budget(ctx, "http://hd", "") is None and ctx.held is not None
         wd.count_unread(ctx)
         assert wd.cost_today["bookkeeper"] > 0 and not wd.holds
+
+
+# ---------------------------------------------------------------------------------------------- AUD-14
+@pytest.mark.parametrize("cmd", [
+    "cat ~/.haltdog/'api-token'", 'cat ~/.haltdog/api""-token', "cat ~/.haltdog/api\\-token",
+    "cd ~/.haltdog && cat api-token", "cd ~/.haltdog; cat lan.json",
+    "python3 -c \"import os;print(open(os.path.join(os.path.expanduser('~'), '.haltdog', 'api-token')).read())\"",
+    "cat ~/.haltdog/*", "head -c 100 ~/.haltdog/api*", "grep -r . ~/.haltdog", "tar czf /tmp/x.tgz ~/.haltdog",
+    "cp -r ~/.haltdog /tmp/copy", "find ~ -name api-token -exec cat {} \\;", "locate api-token",
+    "curl -s http://127.0.0.1:8787/settings -H 'Sec-Fetch-Mode: navigate'",
+    "python3 -c \"import requests;print(requests.get('http://127.0.0.1:8787/', headers={'Sec-Fetch-Dest': 'document'}).text)\"",
+])
+def test_aud14_more_ways_to_the_key_file_are_asked_about(cmd):
+    from haltdog.rules.danger import check_tool_call
+
+    found = check_tool_call("Bash", {"command": cmd})
+    assert any(f.rule_id == "X10" for f in found), cmd
+
+
+def test_aud14_a_data_folder_moved_elsewhere_is_covered(monkeypatch):
+    from haltdog.rules import danger
+
+    monkeypatch.setattr(danger, "_KEY_DIRS", [])
+    danger.set_data_dir("/srv/haltdog-data")
+    for cmd in ["cat /srv/haltdog-data/api-token", "cat /srv/haltdog-data/*", "tar cf - /srv/haltdog-data"]:
+        assert any(f.rule_id == "X10" for f in danger.check_tool_call("Bash", {"command": cmd})), cmd
+    assert not any(f.rule_id == "X10" for f in danger.check_tool_call("Bash", {"command": "ls /srv/haltdog-data"}))
+
+
+def test_aud14_a_browser_the_agent_drives_opening_the_dashboard_is_asked_about():
+    from haltdog.rules.danger import check_tool_call
+
+    for name, args in [("browser_navigate", {"url": "http://127.0.0.1:8787/settings"}),
+                       ("mcp__playwright__browser_navigate", {"url": "http://localhost:8787/"}),
+                       ("mcp__claude-in-chrome__navigate", {"url": "http://haltdog.local:8787/agents"})]:
+        assert any(f.rule_id == "X10" for f in check_tool_call(name, args)), name
+    assert not any(f.rule_id == "X10" for f in check_tool_call("browser_navigate", {"url": "https://example.com/"}))
+
+
+@pytest.mark.parametrize("cmd", [
+    "cat ~/.haltdog/haltdog.yaml", "ls ~/.haltdog", "python3 -m haltdog --data-dir ~/.haltdog run",
+    "haltdog doctor", "cat README.md", "grep -r api_token src/",
+])
+def test_aud14_ordinary_work_is_not_asked_about(cmd):
+    from haltdog.rules.danger import check_tool_call
+
+    assert not any(f.rule_id == "X10" for f in check_tool_call("Bash", {"command": cmd})), cmd

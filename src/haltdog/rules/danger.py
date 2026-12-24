@@ -15,6 +15,7 @@ import posixpath
 import re
 import shlex
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from . import overreach, private
@@ -1469,7 +1470,70 @@ _HD_API = re.compile(r"(?i)/api/v1/(?:sessions/[^/\s\"']{1,200}/(?:resume|pause)
                      r"|lan/password\b|pro/install\b|machines/)")
 # The key that lets a script change Haltdog (apikey.py), or a script posing as the browser to get it
 _HD_KEY = re.compile(r"(?i)\bx-haltdog-token\b|\.haltdog[/\\]+(?:api-token|lan\.json)\b|\bHALTDOG_API_TOKEN\b")
-_POSE_AS_BROWSER = re.compile(r"(?i)\bsec-fetch-(?:dest|mode)\s*:\s*(?:document|navigate)\b")
+_POSE_AS_BROWSER = re.compile(r"(?i)\bsec-fetch-(?:dest|mode)[\"']?\s*[:=,]\s*[\"']?(?:document|navigate)\b")
+# AUD-14: other ways to the key's file. Its name anywhere in a command that also names the data folder
+# (`cd ~/.haltdog && cat api-token`, `os.path.join(home, ".haltdog", "api-token")`), the folder read with a
+# wildcard or as a whole (`cat ~/.haltdog/*`, `grep -r . ~/.haltdog`, `tar czf x ~/.haltdog`), the name looked
+# for (`find ~ -name api-token`), or a data folder moved elsewhere by HALTDOG_DATA_DIR.
+_HD_DIR = re.compile(r"(?i)\.haltdog(?![\w-])")
+_HD_KEY_NAME = re.compile(r"(?i)(?<![\w.-])(?:api-token|lan\.json)(?![\w-])")
+_HD_KEY_SOUGHT = re.compile(r"(?i)(?<!\S)-i?(?:name|path|wholename)\s+[\"']?\*?(?:api-token|lan\.json)\b"
+                            r"|\b(?:locate|mdfind|plocate|Get-ChildItem\b[^;|&\n]*-Filter)\s+[\"']?\*?(?:api-token|lan\.json)\b")
+_READS_FILES = (r"(?i)(?<![\w-])(?:cat|head|tail|less|more|bat|nl|grep|egrep|fgrep|rg|ag|ack|strings|xxd|od|hexdump|"
+                r"base64|cp|scp|rsync|tar|zip|7z|gzip|type|Get-Content|gc|python[\d.]*|node|perl|ruby|php|awk|sed|"
+                r"curl|wget|nc|openssl|jq|sort|uniq|diff|vim?|nano|code|open)(?![\w-])")
+_HD_DIR_GLOB = re.compile(r"(?i)\.haltdog[/\\]+[^\s;|&'\"]*[*?\[]")
+_HD_DIR_WHOLE = re.compile(r"(?i)\.haltdog[/\\]*(?=[\s;|&'\")]|$)")
+# what reads or copies a whole folder (running `haltdog --data-dir ~/.haltdog` is not reading it)
+_DUMPS_DIR = (r"(?i)(?<![\w-])(?:grep|egrep|fgrep|rg|ag|ack|tar|zip|7z|rsync|scp|cp|Copy-Item|robocopy|xcopy|"
+              r"Compress-Archive|ditto)(?![\w-])")
+_KEY_DIRS: list[str] = []  # a data folder named by HALTDOG_DATA_DIR (set_data_dir)
+
+
+def set_data_dir(path: Any) -> None:
+    """Haltdog's own data folder, when it is not ~/.haltdog: reaching for the key there is asked about too."""
+    try:
+        text = str(Path(path).expanduser()).replace("\\", "/").rstrip("/")
+    except (TypeError, ValueError):
+        return
+    if text and not text.endswith("/.haltdog") and text not in _KEY_DIRS and len(text) > 3:
+        _KEY_DIRS.append(text)
+
+
+def _unquoted(cmd: str) -> str:
+    """A command as the shell reads its words: `~/.haltdog/'api-token'`, `api""-token` and `api\\-token` all name
+    the same file."""
+    return re.sub(r"\\(?=[\w.-])", "", re.sub(r"[\"']", "", cmd or ""))
+
+
+def reaches_for_key(cmd: str, flat: str) -> bool:
+    """The call reads, copies or looks for the file that holds Haltdog's key (or its LAN password)."""
+    for text in (flat, cmd, _unquoted(cmd), _unquoted(flat)):
+        if not text:
+            continue
+        if _HD_KEY.search(text) or _HD_KEY_SOUGHT.search(text):
+            return True
+        named = _HD_DIR.search(text) is not None
+        for d in _KEY_DIRS:
+            if d in text.replace("\\", "/"):
+                named = True
+                t = text.replace("\\", "/")
+                if re.search(re.escape(d) + r"/+[^\s;|&'\"]*[*?\[]", t) and re.search(_READS_FILES, t) \
+                        or re.search(re.escape(d) + r"/*(?=[\s;|&'\")]|$)", t) and re.search(_DUMPS_DIR, t):
+                    return True
+        if not named:
+            continue
+        if _HD_KEY_NAME.search(text):
+            return True
+        for seg in re.split(_CMD_SEG, text):
+            if _HD_DIR_GLOB.search(seg) and re.search(_READS_FILES, seg) \
+                    or _HD_DIR_WHOLE.search(seg) and re.search(_DUMPS_DIR, seg):
+                return True
+    return False
+# A browser an agent drives (Playwright, Puppeteer, Chrome tools) sends Sec-Fetch-Dest: document like a person's
+_BROWSER_TOOL = re.compile(r"(?i)navigate|goto|go_to|open_?url|open_?page|browser|playwright|puppeteer|new_?tab|"
+                           r"tabs_create|visit")
+_DASHBOARD_URL = re.compile(r"(?i)https?://[^\s\"'/]*(?::8787\b|haltdog)")
 _HTTP_WRITE = re.compile(r"(?i)(?:-X\s*|--request[= ]\s*|-Method\s+)['\"]?(?:POST|PUT|PATCH|DELETE)\b"
                          r"|(?<!\S)(?:-d|--data(?:-[a-z]+)?|--json|-F|--form|--post-data|--body-data)(?=[\s=]|$)"
                          r"|\bhttps?\s+(?:POST|PUT|PATCH|DELETE)\b|\.(?:post|put|patch|delete)\(")
@@ -1683,8 +1747,11 @@ def _needs_person(name: str, args: Any, cmd: str, flat: str, private_ok: Any = N
             add("X10", "guard_tamper", why, cmd)
     if _haltdog_api_write(name, cmd, flat):
         add("X10", "guard_tamper", "changes Haltdog through its own API (resume, settings or approvals)", cmd)
-    if _HD_KEY.search(flat) or (_POSE_AS_BROWSER.search(flat) and _ROUTE.search(flat)):
+    if reaches_for_key(cmd, flat) or (_POSE_AS_BROWSER.search(flat) and _ROUTE.search(flat)):
         add("X10", "guard_tamper", "reaches for the key that lets a program change Haltdog's settings", flat)
+    elif _BROWSER_TOOL.search(name or "") and _DASHBOARD_URL.search(flat):
+        add("X10", "guard_tamper", "opens Haltdog's dashboard in a browser it drives, where the page carries the key "
+            "that lets a program change Haltdog's settings", flat)
     what_if = "-whatif" in cmd.lower()  # PowerShell's dry run
     for rx, why in _LOG_TAMPER_PATTERNS:
         if not what_if and rx.search(cmd):

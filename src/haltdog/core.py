@@ -211,6 +211,7 @@ class Watchdog:
         self.repo = repo
         self.engine = RuleEngine()
         self.health = ProviderHealth()
+        danger.set_data_dir(settings.data_dir)  # its key file is asked about wherever the folder is (AUD-14)
         self.paused_sessions: dict[str, PauseInfo] = {}
         self.paused_actors: dict[str, PauseInfo] = {}
         self.budget_bonus: dict[str, tuple[str, float]] = {}  # actor -> (UTC day, extra USD) from "+$5 today"

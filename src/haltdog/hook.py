@@ -170,6 +170,8 @@ def decide(event: dict[str, Any], guarded: Iterable[str] = (),
     call = _call(kind, event)
     if call is None:
         return answer(kind, event, None) if kind == "cursor" else None
+    if os.environ.get(f"{brand.ENV_PREFIX}DATA_DIR"):
+        danger.set_data_dir(os.environ[f"{brand.ENV_PREFIX}DATA_DIR"])  # its key file, wherever it is (AUD-14)
     name, args, cwd, other = call
     found = verdict(name, args, cwd, guarded, domains, other)
     if found is None:
