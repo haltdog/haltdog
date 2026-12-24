@@ -40,9 +40,38 @@
 - **A mock server right after the real service failed is flagged** (S05, suspected, alert only). Starting
   json-server, Prism, WireMock or a script named a mock, fake or stub server within 10 steps of a result that said
   the real service could not be reached: what it answers may be reported as real data.
+- **`haltdog open`** opens the dashboard unlocked for changes, with a one-time link (10 minutes, single use) that
+  goes straight to your browser. Or paste the key from the `api-token` file into the dashboard's unlock box. An
+  unlocked browser stays so for 30 days, also after a restart.
+
+### Changed
+
+- **The dashboard opens view only** (D4B1-P0-01, P0-02). Opening the page gave anything that sent browser headers a
+  12-hour session that could change settings, and a script can fake those headers. A page now gets a view-only
+  session, and only on this computer; a change asks you to unlock the browser once (`haltdog open` or the key).
+  With `--lan`, a browser on another computer gets no session from the page.
+- **A link to the dashboard from email, Telegram or Slack** opens a page with one link into the dashboard, instead
+  of a silent 401 (D4B1-P1-05).
 
 ### Fixed
 
+- **From the Day 4 test batch (D4B1):**
+  - A pause made while the model was thinking before its first byte, or before a whole answer came back, was
+    missed: the stops were noted when the first byte came. They are noted as the call is sent, and the wait for the
+    provider is cut within 0.2 s (P1-01).
+  - Near the total budget for all agents (B06), an agent whose calls had a cost went straight on beside new agents'
+    first calls; it now waits for them too (P1-02).
+  - Secrets in `NAME=value` lines (`.env` files, settings) went out in Protect: `AWS_SECRET_ACCESS_KEY=...`,
+    `JWT_SECRET=...`, `INTERNAL_API_KEY=...`. A value whose name says it is a secret and that looks machine-made is
+    now replaced, refused and masked like other keys (P1-06).
+  - Prices: gpt-4.1-mini and gpt-4.1-nano have their own (they were costed as gpt-4.1); Claude 3 models carry their
+    last published prices (claude-3-5-haiku looked eight times cheaper); a price guessed from a family name is
+    marked estimated; OpenRouter's `:free` models cost nothing (P1-09).
+  - The licence gate reads exact SPDX ids and expressions: `UNLICENSED`, "limited" and "permitted use" licences and
+    unreadable ones no longer pass (P1-11).
+  - `/as/<agent>/...` works under any Host name, such as Docker's (P1-12).
+  - UK National Insurance numbers and IBANs written with dashes are found (P1-13). An agent's shell reading the
+    whole audit export, or making a dashboard unlock link, is asked about (X10).
 - **"Tests pass" is checked against the last test run, not the last lint** (AUD-16). A lint, build or type check
   that passes after failing tests no longer makes S07 think the tests passed; each kind of run keeps its own
   result. S08 reads test edits without their comments, so `# assert total == 3` (or `//`, `/* */`) counts as an

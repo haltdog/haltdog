@@ -78,9 +78,13 @@ operating-system boundary: run agents in a container or as another user.
   computers.
 - Every use of the API (`/api/v1/...`, reading too, other than `hello` and `join`) needs the key in the data
   folder's `api-token` file, sent as `X-Haltdog-Token` or `Authorization: Bearer`, or a dashboard session. Scripts
-  read the key from the file. A browser opening a dashboard page gets a 12-hour session cookie (HttpOnly,
-  SameSite=Strict, good only for requests from the dashboard's own pages), never the key: a request that says it
-  is a program (curl, Python, Node...) or comes from another site gets none. This keeps web pages and other users
-  out; a program running as you can still read the file, and an agent that tries is asked about first (X10).
+  read the key from the file. A browser on this computer opening a dashboard page gets a 12-hour **view-only**
+  session cookie (HttpOnly, SameSite=Strict, good only for requests from the dashboard's own pages), never the key:
+  a request that says it is a program (curl, Python, Node...), comes from another site or from another computer
+  gets none. Browser headers can be faked, so a change (settings, stops, approvals) needs the browser unlocked once:
+  by the one-time link `haltdog open` makes with the key (10 minutes, single use, sent straight to the browser), or
+  by pasting the key. An unlocked session lasts 30 days and is kept only as a hash (`sessions.json`, mode 0600).
+  This keeps web pages, other users and other computers out; a program running as you can still read the key
+  file, and an agent that tries, or that reads the audit export or makes an unlock link, is asked about first (X10).
 - Settings changes, stops and approvals go into a hash-chained audit log that anyone can verify offline with
   `haltdog audit verify FILE`.
