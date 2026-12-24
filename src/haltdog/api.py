@@ -645,7 +645,8 @@ async def rules_pack(request: Request) -> dict[str, Any]:
         trials.append({"rule_id": rid, "name": meta.get("name", rid), "desc": meta.get("desc", ""),
                        "status": tr["status"], "hits": hits.get(rid, 0), "since_ms": tr.get("since_ms"),
                        "days_left": max(0, -(-(int(tr.get("until_ms") or 0) - now) // 86_400_000))})
-    return {"version": state.get("version") or __version__, "previous": state.get("previous") or "",
+    return {"version": state.get("version") or __version__,
+            "previous": "" if state.get("previous_unknown") else state.get("previous") or "",
             "trial_days": rule_pack.TRIAL_DAYS, "notes": notes if state.get("previous") else [], "trials": trials}
 
 

@@ -770,8 +770,10 @@ class Watchdog:
     async def _start_rule_pack(self) -> None:
         from . import __version__
         from .rules.engine import DEFAULT_OFF
+        used_before = bool(self.rule_configs) or bool(await self.repo.list_actors())
         self.rule_pack, new = rule_pack.on_start(self.settings.data_dir, RULES, __version__,
-                                                 configured=self.rule_configs, default_off=DEFAULT_OFF, now_ms=now_ms())
+                                                 configured=self.rule_configs, default_off=DEFAULT_OFF, now_ms=now_ms(),
+                                                 used_before=used_before)
         for rule_id in new:
             await self.repo.audit("system", "rule_trial_started", {"rule": rule_id, "days": rule_pack.TRIAL_DAYS})
         await self.settle_rule_pack()

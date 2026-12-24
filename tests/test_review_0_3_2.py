@@ -193,3 +193,19 @@ def test_ssl_reaches_asyncpg_as_its_own_argument():
     url = database_url("postgres://u:p@h/db?sslmode=require&channel_binding=require")
     _, kw = create_async_engine(url).dialect.create_connect_args(make_url(url))
     assert kw["ssl"] == "require" and "sslmode" not in kw and "channel_binding" not in kw
+
+
+# ------------------------------------------------------------------ rule notes after an upgrade from 0.3.1 or older
+async def test_an_upgrade_from_a_version_without_the_rule_pack_shows_the_notes(tmp_path):
+    from haltdog.rules import pack
+    from helpers import running_app
+
+    assert pack.on_start(tmp_path / "new", ["A1"], "0.3.2", configured=[], default_off=[], now_ms=1)[0]["previous"] == ""
+    async with running_app(tmp_path) as (app, client):  # a folder 0.3.1 used: it has agents, no rule-pack.json
+        await app.state.wd.repo.upsert_actor("agent-1", "Agent 1")
+    (tmp_path / pack.FILE).unlink()
+    async with running_app(tmp_path) as (app, client):
+        pk = (await client.get("/api/v1/rules/pack")).json()
+        assert pk["previous"] == "" and any(n["version"] == "0.3.1" for n in pk["notes"]) and not pk["trials"]
+    state = pack.on_start(tmp_path, ["A1"], "9.9.9", configured=[], default_off=[], now_ms=2)[0]
+    assert state["previous"] != "0.3.0" and "previous_unknown" not in state  # the next upgrade knows its version

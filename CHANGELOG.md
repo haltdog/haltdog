@@ -31,7 +31,8 @@
   7 days, the hook included, so an upgrade never stops someone's work by mistake. A rule that would have stopped
   nothing in that week turns on by itself; one that found something waits on the Rules page until you turn it on or
   keep it watch only. A fresh install, rules you set by hand and rules that start switched off are left alone. The
-  Rules page says what changed in the rules since your last version. `GET /api/v1/rules/pack`.
+  Rules page says what changed in the rules since your last version (after an upgrade from
+  0.3.1 or older too). `GET /api/v1/rules/pack`.
 
 ### Fixed
 

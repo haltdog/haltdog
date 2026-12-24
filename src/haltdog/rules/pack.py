@@ -70,14 +70,21 @@ def save(data_dir: Path, state: dict[str, Any]) -> None:
         pass  # a read-only data folder: rules run as designed
 
 
+# the last version without this file: a data folder used before but without it was upgraded from this or older
+BEFORE_PACK = "0.3.0"
+
+
 def on_start(data_dir: Path, rule_ids: Iterable[str], version: str, *, configured: Iterable[str],
-             default_off: Iterable[str], now_ms: int) -> tuple[dict[str, Any], list[str]]:
+             default_off: Iterable[str], now_ms: int, used_before: bool = False) -> tuple[dict[str, Any], list[str]]:
     """Note the rules this Haltdog has; start a trial for each one new since the last start. Returns the state and the
-    rule ids whose trial started now."""
+    rule ids whose trial started now. ``used_before``: the folder holds agents or settings from an earlier start, so
+    a missing file means an upgrade from a version that did not keep it (its notes are shown), not a new install."""
     ids, configured, off = sorted(set(rule_ids)), set(configured), set(default_off)
     state = load(data_dir)
     if not state:
-        state = {"known": ids, "version": version, "previous": "", "trials": {}}
+        state = {"known": ids, "version": version, "previous": BEFORE_PACK if used_before else "", "trials": {}}
+        if used_before:
+            state["previous_unknown"] = True  # which earlier version is not known: no "since 0.3.0" heading
         save(data_dir, state)
         return state, []
     known = set(state["known"])
@@ -87,6 +94,7 @@ def on_start(data_dir: Path, rule_ids: Iterable[str], version: str, *, configure
                               "version": version}
     if state.get("version") != version:
         state["previous"], state["version"] = state.get("version", ""), version
+        state.pop("previous_unknown", None)
     state["known"] = sorted(known | set(ids))
     save(data_dir, state)
     return state, new
