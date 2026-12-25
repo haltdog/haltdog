@@ -27,6 +27,11 @@ const MAIL_KEPT_S = 400 * MAIL_DAY;
 const RESENDS_PER_DAY = 5;
 const EMAIL_SHAPE = /^[^\s@<>"',;:]{1,64}@[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?)+$/;
 
+/** An order id: Paddle's transaction (txn_…) or Stripe's Checkout Session (cs_live_…). */
+function isOrderId(text) {
+  return /^(?:txn_[a-z0-9]{10,60}|cs_(?:live|test)_[A-Za-z0-9]{10,120})$/.test(text);
+}
+
 /** A plain address in lower case, or "" when it isn't one. */
 function normEmail(text) {
   const s = String(text || "").trim().toLowerCase();
@@ -56,7 +61,9 @@ function keyText(key, txn) {
     "the email you paid with. Keep the key somewhere safe, such as your password manager.",
     "",
     "Haltdog · LEAF GLOW PTY LTD · support@haltdog.com",
-    "Payments are processed by Paddle.com, our Merchant of Record.",
+    txn.startsWith("cs_")
+      ? "Sold through Link, Stripe's Merchant of Record service."
+      : "Payments are processed by Paddle.com, our Merchant of Record.",
   ].join("\n");
 }
 
@@ -127,7 +134,7 @@ async function mailNewKey(evt, key, env) {
   if (await kv.get(`lic-mailed:${txn}`)) return 0; // once per order, also when Paddle sends the event again
   await kv.put(`lic-mailed:${txn}`, "1", { expirationTtl: MAIL_KEPT_S });
   const ctm = String(d.customer_id || "");
-  const buyer = (ctm && (await kv.get(`cust-mail:${ctm}`))) || (await paddleCustomerEmail(ctm, env));
+  const buyer = normEmail(d.buyer_email) || (ctm && (await kv.get(`cust-mail:${ctm}`))) || (await paddleCustomerEmail(ctm, env));
   const extra = normEmail(d.custom_data && d.custom_data.key_email);
   // the receipt shows Paddle's invoice number; /resend accepts it as well as the order id
   const inv = String(d.invoice_number || "");
@@ -157,9 +164,9 @@ async function resendKey(request, env, newestKey = async (key) => key) {
   } catch { /* empty */ }
   const order = String(b.txn || "").trim();
   const email = normEmail(b.email);
-  const isTxn = /^txn_[a-z0-9]{10,60}$/.test(order);
+  const isTxn = isOrderId(order);
   if (!isTxn && !/^[0-9]{2,8}-[0-9]{2,12}$/.test(order)) {
-    return mailReply({ error: "That is not a Paddle order number (txn_…) or invoice number (such as 325-10566)." }, 400);
+    return mailReply({ error: "That is not an order number (it starts with txn_ or cs_) or a Paddle invoice number (such as 325-10566)." }, 400);
   }
   if (!email) return mailReply({ error: "That is not an email address." }, 400);
   const kv = env.HALTDOG_KV;
@@ -305,7 +312,7 @@ function licenseTerms(evt, env, nowSec = Math.floor(Date.now() / 1000)) {
   return { plan, exp: Math.floor(paidTo) + GRACE_DAYS * DAY };
 }
 
-/** Called by the Paddle webhook for every verified event: makes and keeps the key of a paid Pro order. */
+/** Called by the payment webhook (Paddle's or Stripe's) for every verified event: makes and keeps the key of a paid Pro order. */
 async function issueLicense(evt, env, nowSec = Math.floor(Date.now() / 1000)) {
   const kv = env.HALTDOG_KV;
   const terms = licenseTerms(evt, env, nowSec);
@@ -356,7 +363,7 @@ async function body(request) {
 
 async function keyForOrder(request, env) {
   const { txn, nonce } = await body(request);
-  if (typeof txn !== "string" || !/^txn_[a-z0-9]{10,60}$/.test(txn)) return reply({ error: "That is not a Paddle order id." }, 400);
+  if (typeof txn !== "string" || !isOrderId(txn)) return reply({ error: "That is not a Haltdog order id." }, 400);
   const raw = env.HALTDOG_KV ? await env.HALTDOG_KV.get(`lic-page:${txn}`) : null;
   // Paddle's webhook can land a few seconds after the buyer's browser: the page asks again
   if (!raw) return reply({ pending: true }, 202);
@@ -481,9 +488,13 @@ function parseSignature(header) {
   return out;
 }
 
-async function signPayload(secret, ts, rawBody) {
+async function hmacHex(secret, text) {
   const key = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  return hex(await crypto.subtle.sign("HMAC", key, enc.encode(`${ts}:${rawBody}`)));
+  return hex(await crypto.subtle.sign("HMAC", key, enc.encode(text)));
+}
+
+async function signPayload(secret, ts, rawBody) {
+  return hmacHex(secret, `${ts}:${rawBody}`);
 }
 
 async function verifyPaddleSignature(rawBody, header, secret, { toleranceSec = 300, nowSec = Date.now() / 1000 } = {}) {
@@ -518,7 +529,9 @@ function isFounderPurchase(evt, founderIds) {
   return false;
 }
 
-async function handleEvent(evt, env) {
+/** One verified payment event: the founder seat, the license key, the key email. stripe.js calls it too, with its
+ *  events in Paddle's shape and its own rule for what takes a founder seat. */
+async function handleEvent(evt, env, takesSeat = isFounderPurchase) {
   const kv = env.HALTDOG_KV;
   const id = evt.event_id || evt.notification_id;
   if (kv && id) {
@@ -527,7 +540,7 @@ async function handleEvent(evt, env) {
   }
   const founderIds = String(env.FOUNDER_PRICE_IDS || "").split(",").map((s) => s.trim()).filter(Boolean);
   let founder = false;
-  if (kv && isFounderPurchase(evt, founderIds)) {
+  if (kv && takesSeat(evt, founderIds)) {
     const customer = (evt.data && evt.data.customer_id) || "unknown";
     const key = `founder:${customer}`;
     if (!(await kv.get(key))) {
@@ -544,7 +557,7 @@ async function handleEvent(evt, env) {
     key = await issueLicense(evt, env);
     license = Boolean(key);
   } catch (e) {
-    // a paid order must not end up without its key: forget the event and answer 500 so Paddle sends it again
+    // a paid order must not end up without its key: forget the event and answer 500 so it is sent again
     console.error("license not issued", e && e.message);
     if (kv && id && kv.delete) await kv.delete(`evt:${id}`);
     return { ok: false, retry: true, type: evt.event_type, founder };
@@ -573,6 +586,199 @@ async function paddleWebhookPost({ request, env }) {
     return json({ error: "invalid json" }, 400);
   }
   const out = await handleEvent(evt, env);
+  return json(out, out.retry ? 500 : 200);
+}
+
+// ---- functions/api/stripe.js ----
+/**
+ * Stripe Managed Payments for haltdog.com: the second way to sell Haltdog Pro (Paddle is the other, see
+ * paddle-webhook.js). The browser uses it only when assets/config.js says paymentProvider: "stripe".
+ *
+ *   POST /api/checkout        {plan, nonce, key_email?}  makes a Checkout Session and answers {url, order}
+ *   POST /api/stripe-webhook  Stripe's signed events; a paid order gets its license key exactly as a Paddle one does
+ *
+ * Settings (Cloudflare Pages > Settings > Variables and Secrets):
+ *   STRIPE_SECRET_KEY      secret  a restricted key that may only write Checkout Sessions is enough
+ *   STRIPE_WEBHOOK_SECRET  secret  Stripe > Webhooks > (destination) > Signing secret
+ *   STRIPE_PRICES          text    optional JSON {"founderMonthly": "price_…", …}, for a Stripe sandbox
+ *   FOUNDER_SEATS_TOTAL    text    optional, default 50
+ * Webhook events: checkout.session.completed, checkout.session.async_payment_succeeded, invoice.paid.
+ */
+
+
+
+
+const STRIPE_VERSION = "2025-03-31.basil"; // the oldest API version with Managed Payments
+// live prices of "Haltdog Pro" (prod_VsAN0zjcUMnLGR); public ids, not secrets
+const STRIPE_LIVE_PRICES = {
+  founderMonthly: "price_1UqQ2UPCvjuz2Jy5j1IqheEZ", // US$19 / month
+  founderFirstYear: "price_1UqQ2UPCvjuz2Jy5Ak9OFdF1", // US$49 once, 12 months
+  proMonthly: "price_1UqQ2UPCvjuz2Jy5xygN6Fw1", // US$39 / month
+};
+const ONE_TIME_PLANS = ["founderFirstYear"];
+
+function stripePrices(env) {
+  if (!env.STRIPE_PRICES) return STRIPE_LIVE_PRICES;
+  try {
+    return JSON.parse(env.STRIPE_PRICES) || {};
+  } catch {
+    return {}; // a broken setting must not sell at the live prices
+  }
+}
+
+const isFounderPlan = (plan) => plan.startsWith("founder");
+
+/** The settings pro.js reads, with Stripe's price ids in place of Paddle's. */
+function stripeEnv(env) {
+  const prices = Object.entries(stripePrices(env));
+  const ids = (founder) => prices.filter(([plan]) => isFounderPlan(plan) === founder).map(([, id]) => id).join(",");
+  return { ...env, FOUNDER_PRICE_IDS: ids(true), PRO_PRICE_IDS: ids(false) };
+}
+
+/** POST /api/checkout */
+async function checkoutPost({ request, env }) {
+  if (!env.STRIPE_SECRET_KEY) return json({ error: "Checkout is not open yet." }, 503);
+  const { origin } = new URL(request.url);
+  if (request.headers.get("origin") !== origin) return json({ error: "Open haltdog.com to buy Haltdog Pro." }, 403);
+  let b = {};
+  try {
+    b = (await request.json()) || {};
+  } catch { /* empty */ }
+  const plan = String(b.plan || "");
+  const prices = stripePrices(env);
+  const price = Object.hasOwn(prices, plan) ? prices[plan] : "";
+  if (!price) return json({ error: "That is not a Haltdog plan." }, 400);
+  const nonce = String(b.nonce || "");
+  if (nonce && !/^[0-9a-f]{32}$/.test(nonce)) return json({ error: "Reload the page and try again." }, 400);
+  if (isFounderPlan(plan) && env.HALTDOG_KV) {
+    const taken = Number((await env.HALTDOG_KV.get("founder_count")) || 0);
+    if (taken >= Number(env.FOUNDER_SEATS_TOTAL || 50)) {
+      return json({ error: "The founder seats are all taken.", sold_out: true }, 409);
+    }
+  }
+  const once = ONE_TIME_PLANS.includes(plan);
+  const form = new URLSearchParams({
+    mode: once ? "payment" : "subscription",
+    "line_items[0][price]": price,
+    "line_items[0][quantity]": "1",
+    "managed_payments[enabled]": "true",
+    success_url: `${origin}/success`,
+    cancel_url: `${origin}/pricing`,
+    // read back from the signed webhook event: only our secret key can write it
+    "metadata[plan]": plan,
+    "metadata[price]": price,
+  });
+  if (nonce) form.set("metadata[nonce]", nonce);
+  const keyEmail = normEmail(b.key_email);
+  if (keyEmail) form.set("metadata[key_email]", keyEmail);
+  if (once) form.set("customer_creation", "always"); // so the founder seat counts one customer once
+  else form.set("subscription_data[metadata][price]", price);
+  let session = null;
+  try {
+    const r = await fetch("https://api.stripe.com/v1/checkout/sessions", {
+      method: "POST",
+      headers: { authorization: `Bearer ${env.STRIPE_SECRET_KEY}`, "stripe-version": STRIPE_VERSION,
+        "content-type": "application/x-www-form-urlencoded" },
+      body: form.toString(),
+    });
+    session = await r.json();
+    if (!r.ok) {
+      console.error("checkout session refused", r.status, session && session.error && session.error.message);
+      session = null;
+    }
+  } catch (e) {
+    console.error("checkout session failed", e && e.message);
+  }
+  if (!session || !session.id || !/^https:\/\//.test(String(session.url || ""))) {
+    return json({ error: "Checkout could not open. Try again in a minute." }, 502);
+  }
+  return json({ url: session.url, order: session.id });
+}
+
+/** Stripe signs "<t>.<raw body>" with HMAC-SHA256 and sends `Stripe-Signature: t=…,v1=…[,v1=…]`. */
+async function verifyStripeSignature(rawBody, header, secret, { toleranceSec = 300, nowSec = Date.now() / 1000 } = {}) {
+  if (!secret || !header) return false;
+  let t = "";
+  const v1 = [];
+  for (const part of String(header).split(",")) {
+    const i = part.indexOf("=");
+    const k = part.slice(0, i).trim();
+    const v = part.slice(i + 1).trim();
+    if (k === "t") t = v;
+    if (k === "v1") v1.push(v);
+  }
+  if (!/^\d+$/.test(t) || !v1.length || Math.abs(nowSec - Number(t)) > toleranceSec) return false;
+  const expected = await hmacHex(secret, `${t}.${rawBody}`);
+  return v1.some((sig) => safeEqual(sig, expected));
+}
+
+const idOf = (v) => (v && typeof v === "object" ? v.id : v) || "";
+
+/** A Stripe event in the shape pro.js and key-mail.js read (Paddle's "transaction.completed"), or null when it
+ *  is not a payment for Haltdog Pro. */
+function orderFromStripe(evt, env) {
+  const o = (evt.data && evt.data.object) || {};
+  const known = Object.values(stripePrices(env));
+  const order = (data) => ({ event_id: evt.id, event_type: "transaction.completed",
+    occurred_at: new Date(Number(evt.created || 0) * 1000).toISOString(), data });
+
+  if (evt.type === "checkout.session.completed" || evt.type === "checkout.session.async_payment_succeeded") {
+    const meta = o.metadata || {};
+    // a bank payment completes checkout before the money arrives: its key waits for async_payment_succeeded
+    if (o.payment_status !== "paid" || !known.includes(meta.price)) return null;
+    return order({
+      id: o.id,
+      origin: "web",
+      customer_id: idOf(o.customer) || o.id,
+      subscription_id: idOf(o.subscription) || undefined,
+      items: [{ price: { id: meta.price } }],
+      custom_data: { nonce: meta.nonce, key_email: meta.key_email },
+      buyer_email: (o.customer_details && o.customer_details.email) || o.customer_email || "",
+    });
+  }
+
+  // the first invoice of a subscription is the checkout above; only the later months come from here
+  if (evt.type === "invoice.paid" && o.billing_reason === "subscription_cycle") {
+    const details = (o.parent && o.parent.subscription_details) || {};
+    const subscription = idOf(details.subscription) || idOf(o.subscription); // the second: before API version basil
+    const lines = ((o.lines && o.lines.data) || []).map((l) => ({
+      price: idOf(l.pricing && l.pricing.price_details && l.pricing.price_details.price) || idOf(l.price),
+      end: Number(l.period && l.period.end) || 0,
+    })).filter((l) => known.includes(l.price));
+    if (!subscription || !lines.length) return null;
+    const last = lines.reduce((a, l) => (l.end > a.end ? l : a));
+    return order({
+      id: o.id,
+      origin: "subscription_recurring",
+      customer_id: idOf(o.customer),
+      subscription_id: subscription,
+      items: [{ price: { id: last.price } }],
+      billing_period: last.end ? { ends_at: new Date(last.end * 1000).toISOString() } : undefined,
+    });
+  }
+  return null;
+}
+
+/** Every first payment for a founder price takes a seat; a renewal never does. */
+const takesFounderSeat = (evt, founderIds) =>
+  evt.data.origin === "web" && evt.data.items.some((it) => founderIds.includes(it.price.id));
+
+/** POST /api/stripe-webhook */
+async function stripeWebhookPost({ request, env }) {
+  if (!env.STRIPE_WEBHOOK_SECRET) return json({ error: "webhook secret not configured" }, 500);
+  const raw = await request.text();
+  if (!(await verifyStripeSignature(raw, request.headers.get("Stripe-Signature"), env.STRIPE_WEBHOOK_SECRET))) {
+    return json({ error: "invalid signature" }, 401);
+  }
+  let evt;
+  try {
+    evt = JSON.parse(raw);
+  } catch {
+    return json({ error: "invalid json" }, 400);
+  }
+  const order = orderFromStripe(evt, env);
+  if (!order) return json({ ok: true, ignored: true, type: evt.type });
+  const out = await handleEvent(order, stripeEnv(env), takesFounderSeat);
   return json(out, out.retry ? 500 : 200);
 }
 
@@ -609,6 +815,12 @@ export default {
     const { pathname } = new URL(request.url);
     if (pathname === "/api/paddle-webhook") {
       return withApiHeaders(request.method === "POST" ? await paddleWebhookPost({ request, env }) : notAllowed("POST"));
+    }
+    if (pathname === "/api/stripe-webhook") {
+      return withApiHeaders(request.method === "POST" ? await stripeWebhookPost({ request, env }) : notAllowed("POST"));
+    }
+    if (pathname === "/api/checkout") {
+      return withApiHeaders(request.method === "POST" ? await checkoutPost({ request, env }) : notAllowed("POST"));
     }
     if (pathname.startsWith("/api/pro/")) {
       return withApiHeaders(request.method === "POST" ? await proPost({ request, env }) : notAllowed("POST"));

@@ -23,7 +23,7 @@ function hex(buf) {
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-function safeEqual(a, b) {
+export function safeEqual(a, b) {
   if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) return false;
   let diff = 0;
   for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
@@ -43,9 +43,13 @@ export function parseSignature(header) {
   return out;
 }
 
-export async function signPayload(secret, ts, rawBody) {
+export async function hmacHex(secret, text) {
   const key = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  return hex(await crypto.subtle.sign("HMAC", key, enc.encode(`${ts}:${rawBody}`)));
+  return hex(await crypto.subtle.sign("HMAC", key, enc.encode(text)));
+}
+
+export async function signPayload(secret, ts, rawBody) {
+  return hmacHex(secret, `${ts}:${rawBody}`);
 }
 
 export async function verifyPaddleSignature(rawBody, header, secret, { toleranceSec = 300, nowSec = Date.now() / 1000 } = {}) {
@@ -57,7 +61,7 @@ export async function verifyPaddleSignature(rawBody, header, secret, { tolerance
   return h1.some((sig) => safeEqual(sig, expected));
 }
 
-function json(data, status = 200) {
+export function json(data, status = 200) {
   return new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
 }
 
@@ -80,7 +84,9 @@ export function isFounderPurchase(evt, founderIds) {
   return false;
 }
 
-export async function handleEvent(evt, env) {
+/** One verified payment event: the founder seat, the license key, the key email. stripe.js calls it too, with its
+ *  events in Paddle's shape and its own rule for what takes a founder seat. */
+export async function handleEvent(evt, env, takesSeat = isFounderPurchase) {
   const kv = env.HALTDOG_KV;
   const id = evt.event_id || evt.notification_id;
   if (kv && id) {
@@ -89,7 +95,7 @@ export async function handleEvent(evt, env) {
   }
   const founderIds = String(env.FOUNDER_PRICE_IDS || "").split(",").map((s) => s.trim()).filter(Boolean);
   let founder = false;
-  if (kv && isFounderPurchase(evt, founderIds)) {
+  if (kv && takesSeat(evt, founderIds)) {
     const customer = (evt.data && evt.data.customer_id) || "unknown";
     const key = `founder:${customer}`;
     if (!(await kv.get(key))) {
@@ -106,7 +112,7 @@ export async function handleEvent(evt, env) {
     key = await issueLicense(evt, env);
     license = Boolean(key);
   } catch (e) {
-    // a paid order must not end up without its key: forget the event and answer 500 so Paddle sends it again
+    // a paid order must not end up without its key: forget the event and answer 500 so it is sent again
     console.error("license not issued", e && e.message);
     if (kv && id && kv.delete) await kv.delete(`evt:${id}`);
     return { ok: false, retry: true, type: evt.event_type, founder };
