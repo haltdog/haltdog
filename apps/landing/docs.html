@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quick start · Haltdog</title>
+<meta name="description" content="Start Haltdog in five minutes: one command connects Claude Code, Codex, Cursor, Copilot CLI, OpenClaw and Windsurf on your computer, then check it works, choose Watch only or Protect, set a budget and know where Panic is.">
+<link rel="canonical" href="https://haltdog.com/docs">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0C111A" media="(prefers-color-scheme: dark)">
+<link rel="stylesheet" href="/assets/site.css?v=20261225e">
+<script src="/assets/theme.js?v=20261223a"></script>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true"><defs><symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.5 14.2A8.5 8.5 0 1 1 9.8 3.5a7 7 0 0 0 10.7 10.7z"/></symbol><symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6 6 6M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4 6 18M18 6l1.4-1.4"/></symbol><symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol><symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol><symbol id="i-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol><symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6.5 9 17.5l-5-5"/></symbol></defs></svg>
+<a class="sr" href="#main">Skip to content</a>
+<header class="site-head"><div class="wrap">
+  <a class="brand" href="/"><span class="logo" aria-hidden="true"><i></i><i></i></span>Haltdog</a>
+  <nav class="site-nav" aria-label="Main"><a href="/docs" aria-current="page">Docs</a><a href="/pricing">Pricing</a><a href="/terms">Terms</a><a href="/privacy">Privacy</a><a href="/refund">Refunds</a><a class="btn primary" href="/pricing">Get Haltdog</a></nav>
+  <div class="tools">
+    <button class="icon-btn" type="button" data-theme-toggle aria-label="Use dark appearance"><svg class="ic t-moon" aria-hidden="true"><use href="#i-moon"/></svg><svg class="ic t-sun" aria-hidden="true"><use href="#i-sun"/></svg></button>
+    <button class="icon-btn menu-btn" type="button" data-menu aria-controls="mobile-menu" aria-expanded="false" aria-label="Open menu"><svg class="ic" aria-hidden="true"><use href="#i-menu"/></svg></button>
+  </div>
+</div>
+<nav id="mobile-menu" class="mobile-menu" aria-label="Menu" hidden><a href="/docs" aria-current="page">Docs</a><a href="/pricing">Pricing</a><a href="/terms">Terms</a><a href="/privacy">Privacy</a><a href="/refund">Refunds</a><a class="btn primary block" href="/pricing">Get Haltdog</a></nav>
+</header>
+
+<main id="main" class="legal-wrap">
+<nav class="toc" aria-label="On this page"><b>On this page</b><ol><li><a href="#install">1. Install and connect</a></li><li><a href="#check">2. Check that it works</a></li><li><a href="#mode">3. Watch only, then Protect</a></li><li><a href="#budget">4. A daily budget</a></li><li><a href="#panic">5. Panic</a></li><li><a href="#sdk">6. Your own app</a></li><li><a href="#undo">7. Take it out</a></li></ol></nav>
+<article class="legal docs" aria-labelledby="docs-title">
+  <h1 id="docs-title">Quick start</h1>
+  <p>Haltdog runs on your own computer. Nothing you send to your AI provider goes to us. These steps take about five minutes.</p>
+
+  <h2 id="install">1. Install and connect your agents</h2>
+  <p>With Node.js installed, one command starts Haltdog at login and points every agent it finds at it:</p>
+  <pre><code>npx haltdog setup</code></pre>
+  <p>It connects Claude Code (and the hook that checks commands before they run), Codex CLI, OpenClaw, Cursor, GitHub Copilot CLI and Windsurf. Your own settings in those files are kept, a copy of each file is saved first, and running it again changes nothing.</p>
+  <p>Prefer Python? <code>pipx install haltdog</code>, then <code>haltdog setup</code>. Docker: <code>docker run -p 8787:8787 ghcr.io/haltdog/haltdog</code>.</p>
+  <p>Another computer on your network (a Mac mini that runs agents, say): <code>npx haltdog setup --lan</code> on the one that runs Haltdog, then <code>npx haltdog join</code> on the others.</p>
+
+  <h2 id="check">2. Check that it works</h2>
+  <pre><code>haltdog open      # the dashboard, signed in
+haltdog doctor    # a read-only check of everything</code></pre>
+  <p>On the dashboard's Overview, each agent tool shows as connected, needing a fix or not connected. <b>Send test signal</b> checks one end to end without calling the AI provider and without any cost: the hook must refuse a made-up <code>rm -rf ~/</code>.</p>
+  <p>The coverage card also says what Haltdog cannot see: Cursor's own built-in chat and Composer traffic, for example, is not sent through Haltdog; only Cursor's commands, MCP calls and file reads are checked.</p>
+
+  <h2 id="mode">3. Watch only first, then Protect</h2>
+  <p><b>Watch only</b> records what Haltdog would have stopped and stops nothing. Run it for a few days, look at the dashboard, then switch to <b>Protect</b> in Settings. Each rule can also always stop, alert only or record only, per agent.</p>
+
+  <h2 id="budget">4. Set a daily budget</h2>
+  <p>In Settings, set a daily budget for each agent, a project or all agents together. Haltdog warns at 80% and stops the task at 100%. Budgets are counted from your provider's own usage figures.</p>
+
+  <h2 id="panic">5. Know where Panic is</h2>
+  <p>The red <b>Panic</b> button on every dashboard page pauses every agent at once and cuts answers that are still streaming in. From a script: <code>curl -X POST -H "X-Haltdog-Token: $(cat ~/.haltdog/api-token)" -H 'Content-Type: application/json' -d '{"on": true}' http://127.0.0.1:8787/api/v1/panic</code>.</p>
+
+  <h2 id="sdk">6. Your own app or agent framework</h2>
+  <p>Point the SDK's base URL at Haltdog; your provider key stays the same and is passed through untouched:</p>
+  <pre><code>Anthropic(base_url="http://127.0.0.1:8787/anthropic")
+OpenAI(base_url="http://127.0.0.1:8787/openai/v1")     # also LangGraph, CrewAI, AutoGen</code></pre>
+  <p>Add <code>x-haltdog-agent</code> (a name for the agent) and <code>x-haltdog-project</code> (a client or project) headers to see each one on its own and give each a budget.</p>
+
+  <h2 id="undo">7. Take it out again</h2>
+  <pre><code>haltdog setup --undo</code></pre>
+  <p>Every file setup changed is put back, keeping anything you changed in it since, and the start at login is removed.</p>
+
+  <p>More: the <a href="https://github.com/haltdog/haltdog#readme">full README</a> on GitHub, and <a href="/pricing">Haltdog Pro</a> for team alerts, night mode and reports.</p>
+</article>
+</main>
+<footer class="site-foot"><div class="wrap">
+  <div>
+    <a class="brand" href="/"><span class="logo" aria-hidden="true"><i></i><i></i></span>Haltdog</a>
+    <div>© 2026 LEAF GLOW PTY LTD (ABN 97 704 908 878, ACN 704 908 878)<br>13 Epping Road, Double Bay NSW 2028, Australia<br>Support: <a data-support href="mailto:support@haltdog.com">support@haltdog.com</a><br>Payments are processed by Paddle.com, our Merchant of Record.</div>
+  </div>
+  <nav class="foot-links" aria-label="Footer"><a href="/pricing">Pricing</a><a href="/docs" aria-current="page">Docs</a><a href="/terms">Terms of Service</a><a href="/privacy">Privacy Policy</a><a href="/refund">Refund Policy</a></nav>
+</div></footer>
+<script src="/assets/config.js?v=20261223a"></script>
+<script src="/assets/checkout.js?v=20261225e"></script>
+<script src="/assets/site.js?v=20261225e"></script>
+</body>
+</html>

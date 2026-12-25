@@ -16,7 +16,7 @@
 <meta property="og:url" content="https://haltdog.com/">
 <meta property="og:image" content="https://haltdog.com/assets/og.png">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="stylesheet" href="/assets/site.css?v=20261225d">
+<link rel="stylesheet" href="/assets/site.css?v=20261225e">
 <script src="/assets/theme.js?v=20261223a"></script>
 </head>
 <body>
@@ -24,13 +24,13 @@
 <a class="sr" href="#main">Skip to content</a>
 <header class="site-head"><div class="wrap">
   <a class="brand" href="/"><span class="logo" aria-hidden="true"><i></i><i></i></span>Haltdog</a>
-  <nav class="site-nav" aria-label="Main"><a href="#how">How it works</a><a href="#features">Features</a><a href="#pricing">Pricing</a><a href="#faq">FAQ</a><a href="/terms">Terms</a><a class="btn primary" href="#pricing">Get Haltdog</a></nav>
+  <nav class="site-nav" aria-label="Main"><a href="#how">How it works</a><a href="#features">Features</a><a href="#pricing">Pricing</a><a href="#faq">FAQ</a><a href="/docs">Docs</a><a href="/terms">Terms</a><a class="btn primary" href="#pricing">Get Haltdog</a></nav>
   <div class="tools">
     <button class="icon-btn" type="button" data-theme-toggle aria-label="Use dark appearance"><svg class="ic t-moon" aria-hidden="true"><use href="#i-moon"/></svg><svg class="ic t-sun" aria-hidden="true"><use href="#i-sun"/></svg></button>
     <button class="icon-btn menu-btn" type="button" data-menu aria-controls="mobile-menu" aria-expanded="false" aria-label="Open menu"><svg class="ic" aria-hidden="true"><use href="#i-menu"/></svg></button>
   </div>
 </div>
-<nav id="mobile-menu" class="mobile-menu" aria-label="Menu" hidden><a href="#how">How it works</a><a href="#features">Features</a><a href="#pricing">Pricing</a><a href="#faq">FAQ</a><a href="/terms">Terms</a><a class="btn primary block" href="#pricing">Get Haltdog</a></nav>
+<nav id="mobile-menu" class="mobile-menu" aria-label="Menu" hidden><a href="#how">How it works</a><a href="#features">Features</a><a href="#pricing">Pricing</a><a href="#faq">FAQ</a><a href="/docs">Docs</a><a href="/terms">Terms</a><a class="btn primary block" href="#pricing">Get Haltdog</a></nav>
 </header>
 
 <main id="main">
@@ -176,8 +176,12 @@ haltdog demo loop</pre></div>
 <section id="faq" aria-labelledby="faq-title"><div class="wrap">
   <h2 class="h-sec center" id="faq-title">Questions, answered.</h2>
   <div class="acc faq">
-    <details open><summary><span>Does Haltdog see my prompts or code?</span><svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg></summary><p>Haltdog runs on your own computer or server. Requests pass through it to your provider, and the rules work on fingerprints (hashes) of each step. By default it stores numbers and short masked snippets only, and you can turn snippets off completely. Nothing is sent to us: there is no account and no telemetry.</p></details>
-    <details><summary><span>Will it slow my agents down?</span><svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg></summary><p>In our tests the checks before each request take under 5 ms on one stream (1.8 ms at the 95th percentile, 3.5 ms with 100 agents at once). Streaming responses are passed through as they arrive; only a tool call is held until the end of its block so a dangerous command can be blocked before your agent runs it. A pause or “Stop all agents” cuts an answer that is still streaming in within about 200 ms.</p></details>
+    <details open><summary><span>I build with AI agents on my own. Is Haltdog for me?</span><svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg></summary><p>Yes, that is who it was built for first. <code>npx haltdog setup</code> connects Claude Code, Cursor, Codex and the rest in one go. It stops a loop that is burning money overnight, refuses <code>rm -rf ~/</code> or a force push to main before it runs, and tells you on your phone that it is safe to go back to sleep. All of that is free.</p></details>
+    <details><summary><span>I run a small business and my staff use AI. What does Haltdog do for me?</span><svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg></summary><p>It can refuse a request that carries a tax file number, Medicare or card number before it reaches the AI provider, or swap the number for a placeholder and put it back in the answer. It sets a daily budget per person or per client, and its alerts are in plain language. It runs on your own computer, so client data is not sent to us.</p></details>
+    <details><summary><span>I'm responsible for security at a fintech. What evidence does Haltdog give me?</span><svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg></summary><p>A kill switch for every agent, a tamper-evident audit log (a hash chain, with exports signed on the machine that made them), security events for your SIEM and an evidence bundle for auditors. Dangerous tool calls, secrets leaving and actions taken in your name are blocked or held for a person. Haltdog holds no SOC 2 or ISO certification yet; what it produces can support your own controls.</p></details>
+    <details><summary><span>We are a remote team with many agents. How does Haltdog work for us?</span><svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg></summary><p>Give each client or project its own budget, so a runaway job stops that project only. Haltdog Pro sends alerts to Slack, Teams, Discord or email with buttons to resume, and a monthly report of what was stopped and saved. Machines on one network can share one Haltdog with <code>haltdog setup --lan</code> and <code>haltdog join</code>.</p></details>
+    <details><summary><span>Does Haltdog see my prompts or code?</span><svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg></summary><p>Haltdog runs on your own computer or server. Requests pass through it to your provider, and the rules work on fingerprints (hashes) of each step. By default it stores numbers and short masked snippets only, and you can turn snippets off completely. Nothing is sent to us: there is no account and no telemetry.</p></details>
+    <details><summary><span>Will it slow my agents down?</span><svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg></summary><p>In our tests Haltdog's checks before each request take under 2 ms at the 95th percentile, also with 125 agents at once, and checking one tool call takes about 0.4 ms. Streaming responses are passed through as they arrive; only a tool call is held until the end of its block so a dangerous command can be blocked before your agent runs it. Panic cut 50 answers that were streaming in within 130 ms in our test.</p></details>
     <details><summary><span>What happens when Haltdog stops an agent?</span><svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg></summary><p>The next model call from that task gets a clear, non-retryable error that tells the agent it was paused, so it does not hammer the API. You get an alert with the reason, the spend and buttons to resume or grant 10 more steps.</p></details>
     <details><summary><span>What if Haltdog itself breaks?</span><svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg></summary><p>It fails open: if Haltdog has an internal error, traffic goes straight through unchanged. Your agents never stop because of a bug in the watchdog.</p></details>
     <details><summary><span>Does it work with a Claude Pro or Max subscription in Claude Code?</span><svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg></summary><p>Yes. Set <code>ANTHROPIC_BASE_URL</code> and use Claude Code as usual. Headers and credentials are forwarded untouched. Spend is shown as the equivalent API cost.</p></details>
@@ -192,10 +196,10 @@ haltdog demo loop</pre></div>
     <a class="brand" href="/"><span class="logo" aria-hidden="true"><i></i><i></i></span>Haltdog</a>
     <div>© 2026 LEAF GLOW PTY LTD (ABN 97 704 908 878, ACN 704 908 878)<br>13 Epping Road, Double Bay NSW 2028, Australia<br>Support: <a data-support href="mailto:support@haltdog.com">support@haltdog.com</a><br>Payments are processed by Paddle.com, our Merchant of Record.</div>
   </div>
-  <nav class="foot-links" aria-label="Footer"><a href="#pricing">Pricing</a><a href="/terms">Terms of Service</a><a href="/privacy">Privacy Policy</a><a href="/refund">Refund Policy</a></nav>
+  <nav class="foot-links" aria-label="Footer"><a href="#pricing">Pricing</a><a href="/docs">Docs</a><a href="/terms">Terms of Service</a><a href="/privacy">Privacy Policy</a><a href="/refund">Refund Policy</a></nav>
 </div></footer>
 <script src="/assets/config.js?v=20261223a"></script>
-<script src="/assets/checkout.js?v=20261225d"></script>
-<script src="/assets/site.js?v=20261225d"></script>
+<script src="/assets/checkout.js?v=20261225e"></script>
+<script src="/assets/site.js?v=20261225e"></script>
 </body>
 </html>

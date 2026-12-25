@@ -34,3 +34,38 @@ test("every page links the price list page and the sitemap lists it", () => {
   }
   assert.match(read("sitemap.xml"), /<loc>https:\/\/haltdog\.com\/pricing<\/loc>/);
 });
+
+test("the quick start page exists, is linked from every page and the sitemap, and has the seven steps", () => {
+  const docs = read("docs.html");
+  assert.match(docs, /<link rel="canonical" href="https:\/\/haltdog\.com\/docs">/);
+  for (const id of ["install", "check", "mode", "budget", "panic", "sdk", "undo"]) {
+    assert.match(docs, new RegExp(`<h2 id="${id}">`), id);
+    assert.match(docs, new RegExp(`<a href="#${id}">`), `toc ${id}`);
+  }
+  assert.match(docs, /<pre><code>npx haltdog setup<\/code><\/pre>/);
+  assert.match(docs, /haltdog setup --undo/);
+  assert.match(docs, /Windsurf/);
+  for (const f of ["index.html", "pricing.html", "terms.html", "privacy.html", "refund.html", "success.html", "404.html", "docs.html"]) {
+    assert.match(read(f), /<a href="\/docs"[^>]*>Docs<\/a>/, f);
+  }
+  assert.match(read("sitemap.xml"), /<loc>https:\/\/haltdog\.com\/docs<\/loc>/);
+  assert.doesNotMatch(docs, /sk-ant-|ghp_|api03/);  // no key-shaped text, even as an example
+});
+
+test("the FAQ answers each of the four kinds of buyer, and claims no certification", () => {
+  const faq = read("index.html").split('id="faq"')[1].split("</section>")[0];
+  for (const q of [/build with AI agents on my own/, /small business/, /security at a fintech/, /remote team/]) {
+    assert.match(faq, q);
+  }
+  assert.match(faq, /no SOC 2 or ISO certification yet/);
+  assert.doesNotMatch(faq, /SOC 2 (?:compliant|certified)|ISO 27001 certified/);
+  assert.equal((faq.match(/<details open>/g) || []).length, 1);  // one answer open at a time
+});
+
+test("every page asks for the same stylesheet version", () => {
+  const tags = new Set();
+  for (const f of ["index.html", "pricing.html", "terms.html", "privacy.html", "refund.html", "success.html", "404.html", "docs.html"]) {
+    for (const m of read(f).matchAll(/site\.(?:css|js)\?v=(\w+)/g)) tags.add(m[1]);
+  }
+  assert.equal(tags.size, 1, [...tags].join(", "));
+});
