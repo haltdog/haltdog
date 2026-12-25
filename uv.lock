@@ -258,7 +258,7 @@ dependencies = [
     { name = "sqlalchemy", extra = ["asyncio"] },
     { name = "truststore" },
     { name = "uvicorn" },
-    { name = "zstandard", marker = "python_full_version < '3.14'" },
+    { name = "zstandard", marker = "python_full_version < '3.14' and platform_machine != 'armv7l' and platform_machine != 'i686'" },
 ]
 
 [package.optional-dependencies]
@@ -284,7 +284,7 @@ requires-dist = [
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0.30,<3" },
     { name = "truststore", specifier = ">=0.10,<1" },
     { name = "uvicorn", specifier = ">=0.30,<1" },
-    { name = "zstandard", marker = "python_full_version < '3.14'", specifier = ">=0.22,<1" },
+    { name = "zstandard", marker = "python_full_version < '3.14' and platform_machine != 'armv7l' and platform_machine != 'i686'", specifier = ">=0.22,<1" },
 ]
 provides-extras = ["postgres"]
 

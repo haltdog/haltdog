@@ -44,7 +44,8 @@ npx haltdog setup --lan       # the same, and lets the other computers on your n
 `setup` starts Haltdog at login (launchd on macOS, a systemd user service on Linux, a logon task on Windows),
 waits until it answers, then points every agent it finds at it: Claude Code (its address, and the hook that
 checks commands before they run), Codex CLI, OpenClaw, Cursor and Copilot CLI. Your own settings in those files
-are kept, a copy of each file is saved first, and running it again changes nothing. `haltdog setup --undo` puts
+are kept, a copy of each file is saved first, and running it again changes nothing. The first time, it opens the
+dashboard at the end (`--no-open` leaves that out). `haltdog setup --undo` puts
 every file back and stops the start at login. Through npx it installs Haltdog for good (`uv tool install`, else
 `pipx install`, else its own environment in `~/.haltdog/runtime`), because the hooks keep calling it.
 

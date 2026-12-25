@@ -224,30 +224,41 @@ def env_lines(base: str, shell: str, *, fail_open: bool, project: dict[str, str]
     return out
 
 
+def _unlock_link(settings: Any) -> str:
+    """A one-time address that opens the dashboard unlocked for changes, made with the key in the data folder."""
+    from . import apikey
+
+    key = (Path(settings.data_dir) / apikey.FILE).read_text(encoding="utf-8").strip()
+    req = urllib.request.Request(f"{settings.dashboard_url.rstrip('/')}/api/v1/unlock-link", data=b"{}", method="POST",
+                                 headers={apikey.HEADER: key, "content-type": "application/json"})
+    with net.direct.open(req, timeout=5) as resp:  # our own address, never by way of a proxy
+        return json.loads(resp.read())["url"]
+
+
+def _at_the_screen() -> bool:
+    """Someone typed this at the computer itself, where a browser can open: not a script, not over SSH."""
+    if not (sys.stdin and sys.stdin.isatty() and sys.stdout.isatty()) or os.environ.get("SSH_CONNECTION"):
+        return False
+    return sys.platform in ("darwin", "win32") or bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
 def _open(args: argparse.Namespace) -> None:
     """Open the dashboard unlocked for changes (D4B1-P0-01): a one-time link, made with the key in the data folder,
     goes straight to the browser and is not printed (unless --print), so nothing else here sees it."""
-    import json
-    import urllib.request
     import webbrowser
 
     from . import apikey
     from .config import load_settings
 
     settings = load_settings()
-    try:
-        key = (Path(settings.data_dir) / apikey.FILE).read_text(encoding="utf-8").strip()
-    except OSError:
+    if not os.access(Path(settings.data_dir) / apikey.FILE, os.R_OK):
         print(f"Could not read {apikey.FILE} in {settings.data_dir}. Is {brand.NAME} set up on this computer?",
               file=sys.stderr)
         sys.exit(1)
     url = settings.dashboard_url.rstrip("/")
-    req = urllib.request.Request(f"{url}/api/v1/unlock-link", data=b"{}", method="POST",
-                                 headers={apikey.HEADER: key, "content-type": "application/json"})
     try:
-        with net.direct.open(req, timeout=5) as resp:  # our own address, never by way of a proxy
-            link = json.loads(resp.read())["url"]
-    except (urllib.error.URLError, OSError, ValueError, KeyError) as e:
+        link = _unlock_link(settings)
+    except (OSError, ValueError, KeyError) as e:
         print(f"{brand.NAME} is not answering at {url} ({e}). Start it with `{brand.SLUG} run`.", file=sys.stderr)
         sys.exit(1)
     if args.print or not webbrowser.open(link):
@@ -345,6 +356,7 @@ def _setup(args: argparse.Namespace) -> None:
         lines = [service.uninstall(home)] + (wire.undo(settings.data_dir) or ["no agent settings to put back"])
         _report(f"{brand.NAME} is off for this computer's agents.", lines)
         return
+    first = not (settings.data_dir / wire.MANIFEST).exists()
     lines = [_TEMPORARY_NOTE] if wire.temporary_install() else []
     base = f"http://127.0.0.1:{settings.port}"
     up = True
@@ -391,9 +403,15 @@ def _setup(args: argparse.Namespace) -> None:
         addrs = ", ".join(f"http://{ip}:{settings.port}" for ip in lan_addresses())
         lines.append(f"Other computers can use it at {addrs or 'this computer'}: on each, run `npx {brand.SLUG} join`.")
         lines.append(f"Dashboard password for other computers: {LanAccess(settings.data_dir).password}")
-    lines.append(f"Agent office: http://127.0.0.1:{settings.port}/office   ·   undo all: "
-                 f"{brand.command('setup --undo')}")
+    lines.append(f"See your agents: {brand.command('open')}   ·   undo all: {brand.command('setup --undo')}")
     _report(f"{brand.NAME} is set up on this computer.", lines)
+    if first and not args.no_open and _at_the_screen():
+        import contextlib
+        import webbrowser
+
+        with contextlib.suppress(OSError, ValueError, KeyError):  # setup is done either way
+            if webbrowser.open(_unlock_link(settings)):
+                print(f"  Opening the {brand.NAME} dashboard in your browser.\n")
 
 
 def _none_found(platform: str) -> str:
@@ -577,6 +595,7 @@ def main(argv: list[str] | None = None) -> None:
     st.add_argument("--lan", action="store_true", help="also let other computers on this network use it")
     st.add_argument("--no-service", action="store_true", help="do not make it start at login")
     st.add_argument("--no-agents", action="store_true", help="do not change any agent's settings")
+    st.add_argument("--no-open", action="store_true", help="do not open the dashboard at the end (the first time)")
     st.add_argument("--undo", action="store_true", help="put every agent setting back and stop starting at login")
     jo = sub.add_parser("join", help="send this computer's agents through the Haltdog found on your network")
     jo.add_argument("url", nargs="?", help="its address, if it cannot be found (http://192.168.0.10:8787)")

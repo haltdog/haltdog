@@ -29,7 +29,8 @@ dependencies = [
     "aiosqlite>=0.20,<1",
     "jinja2>=3.1,<4",
     "truststore>=0.10,<1",
-    "zstandard>=0.22,<1 ; python_full_version < '3.14'",
+    # Codex compresses its calls; Python 3.14 does this by itself, and 32-bit Linux would have to compile it
+    "zstandard>=0.22,<1 ; python_full_version < '3.14' and platform_machine != 'armv7l' and platform_machine != 'i686'",
 ]
 
 [project.urls]

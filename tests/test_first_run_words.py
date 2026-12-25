@@ -73,3 +73,42 @@ def test_commands_name_npx_only_when_haltdog_is_not_a_command(monkeypatch):
     monkeypatch.setattr(brand.shutil, "which", lambda name: f"/bin/{name}")
     assert brand.command("setup --undo", {}) == "haltdog setup --undo"
     assert brand.command("run", {"npm_execpath": "/x/npm-cli.js"}) == "npx haltdog run"
+
+
+@pytest.mark.parametrize(("where", "args", "opens"), [
+    ("at the screen", [], True), ("at the screen", ["--no-open"], False), ("over ssh or in a script", [], False)])
+def test_the_first_setup_ends_in_the_dashboard(home, monkeypatch, capsys, where, args, opens):
+    import webbrowser
+
+    opened = []
+    monkeypatch.setattr(cli, "_boot", lambda base: "running")
+    monkeypatch.setattr(cli, "_at_the_screen", lambda: where == "at the screen")
+    monkeypatch.setattr(cli, "_unlock_link", lambda settings: "http://127.0.0.1:8787/unlock?t=once")
+    monkeypatch.setattr(webbrowser, "open", lambda url: opened.append(url) or True)
+    cli.main(["setup", *args])
+    out = capsys.readouterr().out
+    assert opened == (["http://127.0.0.1:8787/unlock?t=once"] if opens else [])
+    assert ("Opening the Haltdog dashboard" in out) is opens and "t=once" not in out and "See your agents: " in out
+    cli.main(["setup", *args])  # run again, to update it say: no window
+    assert len(opened) == opens
+
+
+def test_a_script_or_ssh_is_not_at_the_screen(monkeypatch):
+    class Terminal:
+        def isatty(self):
+            return True
+
+    monkeypatch.setattr(cli.sys, "stdin", Terminal())
+    monkeypatch.setattr(cli.sys, "stdout", Terminal())
+    monkeypatch.setattr(cli.sys, "platform", "darwin")
+    monkeypatch.delenv("SSH_CONNECTION", raising=False)
+    assert cli._at_the_screen()
+    monkeypatch.setenv("SSH_CONNECTION", "10.0.0.2 1 10.0.0.1 22")
+    assert not cli._at_the_screen()
+    monkeypatch.delenv("SSH_CONNECTION")
+    monkeypatch.setattr(cli.sys, "platform", "linux")
+    for var in ("DISPLAY", "WAYLAND_DISPLAY"):
+        monkeypatch.delenv(var, raising=False)
+    assert not cli._at_the_screen()  # a server
+    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-0")
+    assert cli._at_the_screen()

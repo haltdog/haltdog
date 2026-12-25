@@ -69,7 +69,7 @@ def test_aud17_undo_copies_of_two_files_with_one_name_both_kept(tmp_path, monkey
     data.mkdir()
     (data / wire.MANIFEST).write_text(json.dumps([
         {"tool": "x", "file": str(f), "what": "", "backup": None, "sha": "not-what-is-there-now", "base": ""} for f in (a, b)]))
-    monkeypatch.setattr(wire, "_take_out", lambda tool, target, current, before, bases: '{"mine": 1}')
+    monkeypatch.setattr(wire, "_take_out", lambda *a: '{"mine": 1}')
     done = wire.undo(data)
     assert all("later changes kept" in d for d in done), done
     copies = sorted(p.relative_to(data / "backups").as_posix().split("/", 1)[1] for p in (data / "backups").rglob("settings.json"))

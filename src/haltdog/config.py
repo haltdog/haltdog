@@ -67,7 +67,7 @@ class Settings(BaseModel):
     # Other computers on the network: agents on them call through this Haltdog (`haltdog run --lan` listens on
     # every interface), and its dashboard asks them for the password in Settings. This computer needs none.
     lan: bool = False
-    data_dir: Path = Path.home() / ".haltdog"
+    data_dir: Path = Field(default_factory=lambda: Path.home() / ".haltdog")
     # Set only when haltdog.yaml could not be read at start and the service ran on the last file that worked (or the
     # defaults) instead of stopping: what was wrong, for the Overview banner. Never written to a file.
     config_problem: str = ""

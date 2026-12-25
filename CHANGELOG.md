@@ -4,6 +4,8 @@
 
 ### Added
 
+- **The first setup ends in the dashboard.** `haltdog setup` opens it in the browser, unlocked, once your agents are
+  connected; only the first time, and not over SSH, in a script or with `--no-open`.
 - **Connected with one click from the first screen.** A new dashboard finds the agent tools on this computer and leads
   with one button that connects them all, instead of a red Panic button with nothing to stop. The Connect page lists
   them too, says how to connect another computer's agents, and no longer tells people to turn on Protect when it is
@@ -60,6 +62,8 @@
 
 ### Safer
 
+- **Report cards opened by themselves can run no script.** The pictures to share (stop card, weekly card, badge) are
+  SVG files, which can hold scripts; they now carry a policy that allows none.
 - **The dashboard runs only its own scripts and can't be framed.** Its pages send a content security policy: agents
   choose much of the text shown there (names, commands, answers), so even a missed escape could not run as a script,
   and no other site can show the dashboard in a frame to have its buttons clicked.

@@ -103,3 +103,13 @@ def test_the_first_screen_connects_what_is_here_with_one_click():
     connect = js[js.index("PAGES.connect = async"):js.index("// ---------------- plan")]
     assert "loadConnections(true)" in connect and 'class="seg tools"' in connect  # nine tools wrap, never overlap
     assert "Try Watch only for a week" not in connect  # Protect is on from the start
+
+
+@pytest.mark.anyio
+async def test_a_picture_opened_by_itself_can_run_nothing(tmp_path):
+    async with running_app(tmp_path) as (_, client):
+        for name in ("badge.svg", "summary.svg"):
+            r = await client.get(f"/api/v1/reports/{name}")
+            assert r.status_code == 200 and r.headers["content-type"].startswith("image/svg+xml")
+            assert r.headers["content-security-policy"].startswith("default-src 'none'")
+            assert r.headers["x-content-type-options"] == "nosniff"

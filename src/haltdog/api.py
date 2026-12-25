@@ -1433,6 +1433,15 @@ def _card_size(size: str) -> str:
     return size
 
 
+def _picture(svg: str, name: str = "", **headers: str) -> Response:
+    """An SVG can hold scripts: opened by itself, this one may not run any."""
+    if name:
+        headers["content-disposition"] = f'inline; filename="{brand.SLUG}-{name}.svg"'
+    return Response(svg, media_type="image/svg+xml", headers={
+        "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:",
+        "x-content-type-options": "nosniff", **headers})
+
+
 @router.get("/reports/incident/{signal_id}.svg")
 async def incident_card(signal_id: str, request: Request, show_agent: bool = False, size: str = "link") -> Response:
     """One stop as a picture to share. No prompts, commands or paths."""
@@ -1448,8 +1457,7 @@ async def incident_card(signal_id: str, request: Request, show_agent: bool = Fal
     svg = incident_card_svg(sig, sess, stop, agent_name=name or None,
                             rule_name=RULES.get(sig["rule_id"], {}).get("name", sig["rule_id"]),
                             size=_card_size(size))
-    return Response(svg, media_type="image/svg+xml",
-                    headers={"content-disposition": f'inline; filename="{brand.SLUG}-incident-{signal_id}.svg"'})
+    return _picture(svg, f"incident-{signal_id}")
 
 
 def _share_hint() -> dict[str, Any] | None:
@@ -1493,9 +1501,7 @@ async def report_badge(request: Request, days: int = 30) -> Response:
     rows = await wd.repo.meter_range(_days(days))
     sigs = await wd.repo.list_signals(since_ms=now_ms() - days * 86_400_000, limit=5000)
     n = summary_numbers(rows, sigs)
-    return Response(badge_svg(int(n["stops"]), float(n["saved_usd"]), days), media_type="image/svg+xml",
-                    headers={"cache-control": "max-age=300",
-                             "content-disposition": f'inline; filename="{brand.SLUG}-badge.svg"'})
+    return _picture(badge_svg(int(n["stops"]), float(n["saved_usd"]), days), "badge", **{"cache-control": "max-age=300"})
 
 
 @router.get("/reports/summary.svg")
@@ -1505,8 +1511,7 @@ async def summary_card(request: Request, days: int = 7, size: str = "link") -> R
     rows = await wd.repo.meter_range(_days(max(1, min(days, 90))))
     since = now_ms() - days * 86_400_000
     sigs = await wd.repo.list_signals(since_ms=since, limit=5000)
-    svg = summary_card_svg(rows, sigs, days, size=_card_size(size))
-    return Response(svg, media_type="image/svg+xml")
+    return _picture(summary_card_svg(rows, sigs, days, size=_card_size(size)))
 
 
 @router.get("/reports/weekly")
