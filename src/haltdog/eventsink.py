@@ -6,7 +6,7 @@ or file read a hook denied, and an answer cut off while it was coming in. Three 
 - a JSON Lines file, ``data_dir/events/security-YYYYMMDD.jsonl`` (UTC date), for any SIEM agent to tail (Free);
 - OTLP logs to the OpenTelemetry collector Haltdog already sends traces to (``OTEL_EXPORTER_OTLP_LOGS_ENDPOINT``
   or ``OTEL_EXPORTER_OTLP_ENDPOINT`` + ``/v1/logs``) (Pro);
-- CEF over syslog, UDP or TCP, for ArcSight, QRadar, Sentinel and the like (Team).
+- CEF over syslog, UDP or TCP, for ArcSight, QRadar, Sentinel and the like (Enterprise; Team when it is sold).
 
 Off by default (``security_events: true`` turns it on). In offline mode only the file is written. An event holds
 what was refused and why, never the prompt, the command or the data: the reason is Haltdog's own sentence, masked.

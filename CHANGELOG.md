@@ -322,7 +322,7 @@
   cut off while it was coming in. Each says the rule, the disposition (blocked, denied, cut), the reason code, the
   agent, task, project and a masked one-line reason, never the prompt or the command. They go to
   `~/.haltdog/events/security-YYYYMMDD.jsonl` (UTC), to OTLP logs at your collector (Haltdog Pro) and as CEF over
-  syslog UDP or TCP (`security_events_syslog: host:514`, Haltdog Team). Offline mode writes the file only.
+  syslog UDP or TCP (`security_events_syslog: host:514`, Haltdog Enterprise). Offline mode writes the file only.
   `haltdog doctor` and `GET /api/v1/events/status` say where they go. Refused and cut calls are now ERROR spans in
   the trace export, with `haltdog.rule_id`, `haltdog.disposition` and `haltdog.reason`.
 - **Share kit** (R3-02). Every report card, in all three sizes, ends with `npx haltdog`. Each card has **Copy post

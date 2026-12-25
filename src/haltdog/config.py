@@ -128,7 +128,7 @@ class Settings(BaseModel):
     security_events: bool = False
     security_events_file: bool = True  # data_dir/events/security-YYYYMMDD.jsonl
     security_events_otlp: bool = False  # OTLP logs to OTEL_EXPORTER_OTLP_ENDPOINT (Pro)
-    security_events_syslog: str = ""  # host:port for CEF over syslog (Team)
+    security_events_syslog: str = ""  # host:port for CEF over syslog (Enterprise)
     security_events_syslog_protocol: str = "udp"  # udp or tcp
 
     # Default per-agent guard rails (each agent can override them in the dashboard)
