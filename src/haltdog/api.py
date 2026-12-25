@@ -112,6 +112,7 @@ async def overview_data(wd: Watchdog) -> dict[str, Any]:
         "series": series,
         "alerts_configured": bool(wd.channels()),
         "selfcheck_problems": [i.name for i in (wd.selfcheck.items if wd.selfcheck else []) if not i.ok],
+        "config_problem": wd.settings.config_problem or None,
         "proxy_overhead_ms": round(wd.stats["gate_ms_total"] / wd.stats["requests"], 2) if wd.stats["requests"] else None,
         "rule_ms_max": round(wd.stats["rule_ms_max"], 3),
         "fail_open_count": wd.stats["fail_open"],

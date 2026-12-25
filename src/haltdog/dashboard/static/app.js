@@ -375,6 +375,7 @@
     let html = `<section class="hero" aria-label="Status"><div class="state">${status(st[0], st[1])}</div><h1>${esc(title)}</h1><p>${esc(sub)}</p>
       <div class="row hero-actions">${panicBtn}<button class="btn quiet" type="button" data-act="advanced" aria-pressed="${adv}">${adv ? "Simple view" : "Advanced"}</button></div></section>`;
     // An agent that no longer goes through us sends nothing, so this shows on the empty page too.
+    if (ov.config_problem) html += `<div class="banner orange">${icon("info")}<span class="grow">${esc(ov.config_problem)}</span></div>`;
     const broken = ov.selfcheck_problems || [];
     if (broken.length) html += `<div class="banner orange">${icon("info")}<span class="grow">Self-check: ${esc(broken.length > 2 ? broken.slice(0, 2).join(", ") + " and others" : broken.join(" and "))} ${broken.length === 1 ? "needs" : "need"} a look.</span><a class="btn primary sm" href="/settings#selfcheck">Open self-check</a></div>`;
     if (noTraffic) {

@@ -21,8 +21,10 @@ from . import __version__, brand
 def _run(args: argparse.Namespace) -> None:
     import uvicorn
 
+    import yaml
+
     from .app import create_app
-    from .config import load_settings
+    from .config import load_settings, load_settings_for_service
 
     overrides = {}
     if getattr(args, "lan", False):
@@ -34,10 +36,14 @@ def _run(args: argparse.Namespace) -> None:
         overrides["port"] = args.port
     if args.shadow:
         overrides["mode"] = "shadow"
+    # started by launchd or systemd (they set the variable) or by Windows' logon task (--service)
+    service = os.environ.get(f"{brand.ENV_PREFIX}SERVICE") == "1" or getattr(args, "service", False)
     try:
-        settings = load_settings(**overrides)
-    except ValueError as exc:
+        settings = (load_settings_for_service if service else load_settings)(**overrides)
+    except (ValueError, yaml.YAMLError) as exc:
         sys.exit(f"{brand.NAME}: check haltdog.yaml and HALTDOG_* settings: {exc}")
+    if settings.config_problem:
+        print(f"{brand.NAME}: {settings.config_problem}", file=sys.stderr)
     from .doctor import data_dir_problem, port_state, port_taken_hint
     problem = data_dir_problem(settings.data_dir)
     if problem:
@@ -455,6 +461,7 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--shadow", action="store_true", help="observe only: record what would have been stopped")
     r.add_argument("--lan", action="store_true",
                    help="let agents on other computers on this network call through it (dashboard asks them for a password)")
+    r.add_argument("--service", action="store_true", help=argparse.SUPPRESS)  # Windows' logon task: no env to set
     st = sub.add_parser("setup", help="start at login and send this computer's agents through Haltdog")
     st.add_argument("--lan", action="store_true", help="also let other computers on this network use it")
     st.add_argument("--no-service", action="store_true", help="do not make it start at login")

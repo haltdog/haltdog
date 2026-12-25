@@ -152,7 +152,7 @@ def install(home: Path, data_dir: Path, extra: list[str], *, run: Runner = _run,
         run(["loginctl", "enable-linger", os.environ.get("USER", "")])  # keep running after logout, if allowed
         return f"Starts with your login and restarts if it stops (systemd user service {path.name})."
     if platform == "windows":
-        tr = subprocess.list2cmdline(cmd)
+        tr = subprocess.list2cmdline([*cmd, "--service"])
         code, out = run(["schtasks", "/Create", "/F", "/SC", "ONLOGON", "/RL", "LIMITED", "/TN", brand.NAME, "/TR", tr])
         if code != 0:
             return f"Windows did not add the logon task: {out[:200]}"

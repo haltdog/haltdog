@@ -64,6 +64,9 @@ class Settings(BaseModel):
     # every interface), and its dashboard asks them for the password in Settings. This computer needs none.
     lan: bool = False
     data_dir: Path = Path.home() / ".haltdog"
+    # Set only when haltdog.yaml could not be read at start and the service ran on the last file that worked (or the
+    # defaults) instead of stopping: what was wrong, for the Overview banner. Never written to a file.
+    config_problem: str = ""
     database_url: str = ""  # empty -> sqlite file inside data_dir
 
     # Kill switch behaviour
@@ -309,12 +312,70 @@ def database_url(url: str) -> str:
     return url
 
 
+LAST_GOOD = ".last-good"
+
+
+def config_path(env: dict[str, str] | None = None) -> Path:
+    env = dict(os.environ if env is None else env)
+    data_dir = Path(env.get(f"{brand.ENV_PREFIX}DATA_DIR", str(Settings().data_dir))).expanduser()
+    return Path(env.get(f"{brand.ENV_PREFIX}CONFIG", str(data_dir / "haltdog.yaml"))).expanduser()
+
+
+def _say_problem(exc: Exception) -> str:
+    """Where and what, without the text of the line: it may hold a key."""
+    mark = getattr(exc, "problem_mark", None)
+    if isinstance(exc, yaml.YAMLError) and mark is not None:
+        text = f"{getattr(exc, 'problem', None) or 'not valid YAML'} at line {mark.line + 1}, column {mark.column + 1}"
+    elif hasattr(exc, "errors") and callable(exc.errors):  # pydantic: the field and the rule, not the value
+        try:
+            text = "; ".join(f"{'.'.join(str(p) for p in e.get('loc', ()))}: {e.get('msg', '')}" for e in exc.errors())
+        except Exception:  # noqa: BLE001 - a message is all this is for
+            text = type(exc).__name__
+    else:
+        text = str(exc)
+    text = " ".join(text.split())
+    return text[:300] + ("…" if len(text) > 300 else "")
+
+
+def load_settings_for_service(env: dict[str, str] | None = None, **overrides: Any) -> Settings:
+    """Settings for Haltdog running as a service. A typo in haltdog.yaml must not stop it: launchd or systemd would
+    start it again and again, and every agent `setup` connected would lose its models meanwhile. So it runs on the
+    last haltdog.yaml that worked (kept as haltdog.yaml.last-good), else on the defaults, and says what was wrong.
+    A file that works is kept as the new last-good one."""
+    env = dict(os.environ if env is None else env)
+    cfg = config_path(env)
+    good = cfg.with_name(cfg.name + LAST_GOOD)
+    try:
+        settings = load_settings(env, **overrides)
+    except (ValueError, yaml.YAMLError) as exc:
+        problem = _say_problem(exc)
+        key = f"{brand.ENV_PREFIX}CONFIG"
+        tries = ([(good, "the last settings that worked")] if good.is_file() else []) + [
+            (cfg.with_name(cfg.name + ".absent"), "the default settings")]
+        for path, what in tries:
+            try:
+                settings = load_settings({**env, key: str(path)}, **overrides)
+            except (ValueError, yaml.YAMLError):
+                continue
+            return settings.model_copy(update={"config_problem": f"{cfg} could not be read ({problem}), so "
+                                                                 f"{brand.NAME} runs on {what}. Fix the file and "
+                                                                 f"restart {brand.NAME}."})
+        raise
+    try:
+        if cfg.is_file() and (not good.is_file() or good.read_bytes() != cfg.read_bytes()):
+            good.write_bytes(cfg.read_bytes())
+            os.chmod(good, cfg.stat().st_mode & 0o777)
+    except OSError:
+        pass  # a read-only folder: nothing to keep, nothing lost
+    return settings
+
+
 def load_settings(env: dict[str, str] | None = None, **overrides: Any) -> Settings:
     env = dict(os.environ if env is None else env)
     data: dict[str, Any] = {}
 
     data_dir = Path(env.get(f"{brand.ENV_PREFIX}DATA_DIR", str(Settings().data_dir))).expanduser()
-    cfg_path = Path(env.get(f"{brand.ENV_PREFIX}CONFIG", str(data_dir / "haltdog.yaml"))).expanduser()
+    cfg_path = config_path(env)
     if cfg_path.is_file():
         loaded = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
         if not isinstance(loaded, dict):

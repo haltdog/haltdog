@@ -13,6 +13,12 @@
   line that starts it, and leaves the agents as they were. If a Mac shows this after 0.3.2, run `npx -y haltdog
   setup` again with 0.3.3, or start it by hand: `launchctl bootstrap gui/$(id -u)
   ~/Library/LaunchAgents/com.haltdog.agent.plist`.
+- **A typo in haltdog.yaml no longer takes your agents offline.** Run as a service (`haltdog setup`), a file that
+  can't be read used to stop Haltdog, and launchd or systemd started it again and again while every connected agent
+  lost its models. It now runs on the last haltdog.yaml that worked (kept beside it as `haltdog.yaml.last-good`), or
+  on the defaults, and the Overview says where the file is wrong (line and column, never the line's text, which may
+  hold a key). `haltdog run` by hand still refuses the file, now with a message instead of a traceback for YAML
+  errors.
 
 ## 0.3.2 (2026-12-25)
 
