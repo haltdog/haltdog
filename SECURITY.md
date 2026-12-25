@@ -6,7 +6,7 @@ Email **support@haltdog.com** with "Security" in the subject. Please include the
 how to reproduce it, and what an attacker gains. Do not open a public issue for a vulnerability. We will
 acknowledge your report, keep you updated, and credit you in the release notes if you wish.
 
-Supported versions: the latest release (0.3.x). Fixes go into the next release; there are no back-ports.
+Supported versions: the latest release (0.4.x). Fixes go into the next release; there are no back-ports.
 
 ## What Haltdog protects, and what it does not
 
