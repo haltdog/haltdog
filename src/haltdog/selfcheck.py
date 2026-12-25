@@ -159,6 +159,26 @@ def _fix_hooks(tool: str, path: Path, data: dict[str, Any], data_dir: Path, home
     return True
 
 
+def _keep_small_model(path: Path, data: dict[str, Any], data_dir: Path, home: Path, base: str,
+                      providers: dict[str, Any] | None) -> bool:
+    """A Claude Code connected before Haltdog named the Haiku model for its small background work gets that too, and
+    a name setup wrote is brought up to date (wire.SMALL_CLAUDE). One the person took out stays out."""
+    env = data.get("env")
+    w = wire.Wiring(home, data_dir, base, providers=providers)
+    before = wire._wrote(data_dir, path).get(wire.SMALL_VAR)  # noqa: SLF001
+    if not isinstance(env, dict) or (before and env.get(wire.SMALL_VAR) not in before):
+        return False
+    also = w.small_model(env)
+    if not also or env.get(wire.SMALL_VAR) == wire.SMALL_CLAUDE:
+        return False
+    env.update(also)
+    w._write("Claude Code", path, json.dumps(data, indent=2, ensure_ascii=False) + "\n",  # noqa: SLF001
+             "its small background work stays on the Haiku model", also=also)
+    w._direct_session()  # noqa: SLF001
+    w._save()  # noqa: SLF001
+    return True
+
+
 def _add_cursor_events(path: Path, data: dict[str, Any], data_dir: Path, home: Path, base: str) -> bool:
     """A Cursor connected before Haltdog checked the files it reads gets that hook too (AUD-14), recorded like
     setup's changes so undo takes it out."""
@@ -180,7 +200,7 @@ def _add_cursor_events(path: Path, data: dict[str, Any], data_dir: Path, home: P
     return True
 
 
-def wiring(data_dir: Path, home: Path, fix: bool = True) -> list[Item]:
+def wiring(data_dir: Path, home: Path, fix: bool = True, providers: dict[str, Any] | None = None) -> list[Item]:
     items = []
     for tool, rec in _manifest(data_dir).items():
         path, bases = Path(rec["file"]), rec["bases"]
@@ -217,6 +237,8 @@ def wiring(data_dir: Path, home: Path, fix: bool = True) -> list[Item]:
                                     "through unchecked")
             elif tool == "Cursor" and fix and _add_cursor_events(path, data, data_dir, home, base):
                 fixed = "The files Cursor reads are now checked too, so it cannot hand a private key to the model."
+            elif tool == "Claude Code" and not problems and fix and _keep_small_model(path, data, data_dir, home, base, providers):
+                fixed = "Its small background work now stays on the Haiku model, so it uses less of your plan."
         elif tool == "Codex CLI":
             urls, active = wire.codex_addresses(text)
             url = urls[active] or _toml_value(text, "openai_base_url")
@@ -286,7 +308,10 @@ def coverage(data_dir: Path, home: Path | None = None, seen: list[str] | None = 
         if tool in _PROXY_TOOLS:
             how = "model calls and the commands in them" + (", plus the hook before each command"
                                                              if tool == "Claude Code" else "")
-            cols["through_proxy"].append({"tool": tool, "what": how, "detail": item.detail, "fix": None})
+            more = (f" For a session with Remote Control, which Claude Code offers only when it talks to Anthropic "
+                    f"directly: {wire.direct_command(data_dir)} (commands are checked; budgets and loop stops don't "
+                    f"cover it)." if tool == "Claude Code" and (data_dir / wire.DIRECT_FILE).exists() else "")
+            cols["through_proxy"].append({"tool": tool, "what": how, "detail": item.detail + more, "fix": None})
         else:
             unseen, why, todo = _HOOK_ONLY.get(tool, ("its model traffic", "It cannot be routed here.", _ROUTED))
             cols["commands_only"].append({"tool": tool, "what": "commands, MCP calls and files it reads",
@@ -304,9 +329,9 @@ def coverage(data_dir: Path, home: Path | None = None, seen: list[str] | None = 
                         f"only, {len(cols['not_protected'])} not protected")}
 
 
-def run(data_dir: Path, home: Path | None = None, fix: bool = True) -> Report:
+def run(data_dir: Path, home: Path | None = None, fix: bool = True, providers: dict[str, Any] | None = None) -> Report:
     home = home or Path.home()
-    return Report(time.time(), [guard(), *wiring(data_dir, home, fix)])
+    return Report(time.time(), [guard(), *wiring(data_dir, home, fix, providers)])
 
 
 def reconnect(data_dir: Path, tool: str, home: Path | None = None) -> list[str]:

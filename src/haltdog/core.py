@@ -699,7 +699,8 @@ class Watchdog:
         from . import selfcheck  # noqa: PLC0415
 
         data_dir = Path(self.settings.data_dir)
-        report = await asyncio.to_thread(selfcheck.run, data_dir, self.selfcheck_home)
+        report = await asyncio.to_thread(selfcheck.run, data_dir, self.selfcheck_home,
+                                         providers=dict(self.settings.providers))
         self.selfcheck = report
         seen_file = data_dir / "selfcheck.json"
         try:

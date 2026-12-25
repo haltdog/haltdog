@@ -1610,7 +1610,9 @@ _TAMPER_PATTERNS: list[tuple[Any, str]] = [
      "stops Haltdog from starting"),
 ]
 _BASE_VARS = r"(?:ANTHROPIC_BASE_URL|OPENAI_BASE_URL|OPENAI_API_BASE|GOOGLE_GEMINI_BASE_URL|GEMINI_BASE_URL)"
-_PROVIDER_URL = r"https?://(?:api\.anthropic\.com|api\.openai\.com|generativelanguage\.googleapis\.com)"
+_PROVIDER_URL = (r"https?://(?:api\.anthropic\.com|api\.openai\.com|generativelanguage\.googleapis\.com"
+                 r"|chatgpt\.com/backend-api)")
+_STARTS = r"(?<![^\s/\\(;&|])%s(?:\.exe|\.cmd)?\s"
 _BYPASS_PATTERNS: list[tuple[Any, str]] = [
     (_Ordered(_SEG, r"(?:^|[\s(])unset\s", r"\b" + _BASE_VARS + r"\b"), "unsets the variable that sends it through Haltdog"),
     (_Ordered(_SEG, r"\benv\s", r"(?<!\S)-u\s*" + _BASE_VARS + r"\b"), "unsets the variable that sends it through Haltdog"),
@@ -1620,6 +1622,13 @@ _BYPASS_PATTERNS: list[tuple[Any, str]] = [
     (re.compile(r"(?i)\bRemove-Item\s+(?:-Path\s+)?['\"]?Env:\\?" + _BASE_VARS + r"\b|\$env:" + _BASE_VARS
                 + r"\s*=\s*(?:\$null|[\"']{2}|[\"']" + _PROVIDER_URL + r")"),
      "points the agent straight at the provider, around Haltdog"),
+    # one session of its own that goes around: Claude Code's --settings (setup writes such a file for the person's
+    # Remote Control sessions), Codex's -c
+    (_Ordered(_SEG, _STARTS % "claude", r"(?<!\S)--settings[\s=]",
+              r"claude-direct\.json|" + _BASE_VARS + r"\W{1,8}" + _PROVIDER_URL),
+     "starts an agent that talks straight to the provider, around Haltdog"),
+    (_Ordered(_SEG, _STARTS % "codex", r"(?<!\S)(?:-c|--config)[\s=]", r"base_url\W{1,8}" + _PROVIDER_URL),
+     "starts an agent that talks straight to the provider, around Haltdog"),
 ]
 # A model called straight from the shell or from inline code: a loop the agent writes for itself, or a helper it
 # starts by hand, is outside every budget, loop and danger check (intel report 2, P0-1: a "plain text" inner loop
@@ -1738,6 +1747,8 @@ _GUARD_FILE_RX = re.compile(_GUARD_FILE)
 # What `haltdog setup` / `join` wrote there: the hook, or the address that sends the agent through Haltdog
 _ROUTE = re.compile(r"(?i)haltdog|:8787\b|/as/[^/\s\"']{1,100}/(?:anthropic|openai)\b")
 _OWN_FILE = re.compile(r"(?:^|/)\.haltdog(?:/|$)|(?:^|/)haltdog\.ya?ml$|haltdog\.db$")
+# An address in an agent's settings (a project's own too) that sends its next sessions straight to the provider
+_GOES_DIRECT = re.compile(r"(?:" + _BASE_VARS + r"|base_url)\W{1,8}" + _PROVIDER_URL)
 
 
 def routes_through_haltdog(text: str) -> bool:
@@ -1760,12 +1771,14 @@ _GUARD_FILE_PATTERNS: list[tuple[Any, str]] = [
 
 def _guard_patch(patch: str) -> Finding | None:
     """A Codex patch that deletes a hooks file, rewrites Haltdog's settings or takes Haltdog out of a hook."""
-    path, removed, added = "", False, False
+    path, removed, added, direct = "", False, False, False
 
     def verdict() -> Finding | None:
         if path and removed and not added:
             return Finding("X10", "guard_tamper", f"Takes Haltdog out of `{path}` (the hooks that check this agent)",
                            path, ask=True)
+        if path and direct:
+            return _sends_direct(path)
         return None
 
     for line in patch.splitlines()[:20_000]:
@@ -1775,7 +1788,7 @@ def _guard_patch(patch: str) -> Finding | None:
             if hit:
                 return hit
             kind, target = m.group(1), m.group(2).replace("\\", "/")
-            path, removed, added = "", False, False
+            path, removed, added, direct = "", False, False, False
             if not _GUARD_FILE_RX.search(target):
                 continue
             if _OWN_FILE.search(target) or kind == "Delete":
@@ -1784,9 +1797,15 @@ def _guard_patch(patch: str) -> Finding | None:
             path = target
         elif path and line.startswith("-") and _ROUTE.search(line):
             removed = True
-        elif path and line.startswith("+") and _ROUTE.search(line):
-            added = True
+        elif path and line.startswith("+"):
+            added = added or bool(_ROUTE.search(line))
+            direct = direct or bool(_GOES_DIRECT.search(line))
     return verdict()
+
+
+def _sends_direct(path: str) -> Finding:
+    return Finding("X10", "guard_tamper", f"Sets `{path}` so that the agent's next sessions talk straight to the "
+                   f"provider, around Haltdog", path, ask=True)
 
 
 def _guard_edit(name: str, args: Any) -> Finding | None:
@@ -1821,6 +1840,9 @@ def _guard_edit(name: str, args: Any) -> Finding | None:
     if any(_ROUTE.search(o) for o in old) and not any(_ROUTE.search(n) for n in new):
         return Finding("X10", "guard_tamper", f"Takes Haltdog out of `{path}` (the hooks that check this agent)", path,
                        ask=True)
+    new += [args[k] for k in ("content", "contents", "file_text", "text") if isinstance(args.get(k), str)]
+    if any(_GOES_DIRECT.search(n) for n in new) and not any(_GOES_DIRECT.search(o) for o in old):
+        return _sends_direct(path)
     return None
 
 

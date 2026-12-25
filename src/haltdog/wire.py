@@ -5,7 +5,8 @@ changed) so `haltdog setup --undo` puts everything back. A tool that already use
 gateway, GLM, Kimi) keeps it: Haltdog sends its calls on to there (upstreams.py). Behind a company's proxy each
 tool is also told to reach Haltdog directly (NO_PROXY): the proxy can't reach this computer.
 
-* Claude Code: ``~/.claude/settings.json``: ``env.ANTHROPIC_BASE_URL`` and the ``haltdog hook`` PreToolUse hook.
+* Claude Code: ``~/.claude/settings.json``: ``env.ANTHROPIC_BASE_URL`` and the ``haltdog hook`` PreToolUse hook; and
+  ``env.ANTHROPIC_DEFAULT_HAIKU_MODEL``, without which its small background work moves to the main model.
 * Codex CLI: ``~/.codex/config.toml``: ``openai_base_url``, and ``base_url`` of the providers set up there;
   ``~/.codex/.env`` for NO_PROXY.
 * OpenClaw: ``~/.openclaw/.env``: ``ANTHROPIC_BASE_URL`` and ``OPENAI_BASE_URL`` (its gateway reads them at start).
@@ -37,6 +38,10 @@ from . import brand, net, upstreams
 from .lan import lan_addresses
 
 MANIFEST = "wired.json"
+SMALL_VAR = "ANTHROPIC_DEFAULT_HAIKU_MODEL"
+SMALL_CLAUDE = "claude-haiku-5-5"  # what Claude Code uses for it by itself (its docs, model-config, 2026-12-25)
+DIRECT_FILE = "claude-direct.json"  # settings for one Claude Code session that talks to Anthropic directly
+ANTHROPIC = "https://api.anthropic.com"
 
 
 @dataclass
@@ -47,7 +52,7 @@ class Change:
     backup: str | None  # a copy of the file before the change; None when the file is new
     sha: str | None = None  # of the text Haltdog wrote: a file that differs later was changed by someone else
     base: str | None = None  # the Haltdog address written into it
-    no_proxy: str | None = None  # the NO_PROXY written into it
+    also: dict[str, str] | None = None  # other variables written into it (NO_PROXY, the Haiku model)
     extra: bool = False  # a second file of the tool, without its address
 
 
@@ -109,6 +114,7 @@ class Wiring:
         self.stamp = time.strftime("%Y%m%d-%H%M%S")
         self.changes: list[Change] = []
         self.notes: list[str] = []
+        self.tips: list[str] = []  # good to know about what was connected; nothing is wrong
 
     # ------------------------------------------------------------------ helpers
     def _backup(self, path: Path) -> str | None:
@@ -123,7 +129,7 @@ class Wiring:
         shutil.copy2(path, dest)
         return str(dest)
 
-    def _write(self, tool: str, path: Path, text: str, what: str, *, no_proxy: str | None = None,
+    def _write(self, tool: str, path: Path, text: str, what: str, *, also: dict[str, str] | None = None,
                extra: bool = False) -> None:
         old = path.read_text(encoding="utf-8") if path.exists() else None
         if old == text:
@@ -135,7 +141,7 @@ class Wiring:
         if path.exists():
             shutil.copymode(path, tmp)
         os.replace(tmp, path)
-        self.changes.append(Change(tool, str(path), what, backup, _sha(text), self.base, no_proxy, extra))
+        self.changes.append(Change(tool, str(path), what, backup, _sha(text), self.base, also or None, extra))
 
     def _json(self, path: Path) -> dict[str, Any] | None:
         if not path.exists():
@@ -190,9 +196,35 @@ class Wiring:
                           f"itself. To send it through {brand.NAME}, {where}.")
         return None
 
-    def _no_proxy(self, own: dict[str, Any]) -> str | None:
-        """What a tool's NO_PROXY must be to reach Haltdog and not a company's proxy; None when it is fine as it is."""
-        return net.no_proxy_for(self.base, os.environ, {k: str(v) for k, v in own.items() if v})
+    def _no_proxy(self, own: dict[str, Any]) -> dict[str, str]:
+        """The NO_PROXY a tool needs to reach Haltdog and not a company's proxy; empty when it is fine as it is."""
+        value = net.no_proxy_for(self.base, os.environ, {k: str(v) for k, v in own.items() if v})
+        return {"NO_PROXY": value} if value else {}
+
+    def small_model(self, env: dict[str, Any]) -> dict[str, str]:
+        """Claude Code signed in with a claude.ai plan and sent anywhere but api.anthropic.com runs its small background
+        work (session titles, reading a web page for an answer) on the main model, which uses up the plan many times
+        faster. Naming the Haiku model keeps it where it was. A model the person named is left alone."""
+        mine = _wrote(self.data_dir, self.home / ".claude" / "settings.json").get(SMALL_VAR, set())
+        named, older = (env.get(v) or shell_value(v, self.home) for v in (SMALL_VAR, "ANTHROPIC_SMALL_FAST_MODEL"))
+        if older or (named and named not in mine) or _cloud(env) or not self.to_anthropic(env.get("ANTHROPIC_BASE_URL")):
+            return {}
+        return {SMALL_VAR: SMALL_CLAUDE}
+
+    def to_anthropic(self, url: Any) -> bool:
+        """Whether calls to this Haltdog address go on to Anthropic itself."""
+        route = self._enters(str(url or "")) or ""
+        p = self.providers.get(route.split("/")[1]) if route.count("/") else None
+        return p is not None and urlsplit(p.base_url).netloc == urlsplit(ANTHROPIC).netloc
+
+    def _direct_session(self) -> None:
+        """Remote Control works only in a session that talks to Anthropic directly: a settings file for starting one."""
+        path = self.data_dir / DIRECT_FILE
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        _atomic_write(path, json.dumps({"env": {"ANTHROPIC_BASE_URL": ANTHROPIC}}, indent=2) + "\n")
+        self.tips.append(f"Claude Code's Remote Control works only in a session that talks to Anthropic directly. To "
+                         f"start one: {direct_command(self.data_dir)}. Its commands are still checked; budgets and "
+                         f"loop stops don't cover it.")
 
     def _onward(self, route: str, default: str) -> str:
         """" and on to open.bigmodel.cn, as before" for a route that keeps the tool's own address."""
@@ -214,11 +246,9 @@ class Wiring:
         if route is None:
             return
         env["ANTHROPIC_BASE_URL"] = self.url(route)
-        no_proxy = self._no_proxy(env)
-        if no_proxy:
-            env["NO_PROXY"] = no_proxy
-        cloud = next((name for var, name in _CLOUDS.items()
-                      if str(env.get(var) or os.environ.get(var) or "0").lower() not in ("0", "false", "")), None)
+        also = {**self._no_proxy(env), **self.small_model(env)}
+        env.update(also)
+        cloud = _cloud(env)
         if cloud:
             self.notes.append(f"Claude Code uses {cloud}, which {brand.NAME} does not sit in front of: its commands are "
                               f"checked before they run, but budgets and loop stops don't cover its model calls.")
@@ -237,8 +267,9 @@ class Wiring:
         self._write("Claude Code", path, json.dumps(data, indent=2, ensure_ascii=False) + "\n",
                     f"calls go through {self.base}{self._onward(route, '/anthropic')}; dangerous commands are "
                     f"checked before they run (from the "
-                    f"next session you start: one already open keeps going direct until you restart it)",
-                    no_proxy=no_proxy)
+                    f"next session you start: one already open keeps going direct until you restart it)", also=also)
+        if self.to_anthropic(env["ANTHROPIC_BASE_URL"]) and not cloud and any(c.tool == "Claude Code" for c in self.changes):
+            self._direct_session()
 
     def codex(self) -> None:
         path = self.home / ".codex" / "config.toml"
@@ -259,10 +290,10 @@ class Wiring:
             head = line + "\n" + head
         dotenv = path.with_name(".env")
         own = dotenv.read_text(encoding="utf-8") if dotenv.exists() else ""
-        no_proxy = self._no_proxy({v: _dotenv_value(own, v) for v in _PROXY_VARS})
-        if no_proxy:  # Codex reads this file at start, over what the terminal sets
-            self._write("Codex CLI", dotenv, _dotenv_set(own, "NO_PROXY", no_proxy),
-                        f"reaches {self.base} directly, not by way of the proxy", no_proxy=no_proxy, extra=True)
+        also = self._no_proxy({v: _dotenv_value(own, v) for v in _PROXY_VARS})
+        if also:  # Codex reads this file at start, over what the terminal sets
+            self._write("Codex CLI", dotenv, _dotenv_set(own, "NO_PROXY", also["NO_PROXY"]),
+                        f"reaches {self.base} directly, not by way of the proxy", also=also, extra=True)
         self._write("Codex CLI", path, head + rest, f"calls go through {self.base}"
                     f"{self._onward(routes[active] or '', '/openai/v1')} from the next time you start it")
 
@@ -277,11 +308,11 @@ class Wiring:
                 return
             onward = onward or self._onward(route, default)
             text = _dotenv_set(text, var, self.url(route, "OpenClaw"))
-        no_proxy = self._no_proxy({v: _dotenv_value(text, v) for v in _PROXY_VARS})
-        if no_proxy:
-            text = _dotenv_set(text, "NO_PROXY", no_proxy)
+        also = self._no_proxy({v: _dotenv_value(text, v) for v in _PROXY_VARS})
+        if also:
+            text = _dotenv_set(text, "NO_PROXY", also["NO_PROXY"])
         self._write("OpenClaw", path, text, f"calls go through {self.base}{onward} the next time its gateway starts",
-                    no_proxy=no_proxy)
+                    also=also)
 
     def cursor(self) -> None:
         path = self.home / ".cursor" / "hooks.json"
@@ -358,6 +389,42 @@ _CLOUDS = {"CLAUDE_CODE_USE_BEDROCK": "Amazon Bedrock", "CLAUDE_CODE_USE_VERTEX"
 _PROXY_VARS = tuple(w for v in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY") for w in (v, v.lower()))
 _PROFILES = (".zshenv", ".zprofile", ".zshrc", ".bash_profile", ".bash_login", ".profile", ".bashrc",
              ".config/fish/config.fish")
+
+
+def _cloud(env: dict[str, Any]) -> str | None:
+    """The cloud whose own service Claude Code is set to use, if any."""
+    return next((name for var, name in _CLOUDS.items()
+                 if str(env.get(var) or os.environ.get(var) or "0").lower() not in ("0", "false", "")), None)
+
+
+def direct_command(data_dir: Path) -> str:
+    """How to start a Claude Code session that can use Remote Control."""
+    path, home = str(data_dir / DIRECT_FILE), str(Path.home())
+    if os.name == "nt":
+        path = f'"{path}"' if " " in path else path
+    elif path.startswith(home + os.sep) and shell_quote(path) == path:
+        path = "~" + path[len(home):]
+    else:
+        path = shell_quote(path)
+    return f"claude --settings {path} --remote-control"
+
+
+def _wrote(data_dir: Path, file: Path | str) -> dict[str, set[str]]:
+    """The variables besides the address that `setup` or `join` ever wrote into ``file``, with their values."""
+    try:
+        rows = json.loads((data_dir / MANIFEST).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return _also(rows if isinstance(rows, list) else [], str(file))
+
+
+def _also(rows: list[Any], file: str) -> dict[str, set[str]]:
+    out: dict[str, set[str]] = {}
+    for r in rows:
+        if isinstance(r, dict) and r.get("file") == file and isinstance(r.get("also"), dict):
+            for var, value in r["also"].items():
+                out.setdefault(var, set()).add(value)
+    return out
 
 
 def _bases(data_dir: Path) -> set[str]:
@@ -519,9 +586,7 @@ def undo(data_dir: Path) -> list[str]:
             if current is not None and wrote and _sha(current) != wrote:
                 before = Path(c["backup"]).read_text(encoding="utf-8") if c.get("backup") else None
                 bases = {x.get("base") for x in changes if isinstance(x, dict) and x.get("file") == f and x.get("base")}
-                ours = {x["no_proxy"] for x in changes
-                        if isinstance(x, dict) and x.get("file") == f and x.get("no_proxy")}
-                kept = _take_out(str(tool), target, current, before, bases, data_dir, ours)
+                kept = _take_out(str(tool), target, current, before, bases, data_dir, _also(changes, f))
                 if kept is None:
                     done.append(f"{tool}: {target} was changed since, so it was left as it is; take the Haltdog "
                                 "address and `haltdog hook` out of it by hand")
@@ -543,6 +608,7 @@ def undo(data_dir: Path) -> list[str]:
         except (OSError, ValueError) as exc:
             done.append(f"{tool}: could not restore {target} ({exc})")
     path.unlink(missing_ok=True)
+    (data_dir / DIRECT_FILE).unlink(missing_ok=True)
     return done
 
 
@@ -556,9 +622,10 @@ def _is_our_hook(h: Any) -> bool:
 
 
 def _take_out(tool: str, target: Path, current: str, before: str | None, bases: set[str],
-              data_dir: Path | None = None, no_proxy: set[str] = frozenset()) -> str | None:  # type: ignore[assignment]
-    """``current`` without what Haltdog put in (as it was in ``before`` where it had a value), "" to remove a file
-    only Haltdog wrote, or None when it cannot be read."""
+              data_dir: Path | None = None, wrote: dict[str, set[str]] | None = None) -> str | None:
+    """``current`` without what Haltdog put in (as it was in ``before`` where it had a value; ``wrote`` holds its
+    variables besides the address), "" to remove a file only Haltdog wrote, or None when it cannot be read."""
+    wrote = wrote or {}
     if tool == "Copilot CLI":
         return ""  # hooks/haltdog.json is Haltdog's own file
     if tool in ("Claude Code", "Cursor", "Windsurf"):
@@ -575,11 +642,12 @@ def _take_out(tool: str, target: Path, current: str, before: str | None, bases: 
                         env["ANTHROPIC_BASE_URL"] = old_env["ANTHROPIC_BASE_URL"]
                     else:
                         env.pop("ANTHROPIC_BASE_URL", None)
-                if env.get("NO_PROXY") in no_proxy:
-                    if "NO_PROXY" in old_env:
-                        env["NO_PROXY"] = old_env["NO_PROXY"]
-                    else:
-                        env.pop("NO_PROXY")
+                for var, values in wrote.items():
+                    if env.get(var) in values:
+                        if var in old_env:
+                            env[var] = old_env[var]
+                        else:
+                            env.pop(var)
                 headers = env.get("ANTHROPIC_CUSTOM_HEADERS")
                 if isinstance(headers, str):
                     lines = [ln for ln in headers.splitlines()
@@ -633,7 +701,7 @@ def _take_out(tool: str, target: Path, current: str, before: str | None, bases: 
         for line in current.splitlines(keepends=True):
             m = re.match(r"\s*(?:export\s+)?([A-Za-z_]\w*)\s*=\s*\"?([^\"\n]*)", line)
             if m and (m.group(1) in names and _ours_url(m.group(2).strip(), bases)
-                      or m.group(1) == "NO_PROXY" and m.group(2).strip() in no_proxy):
+                      or m.group(2).strip() in wrote.get(m.group(1), ())):
                 prev = next((ln for ln in old_lines
                              if re.match(rf"\s*(?:export\s+)?{m.group(1)}\s*=", ln)), None)
                 if prev is not None:

@@ -186,9 +186,11 @@ def _header_lines(existing: str, ours: dict[str, str]) -> str:
 
 
 def env_lines(base: str, shell: str, *, fail_open: bool, project: dict[str, str] | None = None,
-              existing_headers: str = "") -> list[str]:
+              existing_headers: str = "", small: str = "") -> list[str]:
     """Shell lines that point agents at Haltdog, or (fail-open, proxy down) clear them so agents go direct.
-    ``project`` adds Claude Code's ANTHROPIC_CUSTOM_HEADERS so its calls carry the project (and agent) name."""
+    ``project`` adds Claude Code's ANTHROPIC_CUSTOM_HEADERS so its calls carry the project (and agent) name, ``small``
+    names the model of its small background work (wire.SMALL_CLAUDE)."""
+    from . import wire
     from .failopen import healthy
 
     base = base.rstrip("/").replace("//0.0.0.0:", "//127.0.0.1:").replace("//[::]:", "//127.0.0.1:")
@@ -212,6 +214,9 @@ def env_lines(base: str, shell: str, *, fail_open: bool, project: dict[str, str]
         for var in ("NO_PROXY", *(["no_proxy"] if os.environ.get("no_proxy") and shell == "sh" else [])):
             out.append(f"$env:{var} = '{no_proxy}'" if shell == "powershell" else f'set "{var}={no_proxy}"'
                        if shell == "cmd" else f"export {var}='{no_proxy}'")
+    if small and up:
+        out.append({"powershell": f'$env:{wire.SMALL_VAR} = "{small}"', "cmd": f"set {wire.SMALL_VAR}={small}"}.get(
+            shell, f"export {wire.SMALL_VAR}={small}"))
     for var, route in ENV_ROUTES.items():
         if shell == "powershell":
             out.append(f'$env:{var} = "{base}{route}"' if up else f"Remove-Item Env:{var} -ErrorAction SilentlyContinue")
@@ -275,8 +280,16 @@ def _env(args: argparse.Namespace) -> None:
     project = {} if args.no_project else project_here()
     if args.project:
         project["project"] = _NAME_OK.sub("", args.project)[:64].strip()
-    print("\n".join(env_lines(args.url or load_settings().dashboard_url, shell, fail_open=args.fail_open,
-                              project=project, existing_headers=os.environ.get("ANTHROPIC_CUSTOM_HEADERS", ""))))
+    from . import wire
+
+    settings = load_settings()
+    small = {}
+    if not args.url:  # another computer's Haltdog may send Claude's calls somewhere else than to Anthropic
+        w = wire.Wiring(Path.home(), settings.data_dir, settings.dashboard_url, providers=dict(settings.providers))
+        small = w.small_model({**os.environ, "ANTHROPIC_BASE_URL": w.url("/anthropic")})
+    print("\n".join(env_lines(args.url or settings.dashboard_url, shell, fail_open=args.fail_open,
+                              project=project, existing_headers=os.environ.get("ANTHROPIC_CUSTOM_HEADERS", ""),
+                              small=small.get(wire.SMALL_VAR, ""))))
 
 
 def _report(title: str, lines: list[str]) -> None:
@@ -386,7 +399,7 @@ def _setup(args: argparse.Namespace) -> None:
     if not args.no_agents and up:
         w = wire.Wiring(home, settings.data_dir, base, providers=dict(settings.providers))
         changes = w.run()
-        lines += [f"{c.tool}: {c.what}" for c in changes] + w.notes
+        lines += [f"{c.tool}: {c.what}" for c in changes] + w.notes + w.tips
         if not changes and not w.notes:
             lines.append("No agent settings needed changing (already set up, or no known agent installed yet).")
         # R3-01: say plainly what a hook-only tool leaves out, so nobody thinks Cursor's chat has a budget
@@ -478,7 +491,7 @@ def _join(args: argparse.Namespace) -> None:
         sys.exit(f"  {url} did not answer ({exc}).")
     w = wire.Wiring(home, settings.data_dir, url, machine=name)
     changes = w.run(tools)
-    lines = [f"{c.tool}: {c.what}" for c in changes] + w.notes
+    lines = [f"{c.tool}: {c.what}" for c in changes] + w.notes + w.tips
     if not tools:
         lines.append("No agent found here yet. Run this again after installing one, or point it at "
                      f"{url}/anthropic or {url}/openai/v1.")

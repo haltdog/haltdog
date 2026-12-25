@@ -54,6 +54,11 @@ every file back and stops the start at login. Through npx it installs Haltdog fo
   addresses are kept in `~/.haltdog/upstreams.json`.
 - **Codex signed in with a ChatGPT plan** works as it does with an API key: those calls go on to the address OpenAI
   names for them. They count as subscription use, not as money spent.
+- **Claude Code's Remote Control** (steering a session from your phone or claude.ai) works only in a session that
+  talks to Anthropic directly. Start one with `claude --settings ~/.haltdog/claude-direct.json --remote-control`: the
+  hook still checks its commands, but budgets and loop stops don't cover it. With a claude.ai plan, Claude Code also
+  moves its small background work (titles, reading web pages) to the main model behind any other address; `setup`
+  names the Haiku model for it (`ANTHROPIC_DEFAULT_HAIKU_MODEL`), unless you named one.
 - **On a company network** run `setup` in a terminal where the proxy is set (`HTTPS_PROXY`, `NO_PROXY`). The Haltdog
   that starts at login goes out the same way, and agents are told to reach Haltdog itself directly (`NO_PROXY` in
   their own settings). Certificates this computer trusts are trusted; `NODE_EXTRA_CA_CERTS` adds one and

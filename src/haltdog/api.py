@@ -390,7 +390,7 @@ async def connect_agent(body: ConnectIn, request: Request) -> dict[str, Any]:
         raise HTTPException(400, " ".join(notes)[:300])
     await wd.repo.audit("dashboard", "agent_connected", {"tool": tool, "changed": [c.what for c in changes][:10]})
     report = await wd.run_selfcheck(by="dashboard")
-    return {"tool": tool, "changed": [c.what for c in changes], "notes": notes, "selfcheck": report.public()}
+    return {"tool": tool, "changed": [c.what for c in changes], "notes": notes + w.tips, "selfcheck": report.public()}
 
 
 class ReconnectIn(BaseModel):

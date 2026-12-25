@@ -4,6 +4,9 @@
 
 ### Added
 
+- **Remote Control next to Haltdog.** Claude Code offers it only in a session that talks to Anthropic directly, so it
+  was gone, without a word, once Claude Code was connected. Setup now says so and keeps a settings file for starting
+  one: `claude --settings ~/.haltdog/claude-direct.json --remote-control`. The hook still checks its commands.
 - **The first setup ends in the dashboard.** `haltdog setup` opens it in the browser, unlocked, once your agents are
   connected; only the first time, and not over SSH, in a script or with `--no-open`.
 - **Connected with one click from the first screen.** A new dashboard finds the agent tools on this computer and leads
@@ -62,6 +65,9 @@
 
 ### Safer
 
+- **An agent can't start another one around Haltdog** (X10). `claude --settings` or `codex -c` with the provider's own
+  address, and a project's `.claude/settings.local.json` or `.codex/config.toml` that sends the next sessions there,
+  now ask a person first, as unsetting the variable already did.
 - **Report cards opened by themselves can run no script.** The pictures to share (stop card, weekly card, badge) are
   SVG files, which can hold scripts; they now carry a policy that allows none.
 - **The dashboard runs only its own scripts and can't be framed.** Its pages send a content security policy: agents
@@ -101,6 +107,10 @@
   thirty times. Haiku 5.5 costs five times as much above 100,000 prompt tokens, and Opus 4 and 4.1 three times what was
   counted. Now also counted as charged: fast mode (Claude Code's `/fast` costs twice as much), OpenAI's Fast, Ultrafast
   and Flex tiers and its cache writes (GPT-5.6 on), US-only inference, and the web searches a provider makes itself.
+- **Claude Code on a claude.ai plan no longer uses it up faster through Haltdog.** Behind any address but Anthropic's
+  own, Claude Code moves its small background work (session titles, reading web pages) from Haiku to the main model.
+  Setup now names the Haiku model for it, and the self-check adds that to a Claude Code connected before. A model you
+  named is left alone; undo takes ours out.
 - **Behind a company's proxy agents keep their models.** `haltdog setup` pointed Claude Code and Codex at this
   computer, and they sent those calls to the proxy, which can't reach it: every call failed. Setup now adds Haltdog to
   `NO_PROXY` in each tool's own settings (undo takes it out; `haltdog env` and the framework adapters do the same),
