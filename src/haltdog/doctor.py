@@ -207,13 +207,8 @@ def port_state(host: str, port: int) -> dict | None | str:
 
 
 def start_command(env: Mapping[str, str] | None = None) -> str:
-    """How to start Haltdog from here (D4B2-P2-01): `npx haltdog run` for someone who has npx but no haltdog
-    command (or ran doctor through npx), else `haltdog run`."""
-    env = os.environ if env is None else env
-    through_npx = "npm/" in (env.get("npm_config_user_agent") or "") or bool(env.get("npm_execpath"))
-    if through_npx or (shutil.which("npx") and not shutil.which(brand.SLUG)):
-        return f"npx {brand.SLUG} run"
-    return f"{brand.SLUG} run"
+    """How to start Haltdog from here."""
+    return brand.command("run", env)
 
 
 def _wired_tools(data_dir: Path) -> list[str]:
@@ -250,8 +245,8 @@ def _server(settings, env: Mapping[str, str] | None = None) -> list[Check]:
         wired = _wired_tools(Path(settings.data_dir))
         if _service_installed():
             # set to start at login, yet not running: on a Mac, setup run again could leave it so before 0.3.3
-            fix = (f"Start it again: {brand.SLUG} service install   (or npx -y {brand.SLUG} service install; to go "
-                   f"direct instead: {brand.SLUG} setup --undo)")
+            fix = (f"Start it again: {brand.command('service install', env)}   (to go direct instead: "
+                   f"{brand.command('setup --undo', env)})")
         else:
             fix = f"Start it: {start_command(env)}   (to start it at every login: npx {brand.SLUG} setup)"
         who = (f"{', '.join(wired)} {'is' if len(wired) == 1 else 'are'} connected to it and can't reach "
@@ -396,7 +391,7 @@ def _selfcheck(settings, env: dict[str, str]) -> list[Check]:
         return out + [Check("Connected agents", WARN, f"could not be checked ({exc.__class__.__name__})")]
     for item in items:
         out.append(Check(f"Connected: {item.name}", OK if item.ok else WARN, item.detail, "" if item.ok else
-                         "Open Settings > Self-check and press Connect again, or run: haltdog setup"))
+                         f"Open Settings > Self-check and press Connect again, or run: {brand.command('setup')}"))
     return out
 
 

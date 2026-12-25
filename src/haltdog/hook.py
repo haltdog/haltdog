@@ -621,11 +621,11 @@ def session_start(event: dict[str, Any], env: Any = None, check: Any = None) -> 
         return None
     where = f"{parts.scheme}://{parts.netloc}"
     local = parts.hostname in ("127.0.0.1", "localhost", "::1")
-    start = (f"start it with `{brand.SLUG} service install` (or `npx -y {brand.SLUG} service install`)" if local
+    start = (f"start it with `{brand.command('service install')}`" if local
              else f"start it on the computer at {parts.hostname}")
     return {"systemMessage": f"{brand.NAME} isn't answering at {where}, and Claude Code sends its model calls there, "
                              f"so they will fail. To fix: {start}. To go direct instead: "
-                             f"`{brand.SLUG} {'setup' if local else 'join'} --undo`."}
+                             f"`{brand.command('setup --undo' if local else 'join --undo')}`."}
 
 
 def main(stdin: TextIO | None = None, stdout: TextIO | None = None, stderr: TextIO | None = None) -> int:

@@ -15,7 +15,9 @@ version for you, using the first of these it finds:
 
 1. [uv](https://docs.astral.sh/uv/) (`uvx`), the fastest;
 2. [pipx](https://pipx.pypa.io/);
-3. Python 3.11 or newer: it makes a private virtual environment once, in your cache folder.
+3. Python 3.11 or newer: it makes a private virtual environment once, in your cache folder;
+4. none of them: it downloads one fixed version of uv from pypi.org (checked by its SHA-256), which brings its own
+   Python. Both stay in Haltdog's own folder. `HALTDOG_NPX_DOWNLOAD=0` turns this off.
 
 `npx haltdog@0.3.3` runs haltdog 0.3.3. Set `HALTDOG_NPX_RUNNER` to `uvx`, `pipx` or `venv` to pick one, and
 `HALTDOG_PYTHON` to choose the Python it uses.

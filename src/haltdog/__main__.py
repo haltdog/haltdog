@@ -301,10 +301,11 @@ def _answers(base: str, wait_s: float = 20.0, not_boot: str | None = None) -> bo
 def _setup(args: argparse.Namespace) -> None:
     """This computer: start at login, and every agent installed here goes through Haltdog. Nothing to edit."""
     from . import service, wire
-    from .config import load_settings
+    from .config import load_settings, own_data_dir
 
     settings = load_settings()
     home = Path.home()
+    own_data_dir(settings.data_dir)
     if args.undo:
         lines = [service.uninstall(home)] + (wire.undo(settings.data_dir) or ["no agent settings to put back"])
         _report(f"{brand.NAME} is off for this computer's agents.", lines)
@@ -314,14 +315,24 @@ def _setup(args: argparse.Namespace) -> None:
     up = True
     if not args.no_service:
         before = _boot(base)  # a Haltdog already running here: setup run again, or an upgrade
-        lines.append(service.install(home, settings.data_dir, ["--lan"] if args.lan else []))
-        up = _answers(base, not_boot=before)
+        said = service.install(home, settings.data_dir, ["--lan"] if args.lan else [])
+        lines.append(said)
+        started = said.startswith("Starts")
+        # not started (no systemd, say): one that was started by hand will do
+        up = _answers(base, not_boot=before) if started else _answers(base, wait_s=3.0)
         if not up:
+            log = settings.data_dir / "haltdog.log"
             lines.append(f"{brand.NAME} did not answer at {base} yet, so no agent was changed (they would lose "
-                         f"their models). Its log: {settings.data_dir / 'haltdog.log'}. Run setup again once it runs.")
-            if before is not None:
+                         f"their models)." + (f" Its log: {log}." if log.exists() else f" Its log: `journalctl --user "
+                         f"-u {brand.SLUG}`." if started and sys.platform == "linux" else "")
+                         + (" Run setup again once it runs." if started else ""))
+            if started and before is not None:
                 lines.append(f"Another {brand.NAME} was already answering there. If you started it yourself "
                              f"(`{brand.SLUG} run`), stop it, then run setup again.")
+            if not started:
+                lines.append(f"Then, while it runs, connect the agents from another terminal: {brand.command('setup')}")
+            _report(f"{brand.NAME} is not running yet, so this computer is not set up.", lines)
+            sys.exit(1)
     if not args.no_agents and up:
         w = wire.Wiring(home, settings.data_dir, base)
         changes = w.run()
@@ -341,7 +352,8 @@ def _setup(args: argparse.Namespace) -> None:
         addrs = ", ".join(f"http://{ip}:{settings.port}" for ip in lan_addresses())
         lines.append(f"Other computers can use it at {addrs or 'this computer'}: on each, run `npx {brand.SLUG} join`.")
         lines.append(f"Dashboard password for other computers: {LanAccess(settings.data_dir).password}")
-    lines.append(f"Agent office: http://127.0.0.1:{settings.port}/office   ·   undo all: {brand.SLUG} setup --undo")
+    lines.append(f"Agent office: http://127.0.0.1:{settings.port}/office   ·   undo all: "
+                 f"{brand.command('setup --undo')}")
     _report(f"{brand.NAME} is set up on this computer.", lines)
 
 
@@ -416,7 +428,7 @@ def _join(args: argparse.Namespace) -> None:
     lines.append(f"Watch them in the agent office: {reply.get('office') or url + '/office'} "
                  f"(on {reply.get('name') or 'that computer'})")
     lines.append(f"While that computer is off or asleep, agents here cannot reach their models. "
-                 f"Undo: {brand.SLUG} join --undo")
+                 f"Undo: {brand.command('join --undo')}")
     _report(f"{name} joined {brand.NAME} at {url}.", lines)
 
 
@@ -486,7 +498,7 @@ def _update(args: argparse.Namespace) -> None:
         hand = updates.by_hand(version, container=os.environ.get(f"{brand.ENV_PREFIX}IN_CONTAINER") == "1",
                                source=updates.from_source(python), temporary=not own and wire.temporary_install())
         if hand or args.check:
-            print(hand or f"To update: {brand.SLUG} update")
+            print(hand or f"To update: {brand.command('update')}")
             return
         print("Installing it...")
         updates.install(version, python=python, current=current)
@@ -505,7 +517,8 @@ def _update(args: argparse.Namespace) -> None:
         sys.exit(f"{brand.NAME} {version} did not answer at {base} after the update, so {current} was put back and is "
                  f"running. The log says why: {log}")
     sys.exit(f"{brand.NAME} does not answer at {base} after the update. Its log: {log}. Start it again with "
-             f"`{brand.SLUG} service install`, or let the agents go direct with `{brand.SLUG} setup --undo`.")
+             f"`{brand.command('service install')}`, or let the agents go direct with "
+             f"`{brand.command('setup --undo')}`.")
 
 
 def main(argv: list[str] | None = None) -> None:

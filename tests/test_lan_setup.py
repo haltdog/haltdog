@@ -3,6 +3,8 @@ the network with nothing typed by hand, the dashboard asks other computers for a
 an agent's settings can be put back."""
 
 import json
+import os
+from pathlib import Path
 
 import httpx
 import pytest
@@ -198,7 +200,10 @@ def _setup(monkeypatch, tmp_path, answers):
 
 
 def test_setup_leaves_agents_alone_when_haltdog_did_not_start(monkeypatch, tmp_path, capsys):
-    home = _setup(monkeypatch, tmp_path, answers=False)
+    with pytest.raises(SystemExit) as stop:
+        _setup(monkeypatch, tmp_path, answers=False)
+    home = Path(os.environ["HOME"])
+    assert stop.value.code == 1  # a script that runs setup sees that it did not work
     assert "ANTHROPIC_BASE_URL" not in (home / ".claude" / "settings.json").read_text()
     assert "no agent was changed" in capsys.readouterr().out
 

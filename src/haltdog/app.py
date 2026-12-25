@@ -19,7 +19,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 
 from . import __version__, apikey, brand, redact
-from .config import ProviderConfig, Settings, load_settings
+from .config import ProviderConfig, Settings, load_settings, own_data_dir
 from .core import Watchdog
 from .demo.fake_upstream import create_fake_app
 from .demo.runner import DemoController
@@ -131,7 +131,7 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
                alert_transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
     settings = settings or load_settings()
     _redact_logs(settings)
-    settings.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)  # holds prompts and audit data: owner only
+    own_data_dir(settings.data_dir)
     for name in settings.providers:
         if name in RESERVED:
             raise ValueError(f"provider name '{name}' is reserved")

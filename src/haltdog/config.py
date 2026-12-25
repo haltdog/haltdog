@@ -346,6 +346,20 @@ def _say_problem(exc: Exception) -> str:
     return text[:300] + ("…" if len(text) > 300 else "")
 
 
+def own_data_dir(path: Path) -> None:
+    """The data folder holds snippets of prompts and the audit log: only its owner may read it. Earlier versions'
+    setup could leave ~/.haltdog readable by the computer's other users. A folder chosen with HALTDOG_DATA_DIR keeps
+    the permissions it was given (doctor mentions them)."""
+    try:
+        path.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if os.name == "posix" and path == Path.home() / f".{brand.SLUG}":
+            st = path.stat()
+            if st.st_uid == os.getuid() and st.st_mode & 0o077:
+                os.chmod(path, 0o700)
+    except (OSError, RuntimeError):
+        pass  # the writable check says what is wrong
+
+
 def load_settings_for_service(env: dict[str, str] | None = None, **overrides: Any) -> Settings:
     """Settings for Haltdog running as a service. A typo in haltdog.yaml must not stop it: launchd or systemd would
     start it again and again, and every agent `setup` connected would lose its models meanwhile. So it runs on the

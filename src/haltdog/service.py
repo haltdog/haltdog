@@ -56,6 +56,10 @@ def _wait(done: Callable[[], bool], sleep: Sleeper, seconds: float, step: float 
     return done()
 
 
+def _wsl() -> bool:
+    return hasattr(os, "uname") and "microsoft" in os.uname().release.lower()
+
+
 def launchd_plist(cmd: list[str], data_dir: Path) -> str:
     args = "".join(f"\n    <string>{escape(a)}</string>" for a in cmd)
     log = escape(str(data_dir / "haltdog.log"))
@@ -114,7 +118,7 @@ def install(home: Path, data_dir: Path, extra: list[str], *, run: Runner = _run,
     if platform == "macos":
         path = home / "Library" / "LaunchAgents" / f"{LABEL}.plist"
         path.parent.mkdir(parents=True, exist_ok=True)
-        data_dir.mkdir(parents=True, exist_ok=True)
+        data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         uid = str(os.getuid()) if hasattr(os, "getuid") else "501"
         domain = f"gui/{uid}"
         target = f"{domain}/{LABEL}"
@@ -152,8 +156,10 @@ def install(home: Path, data_dir: Path, extra: list[str], *, run: Runner = _run,
                      ["systemctl", "--user", "restart", f"{brand.SLUG}.service"]):
             code, out = run(step)
             if code != 0:
+                wsl = (" On WSL, systemd starts it for you: put `[boot]` and `systemd=true` in /etc/wsl.conf, run "
+                       "`wsl --shutdown` in Windows, then run setup again." if _wsl() else "")
                 return (f"Wrote {path}, but systemd did not start it ({out[:160]}). Without systemd, start it with "
-                        f"`{brand.SLUG} run`.")
+                        f"`{brand.command('run')}`.{wsl}")
         run(["loginctl", "enable-linger", os.environ.get("USER", "")])  # keep running after logout, if allowed
         return f"Starts with your login and restarts if it stops (systemd user service {path.name})."
     if platform == "windows":
@@ -164,7 +170,7 @@ def install(home: Path, data_dir: Path, extra: list[str], *, run: Runner = _run,
         run(["schtasks", "/End", "/TN", brand.NAME])  # /Run does nothing while an older copy runs
         run(["schtasks", "/Run", "/TN", brand.NAME])
         return f"Starts when you sign in to Windows (Task Scheduler: {brand.NAME})."
-    return "This system has no service manager Haltdog knows; start it with `haltdog run`."
+    return f"This system has no service manager {brand.NAME} knows; start it with `{brand.command('run')}`."
 
 
 def uninstall(home: Path, *, run: Runner = _run, platform: str | None = None) -> str:

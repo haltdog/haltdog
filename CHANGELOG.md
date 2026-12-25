@@ -38,6 +38,11 @@
   dashboard only on this computer, unlocked, and in the audit log (`update_started`, `update_installed`,
   `update_failed`). Docker and a source checkout are told what to run instead. `POST /api/v1/updates/check` and
   `/api/v1/updates/install`.
+- **`npx haltdog setup` on a computer without Python.** With no uv, pipx or Python 3.11 the launcher used to stop and
+  ask for one. It now gets one fixed version of uv from pypi.org, checked by its SHA-256, and uv brings a Python;
+  both stay in Haltdog's own folder (about 50 MB to download, once; `HALTDOG_NPX_DOWNLOAD=0` turns it off). It also
+  finds Python 3.14 and 3.15, and on a Mac no longer runs Apple's `/usr/bin/python3` stub, which opened a window
+  offering the developer tools.
 - **What each agent is doing now.** The Agent office says it live, in plain words: Thinking, Editing cart.py, Running
   tests: npm test, Searching for…, or that it gave its answer. An agent whose first call is still with the model has a
   desk at once, and one long answer no longer reads as idle. Kept in memory only and masked; with record level 0 it
@@ -78,6 +83,15 @@
 - **`haltdog setup` again on Linux and Windows runs the new version.** A copy already running was left as it was, so
   an upgrade or `--lan` waited for the next login; since 0.3.3 setup noticed, but only said "did not answer" and
   connected no new agents. It now restarts the service, and the new copy waits for the old one to let go of the port.
+- **Setup says "is set up" only when it is.** When Haltdog could not be started, setup said so in the middle of a
+  report headed "Haltdog is set up on this computer". It now says it is not running yet and what to do, and exits
+  with 1. Without systemd (WSL, containers), a Haltdog started by hand is used and the agents are connected, where
+  0.3.3 refused; on WSL it says how to turn systemd on.
+- **The data folder is private from the first minute.** Setup on a Mac, and `npx haltdog setup` with its own
+  environment, could create `~/.haltdog` readable by the computer's other users. It is made for its owner only, and
+  an existing `~/.haltdog` is put right at the next start. A folder set with `HALTDOG_DATA_DIR` is left as it is.
+- `npx haltdog doctor`, `update` and the others run the copy that setup installed instead of downloading a second one,
+  and the commands Haltdog suggests start with `npx` where `haltdog` alone is not a command.
 - `haltdog service install` (the fix doctor and Claude Code now suggest) keeps `--lan` when the entry it replaces had
   it, reads a broken haltdog.yaml the way the service does, and waits until the new run answers before it says so.
 - `haltdog doctor`: Haltdog stopped while agents are connected to it is a failure that names them, and when it is

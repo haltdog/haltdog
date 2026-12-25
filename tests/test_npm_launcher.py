@@ -184,3 +184,131 @@ exit 9
     assert json.loads(r.stdout)["argv"] == ["service", "install"]
     assert (tmp_path / "data" / "runtime" / PACKAGE["version"] / "bin" / "haltdog").exists()
     assert not (tmp_path / "cache").exists()
+
+
+# ---------------------------------------------------------------- a computer with no Python and no uv
+UV_JS = ROOT / "packages" / "npm" / "lib" / "uv.js"
+UV_VERSION = next(line.split('"')[1] for line in UV_JS.read_text().splitlines() if line.startswith("const UV = "))
+
+
+@pytest.fixture
+def bare_dir(tmp_path):
+    folder = tmp_path / "bare"
+    folder.mkdir()
+    for tool in ("sh", "basename", "dirname", "mkdir", "chmod", "cat"):
+        os.symlink(shutil.which(tool), folder / tool)
+    return folder
+
+
+def _uv_already_here(root: Path) -> None:
+    """A stand-in for the uv the launcher gets: `uv venv ... DIR` makes DIR/bin/python and DIR/bin/haltdog."""
+    folder = root / f"uv-{UV_VERSION}"
+    folder.mkdir(parents=True)
+    fake(folder, "uv", """#!/bin/sh
+echo "$@ | $UV_PYTHON_INSTALL_DIR" >> "$HOME/uv.log"
+for dir in "$@"; do :; done
+mkdir -p "$dir/bin"
+printf '#!/bin/sh\\necho "$@" >> "$HOME/pip.log"\\n' > "$dir/bin/python"
+printf '#!/bin/sh\\necho "ran $*"\\n' > "$dir/bin/haltdog"
+chmod +x "$dir/bin/python" "$dir/bin/haltdog"
+""")
+
+
+def test_with_nothing_installed_uv_brings_the_python(tmp_path, bare_dir):
+    runtime = tmp_path / "data" / "runtime"
+    _uv_already_here(runtime)
+    r = run(tmp_path, ["setup", "--lan"], path_dirs=[bare_dir], HALTDOG_DATA_DIR=str(tmp_path / "data"))
+    assert r.returncode == 0 and r.stdout == "ran setup --lan\n", r.stderr
+    log = (tmp_path / "uv.log").read_text()
+    assert "--managed-python" in log and f"{runtime / PACKAGE['version']} | {runtime / 'python'}" in log
+    assert f"haltdog=={PACKAGE['version']}" in (tmp_path / "pip.log").read_text()
+    again = run(tmp_path, ["setup"], path_dirs=[bare_dir], HALTDOG_DATA_DIR=str(tmp_path / "data"))
+    assert again.stdout == "ran setup\n" and (tmp_path / "uv.log").read_text() == log  # once
+
+
+def test_a_download_that_is_not_that_uv_is_refused(tmp_path, bare_dir):
+    import functools
+    import http.server
+    import threading
+
+    listing = json.loads(subprocess.run([NODE, "-p", f"JSON.stringify(require({json.dumps(str(UV_JS))}).FILES)"],
+                                        capture_output=True, text=True, check=True).stdout)
+    assert {"darwin-arm64", "darwin-x64", "linux-x64", "linux-arm64", "win32-x64"} <= set(listing)
+    for name, sha in listing.values():
+        assert f"uv-{UV_VERSION}-" in name and len(sha) == 64
+        (tmp_path / "www" / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / "www" / name).write_bytes(b"not uv")
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(tmp_path / "www"))
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        r = run(tmp_path, ["run"], path_dirs=[bare_dir],
+                HALTDOG_NPX_UV_BASE=f"http://127.0.0.1:{httpd.server_address[1]}/")
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+    assert r.returncode == 1 and r.stdout == ""
+    assert f"not uv {UV_VERSION}" in r.stderr and "docs.astral.sh/uv" in r.stderr
+    assert not list((tmp_path / "cache").rglob("uv"))
+
+
+def test_getting_uv_can_be_turned_off(tmp_path, bare_dir):
+    r = run(tmp_path, ["run"], path_dirs=[bare_dir], HALTDOG_NPX_DOWNLOAD="0")
+    assert r.returncode == 1 and "getting uv" not in r.stderr and "Python 3.11 or newer, or uv" in r.stderr
+
+
+@pytest.mark.parametrize("deflate", [True, False])
+def test_uv_is_taken_out_of_its_wheel(tmp_path, deflate):
+    import zipfile
+
+    body = os.urandom(5000) + b"uv" * 5000
+    with zipfile.ZipFile(tmp_path / "w.whl", "w", zipfile.ZIP_DEFLATED if deflate else zipfile.ZIP_STORED) as z:
+        z.writestr("uv/__init__.py", "x")
+        z.writestr("uv-1.data/scripts/uv", body)
+        z.writestr("uv-1.data/scripts/uvx", "other")
+        z.comment = b"a comment"
+    js = (f"process.stdout.write(require({json.dumps(str(UV_JS))}).unzipOne("
+          f"require('fs').readFileSync({json.dumps(str(tmp_path / 'w.whl'))}), '/scripts/uv'))")
+    assert subprocess.run([NODE, "-e", js], capture_output=True, check=True).stdout == body
+
+
+def test_a_mac_without_developer_tools_gets_no_install_window(tmp_path):
+    """/usr/bin/python3 there is a stub that opens Apple's installer; it is never Python 3.11, so it isn't run."""
+    pre = tmp_path / "mac.js"
+    pre.write_text("Object.defineProperty(process, 'platform', { value: 'darwin' });\n"
+                   "const cp = require('child_process'); const real = cp.spawnSync;\n"
+                   "cp.spawnSync = (c, a, o) => { process.stderr.write(`RAN ${c}\\n`);"
+                   " return { status: 1, stdout: '' }; };\n")
+    env = {"HOME": str(tmp_path), "HALTDOG_NPX_HOME": str(tmp_path / "cache"), "HALTDOG_NPX_DOWNLOAD": "0"}
+
+    def ran(path):
+        r = subprocess.run([NODE, "-r", str(pre), str(LAUNCHER), "run"], capture_output=True, text=True,
+                           env={**env, "PATH": path}, timeout=60)
+        return r.stderr.split("\n")
+    assert "RAN python3.13" in ran("/usr/bin") and "RAN python3" not in ran("/usr/bin")
+    brew = tmp_path / "brew"
+    brew.mkdir()
+    fake(brew, "python3")
+    assert "RAN python3" in ran(f"{brew}:/usr/bin")
+
+
+def test_after_setup_npx_runs_that_copy_and_the_data_folder_is_private(tmp_path, bare_dir):
+    data = tmp_path / "data"
+    _uv_already_here(tmp_path / "elsewhere")
+    fake(bare_dir, "python3.12", """#!/bin/sh
+if [ "$1" = "-c" ]; then echo True; exit 0; fi
+mkdir -p "$3/bin"
+printf '#!/bin/sh\\nexit 0\\n' > "$3/bin/python"
+printf '#!/bin/sh\\necho "ran $*"\\n' > "$3/bin/haltdog"
+chmod +x "$3/bin/python" "$3/bin/haltdog"
+""")
+    env = {"HALTDOG_DATA_DIR": str(data)}
+    assert run(tmp_path, ["setup"], path_dirs=[bare_dir], **env).stdout == "ran setup\n"
+    assert data.stat().st_mode & 0o777 == 0o700
+    made = data / "runtime" / PACKAGE["version"]
+    made.rename(made.with_name("0.1.0"))  # made by an older launcher, then `haltdog update`
+    r = run(tmp_path, ["doctor"], path_dirs=[bare_dir], **env)
+    assert r.stdout == "ran doctor\n" and "first run only" not in r.stderr
+    assert not (tmp_path / "cache").exists()
+    (made.with_name("0.1.0") / ".installed").write_text("haltdog==0.1.0\n")
+    assert "first run only" in run(tmp_path, ["doctor"], path_dirs=[bare_dir], **env).stderr

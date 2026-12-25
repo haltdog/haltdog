@@ -144,7 +144,8 @@ def test_setup_says_so_when_the_haltdog_already_running_holds_the_port(monkeypat
         return False
 
     monkeypatch.setattr(cli, "_answers", answers)
-    cli.main(["setup"])
+    with pytest.raises(SystemExit):
+        cli.main(["setup"])
     out = capsys.readouterr().out
     assert seen["not_boot"] == "a1b2c3d4e5f6"  # the copy that answered before the restart doesn't count
     assert "no agent was changed" in out and "Another Haltdog was already answering" in out
