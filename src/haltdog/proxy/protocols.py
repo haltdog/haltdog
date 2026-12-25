@@ -233,11 +233,24 @@ def _chat_messages(info: RequestInfo, msgs: list[Any]) -> None:
             if not info.tool_results:
                 info.new_user_text = _text_of(m.get("content"))
             break
-        else:
+        elif role not in _NOTES:
             break
+    msgs = _without_notes(msgs)
     prefix = json.dumps(msgs[:-1], sort_keys=True, default=str) if msgs else ""
     info.prefix_hash = sha(prefix)
     info.new_chars = len(json.dumps(msgs[-1], default=str)) if msgs else 0
+
+
+_NOTES = ("system", "developer")
+
+
+def _without_notes(messages: list[Any]) -> list[Any]:
+    """The conversation up to its newest message from a person or a tool. An agent may add notes of its own after that
+    one: Claude Code does, as messages with the role "system", so what was typed or read is not always the last."""
+    n = len(messages)
+    while n and _dict(messages[n - 1]).get("role") in _NOTES:
+        n -= 1
+    return messages[:n] if n else messages
 
 
 def _end_user(data: dict[str, Any], person_only: bool = False) -> str:
@@ -345,7 +358,15 @@ def _parse_body(info: RequestInfo, protocol: str, kind: str, path: str, data: di
             if m.get("role") == "user":
                 info.first_user_text = _text_of(m.get("content"))
                 break
+        msgs = _without_notes(msgs)
         if msgs and msgs[-1].get("role") == "user":
+            for m in reversed(msgs[:-1]):  # results sent on their own, before what the person typed meanwhile
+                if m.get("role") not in ("user", *_NOTES):
+                    break
+                info.tool_results[:0] = [
+                    ToolResult(text=_text_of(b.get("content")), is_error=b.get("is_error") is True,
+                               tool_use_id=_str(b.get("tool_use_id")), name=names.get(_str(b.get("tool_use_id"))))
+                    for b in _dicts(m.get("content")) if b.get("type") == "tool_result"]
             content = msgs[-1].get("content")
             if isinstance(content, list):
                 for b in content:
@@ -397,8 +418,9 @@ def _parse_body(info: RequestInfo, protocol: str, kind: str, path: str, data: di
                 elif it.get("role") == "user":
                     info.new_user_text = _text_of(it.get("content"))
                     break
-                else:
+                elif it.get("role") not in _NOTES:
                     break
+            items = _without_notes(items)
             prefix = json.dumps(items[:-1], sort_keys=True, default=str)
             info.prefix_hash = sha(info.system_text + prefix)
             info.new_chars = len(json.dumps(items[-1], default=str)) if items else 0

@@ -66,6 +66,9 @@
 
 ### Safer
 
+- **"Stop" and "don't delete anything until I say so" are read again when typed to a new Claude Code.** Claude Code now
+  adds messages of its own after what you typed, always after the first message of a session, and Haltdog looked only at
+  the last one. It reads past them now, for the results of tools as well, and does the same for other agents' notes.
 - **An agent can't start another one around Haltdog** (X10). `claude --settings` or `codex -c` with the provider's own
   address, and a project's `.claude/settings.local.json` or `.codex/config.toml` that sends the next sessions there,
   now ask a person first, as unsetting the variable already did.
