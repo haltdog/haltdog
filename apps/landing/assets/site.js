@@ -94,7 +94,7 @@
     } else { toast("Select the text to copy it."); }
   });
 
-  /* R2-02: what the preview's sidebar opens. Sample data only; Pro and Team items say which plan they are in. */
+  /* R2-02: what the preview's sidebar opens. Sample data only; Pro items say so. */
   function previewViews() {
     function tag(text, cls) { return '<span class="pv-tag' + (cls ? " " + cls : "") + '">' + text + "</span>"; }
     function row(cells) { return "<tr>" + cells.map(function (c) { return "<td>" + c + "</td>"; }).join("") + "</tr>"; }
@@ -128,8 +128,7 @@
           ["Support Bot", meter(0.84, 3), "118", "Customer budget: 2 people held"],
           ["Demo Coder", meter(0.90, 1), "3", tag("Stopped", "red")],
           ["Codex", meter(0.41, 5), "9", "Quiet"],
-        ]) + plan([["Pro", "blue", "Alerts to Slack, Microsoft Teams, Discord and email, chosen per kind of alert."],
-          ["Team · waitlist", "violet", "Which teammates' computers are connected, such as 6 of 8, in one place."]]) + go,
+        ]) + plan([["Pro", "blue", "Alerts to Slack, Microsoft Teams, Discord and email, chosen per kind of alert."]]) + go,
       reports: '<div class="pv-h"><span>Report cards</span><span class="pv-dim">December, sample data</span></div>' +
         '<div class="pv-card pv-report"><div><small>AI spend</small><b>$182.40</b></div><div><small>Saved by stops (est.)</small><b class="g">$611.90</b></div><div><small>Would have cost</small><b>$794.30</b></div></div>' +
         '<div class="pv-card pv-quiet">Haltdog paid for Pro on 3 Dec, 3 days into the month.</div>' +
@@ -140,8 +139,7 @@
         ]) + plan([["Pro", "blue", "The month's report of spend, savings and every stop, sent to your team on the 1st, plus an audit pack your auditor checks offline."]]) + go,
       plan: '<div class="pv-h"><span>Plan</span><span class="pv-dim">Why Pro, if Free already stops runaway agents?</span></div>' +
         plan([["Free", "", "The kill switch, every rule, Telegram and webhook alerts, the dashboard. Unlimited, on your computer, forever."],
-          ["Pro", "blue", "Team alerts in Slack, Teams, Discord and email; night mode; the monthly report and audit pack. Your key arrives the moment you pay."],
-          ["Team · waitlist", "violet", "Up to 15 machines, roles, shared budgets and two-person approval for resumes."]]) + go,
+          ["Pro", "blue", "Team alerts in Slack, Teams, Discord and email; night mode; the monthly report and audit pack. Your key arrives the moment you pay."]]) + go,
     };
   }
 

@@ -34,7 +34,7 @@
     nonce = sessionStorage.getItem("hd_nonce") || "";
   } catch (e) { /* storage off: no key on this page */ }
   if (!/^txn_[a-z0-9]{10,60}$/.test(txn)) {
-    note.textContent = "Your license key appears here right after checkout, in the browser you paid in, and comes by email too.";
+    note.textContent = "Your license key appears here right after checkout, in the browser you paid in. Lost it? Write to support@haltdog.com with the order number on Paddle's receipt.";
     offerResend("");
     return;
   }
@@ -60,13 +60,13 @@
           note.textContent = "Making your license key…";
           setTimeout(ask, 3000);
         } else {
-          note.textContent = "Your key is taking longer than usual. It also comes by email; or reload this page in a minute.";
+          note.textContent = "Your key is taking longer than usual. Reload this page in a minute. Lost it? Write to support@haltdog.com with the order number on Paddle's receipt.";
           offerResend(txn);
         }
       })
       .catch(function (why) {
         note.textContent = (typeof why === "string" && why ? why : "Could not load your key. Reload this page.") +
-          " Your key also comes by email, or have it sent again below.";
+          " Lost it? Write to support@haltdog.com with the order number on Paddle's receipt.";
         offerResend(txn);
       });
   }

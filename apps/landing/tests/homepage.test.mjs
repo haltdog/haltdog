@@ -28,7 +28,7 @@ test("the 3 a.m. demo starts at $0 and can run for 30 minutes or a whole night",
 test("the preview's sidebar opens sample pages, and plans are named as they are sold", () => {
   for (const v of ["center", "tasks", "agents", "reports", "plan", "demo"]) assert.ok(html.includes(`data-view="${v}"`), v);
   for (const v of ["tasks:", "agents:", "reports:", "plan:"]) assert.ok(js.includes(v), v);
-  assert.ok(js.includes('"Team · waitlist"')); // Team is not on sale yet
+  assert.ok(!js.includes("Team · waitlist")); // Team is not sold: the site does not show it
   assert.ok(!/Team["']?, ["']violet/.test(js));
 });
 
