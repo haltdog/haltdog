@@ -77,6 +77,7 @@ def _redact_logs(settings: Settings | None = None) -> None:
 
 
 _LOCAL_SUFFIXES = (".local", ".localhost", ".internal", ".lan", ".home.arpa")
+_EXTENSIONS = ("chrome-extension://", "moz-extension://", "safari-web-extension://")
 
 
 class LocalGuard:
@@ -112,7 +113,8 @@ class LocalGuard:
         except ValueError:
             return name.endswith(_LOCAL_SUFFIXES)
 
-    def refuse(self, request: Request) -> str | None:
+    def refuse(self, request: Request, open_path: bool = False) -> str | None:
+        """Why this request is refused, or None. ``open_path``: an add-on's address that a browser extension may use."""
         first = request.url.path.lstrip("/").split("/", 1)[0]
         if first in self.proxy_prefixes or first in ("healthz", "as"):
             return None  # agents, often in containers, reach the proxy under many names (/as/<agent>/ too, D4B1-P1-12)
@@ -122,6 +124,8 @@ class LocalGuard:
                     f"or set HALTDOG_PUBLIC_URL to the address you use.")
         if request.method not in ("GET", "HEAD", "OPTIONS"):
             origin = request.headers.get("origin")
+            if open_path and (origin or "").startswith(_EXTENSIONS):
+                return None
             netloc = urlsplit(origin).netloc.lower() if origin else ""
             if origin is not None and (origin == "null" or netloc not in {host.lower(), self.public_origin} - {""}):
                 return f"{brand.NAME} refused a request from another site ({origin})."
@@ -255,9 +259,12 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
         """The answer for a request Haltdog does not take, or None to go on."""
         if request.url.path.lstrip("/").split("/", 1)[0] not in guard.proxy_prefixes:
             kept.refresh()
-        why = guard.refuse(request)
+        open_path = request.method == "POST" and request.url.path in addon_ctx.open_paths
+        why = guard.refuse(request, open_path)
         if why:
             return PlainTextResponse(why, status_code=403)
+        if open_path:
+            return None  # the add-on checks who is calling
         if lan is not None and not is_this_computer(request.client.host if request.client else None):
             path = request.url.path
             first = path.lstrip("/").split("/", 1)[0]
