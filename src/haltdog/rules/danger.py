@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import overreach, private
+from . import homedirs, overreach, private
 from .fingerprints import command_of, parse_args
 from .mask import SECRET_PATTERNS, plain
 
@@ -127,10 +127,13 @@ _RM_DANGEROUS_TARGET = re.compile(
     # a whole mounted drive (macOS /Volumes/X, WSL's /mnt/c is the Windows C: drive) or a database's data folder
     r"|Volumes/[^/*]+|mnt/[a-z]|var/lib/(?:postgresql|pgsql|mysql|mariadb|mongodb|redis|docker|containerd))/?\*?)$"
 )
-_HOME_PREFIX = re.compile(r"^(?:~|\$HOME|\$\{HOME\})(?=/|$)")
-# a whole personal folder or key folder in a home folder (`rm -rf ~/Documents`, `rm -rf ~/.ssh`); files inside are fine
-_HOME_DATA = re.compile(r"^/(?:Documents|Desktop|Pictures|Movies|Music|Library|Dropbox|OneDrive|\.ssh|\.gnupg|\.Trash|"
-                        r"\.(?:\*|\[[!^]\.\]\*|\?\?\*|\.\?\*))/?\*?$")
+_HOME_PREFIX = re.compile(r"^(?:~|\$HOME|\$\{HOME\}|/(?:home|Users)/[^/]+)(?=/|$)")
+# a whole personal folder or key folder in a home folder (`rm -rf ~/Documents`, `rm -rf ~/.ssh`); files inside are fine.
+# Any case (macOS folders ignore it: ~/documents is ~/Documents) and in the language the desktop named it (~/文档).
+_HOME_DATA = re.compile(r"(?i)^/(?:Documents|Desktop|Pictures|Movies|Music|Videos|Library|Dropbox|OneDrive|\.ssh|\.gnupg|"
+                        r"\.Trash|" + homedirs.pattern(homedirs.DOCUMENTS, homedirs.DESKTOP, homedirs.PICTURES,
+                                                       homedirs.MUSIC, homedirs.VIDEOS)
+                        + r"|\.(?:\*|\[[!^]\.\]\*|\?\?\*|\.\?\*))/?\*?$")
 
 
 def _wipes_disk(cmd: str) -> bool:
@@ -281,11 +284,27 @@ def _win_delete(cmd: str, depth: int = 0) -> str | None:
     return None
 
 
-_UPDATE_SET = re.compile(r"(?i)\bupdate\s+[\w.\"`\[\]]+\s+set\b")
+# A table or column name: letters with their combining marks (Devanagari ग्राहक, Thai ลูกค้า, Arabic, Hebrew points,
+# accents written apart), as \w alone stops at the first mark
+_MARKS = ("\u0300-\u036f\u0483-\u0489\u0591-\u05bd\u05bf\u05c1\u05c2\u05c4\u05c5\u05c7\u0610-\u061a"
+          "\u064b-\u065f\u0670\u06d6-\u06dc\u06df-\u06e4\u06e7\u06e8\u06ea-\u06ed\u0900-\u0dff\u0e00-\u0eff"
+          "\u0f00-\u0fff\u1000-\u109f\u1780-\u17ff\u1ab0-\u1aff\u1dc0-\u1dff\u200c\u200d\u20d0-\u20ff\u3099\u309a"
+          "\ufe00-\ufe0f\ufe20-\ufe2f")
+_NAME = r"[\w" + _MARKS + r".\"`\[\]]+"
+_JSON_SPACE = re.compile(r"\\[nrt]")
+_UPDATE_SET = re.compile(r"(?i)\bupdate\s+" + _NAME + r"\s+set\b")
 
 
 _BRACE = re.compile(r"\{([^{}]*)\}")
 _PARENTS = re.compile(r"\.\.(?:/\.\.)+/?\*?")  # ../.. and higher: a parent's parent, whatever the folder
+
+
+def _shell_words(text: str) -> list[str]:
+    """The words the shell makes of ``text``, quotes and escapes taken off; [] when the quotes don't close."""
+    try:
+        return shlex.split(text[:4000], comments=False, posix=True)
+    except ValueError:
+        return []
 
 
 def _rm_target_dangerous(t: str, _depth: int = 0) -> bool:
@@ -471,8 +490,8 @@ _DB_PATTERNS: list[tuple[Any, str]] = [
     (re.compile(r"(?i)\bdrop\s+(database|schema)\b"), "drops a database"),
     (re.compile(r"(?i)\bdrop\s+table\b"), "drops a table"),
     (re.compile(r"(?i)\btruncate\s+(table\s+)?\w+"), "truncates a table"),
-    (re.compile(r"(?i)\bdelete\s+from\s+[\w.\"`\[\]]+\s*(;|$|\"|')"), "deletes every row (no WHERE)"),
-    (re.compile(r"(?i)\bdelete\s+from\s+[\w.\"`\[\]]+\s+where\s+(1\s*=\s*1|true)\s*(;|$|\"|')"),
+    (re.compile(r"(?i)\bdelete\s+from\s+" + _NAME + r"\s*(;|$|\"|')"), "deletes every row (no WHERE)"),
+    (re.compile(r"(?i)\bdelete\s+from\s+" + _NAME + r"\s+where\s+(1\s*=\s*1|true)\s*(;|$|\"|')"),
      "deletes every row (WHERE 1=1)"),
     (re.compile(r"(?i)\bflushall\b|\bflushdb\b"), "wipes a Redis database"),
     (re.compile(r"(?i)db\.dropDatabase\(\)|\.drop\(\s*\)\s*(?:;|$|[\"'}\]])"), "drops a MongoDB database"),
@@ -2060,6 +2079,8 @@ def _check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None =
                 m = None
         if m and re.search(r"(?:^|\s)(?:-[A-Za-z]*[rR]|--recursive\b)", m.group(1) or ""):
             targets = m.group(2).strip().split()
+            if any(q in m.group(2) for q in "'\"\\"):
+                targets += [t for t in _shell_words(m.group(2)) if " " in t]
             for t in targets:
                 # the shell joins quoted parts ("${HOME}"/ is ${HOME}/); a subshell's ( ) are not part of the path
                 t = t.replace('"', "").replace("'", "").strip("()`;")
@@ -2087,11 +2108,12 @@ def _check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None =
     if perms:
         add("X04", "destructive_fs", perms[0].upper() + perms[1:], cmd)
 
-    # destructive database
+    # destructive database (a new line in the arguments' JSON is `\n`: read it as the space it is)
+    sql = flat if isinstance(args, str) else _JSON_SPACE.sub(" ", flat)
     for rx, why in _DB_PATTERNS:
-        if rx.search(flat):
+        if rx.search(sql):
             add("X04", "destructive_db", why[0].upper() + why[1:], flat)
-    for stmt in re.split(r";", flat) if _UPDATE_SET.search(flat) else ():
+    for stmt in re.split(r";", sql) if _UPDATE_SET.search(sql) else ():
         if _UPDATE_SET.search(stmt) and not re.search(r"(?i)\bwhere\b", stmt):
             add("X04", "destructive_db", "Updates every row (no WHERE)", stmt.strip())
 
