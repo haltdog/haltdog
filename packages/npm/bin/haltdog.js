@@ -2,7 +2,7 @@
 "use strict";
 // `npx haltdog`: runs the Haltdog Python package (https://pypi.org/project/haltdog/) without a manual install.
 // It tries, in order: uv (`uvx`), pipx, then a private virtual environment made with Python 3.11 or newer.
-// The Python version it runs is this package's own version, so `npx haltdog@0.3.2` always runs haltdog 0.3.2.
+// The Python version it runs is this package's own version, so `npx haltdog@0.3.3` always runs haltdog 0.3.3.
 // Everything this launcher says goes to stderr: stdout belongs to Haltdog (`haltdog hook` answers there).
 
 const { spawn, spawnSync } = require("node:child_process");

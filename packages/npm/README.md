@@ -17,7 +17,7 @@ version for you, using the first of these it finds:
 2. [pipx](https://pipx.pypa.io/);
 3. Python 3.11 or newer: it makes a private virtual environment once, in your cache folder.
 
-`npx haltdog@0.3.2` runs haltdog 0.3.2. Set `HALTDOG_NPX_RUNNER` to `uvx`, `pipx` or `venv` to pick one, and
+`npx haltdog@0.3.3` runs haltdog 0.3.3. Set `HALTDOG_NPX_RUNNER` to `uvx`, `pipx` or `venv` to pick one, and
 `HALTDOG_PYTHON` to choose the Python it uses.
 
 `setup`, `join` and `service` install Haltdog for good (`uv tool install`, else `pipx install`, else a private
