@@ -260,10 +260,7 @@ class Wiring:
         pre = hooks.setdefault("PreToolUse", []) if isinstance(hooks, dict) else None
         if isinstance(pre, list) and not _refresh_hooks(pre, hook_command()):
             pre.append({"matcher": "*", "hooks": [{"type": "command", "command": hook_command(), "timeout": 10}]})
-        # at the start of a session, says so when Haltdog isn't answering (Claude Code's calls would fail unexplained)
-        start = hooks.setdefault("SessionStart", []) if isinstance(hooks, dict) else None
-        if isinstance(start, list) and not _refresh_hooks(start, hook_command()):
-            start.append({"hooks": [{"type": "command", "command": hook_command(), "timeout": 5}]})
+        add_session_start(hooks)
         self._write("Claude Code", path, json.dumps(data, indent=2, ensure_ascii=False) + "\n",
                     f"calls go through {self.base}{self._onward(route, '/anthropic')}; dangerous commands are "
                     f"checked before they run (from the "
@@ -495,6 +492,14 @@ def _codex_provider(text: str, name: str, url: str | None) -> str:
             line = re.match(r"\s*", line).group(0) + f'base_url = "{url}"' + ("\n" if line.endswith("\n") else "")
         out.append(line)
     return "".join(out)
+
+
+def add_session_start(hooks: Any) -> None:
+    """Claude Code's hook that says, at the start of a session, when Haltdog isn't answering: its calls would fail
+    unexplained."""
+    start = hooks.setdefault("SessionStart", []) if isinstance(hooks, dict) else None
+    if isinstance(start, list) and not _refresh_hooks(start, hook_command()):
+        start.append({"hooks": [{"type": "command", "command": hook_command(), "timeout": 5}]})
 
 
 def _refresh_hooks(entries: list[Any], command: str) -> bool:

@@ -161,8 +161,9 @@ def _fix_hooks(tool: str, path: Path, data: dict[str, Any], data_dir: Path, home
 
 def _keep_small_model(path: Path, data: dict[str, Any], data_dir: Path, home: Path, base: str,
                       providers: dict[str, Any] | None) -> bool:
-    """A Claude Code connected before Haltdog named the Haiku model for its small background work gets that too, and
-    a name setup wrote is brought up to date (wire.SMALL_CLAUDE). One the person took out stays out."""
+    """A Claude Code connected before Haltdog named the Haiku model for its small background work gets that too, with
+    the notice at the start of a session when Haltdog isn't answering, and a name setup wrote is brought up to date
+    (wire.SMALL_CLAUDE). What the person took out stays out."""
     env = data.get("env")
     w = wire.Wiring(home, data_dir, base, providers=providers)
     before = wire._wrote(data_dir, path).get(wire.SMALL_VAR)  # noqa: SLF001
@@ -172,6 +173,8 @@ def _keep_small_model(path: Path, data: dict[str, Any], data_dir: Path, home: Pa
     if not also or env.get(wire.SMALL_VAR) == wire.SMALL_CLAUDE:
         return False
     env.update(also)
+    if not before and _runnable(wire.hook_command()) and not wire.temporary_install():
+        wire.add_session_start(data.get("hooks"))
     w._write("Claude Code", path, json.dumps(data, indent=2, ensure_ascii=False) + "\n",  # noqa: SLF001
              "its small background work stays on the Haiku model", also=also)
     w._direct_session()  # noqa: SLF001

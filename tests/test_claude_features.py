@@ -79,7 +79,7 @@ def test_the_self_check_brings_an_older_setup_up_to_date_once(place, monkeypatch
     path, home, data = place
     _setup(home, data)
     s = json.loads(path.read_text())
-    del s["env"][VAR]
+    del s["env"][VAR], s["hooks"]["SessionStart"]
     path.write_text(json.dumps(s))
     rows = json.loads((data / wire.MANIFEST).read_text())
     for r in rows:
@@ -87,8 +87,10 @@ def test_the_self_check_brings_an_older_setup_up_to_date_once(place, monkeypatch
     (data / wire.MANIFEST).write_text(json.dumps(rows))
     (data / wire.DIRECT_FILE).unlink()
     monkeypatch.setattr(selfcheck, "_runnable", lambda command: True)
+    monkeypatch.setattr(wire, "temporary_install", lambda: False)
     first = {i.name: i for i in selfcheck.run(data, home).items}["Claude Code"]
     assert first.ok and "Haiku" in first.fixed and _env(path)[VAR] == wire.SMALL_CLAUDE and (data / wire.DIRECT_FILE).exists()
+    assert [h["hooks"][0]["timeout"] for h in json.loads(path.read_text())["hooks"]["SessionStart"]] == [5]
     assert {i.name: i for i in selfcheck.run(data, home).items}["Claude Code"].fixed is None
     # a newer Haltdog knows a newer Haiku
     monkeypatch.setattr(wire, "SMALL_CLAUDE", "claude-haiku-6")
