@@ -103,6 +103,11 @@
 
 ### Fixed
 
+- **A long file could be written twice and never arrive.** Haltdog holds a tool call back until it is whole, and sent
+  nothing meanwhile. Claude Code and Codex give up on an answer after 5 silent minutes and ask for all of it again, so
+  a `Write` that took the model longer than that was paid for again. The agent now hears from Haltdog every 5 seconds
+  while a call is written or waits for your OK, and the provider's own pings go straight through. Google's Python SDK
+  no longer gets a line it can't read while a call waits.
 - **The dashboard on a phone.** The note about Pro was squeezed into a column a few letters wide beside its buttons, the
   Projects table showed only the names, and the budget time zone's label ran down one word a line. All read properly
   now.

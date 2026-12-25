@@ -61,7 +61,7 @@ OVERHEAD_HEADER = brand.HEADER_PREFIX + "overhead-ms"  # time Haltdog itself add
 FALLBACK_HEADER = brand.HEADER_PREFIX + "fallback-model"  # H2: the model that answered instead
 POOL_WAIT_S = 5.0  # D3-P1-10: the longest a call waits for a free connection to the provider
 STOP_POLL_S = 0.2  # while an answer streams in, a pause a person makes cuts it within this many seconds
-KEEPALIVE_S = 5.0  # while a held call waits for a person, keep the stream open with a ping this often
+KEEPALIVE_S = 5.0  # while a tool call is held (still being written, or waiting for a person), send a sign of life this often
 
 
 def _request_headers(request: Request) -> dict[str, str]:
@@ -185,6 +185,46 @@ class _Watched:
     async def close(self) -> None:
         """Nothing runs on its own between reads any more; kept so callers need not change."""
         return None
+
+
+class _SignOfLife:
+    """Agents give up on an answer that sends nothing for a while and ask for all of it again (Claude Code and Codex:
+    after 5 minutes). A tool call is held until it is whole, and a long file takes a model longer than that to write,
+    so meanwhile the client gets something that is not part of the answer."""
+
+    def __init__(self, ctx: CallContext) -> None:
+        self.gemini = ctx.protocol == "gemini"
+        self.anthropic = ctx.protocol == "anthropic"
+        self.responses = ctx.protocol == "openai" and ctx.request.kind == "responses"
+        self.at = time.monotonic()  # when the client was last sent anything
+        self._state: dict[str, Any] | None = None  # Responses: the provider's own event that says it is at work
+        self._number: Any = None
+
+    def passed(self, data: Any) -> None:
+        """An event of the answer went to the client."""
+        self.at = time.monotonic()
+        if self.responses and isinstance(data, dict):
+            if data.get("type") in ("response.created", "response.in_progress"):
+                self._state = data
+            self._number = data.get("sequence_number", self._number)
+
+    def due(self) -> bytes:
+        """What to send now; empty when the client heard from us less than KEEPALIVE_S ago."""
+        return self.now() if time.monotonic() - self.at >= KEEPALIVE_S else b""
+
+    def now(self) -> bytes:
+        self.at = time.monotonic()
+        if self.anthropic:
+            return b'event: ping\ndata: {"type": "ping"}\n\n'
+        if self.gemini:
+            return b""  # Google's Python SDK takes a comment line for an answer it cannot read
+        if self._state is None:
+            return b": waiting\n\n"
+        # Codex only counts events, not comment lines: OpenAI's "in progress" again, with the number the client is at
+        event = {**self._state, "type": "response.in_progress"}
+        if self._number is not None:
+            event["sequence_number"] = self._number
+        return b"event: response.in_progress\ndata: " + json.dumps(event).encode() + b"\n\n"
 
 
 def _response_headers(resp: httpx.Response) -> dict[str, str]:
@@ -845,6 +885,7 @@ class Forwarder:
         guard_on = True
         status = resp.status_code
         held_bytes = 0
+        life = _SignOfLife(ctx)
         watched = _Watched(_iter_raw(resp), self.wd, ctx)
         try:
             ended = False
@@ -883,6 +924,10 @@ class Forwarder:
                             self.wd.mark_evaluating(ctx.session_id)
                         if ctx.hide_usage_chunk and _is_usage_only_chunk(data):
                             continue  # metered above; the client never asked for this chunk
+                        if hold.active and isinstance(data, dict) and data.get("type") == "ping":
+                            life.passed(data)
+                            yield raw  # the provider's own sign of life, not a part of the call
+                            continue
                         if guard_on and status < 400 and (hold.active or hold.wants_hold(event, data)):
                             if not hold.held:
                                 hold.start = before
@@ -894,12 +939,15 @@ class Forwarder:
                                 yield sse_error_event(ctx.protocol, ctx.request.kind, _TOO_BIG, "stream_too_big")
                                 return
                             if not hold.releases(event, data):
+                                beat = life.due()
+                                if beat:
+                                    yield beat
                                 continue
                             calls = self._completed_calls(acc, hold.start, data)
                             block = self.wd.guard_tool_calls(ctx, calls) if calls else None
                             if self._wants_person(block):
                                 answer: list[Block | None] = []
-                                async for ping in self._hold_for_person(ctx, calls, block, answer):
+                                async for ping in self._hold_for_person(ctx, calls, block, answer, life):
                                     yield ping
                                 block = answer[0]
                             if block is not None:
@@ -912,6 +960,7 @@ class Forwarder:
                                 yield held
                             hold.held.clear()
                             hold.active = False
+                            life.passed(data)
                             continue
                         if isinstance(data, dict) and guard_on and status < 400:
                             # a call completed by an event no hold expected: Gemini sends each call whole; some
@@ -922,7 +971,7 @@ class Forwarder:
                                 block = self.wd.guard_tool_calls(ctx, calls)
                                 if self._wants_person(block):
                                     answer = []
-                                    async for ping in self._hold_for_person(ctx, calls, block, answer):
+                                    async for ping in self._hold_for_person(ctx, calls, block, answer, life):
                                         yield ping
                                     block = answer[0]
                                 if block is not None:
@@ -958,7 +1007,9 @@ class Forwarder:
                             hold.held.clear()
                             hold.active = False
                             continue
+                        data = None
                     sent = True
+                    life.passed(data)
                     yield raw
             if hold.held and guard_on and status < 400:
                 # the stream ended inside a tool call (no closing event): check what arrived before passing it on
@@ -1099,7 +1150,7 @@ class Forwarder:
             return block
 
     async def _hold_for_person(self, ctx: CallContext, calls: list[ToolCall], block: Block,
-                               answer: list[Block | None]) -> AsyncIterator[bytes]:
+                               answer: list[Block | None], life: _SignOfLife) -> AsyncIterator[bytes]:
         """Wait for Allow once / Deny while keeping the stream alive; puts the outcome in ``answer``."""
         task = asyncio.ensure_future(self._ask_person(ctx, calls, block))
         try:
@@ -1107,7 +1158,9 @@ class Forwarder:
                 done, _ = await asyncio.wait({task}, timeout=KEEPALIVE_S)
                 if done:
                     break
-                yield b'event: ping\ndata: {"type": "ping"}\n\n' if ctx.protocol == "anthropic" else b": waiting\n\n"
+                beat = life.now()
+                if beat:
+                    yield beat
             answer.append(task.result())
         finally:
             if not task.done():
