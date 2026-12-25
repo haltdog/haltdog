@@ -6,7 +6,8 @@
 
 - **Remote Control next to Haltdog.** Claude Code offers it only in a session that talks to Anthropic directly, so it
   was gone, without a word, once Claude Code was connected. Setup now says so and keeps a settings file for starting
-  one: `claude --settings ~/.haltdog/claude-direct.json --remote-control`. The hook still checks its commands.
+  one: `claude --settings ~/.haltdog/claude-direct.json --remote-control`. The hook still checks its commands. A switch
+  on the Connect page, **Model calls too**, does it for every session of Claude Code; setup keeps your choice.
 - **The first setup ends in the dashboard.** `haltdog setup` opens it in the browser, unlocked, once your agents are
   connected; only the first time, and not over SSH, in a script or with `--no-open`.
 - **Connected with one click from the first screen.** A new dashboard finds the agent tools on this computer and leads

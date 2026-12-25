@@ -88,7 +88,7 @@ def _runnable(command: str) -> bool:
 
 
 def _manifest(data_dir: Path) -> dict[str, dict[str, Any]]:
-    """The last change setup made to each tool: {tool: {"file", "bases"}}."""
+    """The last change setup made to each tool: {tool: {"file", "bases", "last", "mode"}}."""
     try:
         rows = json.loads((data_dir / wire.MANIFEST).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -97,8 +97,9 @@ def _manifest(data_dir: Path) -> dict[str, dict[str, Any]]:
     for r in rows if isinstance(rows, list) else []:
         if not isinstance(r, dict) or r.get("tool") not in TOOLS or not r.get("file") or r.get("extra"):
             continue
-        t = out.setdefault(r["tool"], {"file": r["file"], "bases": set(), "last": ""})
+        t = out.setdefault(r["tool"], {"file": r["file"], "bases": set(), "last": "", "mode": wire.THROUGH})
         t["file"] = r["file"]
+        t["mode"] = r.get("mode") or t["mode"]
         if r.get("base"):
             t["bases"].add(str(r["base"]).rstrip("/"))
             t["last"] = str(r["base"]).rstrip("/")  # rows are in the order setup wrote them
@@ -157,6 +158,17 @@ def _fix_hooks(tool: str, path: Path, data: dict[str, Any], data_dir: Path, home
              "the hook was pointed at this Haltdog (the program it named had moved)")
     w._save()  # noqa: SLF001
     return True
+
+
+def commands_only(data_dir: Path) -> bool:
+    """Claude Code is connected for its commands alone: the person turned off its model calls on the dashboard."""
+    rec = _manifest(data_dir).get("Claude Code")
+    return rec is not None and rec["mode"] == wire.COMMANDS and not wire._ours_url(  # noqa: SLF001
+        _claude_url(_json(Path(rec["file"])) or {}), rec["bases"])
+
+
+def _claude_url(data: dict[str, Any]) -> Any:
+    return data["env"].get("ANTHROPIC_BASE_URL") if isinstance(data.get("env"), dict) else None
 
 
 def _keep_small_model(path: Path, data: dict[str, Any], data_dir: Path, home: Path, base: str,
@@ -225,8 +237,8 @@ def wiring(data_dir: Path, home: Path, fix: bool = True, providers: dict[str, An
                 items.append(Item(tool, False, f"{path} no longer reads as JSON, so {tool} may ignore it."))
                 continue
             if tool == "Claude Code":
-                url = (data.get("env") or {}).get("ANTHROPIC_BASE_URL") if isinstance(data.get("env"), dict) else None
-                if not wire._ours_url(url, bases):  # noqa: SLF001
+                url = _claude_url(data)
+                if not wire._ours_url(url, bases) and rec["mode"] != wire.COMMANDS:  # noqa: SLF001
                     problems.append("its Haltdog address was taken out" if not url else
                                     f"it now calls {url} instead of Haltdog")
             ours = _our_hooks(_hook_entries(tool, data))
@@ -256,8 +268,9 @@ def wiring(data_dir: Path, home: Path, fix: bool = True, providers: dict[str, An
             said = "; ".join(problems)
             items.append(Item(tool, False, said[:1].upper() + said[1:] + ".", "reconnect", fixed))
         else:
-            items.append(Item(tool, True, "Goes through Haltdog." if tool not in ("Cursor", "Copilot CLI", "Windsurf") else
-                              "Its commands are checked by the Haltdog hook.", None, fixed))
+            hook_only = tool in ("Cursor", "Copilot CLI", "Windsurf") or (tool == "Claude Code" and commands_only(data_dir))
+            items.append(Item(tool, True, "Its commands are checked by the Haltdog hook." if hook_only else
+                              "Goes through Haltdog.", None, fixed))
     order = {t: i for i, t in enumerate(TOOLS)}
     return sorted(items, key=lambda i: order.get(i.name, 99))
 
@@ -308,7 +321,15 @@ def coverage(data_dir: Path, home: Path | None = None, seen: list[str] | None = 
                                           "fix": "Connect it again (dashboard, Settings > Self-check).",
                                           "action": "reconnect"})
             continue
-        if tool in _PROXY_TOOLS:
+        if tool == "Claude Code" and commands_only(data_dir):
+            cols["commands_only"].append({"tool": tool, "what": "commands, MCP calls and files it reads",
+                                          "detail": item.detail, "fix": None})
+            cols["not_protected"].append({"tool": tool, "what": "its model calls (you turned them off)",
+                                          "detail": "You turned them off here, which keeps its Remote Control. Budgets, "
+                                                    "loop stops and your own stop don't cover it.",
+                                          "fix": "To cover them, turn on \"Model calls too\" for Claude Code on the "
+                                                 "Connect page.", "action": None})
+        elif tool in _PROXY_TOOLS:
             how = "model calls and the commands in them" + (", plus the hook before each command"
                                                              if tool == "Claude Code" else "")
             more = (f" For a session with Remote Control, which Claude Code offers only when it talks to Anthropic "

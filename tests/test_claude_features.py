@@ -8,6 +8,7 @@ import pytest
 
 from haltdog import selfcheck, wire
 from haltdog.rules import danger
+from helpers import running_app
 
 BASE = "http://127.0.0.1:8787"
 DIRECT = '{"env":{"ANTHROPIC_BASE_URL":"https://api.anthropic.com"}}'
@@ -165,3 +166,106 @@ def test_starting_an_agent_or_reading_about_addresses_is_fine(cmd):
     ("Edit", {"file_path": "/w/.claude/settings.json", "old_string": DIRECT, "new_string": DIRECT[:-1] + ',"model":"opus"}'}, False)])
 def test_a_projects_settings_cannot_send_the_agent_around_haltdog(tool, args, found):
     assert ("X10" in [f.rule_id for f in danger.check_tool_call(tool, args)]) is found
+
+
+# ------------------------------------------------------------------ only its commands checked, its model calls direct
+def _choose(home, data, mode):
+    w = wire.Wiring(home, data, BASE)
+    w.mode = mode
+    w.run(["claude-code"])
+    return w
+
+
+def _hooks(path):
+    return [h["command"] for e in json.loads(path.read_text())["hooks"]["PreToolUse"] for h in e["hooks"]]
+
+
+def test_commands_only_lets_model_calls_go_direct_and_is_kept(place):
+    path, home, data = place
+    path.write_text(json.dumps({"model": "opus", "env": {"MINE": "1"}}))
+    _setup(home, data)
+    _choose(home, data, wire.COMMANDS)
+    assert _env(path) == {"MINE": "1"}  # neither the address nor the Haiku name
+    assert any(c.endswith(" hook") for c in _hooks(path)) and selfcheck.commands_only(data)
+    item, = selfcheck.wiring(data, home)
+    assert item.ok and item.detail == "Its commands are checked by the Haltdog hook."
+    cols = selfcheck.coverage(data, home)
+    assert cols["ok"] and "Claude Code" not in {c["tool"] for c in cols["columns"]["through_proxy"]}
+    assert [c["tool"] for c in cols["columns"]["commands_only"]] == ["Claude Code"]
+    assert "Model calls too" in cols["columns"]["not_protected"][0]["fix"]
+    _setup(home, data)  # an update, or `haltdog setup` again
+    assert _env(path) == {"MINE": "1"} and len(_hooks(path)) == 1
+    assert not selfcheck.reconnect(data, "Claude Code", home) and _env(path) == {"MINE": "1"}
+    _choose(home, data, wire.THROUGH)
+    assert _env(path)["ANTHROPIC_BASE_URL"] == BASE + "/anthropic" and _env(path)[VAR] == wire.SMALL_CLAUDE
+    assert not selfcheck.commands_only(data) and selfcheck.wiring(data, home)[0].detail == "Goes through Haltdog."
+    _choose(home, data, wire.COMMANDS)
+    wire.undo(data)
+    assert json.loads(path.read_text()) == {"model": "opus", "env": {"MINE": "1"}}
+
+
+@pytest.mark.parametrize("first", ["through", "commands"])
+def test_commands_only_goes_back_to_the_persons_own_address(place, first):
+    path, home, data = place
+    own = {"env": {"ANTHROPIC_BASE_URL": "https://open.bigmodel.cn/api/anthropic"}}
+    path.write_text(json.dumps(own))
+    if first == "through":
+        _setup(home, data)
+        assert _env(path)["ANTHROPIC_BASE_URL"].startswith(BASE)
+    _choose(home, data, wire.COMMANDS)
+    assert _env(path) == own["env"] and _hooks(path) and selfcheck.wiring(data, home)[0].ok
+    _choose(home, data, wire.THROUGH)  # and it is still what Haltdog sends the calls on to
+    w = wire.Wiring(home, data, BASE)
+    assert w.providers[w._enters(_env(path)["ANTHROPIC_BASE_URL"]).split("/")[1]].base_url == own["env"]["ANTHROPIC_BASE_URL"]
+    wire.undo(data)
+    assert json.loads(path.read_text()) == own
+
+
+def test_the_choice_is_kept_when_the_person_took_the_address_out_first(place):
+    """The file already reads as it should: the choice is recorded all the same, and undo still gives the first file."""
+    path, home, data = place
+    path.write_text(json.dumps({"model": "opus"}))
+    _setup(home, data)
+    s = json.loads(path.read_text())
+    s.pop("env")
+    path.write_text(json.dumps(s, indent=2, ensure_ascii=False) + "\n")
+    assert not selfcheck.wiring(data, home)[0].ok
+    _choose(home, data, wire.COMMANDS)
+    assert selfcheck.wiring(data, home)[0].ok
+    n = len(json.loads((data / wire.MANIFEST).read_text()))
+    _setup(home, data)
+    assert len(json.loads((data / wire.MANIFEST).read_text())) == n  # nothing new to write down
+    wire.undo(data)
+    assert json.loads(path.read_text()) == {"model": "opus"}
+
+
+@pytest.mark.anyio
+async def test_the_switch_on_the_connect_page(place, tmp_path):
+    path, home, data = place
+    async with running_app(tmp_path / "hd") as (app, client):
+        app.state.wd.selfcheck_home = home
+        url = "/api/v1/connections/connect"
+        assert (await client.post(url, json={"tool": "Claude Code"})).status_code == 200
+
+        async def row():
+            tools = (await client.get("/api/v1/connections")).json()["tools"]
+            return next(t for t in tools if t["tool"] == "Claude Code")
+
+        assert (await row())["model_calls"] is True
+        r = await client.post(url, json={"tool": "Claude Code", "model_calls": False})
+        assert r.status_code == 200 and "as you chose" in r.json()["changed"][0]
+        now = await row()
+        assert now["status"] == "connected" and now["model_calls"] is False and "ANTHROPIC_BASE_URL" not in path.read_text()
+        tested = (await client.post("/api/v1/connections/test", json={"tool": "Claude Code"})).json()
+        assert [c["check"] for c in tested["checks"]] == ["hook"]  # nothing to send to an address
+        assert (await client.post(url, json={"tool": "Claude Code"})).status_code == 200
+        assert (await row())["model_calls"] is False  # Connect again keeps the choice
+        assert (await client.post(url, json={"tool": "Claude Code", "model_calls": True})).status_code == 200
+        assert (await row())["model_calls"] is True
+        assert (await client.post(url, json={"tool": "Codex CLI", "model_calls": False})).status_code == 400
+
+
+def test_an_agent_cannot_turn_its_own_model_calls_off(place):
+    cmd = ("curl -X POST http://127.0.0.1:8787/api/v1/connections/connect -H 'content-type: application/json' "
+           "-d '{\"tool\":\"Claude Code\",\"model_calls\":false}'")
+    assert "X10" in [f.rule_id for f in danger.check_tool_call("Bash", {"command": cmd})]

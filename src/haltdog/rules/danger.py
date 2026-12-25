@@ -1653,7 +1653,7 @@ def calls_model_directly(cmd: str) -> bool:
 # Haltdog's own routes that change it (any host: it may run on another machine of the network)
 _HD_API = re.compile(r"(?i)/api/v1/(?:sessions/[^/\s\"']{1,200}/(?:resume|pause)|agents/[^/\s\"']{1,200}/(?:config|pause|resume)"
                      r"|rules/|mode\b|panic\b|settings\b|projects/|approvals/|signals/[^/\s\"']{1,200}/feedback"
-                     r"|lan/password\b|pro/install\b|machines/|unlock-link\b|session/unlock\b)")
+                     r"|lan/password\b|pro/install\b|machines/|unlock-link\b|session/unlock\b|connections/connect\b)")
 # Reading Haltdog's whole record, or a link that unlocks its dashboard for changes (D4B1-P1-13, D4B1-P0-01): from an
 # agent's shell either is asked about, whatever the method
 _HD_EXPORT = re.compile(r"(?i)/api/v1/audit/export\b|/unlock\?code=|(?<![\w-])haltdog(?:\.exe)?\s+open\s+(?:\S+\s+)*--print\b")

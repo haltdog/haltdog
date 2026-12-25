@@ -48,6 +48,8 @@ def tools(data_dir: Path, home: Path | None = None) -> list[dict[str, Any]]:
         else:
             out.append({"tool": name, "status": "connected" if item.ok else "problem", "detail": item.detail,
                         "can_test": True, "fix": item.fix})
+            if name == "Claude Code":  # its model calls can go direct while its commands stay checked
+                out[-1]["model_calls"] = not selfcheck.commands_only(data_dir)
     return out
 
 
@@ -178,7 +180,7 @@ async def test(data_dir: Path, home: Path | None, tool: str) -> dict[str, Any]:
                                                                      "this computer."}
     path = Path(rec["file"])
     checks: list[dict[str, Any]] = []
-    for url in _addresses(tool, path):
+    for url in [] if rec["mode"] == wire.COMMANDS and selfcheck.commands_only(data_dir) else _addresses(tool, path):
         checks.append(await send_signal(url, tool))
     for command in _hooks(tool, path)[:1]:
         checks.append(await asyncio.to_thread(run_hook, tool, command))

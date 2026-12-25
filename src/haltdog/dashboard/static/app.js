@@ -528,10 +528,21 @@
         const last = t.last_test;
         const said = last ? `${last.ok ? "Test signal passed" : "Test signal failed"} ${ago(last.at * 1000).toLowerCase()}` : t.detail;
         const act = t.can_test ? `<button class="btn sm" type="button" data-test-tool="${esc(t.tool)}">Send test signal</button>` : t.status === "not_connected" ? `<button class="btn sm primary" type="button" data-connect-tool="${esc(t.tool)}">Connect</button>` : `<a class="btn sm" href="/connect">Connect</a>`;
-        return `<div class="quiet-row"><span class="grow"><b>${esc(t.tool)}</b> ${status(col, txt)}<br><span class="sub">${esc(said)}</span></span>${act}</div>`;
+        const calls = t.status === "connected" && t.model_calls !== undefined ? `<div class="field-row" style="margin:0 22px"><div class="t"><b>Model calls too</b><small>Budgets, loop stops and your stop need them. Turn this off to use Remote Control in every ${esc(t.tool)} session: its commands are still checked.</small></div><label class="switch"><input type="checkbox" role="switch" data-model-calls="${esc(t.tool)}" aria-label="Model calls too"${t.model_calls ? " checked" : ""}><span class="track"></span></label></div>` : "";
+        return `<div class="quiet-row"><span class="grow"><b>${esc(t.tool)}</b> ${status(col, txt)}<br><span class="sub">${esc(said)}</span></span>${act}</div>${calls}`;
       }).join("")}
       <p class="sub" style="padding:0 22px 16px">${c.tools.some((t) => t.can_test) ? "A test signal never reaches your AI provider and costs nothing. " : ""}Connect changes that tool's settings file (a copy is kept; <code>haltdog setup --undo</code> puts it back).</p></div>`;
     bindConnect(slot, () => loadConnections(onConnectPage));
+    slot.querySelectorAll("[data-model-calls]").forEach((b) => b.addEventListener("change", async () => {
+      const tool = b.dataset.modelCalls, on = b.checked;
+      b.disabled = true;
+      try {
+        await api("/connections/connect", { method: "POST", body: { tool, model_calls: on } });
+        toast(on ? `From the next session you start, ${tool}'s model calls go through ${window.HD.brand} too.`
+          : `From the next session you start, ${tool}'s model calls go direct and Remote Control works. Its commands are still checked.`);
+      } catch (e) { toast(String(e.message || e)); }
+      loadConnections(onConnectPage);
+    }));
     slot.querySelectorAll("[data-test-tool]").forEach((b) => b.addEventListener("click", async () => {
       b.disabled = true; b.textContent = "Testing…";
       try {
@@ -1269,7 +1280,7 @@ ${rulePackCard(pk)}
   PAGES.connect = async () => {
     const base = location.origin;
     const T = {
-      claude: ["Claude Code", `# for good, with the hook that checks each command:\nnpx haltdog setup\n\n# or only in this terminal:\neval "$(npx haltdog env)"\nclaude`, "Works with API keys and Pro/Max subscriptions. Subscription spend shows as equivalent cost. By hand: set `ANTHROPIC_BASE_URL` to `" + base + "/anthropic` and, with a claude.ai plan, `ANTHROPIC_DEFAULT_HAIKU_MODEL` to `claude-haiku-5-5`, or its small background work moves to the main model. Remote Control needs a session that talks to Anthropic directly: `claude --settings ~/.haltdog/claude-direct.json --remote-control`."],
+      claude: ["Claude Code", `# for good, with the hook that checks each command:\nnpx haltdog setup\n\n# or only in this terminal:\neval "$(npx haltdog env)"\nclaude`, "Works with API keys and Pro/Max subscriptions. Subscription spend shows as equivalent cost. By hand: set `ANTHROPIC_BASE_URL` to `" + base + "/anthropic` and, with a claude.ai plan, `ANTHROPIC_DEFAULT_HAIKU_MODEL` to `claude-haiku-5-5`, or its small background work moves to the main model. Remote Control needs a session that talks to Anthropic directly: `claude --settings ~/.haltdog/claude-direct.json --remote-control`, or turn off Model calls too for Claude Code, above."],
       anthropic: ["Anthropic SDK", `from anthropic import Anthropic\n\nclient = Anthropic(\n    base_url="${base}/anthropic",\n    default_headers={"x-haltdog-agent": "support-bot"},  # optional: name the agent\n)`, `TypeScript: new Anthropic({ baseURL: "${base}/anthropic" })`],
       openai: ["OpenAI SDK", `from openai import OpenAI\n\nclient = OpenAI(\n    base_url="${base}/openai/v1",\n    default_headers={"x-haltdog-agent": "research-agent"},\n)`, "Chat Completions and Responses are both covered. When streaming, add stream_options={\"include_usage\": True} for exact token counts."],
       langgraph: ["LangGraph", `from langchain_anthropic import ChatAnthropic\n\nllm = ChatAnthropic(\n    model="claude-sonnet-5-6",\n    base_url="${base}/anthropic",\n    default_headers={"x-haltdog-agent": "planner"},\n)\n# use llm inside your LangGraph nodes as usual`, "ChatOpenAI works the same way with base_url set to the OpenAI endpoint."],

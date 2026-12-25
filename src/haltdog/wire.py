@@ -42,6 +42,7 @@ SMALL_VAR = "ANTHROPIC_DEFAULT_HAIKU_MODEL"
 SMALL_CLAUDE = "claude-haiku-5-5"  # what Claude Code uses for it by itself (its docs, model-config, 2026-12-25)
 DIRECT_FILE = "claude-direct.json"  # settings for one Claude Code session that talks to Anthropic directly
 ANTHROPIC = "https://api.anthropic.com"
+THROUGH, COMMANDS = "through", "commands"  # Claude Code: all of it through Haltdog, or only its commands checked
 
 
 @dataclass
@@ -54,6 +55,7 @@ class Change:
     base: str | None = None  # the Haltdog address written into it
     also: dict[str, str] | None = None  # other variables written into it (NO_PROXY, the Haiku model)
     extra: bool = False  # a second file of the tool, without its address
+    mode: str | None = None  # THROUGH or COMMANDS, what Claude Code was connected for
 
 
 def _sha(text: str) -> str:
@@ -115,6 +117,7 @@ class Wiring:
         self.changes: list[Change] = []
         self.notes: list[str] = []
         self.tips: list[str] = []  # good to know about what was connected; nothing is wrong
+        self.mode: str | None = None  # THROUGH or COMMANDS, chosen for Claude Code now; None keeps the choice made before
 
     # ------------------------------------------------------------------ helpers
     def _backup(self, path: Path) -> str | None:
@@ -130,9 +133,9 @@ class Wiring:
         return str(dest)
 
     def _write(self, tool: str, path: Path, text: str, what: str, *, also: dict[str, str] | None = None,
-               extra: bool = False) -> None:
+               extra: bool = False, mode: str | None = None) -> None:
         old = path.read_text(encoding="utf-8") if path.exists() else None
-        if old == text:
+        if old == text and mode in (None, claude_mode(self.data_dir, path)):
             return
         backup = self._backup(path)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -141,7 +144,7 @@ class Wiring:
         if path.exists():
             shutil.copymode(path, tmp)
         os.replace(tmp, path)
-        self.changes.append(Change(tool, str(path), what, backup, _sha(text), self.base, also or None, extra))
+        self.changes.append(Change(tool, str(path), what, backup, _sha(text), self.base, also or None, extra, mode))
 
     def _json(self, path: Path) -> dict[str, Any] | None:
         if not path.exists():
@@ -224,7 +227,8 @@ class Wiring:
         _atomic_write(path, json.dumps({"env": {"ANTHROPIC_BASE_URL": ANTHROPIC}}, indent=2) + "\n")
         self.tips.append(f"Claude Code's Remote Control works only in a session that talks to Anthropic directly. To "
                          f"start one: {direct_command(self.data_dir)}. Its commands are still checked; budgets and "
-                         f"loop stops don't cover it.")
+                         f"loop stops don't cover it. For every session: turn off \"Model calls too\" for Claude Code "
+                         f"on the dashboard's Connect page.")
 
     def _onward(self, route: str, default: str) -> str:
         """" and on to open.bigmodel.cn, as before" for a route that keeps the tool's own address."""
@@ -241,6 +245,9 @@ class Wiring:
         if env is None:
             self.notes.append(f"{path}: 'env' is not a mapping, so it was left as it is.")
             return
+        if (self.mode or claude_mode(self.data_dir, path)) == COMMANDS:
+            self._claude_commands(path, data)
+            return
         now = env.get("ANTHROPIC_BASE_URL") or shell_value("ANTHROPIC_BASE_URL", self.home)
         route = self._route("Claude Code", now, "anthropic", "/anthropic")
         if route is None:
@@ -256,17 +263,30 @@ class Wiring:
             lines = [ln for ln in str(env.get("ANTHROPIC_CUSTOM_HEADERS") or "").splitlines()
                      if ln.strip() and not ln.lower().startswith(f"{brand.HEADER_PREFIX}machine:")]
             env["ANTHROPIC_CUSTOM_HEADERS"] = "\n".join([*lines, f"{brand.HEADER_PREFIX}machine: {self.machine}"])
+        self._claude_hooks(data)
+        self._write("Claude Code", path, json.dumps(data, indent=2, ensure_ascii=False) + "\n",
+                    f"calls go through {self.base}{self._onward(route, '/anthropic')}; dangerous commands are "
+                    f"checked before they run (from the "
+                    f"next session you start: one already open keeps going direct until you restart it)", also=also,
+                    mode=THROUGH)
+        if self.to_anthropic(env["ANTHROPIC_BASE_URL"]) and not cloud and any(c.tool == "Claude Code" for c in self.changes):
+            self._direct_session()
+
+    def _claude_hooks(self, data: dict[str, Any]) -> None:
         hooks = data.setdefault("hooks", {})
         pre = hooks.setdefault("PreToolUse", []) if isinstance(hooks, dict) else None
         if isinstance(pre, list) and not _refresh_hooks(pre, hook_command()):
             pre.append({"matcher": "*", "hooks": [{"type": "command", "command": hook_command(), "timeout": 10}]})
         add_session_start(hooks)
+
+    def _claude_commands(self, path: Path, data: dict[str, Any]) -> None:
+        """Only the hook: Claude Code's commands are checked and its model calls go where they went before Haltdog. Its
+        Remote Control works only that way."""
+        _env_out(data, _before(self.data_dir, path), self.bases, _wrote(self.data_dir, path))
+        self._claude_hooks(data)
         self._write("Claude Code", path, json.dumps(data, indent=2, ensure_ascii=False) + "\n",
-                    f"calls go through {self.base}{self._onward(route, '/anthropic')}; dangerous commands are "
-                    f"checked before they run (from the "
-                    f"next session you start: one already open keeps going direct until you restart it)", also=also)
-        if self.to_anthropic(env["ANTHROPIC_BASE_URL"]) and not cloud and any(c.tool == "Claude Code" for c in self.changes):
-            self._direct_session()
+                    f"dangerous commands are checked before they run; its model calls don't go through {brand.NAME}, as "
+                    f"you chose (from the next session you start)", mode=COMMANDS)
 
     def codex(self) -> None:
         path = self.home / ".codex" / "config.toml"
@@ -406,13 +426,33 @@ def direct_command(data_dir: Path) -> str:
     return f"claude --settings {path} --remote-control"
 
 
-def _wrote(data_dir: Path, file: Path | str) -> dict[str, set[str]]:
-    """The variables besides the address that `setup` or `join` ever wrote into ``file``, with their values."""
+def _rows(data_dir: Path, file: Path | str) -> list[dict[str, Any]]:
+    """What `setup`, `join` or the dashboard did to ``file``, oldest first."""
     try:
         rows = json.loads((data_dir / MANIFEST).read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return {}
-    return _also(rows if isinstance(rows, list) else [], str(file))
+        return []
+    return [r for r in rows if isinstance(r, dict) and r.get("file") == str(file)] if isinstance(rows, list) else []
+
+
+def claude_mode(data_dir: Path, file: Path | str) -> str:
+    """What the person last chose for Claude Code: THROUGH, or COMMANDS for its commands alone."""
+    return next((r["mode"] for r in reversed(_rows(data_dir, file)) if r.get("mode")), THROUGH)
+
+
+def _before(data_dir: Path, file: Path | str) -> dict[str, Any]:
+    """A JSON settings file as it was before Haltdog first changed it ({} when there was none)."""
+    first = next(iter(_rows(data_dir, file)), {})
+    try:
+        data = json.loads(Path(first["backup"]).read_text(encoding="utf-8")) if first.get("backup") else {}
+    except (OSError, ValueError):
+        data = {}
+    return data if isinstance(data, dict) else {}
+
+
+def _wrote(data_dir: Path, file: Path | str) -> dict[str, set[str]]:
+    """The variables besides the address that `setup` or `join` ever wrote into ``file``, with their values."""
+    return _also(_rows(data_dir, file), str(file))
 
 
 def _also(rows: list[Any], file: str) -> dict[str, set[str]]:
@@ -626,6 +666,33 @@ def _is_our_hook(h: Any) -> bool:
     return brand.SLUG in cmd and cmd.rstrip().endswith(" hook")
 
 
+def _env_out(data: dict[str, Any], old: dict[str, Any], bases: set[str], wrote: dict[str, set[str]]) -> None:
+    """Take Haltdog's address, and the variables it wrote next to it, out of Claude Code's settings: as in ``old``."""
+    env, old_env = data.get("env"), old.get("env") if isinstance(old.get("env"), dict) else {}
+    if not isinstance(env, dict):
+        return
+    if _ours_url(env.get("ANTHROPIC_BASE_URL"), bases):
+        if "ANTHROPIC_BASE_URL" in old_env:
+            env["ANTHROPIC_BASE_URL"] = old_env["ANTHROPIC_BASE_URL"]
+        else:
+            env.pop("ANTHROPIC_BASE_URL", None)
+    for var, values in wrote.items():
+        if env.get(var) in values:
+            if var in old_env:
+                env[var] = old_env[var]
+            else:
+                env.pop(var)
+    headers = env.get("ANTHROPIC_CUSTOM_HEADERS")
+    if isinstance(headers, str):
+        lines = [ln for ln in headers.splitlines() if not ln.lower().startswith(f"{brand.HEADER_PREFIX}machine:")]
+        if lines:
+            env["ANTHROPIC_CUSTOM_HEADERS"] = "\n".join(lines)
+        else:
+            env.pop("ANTHROPIC_CUSTOM_HEADERS", None)
+    if not env and "env" not in old:
+        data.pop("env", None)
+
+
 def _take_out(tool: str, target: Path, current: str, before: str | None, bases: set[str],
               data_dir: Path | None = None, wrote: dict[str, set[str]] | None = None) -> str | None:
     """``current`` without what Haltdog put in (as it was in ``before`` where it had a value; ``wrote`` holds its
@@ -640,29 +707,7 @@ def _take_out(tool: str, target: Path, current: str, before: str | None, bases: 
             return None
         old = old if isinstance(old, dict) else {}
         if tool == "Claude Code":
-            env, old_env = data.get("env"), old.get("env") if isinstance(old.get("env"), dict) else {}
-            if isinstance(env, dict):
-                if _ours_url(env.get("ANTHROPIC_BASE_URL"), bases):
-                    if "ANTHROPIC_BASE_URL" in old_env:
-                        env["ANTHROPIC_BASE_URL"] = old_env["ANTHROPIC_BASE_URL"]
-                    else:
-                        env.pop("ANTHROPIC_BASE_URL", None)
-                for var, values in wrote.items():
-                    if env.get(var) in values:
-                        if var in old_env:
-                            env[var] = old_env[var]
-                        else:
-                            env.pop(var)
-                headers = env.get("ANTHROPIC_CUSTOM_HEADERS")
-                if isinstance(headers, str):
-                    lines = [ln for ln in headers.splitlines()
-                             if not ln.lower().startswith(f"{brand.HEADER_PREFIX}machine:")]
-                    if lines:
-                        env["ANTHROPIC_CUSTOM_HEADERS"] = "\n".join(lines)
-                    else:
-                        env.pop("ANTHROPIC_CUSTOM_HEADERS", None)
-                if not env and "env" not in old:
-                    data.pop("env", None)
+            _env_out(data, old, bases, wrote)
             events = ["PreToolUse", "SessionStart"]
         else:
             events = list(CURSOR_EVENTS if tool == "Cursor" else WINDSURF_EVENTS)

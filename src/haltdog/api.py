@@ -366,16 +366,20 @@ async def test_connection(body: ConnectionTestIn, request: Request) -> dict[str,
 
 class ConnectIn(BaseModel):
     tool: str
+    model_calls: bool | None = None  # Claude Code: False has only its commands checked; None keeps the last choice
 
 
 @router.post("/connections/connect")
 async def connect_agent(body: ConnectIn, request: Request) -> dict[str, Any]:
     """Connect an agent tool on this computer to Haltdog from the dashboard, as `haltdog setup` does: its settings
-    file is changed (a copy kept in the data folder) and `haltdog setup --undo` puts it back."""
+    file is changed (a copy kept in the data folder) and `haltdog setup --undo` puts it back. For Claude Code,
+    ``model_calls`` false keeps its commands checked and lets its model calls go direct, so Remote Control works."""
     from . import selfcheck, wire
 
     if not is_this_computer(request.client.host if request.client else None):
         raise HTTPException(403, "connect agents on the computer Haltdog runs on")
+    if body.model_calls is not None and body.tool != "Claude Code":
+        raise HTTPException(400, "only Claude Code can be connected for its commands alone")
     tool = body.tool[:40]
     slug = selfcheck.SLUG_OF.get(tool)
     if slug is None:
@@ -384,6 +388,8 @@ async def connect_agent(body: ConnectIn, request: Request) -> dict[str, Any]:
     home = wd.selfcheck_home or Path.home()
     w = wire.Wiring(home, Path(wd.settings.data_dir), f"http://127.0.0.1:{wd.settings.port}",
                     providers=dict(wd.settings.providers))
+    if body.model_calls is not None:
+        w.mode = wire.THROUGH if body.model_calls else wire.COMMANDS
     changes = await asyncio.to_thread(w.run, [slug])
     notes = [n for n in w.notes if not n.startswith("Ollama")]
     if not changes and notes:
