@@ -179,6 +179,8 @@ _COMPACTED = re.compile(
     r"(?i)session is being continued from a previous conversation|conversation (?:was )?(?:summari[sz]ed|compacted)"
     r"|summary of (?:the|our) (?:earlier|previous|prior) conversation|context (?:was |has been )?(?:compacted|condensed)"
     r"|\[(?:compacted|context compacted|conversation summary)\]|<(?:conversation_)?summary>")
+# what a coding agent sends itself in the person's place: a background task that ended, a hook that says "go on"
+_NOT_TYPED = re.compile(r"<[a-z]+(?:-[a-z]+)+[\s>]|Stop hook feedback|\[SYSTEM NOTIFICATION")
 _COMPACT_FROM = 30_000  # a context smaller than this shrinking is not a compaction worth counting
 _LINE_BITS = 1 << 18  # 32 KB per task with tool output: about 1% false "seen" at 20,000 different lines
 _NEW_LINES = 0.10  # a result is new information when at least this share of its lines were not seen before
@@ -699,8 +701,10 @@ class RuleEngine:
             st.last_progress_summary = "new instruction"
             fresh = fresh or not compacted
         if req.at_a_desk and st is whole and not compacted and not guard.customer_reply and (
-                not results or "[Request interrupted by user" in req.new_user_text) and what_was_typed(req.new_user_text):
-            whole.seen_by_person(whole.steps - 1, whole.total_tokens - tokens)
+                not results or "[Request interrupted by user" in req.new_user_text):
+            typed = what_was_typed(req.new_user_text)
+            if typed and not _NOT_TYPED.match(typed):
+                whole.seen_by_person(whole.steps - 1, whole.total_tokens - tokens)
         failed_calls: list[tuple[Pending, str]] = []
         if matched:
             only_waits = all(p is not None and p.wait for p, _ in matched)

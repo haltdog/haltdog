@@ -57,6 +57,9 @@ async def test_typing_to_a_coding_agent_starts_the_count_again(tmp_path):
     ("a reminder Claude Code adds", {}, None),
     ("a summary after a compaction", {}, "This session is being continued from a previous conversation that ran out of "
                                          "context. The summary below covers it."),
+    ("a background task that ended", {}, "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n"
+                                         "</task-notification>"),
+    ("a hook that says go on", {}, "Stop hook feedback:\nThe list is not finished; go on."),
     ("a program running it", {"user-agent": "claude-cli/2.1.358 (external, sdk-cli)"}, "Now the next part"),
     ("a main agent's words to its subagent", {"x-claude-code-agent-id": "a1"}, "Now the next part"),
     ("the visitor of a chat bot", {"user-agent": "Anthropic/Python 0.80.0", "x-claude-code-session-id": "",
