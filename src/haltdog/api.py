@@ -107,7 +107,7 @@ async def overview_data(wd: Watchdog) -> dict[str, Any]:
                              "agent": wd.actor_names.get(wd.session_actor.get(k, ""), "")}
                             for k, v in wd.paused_sessions.items()],
         "paused_agents": [{"actor_id": k, "name": wd.actor_names.get(k, k), "reason": v.reason} for k, v in wd.paused_actors.items()],
-        "providers": wd.health.snapshot(),
+        "providers": provider_health(wd),
         "kill_ms_median": kill_ms[len(kill_ms) // 2] if kill_ms else None,
         "series": series,
         "alerts_configured": bool(wd.channels()),
@@ -917,12 +917,24 @@ async def panic(body: PanicBody, request: Request) -> dict[str, Any]:
     return {"ok": True, "on": body.on}
 
 
+def provider_health(wd: Any) -> list[dict[str, Any]]:
+    """Provider health, with the models Haltdog is holding calls for after failures in a row (H2) marked."""
+    rows = wd.health.snapshot()
+    paused = {(b["provider"], b["model"]): b for b in wd.breaker.snapshot()}
+    for row in rows:
+        b = paused.get((row["provider"], row["model"]))
+        if b is not None:
+            row["paused_s"] = max(1.0, b["seconds_left"])
+            row["light"] = "red"
+    return rows
+
+
 @router.get("/providers")
 async def providers(request: Request) -> dict[str, Any]:
     wd = wd_of(request)
     configured = [{"name": n, "base_url": p.base_url, "protocol": p.protocol, "label": p.label}
                   for n, p in wd.settings.providers.items()]
-    health = wd.health.snapshot()
+    health = provider_health(wd)
     for h in health:
         cfg = wd.settings.providers.get(h["provider"])
         local = bool(cfg and cfg.local) or h["provider"] == "ollama"

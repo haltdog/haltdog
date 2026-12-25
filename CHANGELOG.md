@@ -21,6 +21,27 @@
   verify from its first record, and the target must hold the same records ending on the same hash. Postgres's
   record counter is moved past the copied records. The source is only read.
 
+### Safer
+
+- **The guard reads non-English names** (H1). The golden set grows from 874 to 2,370 calls, the same accidents and
+  everyday work written with names in 20 languages, and five misses it found are caught: a SQL statement on a new
+  line in a tool's arguments (`BEGIN;\nDROP TABLE accounts;`, also a here-document to `psql`), which was read
+  without the line break; a home folder written out (`rm -rf /home/dev/Documents`, `/Users/dev/Desktop`);
+  personal folders in the language the desktop named them (`~/文档`, `~/Dokumente`, `"$HOME/Рабочий стол"`, any
+  case, accents as macOS writes them), for deletes and for the photo and video privacy ask; table names in scripts
+  with combining marks (`DELETE FROM ग्राहक;`, Thai); and a quote right after a slash (`ls ~/"Pictures"`).
+
+### Reliability
+
+- **A provider that keeps failing gets a short pause** (H2). After five 429, 529, 5xx or unreachable answers in a
+  row for one model, Haltdog answers that model's calls at once for 5 s (doubling up to a minute, or the provider's
+  own Retry-After) as the provider would (529 overloaded for Anthropic, 503 for the others, with Retry-After),
+  then lets one call through to try. Agents are not counted as stopped and nothing alerts; Providers shows the
+  model as held. `upstream_breaker: false` turns it off, `breaker_failures` sets the count.
+- **Fallback models** (H2, off until set): `fallback_models: {"claude-opus-5-6": "claude-sonnet-5-6"}` sends a
+  failing model's calls to another one, while its breaker is open and, once per call, when the provider answers
+  with an overload or server error before sending anything back. The answer carries `x-haltdog-fallback-model`.
+
 ## 0.3.3 (2026-12-25)
 
 ### Fixed

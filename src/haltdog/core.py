@@ -28,6 +28,7 @@ from . import brand, pricing
 from .redact import redact, remember as remember_secret
 from .alerts.channels import Alert, TelegramChannel, WebhookChannel
 from .config import LIMITS, Settings, check_limit
+from .proxy.breaker import CircuitBreaker
 from .proxy.health import ProviderHealth
 from .proxy.protocols import RequestInfo, ResponseAccumulator, ToolCall, sha
 from .rules import constraints, danger
@@ -68,7 +69,7 @@ SETTING_KEYS = {
     "webhook_url", "webhook_secret", "public_url", "offline", "retention_days", "global_pause", "currency",
     "aud_per_usd", "approval_wait_s", "project_daily_budget_usd", "customer_daily_budget_usd", "global_daily_budget_usd", "project_budgets", "guarded_tools", "private_folders_ok",
     "allowed_domains", "personal_id_action", "personal_id_media", "allowed_agents", "allowed_projects", "alert_timeout_min",
-    "share_hide_words", "weekly_report", "timezone",
+    "share_hide_words", "weekly_report", "timezone", "upstream_breaker", "breaker_failures", "fallback_models",
 }
 
 
@@ -256,6 +257,7 @@ class Watchdog:
         self.repo = repo
         self.engine = RuleEngine()
         self.health = ProviderHealth()
+        self.breaker = CircuitBreaker()  # H2: providers that keep failing get a short pause
         danger.set_data_dir(settings.data_dir)  # its key file is asked about wherever the folder is (AUD-14)
         self.paused_sessions: dict[str, PauseInfo] = {}
         self.paused_actors: dict[str, PauseInfo] = {}
@@ -603,6 +605,12 @@ class Watchdog:
 
     async def update_settings(self, values: dict[str, Any], who: str = "dashboard") -> None:
         clean = {k: v for k, v in values.items() if k in SETTING_KEYS and k != "global_pause"}
+        if "fallback_models" in clean and not (isinstance(clean["fallback_models"], dict) and all(
+                isinstance(a, str) and isinstance(b, str) and a and b for a, b in clean["fallback_models"].items())):
+            raise ValueError("fallback_models must map model names to model names")
+        if "breaker_failures" in clean and not (isinstance(clean["breaker_failures"], int)
+                                                and 1 <= clean["breaker_failures"] <= 100):
+            raise ValueError("breaker_failures must be a whole number from 1 to 100")
         for k, v in clean.items():
             setattr(self.settings, k, v)
         await self.repo.set_settings(clean)

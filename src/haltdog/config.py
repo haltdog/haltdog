@@ -119,6 +119,13 @@ class Settings(BaseModel):
     aud_per_usd: float = 1.54  # set by the user (no network lookups); 1.54 was the rate on 2026-12-22
     rule_timeout_ms: int = 50  # rule evaluation budget; on timeout we fail open
     upstream_timeout_s: float = 600.0
+    # H2: when a provider fails one model this many times in a row (429, 529, a 5xx, or not reached), Haltdog answers
+    # that model's calls at once with Retry-After for a short pause (5 s, doubling to a minute) instead of sending
+    # them, then lets one call through to try. False = always send.
+    upstream_breaker: bool = True
+    breaker_failures: int = 5
+    # H2: a failing model's calls go to another model instead: {"claude-opus-5-6": "claude-sonnet-5-6"}. Empty = never.
+    fallback_models: dict[str, str] = Field(default_factory=dict)
     # OpenAI-style streams only report token usage when the request asks for it. For these providers
     # Haltdog asks on the client's behalf (stream_options.include_usage) and hides the extra usage chunk
     # from clients that did not ask, so costs are exact instead of estimated. Empty list = never touch.
@@ -188,6 +195,8 @@ _ENV_CASTS: dict[str, Any] = {
     "record_level": int,
     "rule_timeout_ms": int,
     "upstream_timeout_s": float,
+    "upstream_breaker": lambda v: v.lower() in {"1", "true", "yes", "on"},
+    "breaker_failures": int,
     "daily_budget_usd": float,
     "aud_per_usd": float,
     "approval_wait_s": int,

@@ -528,7 +528,7 @@
   }
   function providerMini(list) {
     if (!list.length) return `<div class="quiet-row muted">No provider traffic in the last 15 minutes.</div>`;
-    return `<table><tbody>${list.slice(0, 6).map((p) => `<tr><td><div class="t1">${esc(PROVIDERS[p.provider] || p.provider)}</div><div class="t2">${esc(p.model)} · ${ms(p.ttft_p50_ms)} · ${(p.rate_limited_pct + p.server_error_pct).toFixed(0)}% errors</div></td><td class="num">${healthPill(p.light)}</td></tr>`).join("")}</tbody></table>`;
+    return `<table><tbody>${list.slice(0, 6).map((p) => `<tr><td><div class="t1">${esc(PROVIDERS[p.provider] || p.provider)}</div><div class="t2">${esc(p.model)} · ${ms(p.ttft_p50_ms)} · ${(p.rate_limited_pct + p.server_error_pct).toFixed(0)}% errors${p.paused_s ? ` · held ${Math.ceil(p.paused_s)} s` : ""}</div></td><td class="num">${healthPill(p.light)}</td></tr>`).join("")}</tbody></table>`;
   }
   const healthPill = (light) => light === "red" ? pill("red", "Degraded") : light === "yellow" ? pill("orange", "Slow") : pill("green", "Healthy");
   function bars(series) {
@@ -866,6 +866,8 @@ ${rulePackCard(pk)}
       if (!p.models.length) return "No traffic in the last 15 minutes.";
       const worst = p.models.reduce((w, m) => rank[m.light] > rank[w.light] ? m : w, p.models[0]);
       if (p.light === "green") return HEALTHY_LINES[p.name] || "Responses are arriving on time.";
+      const held = p.models.find((m) => m.paused_s);
+      if (held) return `Failed several times in a row: ${window.HD.brand} is holding calls to ${held.model} for ${Math.ceil(held.paused_s)} s, then tries again.`;
       if (worst.rate_limited_pct >= 5) return `${worst.rate_limited_pct}% of requests hit a rate limit or an overloaded provider.`;
       if (worst.server_error_pct >= 5) return `${worst.server_error_pct}% of requests failed.`;
       return "Responses are slower than usual.";
@@ -878,7 +880,7 @@ ${rulePackCard(pk)}
           : `<p class="muted" style="padding:0 22px 12px">Health appears after the first request through ${esc(window.HD.brand)}. Base URL: <span class="mono">${esc(p.base_url)}</span></p>`}</div></details>`).join("")}</div>
       <div class="acc">
         ${accItem("ups", "Configured upstreams", "Protocols and base URLs", `<table class="kv"><tbody>${d.configured.map((c) => `<tr><td>${esc(PROVIDERS[c.name] || c.label || c.name)}</td><td class="muted">${esc(c.protocol)}</td><td class="mono">${esc(c.base_url)}</td></tr>`).join("")}</tbody></table><p class="hint">Add your own (OpenRouter, vLLM, Azure or Bedrock gateways) under <code>providers:</code> in <code>haltdog.yaml</code>.</p>`)}
-        ${accItem("how", "How health is measured", "Response times and error rates", `<p>${status("green", "Healthy")} <span class="muted">Under 5% errors and p95 under 8 s.</span></p><p style="margin-top:8px">${status("orange", "Slow")} <span class="muted">5–20% errors or p95 over 8 s.</span></p><p style="margin-top:8px">${status("red", "Degraded")} <span class="muted">Over 20% errors or p95 over 20 s.</span></p><p class="hint" style="margin-top:14px">p50 and p95 are time to first token. Pricing snapshot ${esc(d.prices_as_of)}. Automatic fallback is planned for a later release.</p>`)}
+        ${accItem("how", "How health is measured", "Response times and error rates", `<p>${status("green", "Healthy")} <span class="muted">Under 5% errors and p95 under 8 s.</span></p><p style="margin-top:8px">${status("orange", "Slow")} <span class="muted">5–20% errors or p95 over 8 s.</span></p><p style="margin-top:8px">${status("red", "Degraded")} <span class="muted">Over 20% errors or p95 over 20 s.</span></p><p class="hint" style="margin-top:14px">p50 and p95 are time to first token. Pricing snapshot ${esc(d.prices_as_of)}.</p><p class="hint">When a model fails five times in a row (rate limited, overloaded, a server error or no answer), ${esc(window.HD.brand)} answers its calls at once for a short pause, 5 s and doubling up to a minute, then lets one call through to try. Agents are told when to try again and are not counted as stopped. To send a failing model's calls to another one, set <code>fallback_models:</code> in <code>haltdog.yaml</code>.</p>`)}
       </div>`;
   };
 

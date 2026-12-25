@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import time
 from typing import Any, AsyncIterator
 from urllib.parse import unquote
@@ -41,6 +42,7 @@ from .protocols import (
     parse_request,
     sse_error_event,
 )
+from .breaker import RETRYABLE, retry_after, with_model
 from .reply import customer_reply
 from .restore import restore_ndjson, restore_raw, restore_sse
 from .sse import SSEFramer, Unparsed, parse_block
@@ -53,6 +55,7 @@ HOP_BY_HOP = {
 }
 RESPONSE_DROP = {"connection", "keep-alive", "transfer-encoding", "content-length", "proxy-connection"}
 OVERHEAD_HEADER = brand.HEADER_PREFIX + "overhead-ms"  # time Haltdog itself added to this call
+FALLBACK_HEADER = brand.HEADER_PREFIX + "fallback-model"  # H2: the model that answered instead
 POOL_WAIT_S = 5.0  # D3-P1-10: the longest a call waits for a free connection to the provider
 STOP_POLL_S = 0.2  # while an answer streams in, a pause a person makes cuts it within this many seconds
 KEEPALIVE_S = 5.0  # while a held call waits for a person, keep the stream open with a ping this often
@@ -537,6 +540,19 @@ class Forwarder:
                                     headers={"x-should-retry": "true"})
             ctx = None
 
+        # H2: a provider failing this model again and again gets a short pause; calls are answered at once
+        bkey: tuple[str, str] | None = None
+        fell_back: str | None = None
+        if ctx is not None and kind != "other" and self.wd.settings.upstream_breaker is True:
+            bkey = (provider_name, ctx.request.model or "")
+            wait = self.wd.breaker.wait(bkey)
+            if wait:
+                swapped = self._fallback(provider_name, protocol, body, bkey[1])
+                if swapped is None:
+                    return self._paused(ctx, protocol, kind, wait, bkey)
+                body, bkey, fell_back = swapped
+                ctx.request.model = fell_back
+
         url = provider.base_url.rstrip("/") + "/" + path.lstrip("/")
         headers = _request_headers(request)
         if query and provider.protocol == "gemini":
@@ -546,26 +562,50 @@ class Forwarder:
         if query:
             url += "?" + query
         client = self.extra_clients.get(provider_name, self.client)
-        upstream_req = client.build_request(request.method, url, headers=headers, content=body,
-                                            timeout=httpx.Timeout(self.wd.settings.upstream_timeout_s, connect=15.0,
-                                                                  pool=POOL_WAIT_S))
-        try:
-            if ctx is None:
-                resp = await client.send(upstream_req, stream=True)
-            else:
-                resp = await self._send_watched(client, upstream_req, ctx)
-        except _Stopped as stop:  # paused while the provider had not answered yet (D4B1-P1-01)
-            latency = (time.perf_counter() - t_start) * 1000
-            self.wd.evaluate(ctx, ResponseAccumulator(protocol, kind), status=200, latency_ms=latency, ttft_ms=None,
-                             stream=False, blocked_stream=True)
-            return stopped_response(ctx, stop.block, body, query)
-        except httpx.PoolTimeout as exc:  # D3-P1-10: every connection is in use; say so soon instead of hanging
-            return self._upstream_error(ctx, protocol, kind, t_start, 503, "busy", exc)
-        except httpx.TimeoutException as exc:
-            return self._upstream_error(ctx, protocol, kind, t_start, 504, "timeout", exc)
-        except httpx.HTTPError as exc:
-            return self._upstream_error(ctx, protocol, kind, t_start, 502, "connect", exc)
+        for attempt in (0, 1):  # a second time only on the fallback model (H2)
+            upstream_req = client.build_request(request.method, url, headers=headers, content=body,
+                                                timeout=httpx.Timeout(self.wd.settings.upstream_timeout_s, connect=15.0,
+                                                                      pool=POOL_WAIT_S))
+            try:
+                if ctx is None:
+                    resp = await client.send(upstream_req, stream=True)
+                else:
+                    resp = await self._send_watched(client, upstream_req, ctx)
+            except _Stopped as stop:  # paused while the provider had not answered yet (D4B1-P1-01)
+                latency = (time.perf_counter() - t_start) * 1000
+                self.wd.evaluate(ctx, ResponseAccumulator(protocol, kind), status=200, latency_ms=latency,
+                                 ttft_ms=None, stream=False, blocked_stream=True)
+                return stopped_response(ctx, stop.block, body, query)
+            except httpx.PoolTimeout as exc:  # D3-P1-10: every connection is in use; say so soon instead of hanging
+                return self._upstream_error(ctx, protocol, kind, t_start, 503, "busy", exc)
+            except httpx.TimeoutException as exc:
+                self._breaker_record(bkey, 0, None)
+                return self._upstream_error(ctx, protocol, kind, t_start, 504, "timeout", exc)
+            except httpx.HTTPError as exc:
+                self._breaker_record(bkey, 0, None)
+                return self._upstream_error(ctx, protocol, kind, t_start, 502, "connect", exc)
+            if bkey is None:
+                break
+            self._breaker_record(bkey, resp.status_code, resp.headers.get("retry-after"))
+            if attempt == 0 and fell_back is None and resp.status_code in RETRYABLE:
+                swapped = self._fallback(provider_name, protocol, body, bkey[1])
+                if swapped is not None:  # nothing was sent back yet: ask the fallback model instead
+                    await resp.aclose()
+                    self.wd.health.record(provider_name, bkey[1] or None, resp.status_code)
+                    log.info("%s answered %s with %d; sending the call to %s instead", provider_name,
+                             bkey[1] or "the model", resp.status_code, swapped[2])
+                    body, bkey, fell_back = swapped
+                    ctx.request.model = fell_back
+                    continue
+            break
+        out = await self._answer(ctx, resp, t_start, open_pseudo, protocol)
+        if fell_back:
+            out.headers[FALLBACK_HEADER] = fell_back
+        return out
 
+    async def _answer(self, ctx: CallContext | None, resp: httpx.Response, t_start: float, open_pseudo: Any,
+                      protocol: str) -> Response:
+        """The provider's answer, passed on as it comes (streams) or read whole and checked."""
         ctype = resp.headers.get("content-type", "")
         encoding = resp.headers.get("content-encoding", "identity").lower()
         if ctx is None:
@@ -590,6 +630,47 @@ class Forwarder:
         return await self._buffered(ctx, resp, t_start, encoding)
 
     # ------------------------------------------------------------------ helpers
+    def _breaker_record(self, key: tuple[str, str] | None, status: int, after: str | None) -> None:
+        if key is None:
+            return
+        failures = self.wd.settings.breaker_failures
+        opened = self.wd.breaker.record(key, status, after=retry_after(after),
+                                        failures=failures if isinstance(failures, int) and failures > 0 else 5)
+        if opened:
+            log.warning("%s failed %s %s time(s) in a row (last %d): holding its calls for a moment", key[0],
+                        key[1] or "a model", self.wd.breaker._circuits[key].fails, status)
+
+    def _fallback(self, provider_name: str, protocol: str, body: bytes,
+                  model: str) -> tuple[bytes, tuple[str, str], str] | None:
+        """(body, breaker key, model) for the fallback model set for ``model``, when it may be asked now."""
+        table = self.wd.settings.fallback_models
+        to = table.get(model) if model and isinstance(table, dict) else None
+        if not isinstance(to, str) or not to or to == model or protocol not in ("anthropic", "openai"):
+            return None
+        key = (provider_name, to)
+        if self.wd.breaker.wait(key):
+            return None
+        new = with_model(body, to)
+        if new is None:
+            return None
+        self.wd.breaker.fallbacks += 1
+        return new, key, to
+
+    def _paused(self, ctx: CallContext, protocol: str, kind: str, wait: float, key: tuple[str, str]) -> Response:
+        """A call to a provider that is paused (H2): answered at once, as the provider answers when overloaded.
+        Nothing was sent, so nothing is spent and the agent is not counted as stopped."""
+        self.wd.release_hold(ctx)
+        self.wd.breaker.fast_failed += 1
+        secs = max(1, math.ceil(wait))
+        msg = (f"{brand.NAME} is holding calls to {key[1] or key[0]} for {secs} s because the provider failed "
+               f"several times in a row. Nothing was sent; try again after {secs} s.")
+        payload = block_payload(protocol, kind, msg, "provider_paused")
+        status = 503
+        if protocol == "anthropic" and isinstance(payload.get("error"), dict):
+            payload["error"]["type"] = "overloaded_error"
+            status = 529
+        return JSONResponse(payload, status_code=status, headers={"retry-after": str(secs), "x-should-retry": "true"})
+
     async def _send_watched(self, client: httpx.AsyncClient, req: httpx.Request, ctx: CallContext) -> httpx.Response:
         """Send, and look for a person's stop every STOP_POLL_S until the provider answers (D4B1-P1-01): a model
         that thinks for a minute before its first byte, or a whole answer sent at once, is cut within moments."""
