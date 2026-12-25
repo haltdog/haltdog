@@ -19,6 +19,10 @@
   on the defaults, and the Overview says where the file is wrong (line and column, never the line's text, which may
   hold a key). `haltdog run` by hand still refuses the file, now with a message instead of a traceback for YAML
   errors.
+- **A damaged database no longer stops Haltdog for good.** A SQLite file that can't be read at all (after a power
+  cut or a full disk) made every start fail, so agents connected to Haltdog lost their models. It is now set aside
+  as `haltdog.db.damaged-<time>` (kept, never deleted, with its audit head), a new one is started, the audit log
+  records `database_recovered`, and the Overview says so. "Database is locked" and Postgres errors are not touched.
 
 ## 0.3.2 (2026-12-25)
 

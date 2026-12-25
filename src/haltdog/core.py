@@ -353,6 +353,10 @@ class Watchdog:
     # ------------------------------------------------------------------ lifecycle
     async def start(self) -> None:
         await self.repo.init()
+        kept = getattr(self.repo, "recovered_from", None)
+        if kept is not None:
+            log.warning("the database could not be read; it was kept as %s and a new one was started", kept)
+            await self.repo.audit("haltdog", "database_recovered", {"kept": kept.name})
         self._writer = asyncio.create_task(self._writer_loop())
         await self._apply_saved_settings()
         self.rule_configs = await self.repo.get_rule_configs()

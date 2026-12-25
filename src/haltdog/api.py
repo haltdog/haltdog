@@ -113,6 +113,9 @@ async def overview_data(wd: Watchdog) -> dict[str, Any]:
         "alerts_configured": bool(wd.channels()),
         "selfcheck_problems": [i.name for i in (wd.selfcheck.items if wd.selfcheck else []) if not i.ok],
         "config_problem": wd.settings.config_problem or None,
+        "storage_problem": (f"{brand.NAME}'s database could not be read when it started (damaged by a power cut or a "
+                            f"full disk?). It was kept as {kept.name} and a new one was started, so earlier history "
+                            f"is not shown here." if (kept := getattr(wd.repo, "recovered_from", None)) else None),
         "proxy_overhead_ms": round(wd.stats["gate_ms_total"] / wd.stats["requests"], 2) if wd.stats["requests"] else None,
         "rule_ms_max": round(wd.stats["rule_ms_max"], 3),
         "fail_open_count": wd.stats["fail_open"],
