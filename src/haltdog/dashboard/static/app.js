@@ -380,7 +380,7 @@
     const broken = ov.selfcheck_problems || [];
     if (broken.length) html += `<div class="banner orange">${icon("info")}<span class="grow">Self-check: ${esc(broken.length > 2 ? broken.slice(0, 2).join(", ") + " and others" : broken.join(" and "))} ${broken.length === 1 ? "needs" : "need"} a look.</span><a class="btn primary sm" href="/settings#selfcheck">Open self-check</a></div>`;
     if (noTraffic) {
-      html += `<div class="card"><div class="empty">${icon("plug", "ic-big")}<h2>No traffic yet</h2><p>Point your agent at ${esc(window.HD.brand)}. The first request will show up here.</p>
+      html += `<div class="card"><div class="empty">${icon("plug", "ic-big")}<h2>No traffic yet</h2><p id="empty-hint">Point your agent at ${esc(window.HD.brand)}. The first request will show up here.</p>
         <div class="row"><a class="btn primary" href="/connect">Connect an agent</a><a class="btn" href="/demo">Try the demo</a></div></div></div>`;
       html += `<div id="cov-slot"></div>` + (adv ? `<div id="conn-slot"></div>` : "");
       root.innerHTML = html; loadCoverage(); loadConnections(); return;
@@ -448,6 +448,17 @@
     let c;
     try { c = await api("/coverage"); } catch (e) { return; }
     const cols = c.columns || {};
+    const hint = $("#empty-hint"), through = (cols.through_proxy || []).map((i) => i.tool);
+    // connected, but nothing yet: the session that was already open when it was connected still goes direct
+    if (hint && through.length) {
+      const names = through.length > 2 ? through.slice(0, -1).join(", ") + " and " + through[through.length - 1] : through.join(" and ");
+      hint.textContent = through.length === 1
+        ? `${names} goes through ${window.HD.brand}. Start a new ${names} session (one already open keeps going direct until you restart it); its first call shows up here.`
+        : `${names} go through ${window.HD.brand}. Start a new session in one of them (one already open keeps going direct until you restart it); its first call shows up here.`;
+      const h1 = $(".hero h1"), sub = $(".hero p");
+      if (h1) h1.textContent = "Waiting for the first call.";
+      if (sub) sub.textContent = `${plural(through.length, "agent tool")} connected. Nothing has gone through yet.`;
+    }
     if (!["through_proxy", "commands_only", "not_protected"].some((k) => (cols[k] || []).length)) { slot.innerHTML = ""; return; }
     const col = (key, title, color, blurb, empty) => {
       const items = cols[key] || [];

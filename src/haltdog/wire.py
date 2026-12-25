@@ -161,7 +161,8 @@ class Wiring:
         if isinstance(start, list) and not _refresh_hooks(start, hook_command()):
             start.append({"hooks": [{"type": "command", "command": hook_command(), "timeout": 5}]})
         self._write("Claude Code", path, json.dumps(data, indent=2, ensure_ascii=False) + "\n",
-                    f"calls go through {self.base}; dangerous commands are checked before they run")
+                    f"calls go through {self.base}; dangerous commands are checked before they run (from the "
+                    f"next session you start: one already open keeps going direct until you restart it)")
 
     def codex(self) -> None:
         path = self.home / ".codex" / "config.toml"
@@ -173,7 +174,7 @@ class Wiring:
             head = re.sub(r"^\s*openai_base_url\s*=.*$", line, head, count=1, flags=re.M)
         else:
             head = line + "\n" + head
-        self._write("Codex CLI", path, head + rest, f"calls go through {self.base}")
+        self._write("Codex CLI", path, head + rest, f"calls go through {self.base} from the next time you start it")
 
     def openclaw(self) -> None:
         path = self.home / ".openclaw" / ".env"

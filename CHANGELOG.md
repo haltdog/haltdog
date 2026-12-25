@@ -64,6 +64,8 @@
 
 ### Fixed
 
+- Setup and the empty Overview say that an agent session already open when it was connected keeps going direct
+  until it is started again, instead of leaving "No traffic yet" unexplained.
 - A mistyped address under `/api/` answers 404 "Haltdog has no address …, the API is listed at /api/docs" instead of
   "Unknown provider 'api'".
 
