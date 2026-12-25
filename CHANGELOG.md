@@ -47,6 +47,12 @@
   tests: npm test, Searching for…, or that it gave its answer. An agent whose first call is still with the model has a
   desk at once, and one long answer no longer reads as idle. Kept in memory only and masked; with record level 0 it
   names the kind of work alone. `doing` in `GET /api/v1/office`, and `activity` events in `GET /api/v1/events`.
+- **The Agent office in 3D.** Each computer is a room and each agent a small robot at its own desk. What it does
+  shows at a glance: typing, reading, thinking, waving when it needs you, turning in circles in a loop, asleep when
+  idle, and sitting still with the Haltdog dog beside it when paused. Click a robot for its card and the same Pause,
+  Resume and Open task; drag, zoom or go full screen. Light and dark, phones too, up to 48 desks. The list is one
+  click away and takes over where a browser has no 3D. Drawn on your own machine, with nothing loaded from outside;
+  it stops drawing when the page is hidden and keeps still for people who ask for less motion.
 
 ### Safer
 

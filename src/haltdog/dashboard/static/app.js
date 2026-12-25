@@ -766,15 +766,69 @@
   const deskText = (a) => a.status === "working" && a.doing ? a.doing.text : a.status_text;
   // An agent started thinking or picked up a tool: only its own line changes, the page is not drawn again.
   function officeDoing(ev) {
+    if (office3d) office3d.doing(ev);
     const el = ev.doing && $$("[data-doing]").find((x) => x.dataset.doing === ev.session_id);
     if (el) el.textContent = ev.doing.text;
   }
+  // The office in 3D (office3d.js), or as a list: the same agents, the same buttons. The list is there for whoever
+  // prefers it, and when the browser cannot draw in 3D. The stage stays in the page while the rest is drawn again.
+  let office3d = null, officePick = null, officeRoom = null, officeFlat = false, officeScripts = null;
+  const officeMode = () => { if (officeFlat) return "list"; try { return localStorage.getItem("hd-office") || "3d"; } catch (_) { return "3d"; } };
+  const addScript = (src) => new Promise((ok, bad) => { const el = document.createElement("script"); el.src = `/static/${src}?v=${window.HD.version}`; el.onload = ok; el.onerror = () => bad(new Error(src)); document.head.append(el); });
+  const officeEnd = () => { if (office3d) office3d.dispose(); office3d = null; root.textContent = ""; if (document.fullscreenElement) document.exitFullscreen(); };
+  const officeClose = () => { officePick = officeRoom = null; if (office3d) { office3d.select(null); $("#of-card").hidden = true; } render(true); };
+  async function officeStage() {
+    if (office3d) return true;
+    try {
+      officeScripts = officeScripts || addScript("vendor/three.min.js").then(() => addScript("office3d.js"));
+      await officeScripts;
+      if (office3d) return true;
+      if (!window.HDOffice3D.supported()) throw new Error("no WebGL");
+      const cam = (id, name, ic) => `<button type="button" data-cam="${id}" aria-label="${name}" title="${name}">${icon(ic)}</button>`;
+      root.innerHTML = `<div id="of-head"></div><div class="o3" id="of-3d" aria-live="off"><div class="o3-stage" id="of-stage" role="group" aria-label="The office in 3D. Each agent is a button; the list view shows the same."></div>
+        <div class="o3-empty card" id="of-empty" hidden></div><div class="o3-card" id="of-card" hidden></div><p class="o3-more muted" id="of-more" hidden></p>
+        <div class="o3-tools" role="group" aria-label="Camera">${cam("in", "Zoom in", "plus")}${cam("out", "Zoom out", "minus")}${cam("home", "Reset view", "reset")}${cam("full", "Full screen", "full")}</div></div>`;
+      office3d = window.HDOffice3D.create($("#of-stage"), {
+        onAgent: (id) => { officeRoom = null; officePick = id === officePick ? null : id; office3d.select(officePick); render(true); },
+        onRoom: (key) => { officePick = null; officeRoom = key === officeRoom ? null : key; office3d.select(null); render(true); },
+        onLost: () => { officeFlat = true; officeEnd(); render(true); },
+      });
+      $$("[data-cam]").forEach((b) => b.onclick = () => {
+        const c = b.dataset.cam;
+        if (c === "full") { if (document.fullscreenElement) document.exitFullscreen(); else if ($("#of-3d").requestFullscreen) $("#of-3d").requestFullscreen(); }
+        else if (c === "home") office3d.reset(); else office3d.zoom(c === "in" ? 1.3 : 1 / 1.3);
+      });
+      return true;
+    } catch (e) { console.warn("The 3D office is off, showing the list:", e); officeFlat = true; office3d = null; root.textContent = ""; return false; }
+  }
+  document.addEventListener("keydown", (e) => {
+    if (!office3d || $("dialog[open]") || /^(input|select|textarea)$/i.test(e.target.tagName) || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === "Escape" && (officePick || officeRoom)) officeClose();
+    else if (e.key === "+" || e.key === "=") office3d.zoom(1.3);
+    else if (e.key === "-") office3d.zoom(1 / 1.3);
+    else if (e.key === "0") office3d.reset();
+  });
   PAGES.office = async () => {
     const d = await api("/office");
+    const in3d = officeMode() === "3d" && await officeStage();
+    if (!in3d && office3d) officeEnd();
+    root.closest(".content").classList.toggle("wide", in3d);
+    const modes = officeFlat ? "" : `<div class="seg o3-modes" role="group" aria-label="View"><button type="button" data-of="3d" aria-pressed="${in3d}">${icon("cube", "sm")} 3D</button><button type="button" data-of="list" aria-pressed="${!in3d}">${icon("tasks", "sm")} List</button></div>`;
+    const bindModes = () => $$("[data-of]").forEach((b) => b.onclick = () => { try { localStorage.setItem("hd-office", b.dataset.of); } catch (_) { officeFlat = b.dataset.of === "list"; } render(true); });
     clearTimeout(officeTimer);
     officeTimer = setTimeout(() => { if (view === "office") render(true); }, 20000);
+    if (!d.desks.length && in3d) {
+      $("#of-head").innerHTML = pageHead("Nobody at their desk yet.", "Every agent that calls through Haltdog gets a desk here, on the machine it runs on.", modes);
+      bindModes();
+      $("#of-card").hidden = $("#of-more").hidden = true;
+      $("#of-empty").hidden = false;
+      $("#of-empty").innerHTML = `<h2>The desks are ready</h2><p>Agents on this computer and on other machines sit down after their first request.</p><div class="row"><a class="btn primary" href="/connect">Connect an agent</a><a class="btn" href="/settings#computers">Other computers</a></div>`;
+      office3d.update(d);
+      return;
+    }
     if (!d.desks.length) {
-      root.innerHTML = pageHead("Nobody at their desk yet.", "Every agent that calls through Haltdog gets a desk here, on the machine it runs on.") + `<div class="card"><div class="empty">${icon("office", "ic-big")}<h2>No agents yet</h2><p>Agents on this computer and on other machines appear after their first request. On another computer, <code>npx haltdog join</code> connects all of its agents.</p><div class="row"><a class="btn primary" href="/connect">Connect an agent</a><a class="btn" href="/settings#computers">Other computers</a></div></div></div>`;
+      root.innerHTML = pageHead("Nobody at their desk yet.", "Every agent that calls through Haltdog gets a desk here, on the machine it runs on.", modes) + `<div class="card"><div class="empty">${icon("office", "ic-big")}<h2>No agents yet</h2><p>Agents on this computer and on other machines appear after their first request. On another computer, <code>npx haltdog join</code> connects all of its agents.</p><div class="row"><a class="btn primary" href="/connect">Connect an agent</a><a class="btn" href="/settings#computers">Other computers</a></div></div></div>`;
+      bindModes();
       return;
     }
     const c = d.counts, parts = [];
@@ -797,17 +851,36 @@
         <div class="facts">${plural(a.calls_10m, "call")} in the last 10 min · ${money(a.cost_today_usd)} today${a.task && a.task.steps ? `<br>This task: ${plural(a.task.steps, "call")}, ${money(a.task.cost_usd)}` : ""}${more ? `<br>Other tasks: ${esc(more)}` : ""}</div>
         <div class="foot">${btn}${task}</div></div>`;
     };
-    const machine = (m) => {
+    const machine = (m, desks = true) => {
       const list = d.desks.filter((x) => x.machine === m.key);
       const where = m.local ? `This computer (${esc(d.this_computer)})` : esc(m.ip || "");
       const badge = m.status === "new" ? pill("blue", "New") : m.status === "blocked" ? pill("red", "Blocked") : "";
       const acts = m.local || !m.key ? "" : m.status === "blocked" ? `<button class="btn primary" type="button" data-mallow="${esc(m.key)}">Allow again</button>`
         : `${m.status === "new" ? `<button class="btn" type="button" data-mknown="${esc(m.key)}">I know it</button>` : ""}<button class="link-btn" type="button" data-mrename="${esc(m.key)}" data-mname="${esc(m.name)}">Rename</button><button class="link-btn danger" type="button" data-mblock="${esc(m.key)}" data-mname="${esc(m.name)}">Block</button>`;
       return `<div class="section-head machine-head"><h2>${icon(m.local ? "office" : "grid")} ${esc(m.local ? "This computer" : m.name)}</h2>${badge}<span class="aside">${[m.local ? "" : where, plural(list.length, "agent"), m.last_seen_ms ? ago(m.last_seen_ms) : ""].filter(Boolean).join(" · ")}</span>${acts}</div>
-        ${list.length ? `<div class="agents">${list.map(desk).join("")}</div>` : `<div class="card tight"><p class="muted">${m.status === "blocked" ? "Calls from this machine are refused." : "No agent has called from here recently."}</p></div>`}`;
+        ${!desks ? "" : list.length ? `<div class="agents">${list.map(desk).join("")}</div>` : `<div class="card tight"><p class="muted">${m.status === "blocked" ? "Calls from this machine are refused." : "No agent has called from here recently."}</p></div>`}`;
     };
     const cov = d.coverage && d.coverage.expected ? ` ${num(d.coverage.active)} of ${plural(d.coverage.expected, "computer")} active in the last hour.` : "";
-    root.innerHTML = pageHead(title, cap(parts.join(" · ")) + "." + cov) + d.machines.map(machine).join("");
+    const head = pageHead(title, cap(parts.join(" · ")) + "." + (in3d && d.coverage && d.coverage.active >= d.coverage.expected ? "" : cov), modes);
+    if (!in3d) root.innerHTML = head + d.machines.map((m) => machine(m)).join("");
+    else {
+      $("#of-head").innerHTML = head;
+      $("#of-empty").hidden = true;
+      office3d.update(d);
+      const card = $("#of-card"), a = d.desks.find((x) => x.agent_id === officePick), m = d.machines.find((x) => x.key === officeRoom);
+      const focused = card.contains(document.activeElement);
+      card.hidden = !a && !m;
+      card.innerHTML = a ? desk(a, 0) : m ? `<div class="card">${machine(m, false)}<p class="muted">${m.status === "blocked" ? "Calls from this machine are refused." : m.status === "new" ? "Haltdog had not seen this machine before. Its agents work already; block it if it is not yours." : "The agents in this room run on this machine."}</p></div>` : "";
+      if (!card.hidden) {
+        card.insertAdjacentHTML("beforeend", `<button class="icon-btn o3-x" type="button" id="of-x" aria-label="Close">${icon("x")}</button>`);
+        $("#of-x").onclick = officeClose;
+        if (focused) $("#of-x").focus({ preventScroll: true });
+      }
+      const rest = d.desks.length - window.HDOffice3D.MAX_DESKS;
+      $("#of-more").hidden = rest <= 0;
+      $("#of-more").textContent = rest > 0 ? `${plural(rest, "more agent")} in the list view` : "";
+    }
+    bindModes();
     const mput = async (key, body, msg) => { await api(`/machines/${encodeURIComponent(key)}`, { method: "PUT", body }); toast(msg); render(true); };
     $$("[data-mknown]").forEach((b) => b.onclick = () => mput(b.dataset.mknown, { status: "known" }, "Marked as one of yours."));
     $$("[data-mallow]").forEach((b) => b.onclick = () => mput(b.dataset.mallow, { status: "known" }, "Calls from this machine work again."));

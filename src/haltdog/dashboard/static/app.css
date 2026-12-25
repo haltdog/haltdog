@@ -609,3 +609,80 @@ h3.sub { font-size: 14px; margin: 18px 0 6px; }
 .cov-list li { display: grid; gap: 2px; font-size: 14px; }
 .cov-list .sub { font-size: 13px; color: var(--text-2); }
 .cov-list .fix { font-size: 13px; color: var(--text); background: var(--surface-2, rgba(0,0,0,.04)); border-radius: 8px; padding: 6px 8px; margin-top: 4px; }
+
+/* ------------------------------------------------------------ the agent office in 3D (office3d.js) */
+.content.wide { max-width: none; padding-bottom: 20px; display: flex; flex-direction: column; height: calc(100dvh - 76px); min-height: 620px; }
+.content.wide #page { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.content.wide .page-head { margin-bottom: 6px; }
+.o3-modes button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; }
+.o3 { position: relative; flex: 1; min-height: 0; margin: 0 -36px -20px; background: var(--page); }
+.o3-stage, .o3-labels { position: absolute; inset: 0; overflow: hidden; }
+.o3-stage { isolation: isolate; -webkit-mask-image: linear-gradient(transparent, #000 18px); mask-image: linear-gradient(transparent, #000 18px); }
+.o3-labels { pointer-events: none; }
+.o3-canvas { display: block; width: 100%; height: 100%; cursor: grab; touch-action: pan-y; }
+.o3-canvas:active { cursor: grabbing; }
+.o3-label, .o3-sign { position: absolute; left: 0; top: 0; pointer-events: auto; font: inherit; cursor: pointer; border: 0; color: var(--text); }
+.o3-label {
+  --s: var(--o3, 1); display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: calc(7px * var(--s)); align-items: center; text-align: left;
+  padding: calc(6px * var(--s)) calc(12px * var(--s)) calc(7px * var(--s)) calc(10px * var(--s)); border-radius: calc(11px * var(--s)); width: max-content;
+  background: var(--surface); box-shadow: 0 5px 16px rgba(50, 34, 20, .17), 0 1px 3px rgba(50, 34, 20, .12);
+}
+.o3-label i { width: calc(11px * var(--s)); height: calc(11px * var(--s)); border-radius: 50%; background: var(--text-3); }
+.o3-label b, .o3-label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.25; }
+.o3-label b { font-size: calc(14.5px * var(--s)); font-weight: 650; letter-spacing: -.01em; }
+.o3-label span { grid-column: 2; font-size: max(11px, calc(12.5px * var(--s))); color: var(--text-2); }
+.o3-label.green i { background: var(--green); } .o3-label.orange i { background: var(--orange); } .o3-label.red i { background: var(--red); } .o3-label.blue i { background: var(--blue); }
+.o3-label.call { box-shadow: 0 0 0 2.5px var(--blue), 0 0 26px color-mix(in srgb, var(--blue) 60%, transparent); }
+.o3-label.call span { color: var(--blue-text); font-weight: 600; }
+.o3-label.on { box-shadow: 0 0 0 2.5px var(--text), 0 8px 22px rgba(30, 20, 10, .25); }
+.o3-label.call.on { box-shadow: 0 0 0 3.5px var(--blue), 0 8px 26px rgba(0, 122, 255, .4); }
+.o3-label:focus-visible, .o3-sign:focus-visible { box-shadow: var(--focus), 0 0 0 1.5px var(--blue); }
+[data-theme="dark"] .o3-label { background: #172233; box-shadow: 0 0 0 1px #2c3b54, 0 6px 18px rgba(0, 0, 0, .45); }
+[data-theme="dark"] .o3-label.call { box-shadow: 0 0 0 2.5px var(--blue), 0 0 30px rgba(10, 132, 255, .6); }
+[data-theme="dark"] .o3-label.on { box-shadow: 0 0 0 2.5px var(--text); }
+.o3-labels.far .o3-label:not(.on):not(.call) span { display: none; }
+.o3-labels.far .o3-label { padding: 3px 8px 3px 7px; border-radius: 8px; column-gap: 5px; }
+.o3-labels.far .o3-label b { font-size: 11.5px; } .o3-labels.far .o3-label i { width: 8px; height: 8px; }
+.o3-labels.far .o3-label:hover, .o3-labels.far .o3-label:focus-visible { max-width: 260px !important; z-index: 9500 !important; }
+.o3-labels.far .o3-label:hover span, .o3-labels.far .o3-label:focus-visible span { display: block; }
+.o3-sign { background: none; border-radius: 10px; padding: 0; }
+.o3-sign em { position: absolute; right: -8px; top: -9px; padding: 3px 8px; border-radius: 99px; background: var(--blue); color: #fff; font-size: 11.5px; font-style: normal; font-weight: 650; line-height: 1.2; box-shadow: 0 2px 6px rgba(0, 0, 0, .2); }
+.o3-sign em.red { background: var(--red); }
+.o3-mark { position: absolute; left: 0; top: 0; color: #7a5230; font-weight: 750; font-size: 32px; line-height: 1; text-shadow: 0 0 3px #fff, 0 0 3px #fff, 0 0 5px #fff; }
+[data-theme="dark"] .o3-mark { color: #ffd58f; text-shadow: 0 0 5px #0c111a, 0 0 3px #0c111a; }
+.o3-mark em { font-style: normal; display: inline-block; }
+.o3-mark.none { display: none; }
+.o3-mark.wave svg { width: 34px; height: 34px; display: block; fill: none; stroke: var(--blue); stroke-width: 5; stroke-linecap: round; animation: o3z 1.2s infinite both; }
+.o3-mark.dots { display: flex; gap: 5px; padding: 9px 11px; border-radius: 99px; background: var(--surface); box-shadow: 0 4px 12px rgba(50, 34, 20, .2); }
+.o3-mark.dots em { width: 7px; height: 7px; border-radius: 50%; background: var(--text-2); animation: o3dot 1.2s infinite both; }
+.o3-mark em:nth-child(2) { animation-delay: .2s; } .o3-mark em:nth-child(3) { animation-delay: .4s; }
+.o3-mark.zzz { display: flex; align-items: flex-end; color: #6d85a6; } .o3-mark.zzz em { font-size: 15px; animation: o3z 2.6s infinite both; }
+[data-theme="dark"] .o3-mark.zzz { color: #c6d6f2; }
+.o3-mark.zzz em:nth-child(2) { font-size: 20px; margin-bottom: 9px; } .o3-mark.zzz em:nth-child(3) { font-size: 26px; margin-bottom: 20px; }
+@keyframes o3dot { 0%, 70%, 100% { opacity: .3; } 35% { opacity: 1; } }
+@keyframes o3z { 0%, 100% { opacity: .35; } 50% { opacity: 1; } }
+.o3-tools { position: absolute; right: 36px; bottom: 22px; display: flex; padding: 4px; border-radius: 14px; background: var(--surface); border: 1px solid var(--line); box-shadow: 0 6px 20px rgba(24, 34, 52, .12); z-index: 3; }
+.o3-tools button { width: 44px; height: 44px; border: 0; border-radius: 10px; background: none; color: var(--text); display: grid; place-items: center; cursor: pointer; }
+.o3-tools button:hover { background: var(--grey-tint); }
+.o3-tools button:nth-child(3) { margin-left: 9px; } .o3-tools button:nth-child(3)::before { content: ""; position: absolute; width: 1px; height: 22px; background: var(--line); transform: translateX(-27px); }
+.o3-card { position: absolute; right: 36px; top: 18px; width: 340px; max-height: calc(100% - 100px); overflow: auto; z-index: 4; border-radius: 20px; box-shadow: var(--shadow-2); animation: o3in .24s ease-out; }
+.o3-card .card { margin: 0; } .o3-card .card .head { padding-right: 40px; }
+.o3-card .machine-head { margin: 0 40px 14px 0; flex-wrap: wrap; } .o3-card .machine-head h2 { flex-basis: 100%; }
+.o3-x { position: absolute; right: 8px; top: 8px; }
+@keyframes o3in { from { opacity: 0; transform: translateY(8px); } }
+.o3-more { position: absolute; left: 36px; bottom: 32px; font-size: 14px; }
+.o3-empty { position: absolute; left: 50%; bottom: 40px; transform: translateX(-50%); width: min(460px, calc(100% - 32px)); text-align: center; z-index: 3; box-shadow: var(--shadow-2); }
+.o3-empty h2 { font-size: 20px; } .o3-empty p { margin: 6px 0 14px; color: var(--text-2); } .o3-empty .row { justify-content: center; }
+.o3-tabs { position: absolute; left: 0; right: 0; top: 0; display: flex; gap: 6px; padding: 4px 16px; overflow-x: auto; scrollbar-width: none; z-index: 2; }
+.o3-tabs button { flex: none; min-height: 40px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); color: var(--text-2); font: inherit; font-size: 14px; font-weight: 550; cursor: pointer; }
+.o3-tabs button[aria-pressed="true"] { color: var(--blue-text); border-color: var(--blue); background: var(--blue-tint); }
+.o3:fullscreen { margin: 0; }
+@media (max-width: 1250px) { .o3 { margin: 0 -28px -20px; } .o3-tools, .o3-card { right: 28px; } }
+@media (max-width: 760px) {
+  .content.wide { height: calc(100dvh - 64px); min-height: 540px; padding-bottom: 0; }
+  .content.wide .page-head { flex-direction: row; flex-wrap: wrap; gap: 8px; } .content.wide .page-head h1 { font-size: 23px; } .content.wide .page-head p { font-size: 13px; margin-top: 4px; }
+  .content.wide .page-head .t { flex: 1 1 200px; } .o3-modes button { min-height: 40px; } .o3-modes button svg { display: none; }
+  .o3 { margin: 0 -16px; } .o3-tools { right: 12px; bottom: 12px; }
+  .o3-card { left: 8px; right: 8px; top: auto; bottom: 8px; width: auto; max-height: 60%; z-index: 5; }
+  .o3-empty { bottom: 76px; }
+}
