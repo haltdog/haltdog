@@ -16,7 +16,8 @@ FREE_FEATURES = {
 }
 
 # What each paid plan adds: one list, read by the Plan page (D3B-P1-10), so the dashboard can't promise more
-# than the add-on does. Pro is the haltdog-pro add-on; Team and Enterprise are not sold yet (waitlist / talk to us).
+# than the add-on does. Pro is the haltdog-pro add-on; Team and Enterprise are not sold (Enterprise: talk to us).
+# Team is not offered on the Plan page or haltdog.com; its features stay listed here for a later plan.
 PAID_FEATURES = {
     "team_alerts": "Pro",
     "night_mode": "Pro",
@@ -32,8 +33,8 @@ PAID_FEATURES = {
 }
 
 # Prices in US dollars, read by the Plan page and the monthly statement's payback (D4B2-P2-02: one place, so
-# neither can drift from the other). Founder pricing is for the first customers; Team is a waitlist.
-PLAN_PRICES_USD = {"founder_month": 19.0, "founder_year": 49.0, "pro_month": 39.0, "team_month": 59.0}
+# neither can drift from the other). Founder pricing is for the first customers.
+PLAN_PRICES_USD = {"founder_month": 19.0, "founder_year": 49.0, "pro_month": 39.0}
 
 # The Plan page's lists, in the order shown.
 PLAN_FEATURES = {
@@ -43,10 +44,11 @@ PLAN_FEATURES = {
             "Night mode: a smaller budget and quicker stops while you sleep",
             "A monthly report of spend, savings and every stop, sent to your team on the 1st",
             "A monthly audit pack your auditor can check offline",
-            "Turns on from your license key on your own computer, no account"],
+            "Turns on from your license key on your own computer, no account",
+            "One key for up to 3 of your computers"],
     "team": ["Everything in Pro", "Up to 15 machines", "Roles: admin, member, read-only",
              "Shared budgets across projects", "Two-person approval for resumes"],
-    "enterprise": ["Private deployment", "Single sign-on", "Compliance report packs", "Dedicated support and onboarding"],
+    "enterprise": ["Private deployment", "Single sign-on", "Compliance report packs"],
 }
 
 

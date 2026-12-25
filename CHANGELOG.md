@@ -71,6 +71,8 @@
   With `--lan`, a browser on another computer gets no session from the page.
 - **A link to the dashboard from email, Telegram or Slack** opens a page with one link into the dashboard, instead
   of a silent 401 (D4B1-P1-05).
+- **The Plan page shows the plans haltdog.com sells**: Free, Pro and Enterprise. Team is no longer offered, and
+  Pro says one key covers up to 3 of your computers.
 
 ### Fixed
 
