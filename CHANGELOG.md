@@ -64,6 +64,9 @@
 
 ### Fixed
 
+- `haltdog doctor`: Haltdog stopped while agents are connected to it is a failure that names them, and when it is
+  set to start at login the fix is `haltdog service install` (or `setup --undo` to go direct); a damaged database
+  says Haltdog sets it aside by itself at the next start.
 - Setup and the empty Overview say that an agent session already open when it was connected keeps going direct
   until it is started again, instead of leaving "No traffic yet" unexplained.
 - A mistyped address under `/api/` answers 404 "Haltdog has no address …, the API is listed at /api/docs" instead of

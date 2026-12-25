@@ -164,7 +164,10 @@ def _database(settings) -> Check:
         finally:
             con.close()
     except sqlite3.Error as exc:
-        return Check("Database", FAIL, f"{path}: {exc}", "Stop Haltdog and move the file aside; a new one is made on start.")
+        damaged = any(m in str(exc).lower() for m in ("not a database", "malformed"))
+        return Check("Database", FAIL, f"{path}: {exc}",
+                     f"Restart {brand.NAME}: a file it can't read is kept as {path.name}.damaged-<time> and a new one "
+                     f"is made." if damaged else _fix_hint(path, exc if isinstance(exc, OSError) else None))
     if quick != "ok":
         return Check("Database", FAIL, f"{path} failed its integrity check: {quick}",
                      "Stop Haltdog, back the file up and move it aside.")
@@ -213,6 +216,27 @@ def start_command(env: Mapping[str, str] | None = None) -> str:
     return f"{brand.SLUG} run"
 
 
+def _wired_tools(data_dir: Path) -> list[str]:
+    """Agent tools `setup` or `join` connected here (from its record), oldest first, each once."""
+    from .wire import MANIFEST
+
+    try:
+        changes = json.loads((data_dir / MANIFEST).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    tools = [c.get("tool") for c in changes if isinstance(c, dict)] if isinstance(changes, list) else []
+    return list(dict.fromkeys(t for t in tools if isinstance(t, str) and t))
+
+
+def _service_installed() -> bool:
+    from . import service
+
+    try:
+        return service.installed(Path.home())
+    except Exception:  # noqa: BLE001 - a check must never stop doctor
+        return False
+
+
 def _server(settings, env: Mapping[str, str] | None = None) -> list[Check]:
     host = "127.0.0.1" if settings.host in ("0.0.0.0", "::", "") else settings.host
     out: list[Check] = []
@@ -223,9 +247,18 @@ def _server(settings, env: Mapping[str, str] | None = None) -> list[Check]:
         out.append(Check("Server", FAIL, f"another program is using port {settings.port}, so {brand.NAME} can't "
                                          f"start there", port_taken_hint(settings.port)))
     else:
-        out.append(Check("Server", WARN, f"{brand.NAME} is not running on {host}:{settings.port}: agents pointed "
-                                         f"at it can't reach their AI provider until it is",
-                         f"Start it: {start_command(env)}   (to start it at every login: npx {brand.SLUG} setup)"))
+        wired = _wired_tools(Path(settings.data_dir))
+        if _service_installed():
+            # set to start at login, yet not running: on a Mac, setup run again could leave it so before 0.3.3
+            fix = (f"Start it again: {brand.SLUG} service install   (or npx -y {brand.SLUG} service install; to go "
+                   f"direct instead: {brand.SLUG} setup --undo)")
+        else:
+            fix = f"Start it: {start_command(env)}   (to start it at every login: npx {brand.SLUG} setup)"
+        who = (f"{', '.join(wired)} {'is' if len(wired) == 1 else 'are'} connected to it and can't reach "
+               f"{'its' if len(wired) == 1 else 'their'} AI provider until it runs" if wired
+               else "agents pointed at it can't reach their AI provider until it is")
+        out.append(Check("Server", FAIL if wired else WARN,
+                         f"{brand.NAME} is not running on {host}:{settings.port}: {who}", fix))
     if settings.host not in _LOOPBACK:
         out.append(Check("Network exposure", WARN,
                          f"listening on {settings.host}: other machines can open the dashboard and proxy",

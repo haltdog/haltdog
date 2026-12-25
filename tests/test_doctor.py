@@ -254,3 +254,23 @@ def test_doctor_runs_the_self_check_without_fixing_anything(tmp_path):
     assert c["Connected: Claude Code"].status == WARN and "address was taken out" in c["Connected: Claude Code"].detail
     assert "Connect again" in c["Connected: Claude Code"].fix
     assert f.read_text() == before  # read-only
+
+
+def test_stopped_while_agents_are_connected_is_a_failure_with_the_way_back(tmp_path, monkeypatch):
+    import haltdog.doctor as doctor
+
+    (tmp_path / "wired.json").write_text(json.dumps([{"tool": "Claude Code", "file": "/x"},
+                                                     {"tool": "Codex CLI", "file": "/y"},
+                                                     {"tool": "Claude Code", "file": "/x"}]))
+    monkeypatch.setattr(doctor, "_service_installed", lambda: True)
+    server = _by_name(run_checks({"HALTDOG_DATA_DIR": str(tmp_path), "HALTDOG_PORT": str(_free_port())},
+                                 online=False))["Server"]
+    assert server.status == FAIL
+    assert "Claude Code, Codex CLI are connected to it" in server.detail
+    assert "service install" in server.fix and "setup --undo" in server.fix
+
+    monkeypatch.setattr(doctor, "_service_installed", lambda: False)
+    (tmp_path / "wired.json").unlink()
+    server = _by_name(run_checks({"HALTDOG_DATA_DIR": str(tmp_path), "HALTDOG_PORT": str(_free_port())},
+                                 online=False))["Server"]
+    assert server.status == WARN and "haltdog run" in server.fix
