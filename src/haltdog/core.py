@@ -1095,6 +1095,15 @@ class Watchdog:
             signal_id=None, spent_usd=0.0, saved_usd=0.0, kill_ms=None,
             dashboard_url=f"{self.settings.dashboard_url}/office"))
 
+    async def block_machine(self, key: str, ip: str, by: str) -> bool:
+        """R2-05: a team invite code withdrawn blocks the computers that joined with it, also under the name their
+        agents' calls carry before any of them has called (the row is made blocked)."""
+        if not key or key == "local":
+            return False
+        if key not in self.machines:
+            self.machines[key] = self._machine_row(key, key, ip, False)
+        return await self.set_machine(key, by, status="blocked")
+
     async def set_machine(self, key: str, by: str, *, status: str | None = None, name: str | None = None) -> bool:
         m = self.machines.get(key)
         if m is None:

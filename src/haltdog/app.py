@@ -24,6 +24,7 @@ from .demo.fake_upstream import create_fake_app
 from .demo.runner import DemoController
 from .addons import TAKEN, AddonContext
 from .addons import load as load_addons
+from .invites import Invites
 from .lan import COOKIE, COOKIE_DAYS, OPEN_PATHS, LanAccess, is_this_computer, login_page
 from .otel import OtlpExporter
 from .proxy.forward import Forwarder
@@ -225,6 +226,7 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
     guard = LocalGuard(settings, set(settings.providers) | (set(DEMO_PROVIDERS) if settings.demo else set()))
     lan = LanAccess(settings.data_dir) if settings.lan else None
     app.state.lan = lan
+    app.state.invites = Invites(settings.data_dir)  # R2-05: team invite codes, an alternative to the LAN password
     api_key = apikey.load_or_make(settings.data_dir)
     app.state.api_token = api_key
     sessions = apikey.Sessions(settings.data_dir)
@@ -346,6 +348,20 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
         if apikey.key_ok(request, api_key):
             return {"scope": "key"}
         return {"scope": sessions.scope(request.cookies.get(apikey.SESSION_COOKIE)) or "read"}
+
+    @app.api_route("/as/{agent}/project/{project}/{provider}/{path:path}",
+                   methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"], include_in_schema=False)
+    async def proxy_as_project(agent: str, project: str, provider: str, path: str, request: Request):
+        """R2-05: the agent and the client project in the address, for tools that send neither header:
+        http://127.0.0.1:8787/as/OpenClaw/project/acme-site/anthropic. Headers the tool does send win."""
+        if "project" in settings.providers and provider not in settings.providers:
+            # a provider really called "project": this is /as/<agent>/project/<path...>
+            return await proxy_as(agent, "project", f"{project}/{provider}/{path}", request)
+        name = f"{brand.HEADER_PREFIX}project".encode()
+        if not any(k == name for k, _ in request.scope["headers"]):
+            request.scope["headers"] = [*request.scope["headers"], (name, project[:100].encode("utf-8", "replace"))]
+            request.__dict__.pop("_headers", None)
+        return await proxy_as(agent, provider, path, request)
 
     @app.api_route("/as/{agent}/{provider}/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
                    include_in_schema=False)

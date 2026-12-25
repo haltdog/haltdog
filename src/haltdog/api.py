@@ -29,8 +29,9 @@ from .report.card import incident_card_svg, summary_card_svg, summary_numbers
 from .report.statement import FOUNDER_USD, month_days, month_statement, statement_csv
 from .report.tips import compute as savings_tips
 from .report.weekly import safe_name
-from .rules.engine import DEFAULT_OFF, RULES
+from .rules.engine import DEFAULT_OFF, RULES, guardrails_from
 from .rules.mask import mask
+from .invites import looks_like_invite
 from .store import PRESET_TOOL, day_of, now_ms
 
 router = APIRouter(prefix="/api/v1")
@@ -243,6 +244,7 @@ class JoinIn(BaseModel):
     machine: str = ""
     agents: list[str] = []
     password: str = ""  # the LAN password (Settings > Other computers); needed from another computer (D3-P1-09)
+    invite: str = ""  # R2-05: or a team invite code (HD-XXXX-XXXX-XXXX), also accepted in password
 
 
 @router.post("/join")
@@ -264,10 +266,18 @@ async def join(body: JoinIn, request: Request) -> dict[str, Any]:
                                      "join on the other computer.")
         # D3-P1-09: anyone on the network could otherwise add or rename machines in the office. Agents' calls
         # still work without it; only joining asks for the password shown on this computer.
-        given = body.password or request.headers.get("x-haltdog-lan-password", "")
-        if not given or not lan.check(given, client):
+        given = body.invite or body.password or request.headers.get("x-haltdog-lan-password", "")
+        invites = getattr(request.app.state, "invites", None)
+        if given and invites is not None and looks_like_invite(given):
+            row, why = invites.use(given, client, client, slug(clean_name(body.machine)) if body.machine else "")
+            if row is None:
+                raise HTTPException(401, why)
+            await wd.repo.audit("join", "invite_used", {"invite": row["id"], "label": row.get("label", ""),
+                                                       "address": client})
+        elif not given or not lan.check(given, client):
             raise HTTPException(401, "This Haltdog asks for its password to join: it is shown on that computer in "
-                                     "Settings > Other computers. Run join again with --password.")
+                                     "Settings > Other computers. Run join again with --password, or with the "
+                                     "invite code your team sent you.")
     key = wd.join_machine(client, body.machine, [str(a)[:40] for a in body.agents[:20]])
     return {"ok": True, "machine": key, "name": this_computer(), "office": f"{wd.dashboard_link()}/office"}
 
@@ -406,7 +416,117 @@ async def addons_view(request: Request) -> list[dict[str, Any]]:
 @router.get("/office")
 async def office_view(request: Request) -> dict[str, Any]:
     """The agent office: each agent's desk on its machine, and what it is doing now."""
-    return await office(wd_of(request))
+    out = await office(wd_of(request))
+    out["coverage"] = _coverage(request)
+    return out
+
+
+ACTIVE_S = 3600  # a computer that called within the hour counts as active
+
+
+def _coverage(request: Request) -> dict[str, Any]:
+    """R2-05: how much of the team goes through this Haltdog: computers expected (the places of open invite codes,
+    or the computers seen), joined, and active within the hour."""
+    wd = wd_of(request)
+    now = now_ms()
+    seen: dict[str, int] = {}  # one computer can have two rows: its address (join) and its name (its agents' calls)
+    for k, m in wd.machines.items():
+        if k != "local" and m.get("status") != "blocked":
+            where = m.get("ip") or k
+            seen[where] = max(seen.get(where, 0), int(m.get("last_seen_ms") or 0))
+    active = sum(1 for last in seen.values() if now - last <= ACTIVE_S * 1000)
+    invites = getattr(request.app.state, "invites", None)
+    expected = max(invites.seats_open() if invites else 0, len(seen))
+    return {"expected": expected, "joined": len(seen), "active": active,
+            "label": f"{active}/{expected} active" if expected else ""}
+
+
+class InviteIn(BaseModel):
+    label: str = ""
+    seats: int = 5
+    days: int = 14
+
+
+@router.get("/invites")
+async def list_invites(request: Request) -> dict[str, Any]:
+    """R2-05: the team's invite codes (never the codes themselves, which are shown once)."""
+    inv = request.app.state.invites
+    return {"invites": inv.list(), "lan": getattr(request.app.state, "lan", None) is not None,
+            "coverage": _coverage(request)}
+
+
+@router.post("/invites")
+async def create_invite(body: InviteIn, request: Request) -> dict[str, Any]:
+    """A code that lets `seats` computers join this Haltdog (started with --lan) for `days` days."""
+    try:
+        code, row = request.app.state.invites.create(body.label, body.seats, body.days)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    await wd_of(request).repo.audit("dashboard", "invite_created", {"invite": row["id"], "label": row["label"],
+                                                                     "seats": row["seats"], "days": body.days})
+    return {"ok": True, "code": code, "invite": row, "join": f"npx haltdog join --invite {code}"}
+
+
+@router.delete("/invites/{invite_id}")
+async def revoke_invite(invite_id: str, request: Request, keep_machines: bool = False) -> dict[str, Any]:
+    """Withdraw a code: nobody else joins with it, and the computers that did are blocked (unless keep_machines)."""
+    wd = wd_of(request)
+    inv = request.app.state.invites
+    raw = next((r for r in inv.rows if r["id"] == invite_id), None)
+    row = inv.revoke(invite_id)
+    if row is None or raw is None:
+        raise HTTPException(404, "No such invite code.")
+    blocked = []
+    if not keep_machines:
+        for key, ip in inv.office_keys(raw):
+            if await wd.block_machine(key, ip, "dashboard"):
+                blocked.append(key)
+    await wd.repo.audit("dashboard", "invite_withdrawn", {"invite": invite_id, "blocked": blocked})
+    return {"ok": True, "invite": row, "blocked": blocked}
+
+
+@router.get("/protect-preview")
+async def protect_preview(request: Request, days: int = 7) -> dict[str, Any]:
+    """R2-05: before switching from Watch only to Protect, what Protect would have stopped in the last days: the
+    proxy's and the hook's Watch-only records, by rule and by agent. Rules and agents set to Watch only on their
+    own stay so, and are counted apart."""
+    wd = wd_of(request)
+    days = max(1, min(30, int(days)))
+    sigs = await wd.repo.list_signals(since_ms=now_ms() - days * 86_400_000, limit=20_000)
+    by_rule: dict[str, dict[str, Any]] = {}
+    by_agent: dict[str, int] = {}
+    guards: dict[str, Any] = {}
+    names: dict[str, Any] | None = None
+    stays = hook = 0
+    for s in sigs:
+        if s.get("disposition") != "shadow":
+            continue
+        actor, rid = s.get("actor_id") or "", s.get("rule_id") or ""
+        if actor not in guards:  # what this agent's rules would be with Protect as the setting for everyone
+            g = guardrails_from(wd.settings, wd.actor_cfg.get(actor), wd.rule_configs, "enforce")
+            for trial in wd.trial_rules:
+                g.rule_modes.setdefault(trial, "shadow")
+            guards[actor] = g
+        if (guards[actor].rule_modes.get(rid) or guards[actor].mode) != "enforce":
+            stays += 1
+            continue
+        hook += s.get("source") == "hook"
+        if names is None:
+            names = {a["id"]: a.get("name") for a in await wd.repo.list_actors()}
+        name = wd.actor_names.get(actor) or names.get(actor) or actor or "unknown"
+        r = by_rule.setdefault(rid, {"rule_id": rid, "name": RULES.get(rid, {}).get("name", rid), "count": 0,
+                                     "agents": {}, "sample": ""})
+        r["count"] += 1
+        r["agents"][name] = r["agents"].get(name, 0) + 1
+        if not r["sample"] and wd.settings.record_level >= 1:
+            r["sample"] = mask(s.get("summary") or "", limit=160)
+        by_agent[name] = by_agent.get(name, 0) + 1
+    rules_out = sorted(by_rule.values(), key=lambda r: -r["count"])
+    for r in rules_out:
+        r["agents"] = sorted(({"agent": k, "count": v} for k, v in r["agents"].items()), key=lambda x: -x["count"])
+    return {"days": days, "would_stop": sum(by_agent.values()), "stays_watch_only": stays, "from_hook": hook,
+            "by_rule": rules_out,
+            "by_agent": sorted(({"agent": k, "count": v} for k, v in by_agent.items()), key=lambda x: -x["count"])}
 
 
 class MachineIn(BaseModel):

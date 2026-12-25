@@ -213,3 +213,164 @@ async def test_r204_the_proxy_stops_a_task_over_its_token_budget(tmp_path):
         assert codes[:2] == [200, 200] and codes[-1] != 200  # 220k tokens a call: stopped once over 500k
         await app.state.wd.drain()
         assert [s for s in await app.state.wd.repo.list_signals() if s["rule_id"] == "B07"]
+
+
+# ---------------------------------------------------------------------------------------------- R2-05
+import os  # noqa: E402
+import stat  # noqa: E402
+
+
+def _hello():
+    return Upstream(lambda r: httpx.Response(200, json=anthropic_json([{"type": "text", "text": "hi"}])))
+
+
+async def test_r205_the_client_project_can_be_in_the_address(tmp_path):
+    up = _hello()
+    async with running_app(tmp_path, up) as (app, client):
+        wd = app.state.wd
+        r = await client.post("/as/OpenClaw/project/acme-site/anthropic/v1/messages", headers={"x-api-key": "k"},
+                              json=anthropic_body())
+        assert r.status_code == 200, r.text
+        sent = up.requests[-1]
+        assert sent.url.path == "/v1/messages"
+        assert not [k for k in sent.headers if k.lower().startswith("x-haltdog-")]  # nothing of ours goes upstream
+        r = await client.post("/as/OpenClaw/project/acme-site/anthropic/v1/messages",
+                              headers={"x-api-key": "k", "x-haltdog-project": "Other client"}, json=anthropic_body("x"))
+        assert r.status_code == 200  # a header the tool does send wins
+        await wd.drain()
+        assert {"acme-site", "Other client"} <= set(wd.session_project.values())
+        assert set(wd.actor_names.values()) >= {"OpenClaw"}
+        assert {"openclaw"} == {wd.session_actor[s] for s in wd.session_project}
+        # the plain agent address still works, and a provider named "project" is never taken for a project
+        r = await client.post("/as/OpenClaw/anthropic/v1/messages", headers={"x-api-key": "k"}, json=anthropic_body())
+        assert r.status_code == 200 and up.requests[-1].url.path == "/v1/messages"
+
+
+def _shadow(wd, sid, actor, rule, summary, days_ago=0.0):
+    ms = int((time.time() - days_ago * 86_400) * 1000)
+    return wd.repo.add_signal({"session_id": sid, "actor_id": actor, "rule_id": rule, "label": "policy_violation",
+                               "severity": "critical", "source": "rule", "summary": summary, "evidence": None,
+                               "disposition": "shadow", "created_ms": ms})
+
+
+async def test_r205_seven_days_of_what_protect_would_have_stopped(tmp_path):
+    async with running_app(tmp_path, _hello(), mode="shadow") as (app, client):
+        wd = app.state.wd
+        for actor in ("coder", "night-bot", "careful"):
+            await wd.repo.upsert_actor(actor, actor.replace("-", " ").title())
+            await wd.repo.upsert_session(f"s-{actor}", actor, started_ms=1, last_ms=1, source="proxy")
+        assert (await client.put("/api/v1/agents/careful/config", json={"mode": "shadow"})).status_code == 200
+        assert (await client.put("/api/v1/rules/X13", json={"enabled": True, "mode": "alert"})).status_code == 200
+        await _shadow(wd, "s-coder", "coder", "X01", "Deletes the home folder: rm -rf ~/ sk-ant-api03-SECRETSECRETSECRET")
+        await _shadow(wd, "s-coder", "coder", "X01", "Deletes the home folder again")
+        await _shadow(wd, "s-night-bot", "night-bot", "B01", "Over the daily budget")
+        await _shadow(wd, "s-careful", "careful", "X01", "Its own Watch only setting")  # stays Watch only
+        await _shadow(wd, "s-coder", "coder", "X13", "Adds an SSH key")  # the rule is Alert only
+        await _shadow(wd, "s-coder", "coder", "X01", "Too long ago", days_ago=8)
+        (tmp_path / "hook-shadow.jsonl").write_text(json.dumps({
+            "ms": int(time.time() * 1000), "tool": "claude", "session": "h1", "name": "Bash", "rule_id": "X01",
+            "summary": "Haltdog: would stop rm -rf ~/"}) + "\n")
+        assert await wd.ingest_hook_shadow() == 1
+        await wd.drain()
+        p = (await client.get("/api/v1/protect-preview?days=7")).json()
+        assert p["would_stop"] == 4 and p["stays_watch_only"] == 2 and p["from_hook"] == 1
+        top = p["by_rule"][0]
+        assert top["rule_id"] == "X01" and top["count"] == 3 and top["name"]
+        assert {a["agent"] for a in top["agents"]} >= {"Coder"}
+        assert "SECRETSECRET" not in json.dumps(p)  # samples are masked
+        assert {a["agent"]: a["count"] for a in p["by_agent"]}["Coder"] == 2
+        assert (await client.get("/api/v1/protect-preview?days=30")).json()["would_stop"] == 5
+        # nothing is changed by looking
+        assert wd.settings.mode == "shadow"
+    js = (__import__("pathlib").Path(__file__).parents[1] / "src/haltdog/dashboard/static/app.js").read_text()
+    assert "/protect-preview?days=7" in js and "Turn on Protect?" in js
+
+
+async def test_r205_team_invite_codes(tmp_path):
+    from test_lan_setup import _from
+
+    async with running_app(tmp_path, _hello(), lan=True) as (app, local):
+        wd = app.state.wd
+        assert (await local.post("/api/v1/invites", json={"seats": 0})).status_code == 400
+        assert (await local.post("/api/v1/invites", json={"seats": 2, "days": 91})).status_code == 400
+        r = await local.post("/api/v1/invites", json={"label": "Design team", "seats": 2, "days": 14})
+        assert r.status_code == 200, r.text
+        code, inv = r.json()["code"], r.json()["invite"]
+        assert code.startswith("HD-") and len(code) == 17 and inv["state"] == "open" and inv["seats"] == 2
+        assert r.json()["join"] == f"npx haltdog join --invite {code}"
+        f = tmp_path / "invites.json"
+        assert code not in f.read_text() and code.replace("-", "") not in f.read_text()  # only a hash is kept
+        assert stat.S_IMODE(os.stat(f).st_mode) == 0o600
+        assert code not in (await local.get("/api/v1/invites")).text
+        async with _from(app, "192.168.0.21") as a, _from(app, "192.168.0.22") as b, _from(app, "192.168.0.23") as c:
+            assert (await a.post("/api/v1/invites", json={"seats": 9})).status_code == 401  # not from the network
+            r = await a.post("/api/v1/join", json={"machine": "Design-iMac", "agents": ["claude"],
+                                                   "password": code.lower().replace("-", " ")})
+            assert r.status_code == 200, r.text  # typed loosely still works
+            assert (await b.post("/api/v1/join", json={"machine": "Studio-Mac", "invite": code})).status_code == 200
+            r = await c.post("/api/v1/join", json={"machine": "Third", "invite": code})
+            assert r.status_code == 401 and "Every place" in r.json()["detail"]
+            assert (await a.post("/api/v1/join", json={"machine": "Design-iMac", "invite": code})).status_code == 200
+            r = await c.post("/api/v1/join", json={"machine": "Third", "invite": "HD-2222-3333-4444"})
+            assert r.status_code == 401 and "not known" in r.json()["detail"]
+            # the joined computer's agents (named by `haltdog join` in their calls) work
+            hdr = {"x-api-key": "k", "x-haltdog-agent": "Claude Code", "x-haltdog-machine": "Design-iMac"}
+            assert (await a.post("/anthropic/v1/messages", headers=hdr, json=anthropic_body())).status_code == 200
+            await wd.drain()
+            office = (await local.get("/api/v1/office")).json()
+            assert office["coverage"]["expected"] == 2 and office["coverage"]["active"] >= 2
+            listed = (await local.get("/api/v1/invites")).json()["invites"][0]
+            assert listed["used"] == 2 and listed["state"] == "full"
+            # withdrawn: nobody else joins, and the computers that joined with it are blocked, calls too
+            r = await local.delete(f"/api/v1/invites/{inv['id']}")
+            assert r.status_code == 200 and {"192.168.0.21", "192.168.0.22", "design-imac"} <= set(r.json()["blocked"])
+            r = await a.post("/anthropic/v1/messages", headers=hdr, json=anthropic_body("again"))
+            assert r.status_code == 403 and "blocked" in r.text
+            r = await b.post("/anthropic/v1/messages", headers={"x-api-key": "k", "x-haltdog-machine": "Studio-Mac"},
+                             json=anthropic_body())
+            assert r.status_code == 403  # blocked under its name before it ever called
+            r = await a.post("/api/v1/join", json={"machine": "Design-iMac", "invite": code})
+            assert r.status_code == 401 and "withdrawn" in r.json()["detail"]
+            # an expired code
+            code2 = (await local.post("/api/v1/invites", json={"seats": 1, "days": 1})).json()["code"]
+            app.state.invites.rows[-1]["expires_ms"] = 1
+            r = await c.post("/api/v1/join", json={"machine": "Third", "invite": code2})
+            assert r.status_code == 401 and "expired" in r.json()["detail"]
+            # guessing: ten wrong codes from one address, then even a right one waits
+            code3 = (await local.post("/api/v1/invites", json={"seats": 1, "days": 1})).json()["code"]
+            for _ in range(10):
+                await c.post("/api/v1/join", json={"machine": "Third", "invite": "HD-AAAA-BBBB-CCCC"})
+            r = await c.post("/api/v1/join", json={"machine": "Third", "invite": code3})
+            assert r.status_code == 401 and "Too many" in r.json()["detail"]
+        events = [e["event"] for e in (await local.get("/api/v1/audit")).json()["entries"]]
+        assert {"invite_created", "invite_used", "invite_withdrawn"} <= set(events)
+    # after a restart the codes, the joined computers and the blocks are kept
+    async with running_app(tmp_path, _hello(), lan=True) as (app, local):
+        assert len((await local.get("/api/v1/invites")).json()["invites"]) == 3
+        assert app.state.wd.machines["design-imac"]["status"] == "blocked"
+    # a hub without --lan takes no codes from other computers
+    async with running_app(tmp_path, _hello()) as (app, local):
+        async with _from(app, "192.168.0.24") as d:
+            r = await d.post("/api/v1/join", json={"machine": "x", "invite": code3})
+            assert r.status_code == 401 and "--lan" in r.json()["detail"]
+
+
+def test_r205_join_takes_an_invite_code(monkeypatch, capsys):
+    import io
+    import urllib.error
+
+    from haltdog import __main__ as cli
+    from haltdog import join
+
+    seen = {}
+
+    def register(url, name, tools, password=""):
+        seen["password"] = password
+        raise urllib.error.HTTPError(url, 401, "no", {}, io.BytesIO(b'{"detail": "That invite code has expired."}'))
+
+    monkeypatch.setattr(join, "probe", lambda url: {"app": "haltdog"})
+    monkeypatch.setattr(join, "register", register)
+    with pytest.raises(SystemExit) as e:
+        cli.main(["join", "http://192.168.0.10:8787", "--invite", "HD-ABCD-EFGH-JKMN"])
+    assert seen["password"] == "HD-ABCD-EFGH-JKMN"
+    assert "has expired" in str(e.value) and "Ask whoever sent it" in str(e.value)

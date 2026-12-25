@@ -594,3 +594,8 @@ dialog.sheet .foot { display: flex; justify-content: flex-end; gap: 10px; margin
 details.for-it { margin-top: 6px; }
 details.for-it summary { cursor: pointer; font-size: 13px; color: var(--text-2); }
 details.for-it .hint { margin-top: 6px; }
+
+/* R2-05: lists in a confirm box (Protect preview), team invite codes */
+dialog.confirm ul.confirm-list { margin: 4px 0 14px; padding-left: 18px; font-size: 13px; color: var(--muted, #6b7280); }
+dialog.confirm ul.confirm-list li { margin: 3px 0; }
+h3.sub { font-size: 14px; margin: 18px 0 6px; }

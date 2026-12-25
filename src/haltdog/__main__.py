@@ -6,6 +6,7 @@ network; ``haltdog demo`` plays the demo in the terminal; ``haltdog doctor`` che
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import re
@@ -348,12 +349,19 @@ def _join(args: argparse.Namespace) -> None:
     name = join.machine_name()
     if wire.temporary_install():
         print(f"  {_TEMPORARY_NOTE}")
-    password = getattr(args, "password", "") or os.environ.get(f"{brand.ENV_PREFIX}LAN_PASSWORD", "")
+    invite = getattr(args, "invite", "") or ""
+    password = invite or getattr(args, "password", "") or os.environ.get(f"{brand.ENV_PREFIX}LAN_PASSWORD", "")
     try:
         reply = join.register(url, name, tools, password=password)
     except urllib.error.HTTPError as exc:
         if exc.code != 401:
             sys.exit(f"  {url} said no ({exc.code}).")
+        if invite:  # R2-05: the hub says why the code did not work (withdrawn, expired, every place taken)
+            try:
+                why = json.loads(exc.read().decode("utf-8", "replace")).get("detail") or ""
+            except (OSError, ValueError, AttributeError):
+                why = ""
+            sys.exit(f"  {why or 'That invite code did not work.'} Ask whoever sent it for a new one.")
         if password or not sys.stdin.isatty():  # D3-P1-09: the hub asks for its LAN password
             sys.exit(f"  {url} needs its password: it is shown on that computer in Settings > Other computers. "
                      f"Run `{brand.SLUG} join {url} --password xxxx-xxxx-xxxx`.")
@@ -432,6 +440,7 @@ def main(argv: list[str] | None = None) -> None:
     jo.add_argument("url", nargs="?", help="its address, if it cannot be found (http://192.168.0.10:8787)")
     jo.add_argument("--password", default="", help="the LAN password shown on the Haltdog computer "
                     "(Settings > Other computers); asked for when needed")
+    jo.add_argument("--invite", default="", help="a team invite code (HD-XXXX-XXXX-XXXX) instead of the password")
     jo.add_argument("--port", type=int, default=8787)
     jo.add_argument("--undo", action="store_true", help="agents here go direct again")
     sv = sub.add_parser("service", help="start Haltdog at login (launchd, systemd or Task Scheduler)")

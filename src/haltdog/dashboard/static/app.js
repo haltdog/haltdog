@@ -91,13 +91,13 @@
     const msg = (e.reason && e.reason.message) || String(e.reason || "");
     if (msg) toast(/failed to fetch|networkerror|load failed/i.test(msg) ? "Haltdog is not reachable. Is it still running?" : msg);
   });
-  function confirmBox({ title, body, ok, danger = true }) {
+  function confirmBox({ title, body, ok, danger = true, list = null }) {
     return new Promise((resolve) => {
       const d = document.createElement("dialog");
       d.className = "confirm";
       d.setAttribute("aria-labelledby", "dlg-t");
       d.innerHTML = `<div class="box"><button class="icon-btn x" type="button" data-v="0" aria-label="Close">${icon("x")}</button>
-        <h2 id="dlg-t">${esc(title)}</h2><p>${esc(body)}</p>
+        <h2 id="dlg-t">${esc(title)}</h2><p>${esc(body)}</p>${list && list.length ? `<ul class="confirm-list">${list.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
         <div class="row"><button class="btn" type="button" data-v="0">Cancel</button>${ok ? `<button class="btn ${danger ? "danger" : "primary"}" type="button" data-v="1">${esc(ok)}</button>` : ""}</div></div>`;
       document.body.appendChild(d);
       let val = false;
@@ -205,6 +205,19 @@
     if (mode === "shadow") {
       const ok = await confirmBox({ title: "Switch to Watch only?", body: "Global rules will record problems without stopping requests. Agent and rule overrides still apply.", ok: "Watch only" });
       if (!ok) return false;
+    }
+    if (mode === "enforce") {
+      // R2-05: what Protect would have stopped in the last 7 days, before it starts stopping anything
+      const p = await api("/protect-preview?days=7").catch(() => null);
+      if (p && (p.would_stop || p.stays_watch_only)) {
+        const list = p.by_rule.slice(0, 6).map((r) => `${r.name}: ${plural(r.count, "time")} (${r.agents.slice(0, 3).map((a) => a.agent).join(", ")}${r.agents.length > 3 ? ", …" : ""})`);
+        const kept = p.stays_watch_only ? ` ${plural(p.stays_watch_only, "other record")} stay${p.stays_watch_only === 1 ? "s" : ""} Watch only, by an agent's or a rule's own setting.` : "";
+        const body = p.would_stop
+          ? `In the last 7 days Protect would have stopped ${p.from_hook === p.would_stop ? plural(p.would_stop, "command") : `${plural(p.would_stop, "call")}${p.from_hook ? ` (${num(p.from_hook)} of them commands)` : ""}`} from ${plural(p.by_agent.length, "agent")}.${kept} Check none of these was work you wanted before you switch.`
+          : `Nothing in the last 7 days would have been stopped.${kept}`;
+        const ok = await confirmBox({ title: "Turn on Protect?", body, list, ok: "Turn on Protect", danger: false });
+        if (!ok) return false;
+      }
     }
     await api("/mode", { body: { mode } });
     toast(mode === "enforce" ? "Protect is on. Runaway tasks will be stopped." : "Watch only is on. Problems are recorded, not stopped.");
@@ -712,7 +725,8 @@
       return `<div class="section-head machine-head"><h2>${icon(m.local ? "office" : "grid")} ${esc(m.local ? "This computer" : m.name)}</h2>${badge}<span class="aside">${[m.local ? "" : where, plural(list.length, "agent"), m.last_seen_ms ? ago(m.last_seen_ms) : ""].filter(Boolean).join(" · ")}</span>${acts}</div>
         ${list.length ? `<div class="agents">${list.map(desk).join("")}</div>` : `<div class="card tight"><p class="muted">${m.status === "blocked" ? "Calls from this machine are refused." : "No agent has called from here recently."}</p></div>`}`;
     };
-    root.innerHTML = pageHead(title, cap(parts.join(" · ")) + ".") + d.machines.map(machine).join("");
+    const cov = d.coverage && d.coverage.expected ? ` ${num(d.coverage.active)} of ${plural(d.coverage.expected, "computer")} active in the last hour.` : "";
+    root.innerHTML = pageHead(title, cap(parts.join(" · ")) + "." + cov) + d.machines.map(machine).join("");
     const mput = async (key, body, msg) => { await api(`/machines/${encodeURIComponent(key)}`, { method: "PUT", body }); toast(msg); render(true); };
     $$("[data-mknown]").forEach((b) => b.onclick = () => mput(b.dataset.mknown, { status: "known" }, "Marked as one of yours."));
     $$("[data-mallow]").forEach((b) => b.onclick = () => mput(b.dataset.mallow, { status: "known" }, "Calls from this machine work again."));
@@ -1117,6 +1131,11 @@ ${rulePackCard(pk)}
   ];
   PAGES.settings = async () => {
     const [s, audit, lan, rules, sc] = await Promise.all([api("/settings"), api("/audit"), api("/lan").catch(() => ({ on: false, addresses: [] })), api("/rules").catch(() => []), api("/selfcheck").catch(() => null)]);
+    const inv = lan.on ? await api("/invites").catch(() => null) : null;
+    const INV_STATE = { open: ["green", "Open"], full: ["grey", "All places taken"], expired: ["grey", "Expired"], withdrawn: ["red", "Withdrawn"] };
+    const invites = inv ? `<h3 class="sub">Team invite codes</h3><p class="muted" style="margin:0 0 10px">For a team: a code lets a set number of computers join, until a date. Withdraw it and the computers that joined with it are blocked.${inv.coverage.expected ? ` ${num(inv.coverage.active)} of ${plural(inv.coverage.expected, "computer")} active in the last hour.` : ""}</p>
+            ${inv.invites.length ? `<table><tbody>${inv.invites.map((i) => `<tr><td><div class="t1">${esc(i.label || "Invite")} <span class="mono muted">…${esc(i.hint)}</span></div><div class="t2">${num(i.used)} of ${num(i.seats)} joined${i.state === "open" ? ` · until ${new Date(i.expires_ms).toLocaleDateString()}` : ""}</div></td><td>${status(...INV_STATE[i.state])}</td><td class="num">${i.state === "withdrawn" ? "" : `<button class="link-btn danger" type="button" data-invoff="${esc(i.id)}" data-invn="${i.used}">Withdraw</button>`}</td></tr>`).join("")}</tbody></table>` : ""}
+            <form id="inv-form" class="row" style="margin-top:10px;flex-wrap:wrap;gap:8px"><input name="label" type="text" maxlength="80" placeholder="Who it is for (Design team)" aria-label="Who the code is for" style="max-width:220px"><input name="seats" type="number" min="1" max="100" value="5" aria-label="Computers" style="max-width:90px"><select name="days" aria-label="Valid for"><option value="7">7 days</option><option value="14" selected>14 days</option><option value="30">30 days</option><option value="90">90 days</option></select><button class="btn sm" type="submit">Make a code</button></form>` : "";
     const byId = Object.fromEntries(rules.map((r) => [r.rule_id, r]));
     const prot = PROTECTIONS.filter(([id]) => byId[id]).map(([id, title, line]) => `<div class="field-row"><div class="t"><b>${esc(title)}</b><small>${esc(line)}</small></div><label class="switch"><input type="checkbox" role="switch" data-prot="${esc(id)}" aria-label="${esc(title)}"${byId[id].enabled ? " checked" : ""}><span class="track"></span></label></div>`).join("");
     const pref = themePref();
@@ -1171,7 +1190,7 @@ ${rulePackCard(pk)}
           ? `<p class="muted" style="margin:0 0 12px">On each other computer (a Mac mini for agents, say), run <code>npx haltdog join</code>. It finds this computer by itself, sends every agent there through ${esc(window.HD.brand)} and gives it a desk in the <a href="/office">agent office</a>. Nothing to type.</p>
             <table class="kv"><tbody><tr><td>Address</td><td class="mono">${lan.addresses.map(esc).join("<br>") || "—"}</td></tr>
             ${lan.password ? `<tr><td>Dashboard password</td><td><span class="mono" id="lan-pw">${esc(lan.password)}</span> <button class="btn sm" type="button" id="lan-new" style="margin-left:8px">New password</button></td></tr>` : `<tr><td>Dashboard password</td><td class="muted">Shown on the computer ${esc(window.HD.brand)} runs on.</td></tr>`}</tbody></table>
-            <p class="hint" style="margin-top:12px">Agents on other computers need no password, only this address. People opening this dashboard from another computer need the password once a month; this computer never does. A new password signs everyone else out.</p>`
+            <p class="hint" style="margin-top:12px">Agents on other computers need no password, only this address. People opening this dashboard from another computer need the password once a month; this computer never does. A new password signs everyone else out.</p>${invites}`
           : `<p class="muted" style="margin:0">Only agents on this computer can use ${esc(window.HD.brand)} now. To let a Mac mini or another computer on your network in, run <code>npx haltdog setup --lan</code> here once: it starts ${esc(window.HD.brand)} at login with a password made for you, and connects every agent on this computer too.</p>`, location.hash === "#computers")}
         ${accItem("data", "Data", `${s.database === "postgres" ? "PostgreSQL" : "SQLite"} · ${s.storage_bytes != null ? fmtBytes(s.storage_bytes) : "Local database"} · ${keep}`, `<table class="kv"><tbody><tr><td>Database</td><td class="mono">${s.database === "postgres" ? "PostgreSQL" : "SQLite"}</td></tr><tr><td>Location</td><td class="mono">${esc(s.data_dir)}</td></tr>${s.storage_bytes != null ? `<tr><td>Size</td><td class="mono">${fmtBytes(s.storage_bytes)}</td></tr>` : ""}<tr><td>Task history</td><td>${cap(keep)} <button class="btn sm" type="button" id="retention-btn" style="margin-left:8px">Change</button></td></tr><tr><td>Version</td><td class="mono">${esc(s.version)}</td></tr></tbody></table>
           <div class="row" style="margin-top:14px"><a class="btn" href="/api/v1/export?days=30" download>Export 30 days</a><a class="btn" href="/api/docs" target="_blank" rel="noopener">API docs</a></div><p class="hint" style="margin-top:12px">Switch to Postgres with <code>HALTDOG_DATABASE_URL=postgresql+asyncpg://…</code></p>`)}
@@ -1189,6 +1208,22 @@ ${rulePackCard(pk)}
         const r = await api("/selfcheck/reconnect", { method: "POST", body: { tool: b.dataset.reconnect } });
         toast(`${b.dataset.reconnect} goes through ${window.HD.brand} again.${r.ok ? "" : " Something else still needs a look."}`); render(true);
       } catch (err) { toast(err.message); b.disabled = false; }
+    });
+    const invForm = $("#inv-form");
+    if (invForm) invForm.onsubmit = async (e) => {
+      e.preventDefault();
+      try {
+        const r = await api("/invites", { body: { label: invForm.label.value, seats: +invForm.seats.value, days: +invForm.days.value } });
+        infoBox("Invite code made", `Send it to your team. It is shown only now. On each computer: ${r.join}`, `<button class="btn" type="button" data-copy="${esc(r.code)}">Copy code</button>`);
+        $$("[data-copy]").forEach((b) => b.onclick = () => navigator.clipboard && navigator.clipboard.writeText(b.dataset.copy).then(() => toast("Copied.")));
+        render(true);
+      } catch (err) { toast(err.message); }
+    };
+    $$("[data-invoff]").forEach((b) => b.onclick = async () => {
+      const n = +b.dataset.invn;
+      const ok = await confirmBox({ title: "Withdraw this invite code?", body: n ? `Nobody else can join with it, and the ${plural(n, "computer")} that joined with it ${n === 1 ? "is" : "are"} blocked. You can allow them again in the agent office.` : "Nobody can join with it any more.", ok: "Withdraw" });
+      if (!ok) return;
+      try { await api(`/invites/${encodeURIComponent(b.dataset.invoff)}`, { method: "DELETE" }); toast("Withdrawn."); render(true); } catch (err) { toast(err.message); }
     });
     const lanNew = $("#lan-new");
     if (lanNew) lanNew.onclick = async () => {
