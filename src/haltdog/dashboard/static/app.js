@@ -306,6 +306,7 @@
     es.onmessage = (m) => {
       let ev; try { ev = JSON.parse(m.data); } catch (_) { return; }
       if (ev.type === "demo") { if (view === "demo") demoEvent(ev); return; }
+      if (ev.type === "activity") { if (view === "office") officeDoing(ev); return; }
       if (ev.type === "approval" || ev.type === "approval_done") { showApprovals(); return; }
       if (ev.type === "signal" && view !== "demo" && (ev.disposition === "paused" || ev.disposition === "blocked")) toast(`${ev.agent || "An agent"} ${ev.disposition === "paused" ? "stopped" : "blocked"}: ${ev.summary || ""}`);
       if (["overview", "office", "sessions", "session", "agents", "providers", "connect"].includes(view)) {
@@ -738,6 +739,12 @@
   // waiting for you, paused or idle. Refreshed live, and every 20 s so "idle" and "min ago" stay true.
   const DESK = { waiting: ["blue", "Needs you"], paused: ["red", "Paused"], looping: ["orange", "Looping"], check: ["orange", "Check its work"], stuck: ["orange", "No progress"], working: ["green", "Working"], idle: ["grey", "Idle"] };
   let officeTimer = null;
+  const deskText = (a) => a.status === "working" && a.doing ? a.doing.text : a.status_text;
+  // An agent started thinking or picked up a tool: only its own line changes, the page is not drawn again.
+  function officeDoing(ev) {
+    const el = ev.doing && $$("[data-doing]").find((x) => x.dataset.doing === ev.session_id);
+    if (el) el.textContent = ev.doing.text;
+  }
   PAGES.office = async () => {
     const d = await api("/office");
     clearTimeout(officeTimer);
@@ -762,7 +769,7 @@
           : `<button class="btn" type="button" data-apause="${esc(a.agent_id)}">Pause</button>`;
       return `<div class="card agent desk ${cls}"><div class="head">${avatar(a.agent, i)}<div><b>${esc(a.agent)}</b><small>${esc(TOOLS[a.tool] || cap(String(a.tool || "API")))}</small></div></div>
         <div class="line">${status(cls, label)}<span class="muted">${ago(a.last_ms)}</span></div>
-        <p class="doing">${esc(a.status_text)}</p>
+        <p class="doing"${a.status === "working" && a.task ? ` data-doing="${esc(a.task.id)}"` : ""}>${esc(deskText(a))}</p>
         <div class="facts">${plural(a.calls_10m, "call")} in the last 10 min · ${money(a.cost_today_usd)} today${a.task && a.task.steps ? `<br>This task: ${plural(a.task.steps, "call")}, ${money(a.task.cost_usd)}` : ""}${more ? `<br>Other tasks: ${esc(more)}` : ""}</div>
         <div class="foot">${btn}${task}</div></div>`;
     };

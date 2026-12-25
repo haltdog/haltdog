@@ -26,6 +26,10 @@
   `.haltdog-migrate-backup/` first (`--undo` puts them back), writes a LiteLLM config's providers, budget and
   fallbacks to `haltdog.migrate.yaml` and a LangSmith project name to `.haltdog.json`. Keys are never copied or
   shown. Guides in `docs/migrate/`.
+- **What each agent is doing now.** The Agent office says it live, in plain words: Thinking, Editing cart.py, Running
+  tests: npm test, Searching for…, or that it gave its answer. An agent whose first call is still with the model has a
+  desk at once, and one long answer no longer reads as idle. Kept in memory only and masked; with record level 0 it
+  names the kind of work alone. `doing` in `GET /api/v1/office`, and `activity` events in `GET /api/v1/events`.
 
 ### Safer
 

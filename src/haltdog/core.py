@@ -26,6 +26,7 @@ import httpx
 
 from . import brand, pricing
 from .redact import redact, remember as remember_secret
+from .activity import Activities, describe
 from .alerts.channels import Alert, TelegramChannel, WebhookChannel
 from .config import LIMITS, Settings, check_limit
 from .proxy.breaker import CircuitBreaker
@@ -282,6 +283,7 @@ class Watchdog:
         self.known_actors: set[str] = set()
         self.recent_pauses: dict[str, deque] = {}
         self.pending_eval: dict[str, asyncio.Event] = {}
+        self.activity = Activities()  # what each task is doing now, for the agent office (memory only)
         self._tasks: set[asyncio.Task] = set()
         self.selfcheck: Any = None  # selfcheck.Report of the last run
         self.cost_today_customer: dict[tuple[str, str], float] = {}  # (agent, hashed end user) -> US$ today
@@ -653,6 +655,7 @@ class Watchdog:
             ev = self.pending_eval.get(sid)
             if ev is None or ev.is_set():
                 self.pending_eval.pop(sid, None)
+            self.activity.forget(sid)
             self.engine.forget(sid)
 
     def forget_idle(self, max_idle_s: float = IDLE_FORGET_S) -> int:
@@ -2331,6 +2334,37 @@ class Watchdog:
     def _mode(g: Guardrails, rule_id: str) -> str:
         return g.rule_modes.get(rule_id) or g.mode
 
+    # ------------------------------------------------------------------ what each task is doing (the agent office)
+    def call_sent(self, ctx: CallContext) -> None:
+        self.activity.sent(ctx.session_id, ctx.actor_id, id(ctx))
+        self._publish_activity(ctx)
+
+    def call_over(self, ctx: CallContext) -> None:
+        """The call ended without an answer to read: the agent hung up, or the connection broke."""
+        if self.activity.over(ctx.session_id, id(ctx)):
+            self._publish_activity(ctx)
+
+    def _note_activity(self, ctx: CallContext, acc: ResponseAccumulator, *, failed: bool, stopped: bool) -> None:
+        try:
+            self.activity.over(ctx.session_id, id(ctx))
+            if stopped:
+                self.activity.did(ctx.session_id, "stopped")
+            elif failed:
+                self.activity.did(ctx.session_id, "failed")
+            elif acc.tool_calls:
+                call = acc.tool_calls[-1]
+                self.activity.did(ctx.session_id, *describe(call.name, call.args_obj(),
+                                                            detail=self.settings.record_level >= 1))
+            else:
+                self.activity.did(ctx.session_id, "answered")
+            self._publish_activity(ctx)
+        except Exception:  # noqa: BLE001 - a picture of the work must never touch the work
+            log.exception("activity bookkeeping failed")
+
+    def _publish_activity(self, ctx: CallContext) -> None:
+        self.publish({"type": "activity", "session_id": ctx.session_id, "actor_id": ctx.actor_id,
+                      "doing": self.activity.view(ctx.session_id)})
+
     def mark_evaluating(self, session_id: str) -> None:
         ev = self.pending_eval.get(session_id)
         if ev is None or ev.is_set():
@@ -2520,6 +2554,7 @@ class Watchdog:
         finally:
             self.release_hold(ctx)
             self.done_evaluating(ctx.session_id)
+            self._note_activity(ctx, acc, failed=status >= 400 or bool(error_kind or acc.error), stopped=blocked_stream)
 
     def _evaluate(self, ctx: CallContext, acc: ResponseAccumulator, *, status: int, latency_ms: float,
                   ttft_ms: float | None, stream: bool, error_kind: str | None, t0: float,

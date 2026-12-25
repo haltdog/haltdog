@@ -52,7 +52,7 @@ def task_status(wd: Any, sid: str, actor_id: str, now: float) -> tuple[str, str]
     waiting = wd.unanswered.get(sid)
     if waiting is not None:
         return "waiting", f"Needs a look: {waiting.summary}"
-    last = wd.session_last.get(sid, 0.0)
+    last = now if wd.activity.with_model(sid) else wd.session_last.get(sid, 0.0)  # a long answer is not idleness
     if now - last > IDLE_S:
         return "idle", f"Last call {_ago(now - last)}"
     st = wd.engine.sessions.get(sid)
@@ -92,6 +92,9 @@ async def office(wd: Any) -> dict[str, Any]:
         actor = wd.session_actor.get(sid)
         if actor and now - last <= RECENT_S:
             tasks.setdefault(actor, []).append(sid)
+    for sid, actor in list(wd.activity.actor.items()):  # its first call is still with the model
+        if sid not in wd.session_last and wd.activity.with_model(sid):
+            tasks.setdefault(actor, []).append(sid)
     agents = {a["id"]: a for a in await wd.repo.list_actors()}
     for actor_id in tasks:  # seen a moment ago, not written yet
         agents.setdefault(actor_id, {"id": actor_id, "name": wd.actor_names.get(actor_id, actor_id), "tool": "api",
@@ -122,6 +125,7 @@ async def office(wd: Any) -> dict[str, Any]:
                      "cost_usd": round(st.total_cost, 4) if st else None,
                      "last_ms": int(wd.session_last.get(best_sid, 0.0) * 1000)} if best_sid else None,
             "tasks": {k: v for k, v in counts.items() if v},
+            "doing": wd.activity.view(best_sid) if best_sid else None,
             "calls_10m": _calls_since(wd, sids, now - 600),
             "cost_today_usd": round(wd.cost_today.get(actor_id, 0.0), 4),
             "agent_paused": actor_id in wd.paused_actors,

@@ -570,6 +570,7 @@ class Forwarder:
                 if ctx is None:
                     resp = await client.send(upstream_req, stream=True)
                 else:
+                    self.wd.call_sent(ctx)
                     resp = await self._send_watched(client, upstream_req, ctx)
             except _Stopped as stop:  # paused while the provider had not answered yet (D4B1-P1-01)
                 latency = (time.perf_counter() - t_start) * 1000
@@ -584,6 +585,10 @@ class Forwarder:
             except httpx.HTTPError as exc:
                 self._breaker_record(bkey, 0, None)
                 return self._upstream_error(ctx, protocol, kind, t_start, 502, "connect", exc)
+            except BaseException:  # the agent hung up while the model was thinking
+                if ctx is not None:
+                    self.wd.call_over(ctx)
+                raise
             if bkey is None:
                 break
             self._breaker_record(bkey, resp.status_code, resp.headers.get("retry-after"))
@@ -740,9 +745,11 @@ class Forwarder:
             cut = stop.block
         except asyncio.CancelledError:
             self.wd.count_unread(ctx)  # the client hung up: the provider still writes the answer and charges for it
+            self.wd.call_over(ctx)
             raise
         except BaseException:
             self.wd.release_hold(ctx)  # the provider failed: nothing to count
+            self.wd.call_over(ctx)
             raise
         finally:
             await watched.close()
