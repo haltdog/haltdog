@@ -259,20 +259,32 @@ _TEMPORARY_NOTE = (f"This copy of {brand.NAME} may be cleared later; for hooks t
                    f"`uv tool install {brand.SLUG}` or `pipx install {brand.SLUG}` (npx does this by itself).")
 
 
-def _answers(base: str, wait_s: float = 20.0) -> bool:
-    """Wait for the service that was just started to answer."""
-    import time
+def _boot(base: str) -> str | None:
+    """Which Haltdog answers at ``base`` now: its start id, "" for one too old to say, None when none answers."""
+    import json
     import urllib.request
 
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(f"{base}/healthz", timeout=2) as r:
+            if r.status != 200:
+                return None
+            body = json.loads(r.read() or b"{}")
+    except (OSError, ValueError):
+        return None
+    return str(body.get("boot") or "") if isinstance(body, dict) else ""
+
+
+def _answers(base: str, wait_s: float = 20.0, not_boot: str | None = None) -> bool:
+    """Wait for the service that was just started to answer. ``not_boot``: the Haltdog that answered before it was
+    restarted, which can still answer for a moment while it stops and must not count as the new one."""
+    import time
+
     end = time.monotonic() + wait_s
     while True:
-        try:
-            with opener.open(f"{base}/healthz", timeout=2) as r:
-                if r.status == 200:
-                    return True
-        except OSError:
-            pass
+        boot = _boot(base)
+        if boot is not None and (not_boot is None or (boot and boot != not_boot)):
+            return True
         if time.monotonic() >= end:
             return False
         time.sleep(0.5)
@@ -293,11 +305,15 @@ def _setup(args: argparse.Namespace) -> None:
     base = f"http://127.0.0.1:{settings.port}"
     up = True
     if not args.no_service:
+        before = _boot(base)  # a Haltdog already running here: setup run again, or an upgrade
         lines.append(service.install(home, settings.data_dir, ["--lan"] if args.lan else []))
-        up = _answers(base)
+        up = _answers(base, not_boot=before)
         if not up:
             lines.append(f"{brand.NAME} did not answer at {base} yet, so no agent was changed (they would lose "
                          f"their models). Its log: {settings.data_dir / 'haltdog.log'}. Run setup again once it runs.")
+            if before is not None:
+                lines.append(f"Another {brand.NAME} was already answering there. If you started it yourself "
+                             f"(`{brand.SLUG} run`), stop it, then run setup again.")
     if not args.no_agents and up:
         w = wire.Wiring(home, settings.data_dir, base)
         changes = w.run()

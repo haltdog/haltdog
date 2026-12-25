@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Callable
 from xml.sax.saxutils import escape
@@ -14,6 +15,7 @@ from . import brand
 
 LABEL = f"com.{brand.SLUG}.agent"
 Runner = Callable[[list[str]], tuple[int, str]]
+Sleeper = Callable[[float], None]
 
 
 def _run(cmd: list[str]) -> tuple[int, str]:
@@ -35,6 +37,20 @@ def _platform() -> str:
     if os.name == "nt":
         return "windows"
     return "linux"
+
+
+def _loaded(run: Runner, target: str) -> bool:
+    """launchd has Haltdog's job in the person's login session (running, or about to be restarted). `print` names
+    the session itself, so this also holds when setup runs over SSH, where `launchctl list` looks elsewhere."""
+    return run(["launchctl", "print", target])[0] == 0
+
+
+def _wait(done: Callable[[], bool], sleep: Sleeper, seconds: float, step: float = 0.25) -> bool:
+    for _ in range(int(seconds / step)):
+        if done():
+            return True
+        sleep(step)
+    return done()
 
 
 def launchd_plist(cmd: list[str], data_dir: Path) -> str:
@@ -87,7 +103,8 @@ WantedBy=default.target
 """
 
 
-def install(home: Path, data_dir: Path, extra: list[str], *, run: Runner = _run, platform: str | None = None) -> str:
+def install(home: Path, data_dir: Path, extra: list[str], *, run: Runner = _run, platform: str | None = None,
+            sleep: Sleeper = time.sleep) -> str:
     """Install and start the service; returns what was done, in one sentence."""
     platform = platform or _platform()
     cmd = command(extra)
@@ -96,13 +113,31 @@ def install(home: Path, data_dir: Path, extra: list[str], *, run: Runner = _run,
         path.parent.mkdir(parents=True, exist_ok=True)
         data_dir.mkdir(parents=True, exist_ok=True)
         uid = str(os.getuid()) if hasattr(os, "getuid") else "501"
-        run(["launchctl", "bootout", f"gui/{uid}/{LABEL}"])  # an older copy, if any
+        domain = f"gui/{uid}"
+        target = f"{domain}/{LABEL}"
         path.write_text(launchd_plist(cmd, data_dir), encoding="utf-8")
-        code, out = run(["launchctl", "bootstrap", f"gui/{uid}", str(path)])
-        if code != 0:
-            code, out = run(["launchctl", "load", "-w", str(path)])
-        if code != 0:
-            return f"Wrote {path}, but launchd did not start it: {out[:200]}"
+        code, out, tried = 1, "", False
+        for attempt in range(5):
+            if attempt:
+                sleep(1.0)
+            if _loaded(run, target):  # an older copy: setup run again, or an upgrade
+                run(["launchctl", "bootout", target])
+                # bootout can return while the old copy is still stopping; bootstrapping meanwhile fails ("5:
+                # Input/output error"), which left the computer with no Haltdog while its agents pointed at it
+                if not _wait(lambda: not _loaded(run, target), sleep, 10.0):
+                    continue
+            tried = True
+            code, out = run(["launchctl", "bootstrap", domain, str(path)])
+            if code == 0:
+                break
+        if not tried:
+            return (f"The {brand.NAME} already running did not stop, so the new one was not started. Restart it "
+                    f"with: launchctl kickstart -k {target}")
+        if code != 0 and not _loaded(run, target):
+            run(["launchctl", "load", "-w", str(path)])  # older macOS; it says 0 even when it loads nothing
+        if code != 0 and not _loaded(run, target):
+            return (f"Wrote {path}, but launchd did not start it ({out[:160] or 'no reason given'}). Start it with: "
+                    f"launchctl bootstrap {domain} {path}")
         return f"Starts when you log in and restarts if it stops (launchd: {path.name})."
     if platform == "linux":
         path = home / ".config" / "systemd" / "user" / f"{brand.SLUG}.service"

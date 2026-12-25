@@ -145,12 +145,17 @@ def test_a_settings_file_that_is_not_plain_json_is_left_alone(tmp_path):
 @pytest.mark.parametrize("platform", ["macos", "linux", "windows"])
 def test_start_at_login(tmp_path, platform):
     calls = []
+    loaded = []
 
     def run(cmd):
         calls.append(cmd)
+        if cmd[:2] == ["launchctl", "bootstrap"]:
+            loaded.append(1)
+        if cmd[:2] == ["launchctl", "print"]:
+            return (0, "") if loaded else (113, "Could not find service")
         return 0, ""
 
-    said = service.install(tmp_path, tmp_path / "data", ["--lan"], run=run, platform=platform)
+    said = service.install(tmp_path, tmp_path / "data", ["--lan"], run=run, platform=platform, sleep=lambda s: None)
     assert "Starts" in said
     if platform == "macos":
         plist = (tmp_path / "Library" / "LaunchAgents" / f"{service.LABEL}.plist").read_text()
@@ -186,7 +191,8 @@ def _setup(monkeypatch, tmp_path, answers):
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("HALTDOG_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setattr(service, "install", lambda *a, **k: "Starts when you log in.")
-    monkeypatch.setattr(cli, "_answers", lambda base, wait_s=20.0: answers)
+    monkeypatch.setattr(cli, "_answers", lambda base, wait_s=20.0, not_boot=None: answers)
+    monkeypatch.setattr(cli, "_boot", lambda base: None)
     cli.main(["setup"])
     return home
 

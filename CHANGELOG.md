@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.3 (unreleased)
+
+### Fixed
+
+- **Running `haltdog setup` again on a Mac, or upgrading, could leave Haltdog off while saying it was set up.**
+  macOS can still be stopping the old copy when `launchctl bootout` returns; starting the new one during that time
+  failed, `launchctl load` then exited 0 without loading anything, and the old copy's last answers made setup think
+  the new one ran. The agents it had just connected pointed at a Haltdog that no longer ran, so they could not reach
+  their models. Setup now waits for the old copy to stop, retries, checks that launchd really has the new one, and
+  waits for an answer from the new run (`/healthz` says which run answers); if it can't start it, it says so with the
+  line that starts it, and leaves the agents as they were. If a Mac shows this after 0.3.2, run `npx -y haltdog
+  setup` again with 0.3.3, or start it by hand: `launchctl bootstrap gui/$(id -u)
+  ~/Library/LaunchAgents/com.haltdog.agent.plist`.
+
 ## 0.3.2 (2026-12-25)
 
 0.3.1 was not published: upgrading from 0.3.0 also brings everything under 0.3.1 below. Read its upgrade notes

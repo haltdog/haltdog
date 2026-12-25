@@ -8,6 +8,7 @@ import ipaddress
 import json
 import logging
 import re
+import secrets
 import time
 from contextlib import asynccontextmanager
 from typing import Any
@@ -33,6 +34,9 @@ from .store import SqlRepository
 
 log = logging.getLogger("haltdog")
 UPSTREAM_CONNECTIONS = 500  # open connections to providers at once
+
+# Tells this run apart from the one before it: `setup` restarts Haltdog and waits for the new one to answer.
+BOOT = secrets.token_hex(6)
 
 RESERVED = {"api", "static", "healthz", "sessions", "agents", "rules", "providers", "alerts", "reports", "demo",
             "connect", "plan", "settings", "audit", "favicon.ico", "docs", "openapi.json", "redoc", "office", "login",
@@ -223,7 +227,7 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
 
     @app.get("/healthz")
     async def healthz() -> dict[str, Any]:
-        return {"ok": True, "name": brand.NAME, "version": __version__}
+        return {"ok": True, "name": brand.NAME, "version": __version__, "boot": BOOT}
 
     from .api import router as api_router
     from .dashboard.routes import add_pages, mount_dashboard
