@@ -439,11 +439,23 @@ def _pro(args: argparse.Namespace) -> None:
 
 def _service(args: argparse.Namespace) -> None:
     from . import service
-    from .config import load_settings
+    from .config import load_settings_for_service
 
     home = Path.home()
     if args.action == "install":
-        print(service.install(home, load_settings().data_dir, ["--lan"] if args.lan else []))
+        settings = load_settings_for_service()  # a typo in haltdog.yaml must not stop the way back
+        lan = args.lan or service.has_lan(home)  # installing again (doctor's fix) keeps other computers' access
+        base = f"http://127.0.0.1:{settings.port}"
+        before = _boot(base)
+        said = service.install(home, settings.data_dir, ["--lan"] if lan else [])
+        print(said)
+        if said.startswith("Starts"):
+            if _answers(base, not_boot=before):
+                print(f"{brand.NAME} answers at {base}" + (" (other computers too)." if lan else "."))
+            else:
+                print(f"{brand.NAME} did not answer at {base} yet. Its log: {settings.data_dir / 'haltdog.log'}"
+                      + (f". Another {brand.NAME} was already answering there; if you started it yourself "
+                         f"(`{brand.SLUG} run`), stop it." if before is not None else ""))
     elif args.action == "uninstall":
         print(service.uninstall(home))
     else:

@@ -64,6 +64,8 @@
 
 ### Fixed
 
+- `haltdog service install` (the fix doctor and Claude Code now suggest) keeps `--lan` when the entry it replaces had
+  it, reads a broken haltdog.yaml the way the service does, and waits until the new run answers before it says so.
 - `haltdog doctor`: Haltdog stopped while agents are connected to it is a failure that names them, and when it is
   set to start at login the fix is `haltdog service install` (or `setup --undo` to go direct); a damaged database
   says Haltdog sets it aside by itself at the next start.

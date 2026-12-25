@@ -181,6 +181,21 @@ def uninstall(home: Path, *, run: Runner = _run, platform: str | None = None) ->
     return "Nothing to remove."
 
 
+def has_lan(home: Path, *, platform: str | None = None) -> bool:
+    """The start-at-login entry already runs with --lan (so installing it again without the flag keeps it)."""
+    platform = platform or _platform()
+    try:
+        if platform == "macos":
+            text = (home / "Library" / "LaunchAgents" / f"{LABEL}.plist").read_text(encoding="utf-8")
+            return "<string>--lan</string>" in text
+        if platform == "linux":
+            text = (home / ".config" / "systemd" / "user" / f"{brand.SLUG}.service").read_text(encoding="utf-8")
+            return any(ln.startswith("ExecStart=") and " --lan" in ln for ln in text.splitlines())
+    except OSError:
+        return False
+    return False
+
+
 def installed(home: Path, *, run: Runner = _run, platform: str | None = None) -> bool:
     platform = platform or _platform()
     if platform == "macos":

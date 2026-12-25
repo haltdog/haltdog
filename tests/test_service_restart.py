@@ -156,3 +156,27 @@ def test_an_old_copy_that_never_stops_is_said_plainly(tmp_path):
     said = _install(tmp_path, launchd)
     assert "did not stop" in said and "launchctl kickstart -k gui/" in said
     assert not any(c[1] == "bootstrap" for c in launchd.calls)
+
+
+def test_service_install_keeps_lan_and_waits_for_the_new_run(monkeypatch, tmp_path, capsys):
+    home = tmp_path / "home"
+    plist = home / "Library" / "LaunchAgents" / f"{service.LABEL}.plist"
+    plist.parent.mkdir(parents=True)
+    plist.write_text(service.launchd_plist(["/py", "-m", "haltdog", "run", "--lan"], tmp_path))
+    assert service.has_lan(home, platform="macos")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("HALTDOG_DATA_DIR", str(tmp_path / "data"))
+    seen = {}
+    monkeypatch.setattr(service, "has_lan", lambda h: True)
+    monkeypatch.setattr(service, "install", lambda h, d, extra: seen.setdefault("extra", extra) and
+                        "Starts when you log in and restarts if it stops (launchd: x).")
+    monkeypatch.setattr(cli, "_boot", lambda base: "old")
+    monkeypatch.setattr(cli, "_answers", lambda base, wait_s=20.0, not_boot=None: seen.setdefault("nb", not_boot))
+    cli.main(["service", "install"])
+    out = capsys.readouterr().out
+    assert seen["extra"] == ["--lan"] and seen["nb"] == "old"
+    assert "answers at http://127.0.0.1:8787 (other computers too)." in out
+
+
+def test_has_lan_is_false_without_an_entry(tmp_path):
+    assert not service.has_lan(tmp_path, platform="macos") and not service.has_lan(tmp_path, platform="linux")
