@@ -200,7 +200,7 @@ answering everyone else and is never paused for it (rule B03). The id is kept on
 “Saved” figures are estimates: spend per minute at the moment of the stop × 30 minutes, capped by the
 remaining daily budget. Blocked dangerous actions never claim a dollar figure.
 
-### Hooks for Claude Code, Cursor and Copilot CLI (optional)
+### Hooks for Claude Code, Cursor, Copilot CLI and Windsurf (optional)
 
 `haltdog hook` runs the same dangerous-action checks as a hook, locally, with no server needed: about 0.1 s a
 call, most of it Python starting. It also covers tool calls that never pass through the proxy (a subscription
@@ -224,6 +224,16 @@ GitHub Copilot CLI, in `~/.copilot/hooks/haltdog.json` (or a repository's `.gith
 ```json
 {"version": 1, "hooks": {"preToolUse": [{"type": "command", "command": "haltdog hook", "timeoutSec": 10}]}}
 ```
+
+Windsurf, in `~/.codeium/windsurf/hooks.json` (Cascade hooks: commands, files it reads, MCP calls; a blocked call
+exits with 2 and Cascade shows the agent why; Windsurf cannot ask, so a call that needs a person is blocked):
+
+```json
+{"hooks": {"pre_run_command": [{"command": "haltdog hook"}], "pre_read_code": [{"command": "haltdog hook"}],
+           "pre_mcp_tool_use": [{"command": "haltdog hook"}]}}
+```
+
+`haltdog setup` writes all of these itself. Cline is not wired by setup: point its Base URL at Haltdog by hand.
 
 On Windows, use the full path that `where haltdog` prints if the tool does not find `haltdog`. `haltdog doctor`
 says which of these tools run the hook, and, inside WSL, how Windows apps reach Haltdog.

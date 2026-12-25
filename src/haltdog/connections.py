@@ -29,7 +29,7 @@ from . import brand, selfcheck, wire
 TEST_HEADER = f"{brand.HEADER_PREFIX}test"
 TEST_VALUE = "signal"
 NAMES = {"claude-code": "Claude Code", "codex": "Codex CLI", "openclaw": "OpenClaw", "cursor": "Cursor",
-         "copilot": "Copilot CLI"}
+         "copilot": "Copilot CLI", "windsurf": "Windsurf"}
 
 
 def tools(data_dir: Path, home: Path | None = None) -> list[dict[str, Any]]:
@@ -88,6 +88,9 @@ def _event(tool: str, cwd: str) -> dict[str, Any]:
     if tool == "Copilot CLI":
         return {"toolName": "bash", "toolArgs": json.dumps({"command": cmd}), "cwd": cwd,
                 "session_id": "haltdog-test-signal"}
+    if tool == "Windsurf":
+        return {"agent_action_name": "pre_run_command", "trajectory_id": "haltdog-test-signal",
+                "tool_info": {"command_line": cmd, "cwd": cwd}}
     return {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": cwd,
             "session_id": "haltdog-test-signal"}
 
@@ -120,6 +123,9 @@ def run_hook(tool: str, command: str, timeout: float = 15.0) -> dict[str, Any]:
         except (OSError, subprocess.TimeoutExpired) as e:
             return {"check": "hook", "ok": False, "detail": f"The hook did not answer ({e.__class__.__name__})."}
     ms = round((time.monotonic() - started) * 1000)
+    if tool == "Windsurf" and done.returncode == 2:  # Cascade hooks block by exiting with 2
+        return {"check": "hook", "ok": True, "ms": ms,
+                "detail": f"The hook refused a made-up `rm -rf ~/` in {ms} ms. Nothing was run."}
     try:
         out = json.loads(done.stdout or "{}")
     except ValueError:

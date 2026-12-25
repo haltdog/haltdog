@@ -8,6 +8,10 @@ changed) so `haltdog setup --undo` puts everything back:
 * OpenClaw: ``~/.openclaw/.env``: ``ANTHROPIC_BASE_URL`` and ``OPENAI_BASE_URL`` (its gateway reads them at start).
 * Cursor: ``~/.cursor/hooks.json``: the hook for shell commands, MCP calls and files it reads.
 * GitHub Copilot CLI: ``~/.copilot/hooks/haltdog.json``: the hook.
+* Windsurf: ``~/.codeium/windsurf/hooks.json``: the hook for commands, files it reads and MCP calls (Cascade hooks).
+
+Cline is not wired: its hooks are executable files whose input fields are not published in a form Haltdog can
+rely on, and its provider address lives in VS Code's own storage. Point Cline's "Base URL" at Haltdog by hand.
 """
 
 from __future__ import annotations
@@ -59,7 +63,7 @@ def detect(home: Path) -> list[str]:
     """The agent tools installed for this user."""
     found = []
     for tool, folder in (("claude-code", ".claude"), ("codex", ".codex"), ("openclaw", ".openclaw"),
-                         ("cursor", ".cursor"), ("copilot", ".copilot")):
+                         ("cursor", ".cursor"), ("copilot", ".copilot"), ("windsurf", ".codeium/windsurf")):
         if (home / folder).is_dir():
             found.append(tool)
     if (home / ".ollama").is_dir() or shutil.which("ollama"):
@@ -70,6 +74,17 @@ def detect(home: Path) -> list[str]:
 # Cursor hooks Haltdog registers: shell commands, MCP calls, and files the agent reads (a private key read is
 # handed to the model, AUD-14)
 CURSOR_EVENTS = ("beforeShellExecution", "beforeMCPExecution", "beforeReadFile")
+# Windsurf's Cascade hooks Haltdog registers (E3): commands, files it reads, MCP calls
+WINDSURF_EVENTS = ("pre_run_command", "pre_read_code", "pre_mcp_tool_use")
+
+
+def _windsurf_hook(command: str) -> dict[str, Any]:
+    """One Cascade hook entry. On Windows Cascade runs ``powershell -Command``, where a quoted path is only a
+    string: ``& "C:\\Program Files\\...\\haltdog.exe" hook`` runs it."""
+    entry: dict[str, Any] = {"command": command, "show_output": False}
+    if os.name == "nt":
+        entry["powershell"] = f"& {command}" if command.startswith('"') else command
+    return entry
 
 
 class Wiring:
@@ -183,6 +198,22 @@ class Wiring:
         self._write("Cursor", path, json.dumps(data, indent=2) + "\n",
                     "shell commands, MCP calls and the files it reads are checked")
 
+    def windsurf(self) -> None:
+        path = self.home / ".codeium" / "windsurf" / "hooks.json"
+        data = self._json(path)
+        if data is None:
+            return
+        hooks = data.setdefault("hooks", {})
+        if not isinstance(hooks, dict):
+            self.notes.append(f"{path}: 'hooks' is not a mapping, so it was left as it is.")
+            return
+        for event in WINDSURF_EVENTS:
+            entries = hooks.setdefault(event, [])
+            if isinstance(entries, list) and not _refresh_hooks([{"hooks": entries}], hook_command()):
+                entries.append(_windsurf_hook(hook_command()))
+        self._write("Windsurf", path, json.dumps(data, indent=2, ensure_ascii=False) + "\n",
+                    "commands, MCP calls and the files Cascade reads are checked")
+
     def copilot(self) -> None:
         path = self.home / ".copilot" / "hooks" / "haltdog.json"
         data = {"version": 1, "hooks": {"preToolUse": [{"type": "command", "command": hook_command(), "timeoutSec": 10}]}}
@@ -192,7 +223,7 @@ class Wiring:
     def run(self, tools: list[str] | None = None) -> list[Change]:
         tools = detect(self.home) if tools is None else tools
         steps = {"claude-code": self.claude_code, "codex": self.codex, "openclaw": self.openclaw,
-                 "cursor": self.cursor, "copilot": self.copilot}
+                 "cursor": self.cursor, "copilot": self.copilot, "windsurf": self.windsurf}
         for tool in tools:
             step = steps.get(tool)
             if step is None:
@@ -228,6 +259,8 @@ def _refresh_hooks(entries: list[Any], command: str) -> bool:
             cmd = str(h.get("command", "")) if isinstance(h, dict) else ""
             if brand.SLUG in cmd and cmd.rstrip().endswith(" hook"):
                 h["command"] = command
+                if "powershell" in h:  # Windsurf on Windows
+                    h["powershell"] = _windsurf_hook(command).get("powershell", command)
                 found = True
     return found
 
@@ -346,7 +379,7 @@ def _take_out(tool: str, target: Path, current: str, before: str | None, bases: 
     only Haltdog wrote, or None when it cannot be read."""
     if tool == "Copilot CLI":
         return ""  # hooks/haltdog.json is Haltdog's own file
-    if tool in ("Claude Code", "Cursor"):
+    if tool in ("Claude Code", "Cursor", "Windsurf"):
         data = json.loads(current)
         old = json.loads(before) if before else {}
         if not isinstance(data, dict):
@@ -372,7 +405,7 @@ def _take_out(tool: str, target: Path, current: str, before: str | None, bases: 
                     data.pop("env", None)
             events = ["PreToolUse"]
         else:
-            events = list(CURSOR_EVENTS)
+            events = list(CURSOR_EVENTS if tool == "Cursor" else WINDSURF_EVENTS)
         hooks, old_hooks = data.get("hooks"), old.get("hooks") if isinstance(old.get("hooks"), dict) else {}
         if isinstance(hooks, dict):
             for event in events:
@@ -395,7 +428,7 @@ def _take_out(tool: str, target: Path, current: str, before: str | None, bases: 
                     hooks.pop(event, None)
             if not hooks and "hooks" not in old:
                 data.pop("hooks", None)
-        if tool == "Cursor" and set(data) <= {"version"} and not before:
+        if tool in ("Cursor", "Windsurf") and set(data) <= {"version"} and not before:
             return ""
         indent = 2
         return json.dumps(data, indent=indent, ensure_ascii=False) + "\n"

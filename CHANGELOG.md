@@ -283,6 +283,28 @@
     IDs. A pause cuts an answer that is not streamed within 0.2 s, as it does a stream; an answer cut because a
     rule stopped the task says so.
 
+### From Wave E (red team, benchmarks, wiring)
+
+- **Adversarial test suite** (`tests/test_fuzz_adversarial.py`): hidden characters, full-width digits, escaped
+  JSON, random stream cuts, odd encodings, p99 under 10 ms, hostile inputs, obfuscated shell, tool-name spellings,
+  promise phrasings, crews in two projects, Origin/Host tricks and a budget burst. What it found is fixed: a key or
+  an ID split by an invisible character (tag characters, combining marks, zero-width) is still found; commands put
+  together before they run (`a=rm; $a -rf ~`, `$(echo rm)`, `${IFS}`, base64 decoded into a shell) are read as
+  run; `place-order` and `broker.place_order` are money tools; X07 reads "we will not hesitate to refund" and "your
+  money has been refunded" as promises and "如果你退貨，我哋會退款" as a condition.
+- **Golden set doubled** to 874 cases (465 dangerous, 409 safe). Writing it found 22 calls the guard let through,
+  now caught: a download piped into perl, ruby, node, php, deno or a bare python; `source <(curl ...)` and
+  `eval "$(curl ...)"`; Ruby `FileUtils.rm_rf(Dir.home)`; `> /etc/hosts`; `parted mklabel`, `cryptsetup luksErase`,
+  `sfdisk --delete`; `git push --force --all`; `gh api -X DELETE repos/OWNER/NAME`; Django `flush --noinput`,
+  Laravel `migrate:fresh --force`, `ALTER TABLE ... DROP COLUMN`; CloudFormation `delete-stack`; `helm uninstall`
+  in production; `wget --post-file=/etc/shadow`; `gpg --export-secret-keys | curl`; `Set-ExecutionPolicy
+  Unrestricted`. `curl ... | python3 -c '...json...'` (reading a download as data) is no longer refused.
+- `scripts/benchmark_golden.py` reports precision and p99 and writes Markdown (`--md`); new
+  `scripts/bench_concurrency.py` measures 1 to 125 agents at once, Panic during streams, a paused agent and a
+  shared-budget burst. Reports are in `docs/dataroom/benchmarks/`.
+- **Windsurf** is wired by `haltdog setup` (Cascade hooks for commands, files it reads and MCP calls), checked by
+  the self-check and the test signal, and taken out by `--undo`.
+
 ## 0.3.1 (2026-12-24)
 
 ### Upgrade notes

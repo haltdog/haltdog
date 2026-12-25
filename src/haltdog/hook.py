@@ -57,6 +57,9 @@ from .rules.mask import sentence
 
 # Cursor's events that wait for an answer; any other output there (or none) can block the action.
 _CURSOR_GATES = {"beforeShellExecution", "beforeMCPExecution", "preToolUse", "beforeReadFile"}
+# Windsurf (Cascade hooks, ~/.codeium/windsurf/hooks.json): commands, files it reads and MCP calls; a pre-hook blocks
+# by exiting with 2, and Cascade shows the agent what the hook wrote to stderr (E3)
+_WINDSURF_GATES = {"pre_run_command", "pre_read_code", "pre_mcp_tool_use"}
 # Copilot CLI's own tool names, as Claude Code names them, so file writes are read as file edits.
 _COPILOT_NAMES = {"create": "Write", "edit": "Edit", "view": "Read", "str_replace_editor": "Edit"}
 
@@ -66,6 +69,8 @@ def dialect(event: Mapping[str, Any]) -> str:
     its event names) or "claude" (Claude Code, and the Claude-compatible format other tools also send)."""
     if "toolName" in event or "toolArgs" in event:
         return "copilot"
+    if "agent_action_name" in event and isinstance(event.get("tool_info"), dict):
+        return "windsurf"
     if "cursor_version" in event or event.get("hook_event_name") in _CURSOR_GATES:
         return "cursor"
     return "claude"
@@ -88,6 +93,23 @@ def _call(kind: str, event: Mapping[str, Any]) -> tuple[str, Any, Any, tuple[str
         name = str(event.get("toolName") or "")
         args = _parsed(event.get("toolArgs"))
         return (_COPILOT_NAMES.get(name.lower(), name), args, cwd, (name,)) if name and args is not None else None
+    if kind == "windsurf":
+        info = event.get("tool_info") or {}
+        action = event.get("agent_action_name")
+        cwd = info.get("cwd") or cwd
+        if action == "pre_run_command":
+            command = info.get("command_line")
+            return ("Shell", {"command": command}, cwd, ()) if isinstance(command, str) else None
+        if action == "pre_read_code":
+            path = info.get("file_path")
+            return ("Read", {"file_path": path}, cwd, ("read_file",)) if isinstance(path, str) and path else None
+        if action == "pre_mcp_tool_use":
+            tool, server = str(info.get("mcp_tool_name") or ""), str(info.get("mcp_server_name") or "")
+            args = _parsed(info.get("mcp_tool_arguments"))
+            if not tool:
+                return None
+            return (f"mcp__{server}__{tool}" if server else tool), ({} if args is None else args), cwd, (tool,)
+        return None
     if kind == "cursor":
         hook = event.get("hook_event_name")
         if hook == "beforeShellExecution":
@@ -172,6 +194,14 @@ def answer(kind: str, event: Mapping[str, Any], found: tuple[str, str, str] | No
     if found is None:
         return None
     decision, _short, reason = found
+    if kind == "windsurf":
+        if event.get("agent_action_name") not in _WINDSURF_GATES:
+            return None
+        # Cascade's hooks can only let a call go or block it: one that needs a person is blocked, and says so
+        if decision == "ask":
+            reason = reason.replace(" " + _ALLOW_IF_MEANT, "") + (
+                " Windsurf cannot ask for approval in a hook, so it was blocked: run it yourself if you meant it.")
+        return {"exit": 2, "stderr": reason}
     if kind == "copilot":
         return {"permissionDecision": decision, "permissionDecisionReason": reason}
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": decision,
@@ -512,6 +542,9 @@ def _sniff(raw: str) -> tuple[str, dict[str, Any]]:
     head = raw[:20_000]
     if '"toolName"' in head or '"toolArgs"' in head:
         return "copilot", {}
+    if '"agent_action_name"' in head:
+        gate = next((g for g in sorted(_WINDSURF_GATES) if f'"{g}"' in head), "pre_run_command")
+        return "windsurf", {"agent_action_name": gate, "tool_info": {}}
     for gate in sorted(_CURSOR_GATES):
         if f'"{gate}"' in head:
             return "cursor", {"hook_event_name": gate}
@@ -538,9 +571,10 @@ def _unreadable(raw: str) -> tuple[str, str, str] | None:
     return _deny_found("it could not be fully checked and looks destructive") if danger.looks_destructive(raw) else None
 
 
-def main(stdin: TextIO | None = None, stdout: TextIO | None = None) -> int:
+def main(stdin: TextIO | None = None, stdout: TextIO | None = None, stderr: TextIO | None = None) -> int:
     stdin = stdin or sys.stdin
     stdout = stdout or sys.stdout
+    stderr = stderr or sys.stderr
     raw = ""
     try:
         raw = stdin.read()
@@ -552,6 +586,10 @@ def main(stdin: TextIO | None = None, stdout: TextIO | None = None) -> int:
             out = answer(kind, event, _unreadable(raw))
         except Exception:
             out = None
+    if out and "exit" in out and set(out) <= {"exit", "stderr"}:  # Windsurf: exit 2 blocks, stderr is the reason
+        stderr.write(str(out.get("stderr") or ""))
+        stderr.flush()
+        return int(out["exit"])
     if out:
         stdout.write(json.dumps(out))
         stdout.flush()
