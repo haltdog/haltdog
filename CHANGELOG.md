@@ -102,6 +102,9 @@
 
 ### Fixed
 
+- **The dashboard on a phone.** The note about Pro was squeezed into a column a few letters wide beside its buttons, the
+  Projects table showed only the names, and the budget time zone's label ran down one word a line. All read properly
+  now.
 - **Prices brought up to date, so budgets stop where they should.** The GPT-6 models Codex uses (Astra, Sol, Terra,
   Luna) and GPT-5.3-Codex were costed at the price for unknown models: Astra at about a third of what it costs, Luna at
   thirty times. Haiku 5.5 costs five times as much above 100,000 prompt tokens, and Opus 4 and 4.1 three times what was
