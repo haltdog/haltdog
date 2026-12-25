@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.3.2 (2026-12-25)
+
+0.3.1 was not published: upgrading from 0.3.0 also brings everything under 0.3.1 below. Read its upgrade notes
+(reading the API needs the key; Pro installs only what haltdog.com signed).
 
 ### Added
 
@@ -343,7 +346,7 @@
 - **A simple home** (R3-01). The home shows the status light, a Panic button, the coverage map and today's stops and
   savings; Provider health, Report cards and API docs move under **Advanced view**, which is remembered.
 
-## 0.3.1 (2026-12-24)
+## 0.3.1 (2026-12-24, not published: shipped in 0.3.2)
 
 ### Upgrade notes
 

@@ -1,12 +1,12 @@
 # syntax=docker/dockerfile:1
 # Haltdog in one container: proxy + rules + dashboard + embedded SQLite.
-#   docker build -t haltdog:0.3.1 .
+#   docker build -t haltdog:0.3.2 .
 #   docker run -d --name haltdog --restart unless-stopped --add-host=host.docker.internal:host-gateway \
-#     -p 127.0.0.1:8787:8787 -v haltdog-data:/data haltdog:0.3.1
+#     -p 127.0.0.1:8787:8787 -v haltdog-data:/data haltdog:0.3.2
 # Smaller image (about a third of the size) on Alpine:
-#   docker build --build-arg PYTHON_IMAGE=python:3.13-alpine -t haltdog:0.3.1-alpine .
+#   docker build --build-arg PYTHON_IMAGE=python:3.13-alpine -t haltdog:0.3.2-alpine .
 # Behind a TLS-inspecting corporate proxy, pass its CA without baking it into the image:
-#   docker build --secret id=ca,src=/path/to/ca.crt -t haltdog:0.3.1 .
+#   docker build --secret id=ca,src=/path/to/ca.crt -t haltdog:0.3.2 .
 ARG PYTHON_IMAGE=python:3.13-slim
 
 FROM ${PYTHON_IMAGE} AS build

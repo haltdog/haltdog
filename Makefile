@@ -1,4 +1,4 @@
-IMAGE ?= haltdog:0.3.1
+IMAGE ?= haltdog:0.3.2
 
 .PHONY: install test test-web run demo lock licenses docker-build docker-run landing-serve release
 
