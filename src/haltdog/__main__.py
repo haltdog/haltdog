@@ -331,6 +331,7 @@ def _answers(base: str, wait_s: float = 20.0, not_boot: str | None = None) -> bo
 def _cut_off(base: str, settings: Any) -> list[str]:
     """What to say when the Haltdog that just started can't reach a provider the agents here now go through it for."""
     from . import apikey, connections, upstreams
+    from .rules.mask import sentence
 
     names: dict[str, list[str]] = {}
     for tool, url in connections.wired_addresses(Path(settings.data_dir)):
@@ -351,8 +352,8 @@ def _cut_off(base: str, settings: Any) -> list[str]:
             continue
         if said.get("ok") is False:
             host = urlsplit(providers[name].base_url).netloc if name in providers else name
-            out.append(f"{brand.NAME} can't reach {host} right now: {said.get('why')}. Until it does, "
-                       f"{' and '.join(dict.fromkeys(tools))} can't either. To let them go direct meanwhile: "
+            out.append(f"{brand.NAME} can't reach {host} right now: {sentence(str(said.get('why')))} Until it "
+                       f"does, {' and '.join(dict.fromkeys(tools))} can't either. To let them go direct meanwhile: "
                        f"{brand.command('setup --undo')}")
     return out
 

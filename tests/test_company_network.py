@@ -3,6 +3,7 @@
 every model call failed; and the Haltdog that starts at login knew nothing of the proxy."""
 
 import http.server
+import io
 import json
 import logging
 import os
@@ -11,12 +12,13 @@ import stat
 import subprocess
 import sys
 import threading
+from types import SimpleNamespace
 
 import httpx
 import pytest
 from helpers import Upstream, anthropic_body, running_app
 
-from haltdog import __main__, adapters, hook, net, server, wire
+from haltdog import __main__, adapters, apikey, hook, net, server, wire
 
 BASE = "http://127.0.0.1:8787"
 PROXY = "http://sam:s3cret@proxy.corp:3128"
@@ -275,6 +277,18 @@ async def test_reach_says_yes_for_any_answer_and_sends_no_key(tmp_path):
         assert (await client.get("/api/v1/providers/nobody/reach")).status_code == 404
     (sent,) = up.requests
     assert sent.url.host == "api.openai.com" and not {"authorization", "x-api-key"} & set(sent.headers)
+
+
+@pytest.mark.parametrize(("why", "told"), [
+    ("api.openai.com could not be looked up. Is this computer online?", "Is this computer online? Until it does, "),
+    ("api.openai.com did not answer in time", "did not answer in time. Until it does, ")])
+def test_setup_tells_it_in_whole_sentences(home, monkeypatch, why, told):
+    _setup(home)
+    data = home.parent / "data"
+    (data / apikey.FILE).write_text("k")
+    monkeypatch.setattr(net.direct, "open", lambda *a, **k: io.BytesIO(json.dumps({"ok": False, "why": why}).encode()))
+    said = __main__._cut_off(BASE, SimpleNamespace(data_dir=data, providers={}))
+    assert len(said) == 2 and all(told in line for line in said)  # anthropic and openai
 
 
 def test_no_advice_to_install_a_websocket_library():
