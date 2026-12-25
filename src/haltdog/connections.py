@@ -65,7 +65,8 @@ def _addresses(tool: str, path: Path) -> list[str]:
             env = {}
         found = [env.get("ANTHROPIC_BASE_URL") or ""] if isinstance(env, dict) else []
     elif tool == "Codex CLI":
-        found = [selfcheck._toml_value(text, "openai_base_url")]  # noqa: SLF001
+        urls, active = wire.codex_addresses(text)
+        found = [urls[active] or selfcheck._toml_value(text, "openai_base_url")]  # noqa: SLF001
     elif tool == "OpenClaw":
         found = [selfcheck._env_value(text, v) for v in ("ANTHROPIC_BASE_URL", "OPENAI_BASE_URL")]  # noqa: SLF001
     return [u.rstrip("/") for u in found if isinstance(u, str) and u.startswith(("http://", "https://"))]

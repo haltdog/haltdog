@@ -23,7 +23,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from urllib.parse import urlparse
 
-from . import __version__, brand
+from . import __version__, brand, upstreams
 
 OK, WARN, FAIL, INFO = "ok", "warn", "fail", "info"
 _LOOPBACK = {"127.0.0.1", "localhost", "::1"}
@@ -356,6 +356,7 @@ def _reach(name: str, base_url: str, env: dict[str, str]) -> Check:
 def _agent_env(settings, env: dict[str, str]) -> list[Check]:
     base = f"http://{'127.0.0.1' if settings.host in ('0.0.0.0', '::') else settings.host}:{settings.port}"
     out: list[Check] = []
+    wired = _wired_tools(Path(settings.data_dir))
     for var, label, path in (("ANTHROPIC_BASE_URL", "Claude Code / Anthropic SDK", "/anthropic"),
                              ("OPENAI_BASE_URL", "OpenAI SDK", "/openai/v1"),
                              ("OPENAI_API_BASE", "Aider", "/openai/v1")):
@@ -363,8 +364,13 @@ def _agent_env(settings, env: dict[str, str]) -> list[Check]:
         if not val:
             continue
         through = val.rstrip("/").startswith(base) or f":{settings.port}" in val
+        path = upstreams.find(val, "anthropic" if path == "/anthropic" else "openai", settings.providers) or path
         if through:
             out.append(Check(label, OK, f"{var} goes through {brand.NAME}"))
+        elif var == "ANTHROPIC_BASE_URL" and "Claude Code" in wired:
+            out.append(Check("Anthropic SDK", INFO, f"{var}={val} in this shell: apps started here go straight there. "
+                                                    f"Claude Code follows its own settings, which are checked below",
+                             f"to send those apps through {brand.NAME} too: export {var}={base}{path}"))
         else:
             hint = f"export {var}={base}{path}" + ("   (or: eval \"$(haltdog env)\")" if var != "OPENAI_API_BASE" else "")
             out.append(Check(label, WARN, f"{var}={val} bypasses {brand.NAME}", hint))

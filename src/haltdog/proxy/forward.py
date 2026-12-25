@@ -1,10 +1,11 @@
 """Transparent forwarding.
 
 * Request bytes go upstream unchanged (only hop-by-hop headers and our own ``x-haltdog-*``
-  headers are dropped; ``accept-encoding`` is set to ``identity`` so usage can be read). One
-  exception: OpenAI-style streams for providers in ``stream_usage_providers`` get
-  ``stream_options.include_usage`` so token counts are exact; the extra usage chunk is then
-  hidden from a client that did not ask for it.
+  headers are dropped; ``accept-encoding`` is set to ``identity`` so usage can be read). Two
+  exceptions: OpenAI-style streams for providers in ``stream_usage_providers`` get
+  ``stream_options.include_usage`` so token counts are exact (the extra usage chunk is then
+  hidden from a client that did not ask for it), and a compressed body goes on uncompressed.
+* A call to ``openai`` signed in with a ChatGPT plan goes to ``chatgpt``, where OpenAI takes it.
 * Response bytes come back unchanged and unbuffered. SSE is passed through event by event
   (Ollama's NDJSON line by line);
   the only thing ever held back is a tool-call block, for the few milliseconds it takes to
@@ -15,12 +16,13 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import math
 import time
 from typing import Any, AsyncIterator
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 import httpx
 from fastapi import Request
@@ -43,6 +45,7 @@ from .protocols import (
     sse_error_event,
 )
 from .breaker import RETRYABLE, retry_after, with_model
+from .encoding import TooLarge, decoded
 from .reply import customer_reply
 from .restore import restore_ndjson, restore_raw, restore_sse
 from .sse import SSEFramer, Unparsed, parse_block
@@ -70,6 +73,21 @@ def _request_headers(request: Request) -> dict[str, str]:
         out[k] = v
     out["accept-encoding"] = "identity"
     return out
+
+
+def chatgpt_sign_in(headers: Any) -> bool:
+    """The call is signed in with a ChatGPT plan (Codex's "Sign in with ChatGPT"), not an OpenAI API key."""
+    if headers.get("chatgpt-account-id"):
+        return True
+    token = str(headers.get("authorization") or "").partition(" ")[2].strip()
+    if not token.startswith("eyJ") or token.count(".") != 2:
+        return False  # an API key starts with sk-
+    part = token.split(".")[1]
+    try:
+        claims = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+    except ValueError:
+        return False
+    return isinstance(claims, dict) and any(k.startswith("https://api.openai.com/") for k in claims)
 
 
 def _move_query_key(query: str, headers: dict[str, str]) -> str:
@@ -462,6 +480,22 @@ class Forwarder:
     async def handle(self, request: Request, provider_name: str, provider: ProviderConfig, path: str) -> Response:
         t_start = time.perf_counter()
         body = await request.body()
+        if (provider_name == "openai" and "chatgpt" in self.wd.settings.providers
+                and urlsplit(provider.base_url).hostname == "api.openai.com" and chatgpt_sign_in(request.headers)):
+            provider_name, provider = "chatgpt", self.wd.settings.providers["chatgpt"]
+            path = path.removeprefix("v1/")
+        encoding = request.headers.get("content-encoding", "")
+        plain: bytes | None = None
+        if encoding and body:
+            try:
+                plain = (decoded(body, encoding) if len(body) < 256_000
+                         else await asyncio.to_thread(decoded, body, encoding))
+            except TooLarge:
+                return JSONResponse(block_payload(effective_protocol(provider.protocol, path), "chat",
+                                                  f"{brand.NAME} did not send this call: unpacked it is too large to "
+                                                  f"check.", "request_too_large"), status_code=413)
+            if plain is not None:
+                body = plain
         open_pseudo = None  # X09 replace when the rest of the gate failed open: answers are still restored
         query = request.url.query
         protocol = effective_protocol(provider.protocol, path)
@@ -523,7 +557,8 @@ class Forwarder:
             if ctx is not None:
                 strict = await self.wd.personal_data_check(ctx)
             else:
-                strict = await self.wd.personal_data_check_raw(request.headers, body)
+                strict = await self.wd.personal_data_check_raw(
+                    {k: v for k, v in request.headers.items() if plain is None or k != "content-encoding"}, body)
             if strict is None and ctx is not None and ctx.pseudo is not None:
                 body, strict = await self.wd.pseudonymise(ctx, body)
                 open_pseudo = ctx.pseudo
@@ -555,6 +590,8 @@ class Forwarder:
 
         url = provider.base_url.rstrip("/") + "/" + path.lstrip("/")
         headers = _request_headers(request)
+        if plain is not None:  # sent on as it was read
+            headers = {k: v for k, v in headers.items() if k.lower() != "content-encoding"}
         if query and provider.protocol == "gemini":
             # A Gemini key in the query string would sit in every URL logged along the way; send it as the
             # x-goog-api-key header instead, which Google accepts the same.

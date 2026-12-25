@@ -218,7 +218,8 @@ def wiring(data_dir: Path, home: Path, fix: bool = True) -> list[Item]:
             elif tool == "Cursor" and fix and _add_cursor_events(path, data, data_dir, home, base):
                 fixed = "The files Cursor reads are now checked too, so it cannot hand a private key to the model."
         elif tool == "Codex CLI":
-            url = _toml_value(text, "openai_base_url")
+            urls, active = wire.codex_addresses(text)
+            url = urls[active] or _toml_value(text, "openai_base_url")
             if not wire._ours_url(url, bases):  # noqa: SLF001
                 problems.append("its Haltdog address was taken out" if not url else f"it now calls {url}")
         elif tool == "OpenClaw":

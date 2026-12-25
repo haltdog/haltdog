@@ -29,6 +29,7 @@ from .invites import Invites
 from .lan import COOKIE, COOKIE_DAYS, OPEN_PATHS, LanAccess, is_this_computer, login_page
 from .eventsink import EventSink, mark_hook_events, plan_from_addons
 from .otel import OtlpExporter
+from .upstreams import Kept
 from .proxy.forward import Forwarder
 from .store import SqlRepository
 
@@ -241,6 +242,7 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
     add_pages(app, addon_ctx.pages, addon_ctx.scripts)
 
     guard = LocalGuard(settings, set(settings.providers) | (set(DEMO_PROVIDERS) if settings.demo else set()))
+    kept = Kept(settings, guard.proxy_prefixes)
     lan = LanAccess(settings.data_dir) if settings.lan else None
     app.state.lan = lan
     app.state.invites = Invites(settings.data_dir)  # R2-05: team invite codes, an alternative to the LAN password
@@ -251,6 +253,8 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
 
     def local_only(request: Request) -> Response | None:
         """The answer for a request Haltdog does not take, or None to go on."""
+        if request.url.path.lstrip("/").split("/", 1)[0] not in guard.proxy_prefixes:
+            kept.refresh()
         why = guard.refuse(request)
         if why:
             return PlainTextResponse(why, status_code=403)
@@ -406,6 +410,11 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
         if cfg is None:
             return JSONResponse({"error": {"message": f"Unknown provider '{provider}'. "
                                            f"Use one of: {', '.join(settings.providers)}"}}, status_code=404)
+        if request.headers.get("upgrade", "").lower() == "websocket":
+            # Codex tries a WebSocket first; told 426 it uses HTTP at once, which Haltdog checks. Any other answer
+            # makes it try the WebSocket again and again before each session
+            return JSONResponse({"error": {"type": "upgrade_required", "message": f"{brand.NAME} takes calls over "
+                                           f"HTTP, not WebSocket."}}, status_code=426)
         if request.headers.get(f"{brand.HEADER_PREFIX}test") == "signal":
             # R1-04: the dashboard's test signal, sent to the address an agent tool calls. Answered here: nothing
             # goes to the provider and nothing is spent.

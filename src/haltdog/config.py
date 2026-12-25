@@ -39,6 +39,10 @@ class ProviderConfig(BaseModel):
 DEFAULT_PROVIDERS: dict[str, ProviderConfig] = {
     "anthropic": ProviderConfig(base_url="https://api.anthropic.com", protocol="anthropic", label="Anthropic Claude"),
     "openai": ProviderConfig(base_url="https://api.openai.com", protocol="openai", label="OpenAI"),
+    # Codex signed in with a ChatGPT plan: OpenAI takes those calls here, and refuses that sign-in at api.openai.com.
+    # A call to "openai" that carries it is sent here by itself (proxy/forward.py).
+    "chatgpt": ProviderConfig(base_url="https://chatgpt.com/backend-api/codex", protocol="openai",
+                              label="ChatGPT plan (Codex)"),
     "gemini": ProviderConfig(
         base_url="https://generativelanguage.googleapis.com", protocol="gemini", label="Google Gemini"
     ),
@@ -418,9 +422,12 @@ def load_settings(env: dict[str, str] | None = None, **overrides: Any) -> Settin
         data["database_url"] = env["DATABASE_URL"].strip()
 
     own = set(data.get("providers") or {})
-    if "providers" in data:
-        merged = dict(DEFAULT_PROVIDERS)
-        for name, value in (data["providers"] or {}).items():
+    from .upstreams import load as kept_upstreams
+
+    kept = kept_upstreams(Path(overrides.get("data_dir") or data.get("data_dir") or data_dir).expanduser())
+    if "providers" in data or kept:
+        merged = {**DEFAULT_PROVIDERS, **kept}
+        for name, value in (data.get("providers") or {}).items():
             merged[name] = ProviderConfig.model_validate(value)
         data["providers"] = merged
     # Ollama's own variable says where Ollama is (in Docker: http://host.docker.internal:11434); a providers

@@ -382,7 +382,8 @@ async def connect_agent(body: ConnectIn, request: Request) -> dict[str, Any]:
         raise HTTPException(400, f"{brand.NAME} does not know how to connect {tool!r}")
     wd = wd_of(request)
     home = wd.selfcheck_home or Path.home()
-    w = wire.Wiring(home, Path(wd.settings.data_dir), f"http://127.0.0.1:{wd.settings.port}")
+    w = wire.Wiring(home, Path(wd.settings.data_dir), f"http://127.0.0.1:{wd.settings.port}",
+                    providers=dict(wd.settings.providers))
     changes = await asyncio.to_thread(w.run, [slug])
     notes = [n for n in w.notes if not n.startswith("Ollama")]
     if not changes and notes:

@@ -334,7 +334,7 @@ def _setup(args: argparse.Namespace) -> None:
             _report(f"{brand.NAME} is not running yet, so this computer is not set up.", lines)
             sys.exit(1)
     if not args.no_agents and up:
-        w = wire.Wiring(home, settings.data_dir, base)
+        w = wire.Wiring(home, settings.data_dir, base, providers=dict(settings.providers))
         changes = w.run()
         lines += [f"{c.tool}: {c.what}" for c in changes] + w.notes
         if not changes and not w.notes:

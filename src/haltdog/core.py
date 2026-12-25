@@ -1011,7 +1011,8 @@ class Watchdog:
         auth = headers.get("authorization", "")
         cfg = self.settings.providers.get(provider)
         is_local = bool(cfg and cfg.local) or provider == "ollama"
-        billing = "subscription" if "sk-ant-oat" in auth else ("local" if is_local else "metered")
+        billing = ("subscription" if "sk-ant-oat" in auth or provider == "chatgpt" else
+                   "local" if is_local else "metered")
         return actor_id, name, sid, tool, billing
 
     _LEAST_BUDGET = 0.0001  # what an add-on's budget of 0 becomes (0 means no budget)
