@@ -37,7 +37,7 @@ from .rules.fingerprints import command_of
 from .rules.mask import find_personal_ids, mask, personal_id_spans, secret_spans, sentence
 from .rules.pseudonym import Pseudonyms, Tables
 from .rules.stopwords import stop_phrase, what_was_typed
-from .store import Repository, StepWrite, day_of, new_id, now_ms
+from .store import PRESET_TOOL, Repository, StepWrite, day_of, new_id, now_ms
 from .money import fmt as money_fmt
 
 log = logging.getLogger("haltdog")
@@ -354,7 +354,8 @@ class Watchdog:
         for a in await self.repo.list_actors():
             self.actor_cfg[a["id"]] = a.get("config") or {}
             self.actor_names[a["id"]] = a["name"]
-            self.known_actors.add(a["id"])
+            if a.get("tool") != PRESET_TOOL:  # an agent added before its first call is still new to the budgets
+                self.known_actors.add(a["id"])
             if a.get("paused"):
                 self.paused_actors[a["id"]] = PauseInfo(a.get("pause_reason") or "paused", "restore", None, now_ms())
             if a.get("machine") and a["machine"] in self.machines:
@@ -2877,6 +2878,19 @@ class Watchdog:
             await self.repo.set_settings({"global_pause": None})
         await self.repo.audit(by, "global_pause" if on else "global_resume", {})
         self.publish({"type": "global_pause", "on": on})
+
+    async def preset_agent(self, name: str, config: dict[str, Any], by: str = "dashboard") -> str:
+        """R2-03: an agent set up before its first call (its customer reply, budgets), under the name its calls will
+        send in x-haltdog-agent. Its first call takes it over: tool, machine and billing come from that call."""
+        name = clean_name(name)[:80]
+        actor_id = slug(name)
+        if await self.repo.get_actor(actor_id) is None:
+            await self.repo.upsert_actor(actor_id, name, tool=PRESET_TOOL)
+            await self.repo.audit(by, "agent_added", {"agent": actor_id, "name": name})
+        self.actor_names.setdefault(actor_id, name)
+        if config:
+            await self.update_actor_config(actor_id, {**self.actor_cfg.get(actor_id, {}), **config}, by=by)
+        return actor_id
 
     async def update_actor_config(self, actor_id: str, config: dict[str, Any], by: str = "dashboard") -> None:
         self.actor_cfg[actor_id] = config

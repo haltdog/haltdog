@@ -9,6 +9,13 @@
   const cur = { code: "USD", rate: 1 };
   const setCur = (s) => { cur.code = s && s.currency === "AUD" ? "AUD" : "USD"; cur.rate = cur.code === "AUD" ? (+s.aud_per_usd || 1) : 1; };
   const money = (v, d = 2) => (cur.code === "AUD" ? "A$" : "$") + (Number(v || 0) * cur.rate).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
+  // R2-03: limits are typed in that currency too and kept in US$ (the rate is the person's own)
+  const curSym = () => (cur.code === "AUD" ? "A$" : "US$");
+  const MONEY_KEYS = new Set(["daily_budget_usd", "global_daily_budget_usd", "burst_cost_usd", "spend_per_minute_usd", "customer_daily_budget_usd"]);
+  const shown = (usd) => (usd === "" || usd == null ? "" : +(Number(usd) * cur.rate).toFixed(4));
+  const toUsd = (v, rate = cur.rate) => (v === "" || v == null ? v : +(Number(v) / (rate || 1)).toFixed(6));
+  const CUSTOMER_HINT = (reply) => `A customer who reaches it gets ${reply} instead; everyone else carries on, and the bot is never paused for it. 0 = no limit.
+      <details class="for-it"><summary>For IT: how a customer is recognised</summary><p class="hint">The bot's calls name the person it is talking to: OpenAI <code>user</code> or <code>safety_identifier</code>, Anthropic <code>metadata.user_id</code>, or the <code>x-haltdog-user</code> header. Names are hashed and kept in memory only.</p></details>`;
   const num = (v) => Number(v || 0).toLocaleString("en-US");
   const tok = (v) => { v = Number(v || 0); return v >= 1e6 ? (v / 1e6).toFixed(2).replace(/\.?0+$/, "") + "M" : v >= 1e3 ? Math.round(v / 1e3) + "k" : String(v); };
   const ms = (v) => v == null ? "—" : v < 1 ? v.toFixed(2) + " ms" : v < 1000 ? v.toFixed(v < 10 ? 1 : 0) + " ms" : (v / 1000).toFixed(1) + " s";
@@ -25,7 +32,7 @@
   const dayLabel = (d) => new Date(d + "T00:00:00").toLocaleDateString("en-AU", { day: "numeric", month: "short" });
   const LIGHT = { red: ["red", "Needs you"], yellow: ["orange", "Keep an eye"], green: ["green", "Healthy"] };
   const PROVIDERS = { anthropic: "Claude", openai: "OpenAI", gemini: "Gemini", deepseek: "DeepSeek", ollama: "Ollama", "demo-anthropic": "Demo" };
-  const TOOLS = { "claude-code": "Claude Code", claude_code: "Claude Code", anthropic: "Anthropic SDK", openai: "OpenAI SDK", langgraph: "LangGraph", crewai: "CrewAI", autogen: "AutoGen", gemini: "Gemini", deepseek: "DeepSeek", ollama: "Ollama", api: "API", demo: "Demo", openclaw: "OpenClaw", codex: "Codex CLI", aider: "Aider", "ollama-client": "Ollama client", "openai-sdk": "OpenAI SDK", "anthropic-sdk": "Anthropic SDK", "gemini-sdk": "Gemini SDK" };
+  const TOOLS = { preset: "Not connected yet", "claude-code": "Claude Code", claude_code: "Claude Code", anthropic: "Anthropic SDK", openai: "OpenAI SDK", langgraph: "LangGraph", crewai: "CrewAI", autogen: "AutoGen", gemini: "Gemini", deepseek: "DeepSeek", ollama: "Ollama", api: "API", demo: "Demo", openclaw: "OpenClaw", codex: "Codex CLI", aider: "Aider", "ollama-client": "Ollama client", "openai-sdk": "OpenAI SDK", "anthropic-sdk": "Anthropic SDK", "gemini-sdk": "Gemini SDK" };
   const view = window.HD.view;
   const root = $("#page");
   const state = { ov: null };
@@ -568,11 +575,15 @@
   PAGES.agents = async () => {
     const [rows, projects] = await Promise.all([api("/agents"), api("/projects").catch(() => [])]);
     if (!rows.length) {
-      root.innerHTML = pageHead("No agents yet.", "Agents appear after their first request.") + `<div class="card"><div class="empty">${icon("users", "ic-big")}<h2>No agents yet</h2><p>Name each agent with the <code>x-haltdog-agent</code> header so it gets its own limits.</p><div class="row"><a class="btn primary" href="/connect">Connect an agent</a><a class="btn" href="/demo">Try the demo</a></div></div></div>`;
+      root.innerHTML = pageHead("No agents yet.", "Agents appear after their first request.") + `<div class="card"><div class="empty">${icon("users", "ic-big")}<h2>No agents yet</h2><p>Name each agent with the <code>x-haltdog-agent</code> header so it gets its own limits. You can set one up before it connects, such as a support bot's reply to customers.</p><div class="row"><a class="btn primary" href="/connect">Connect an agent</a><button class="btn" type="button" data-add-agent>Set up an agent first</button><a class="btn" href="/demo">Try the demo</a></div></div></div>`;
+      $("[data-add-agent]").onclick = addAgent;
       return;
     }
     const many = rows.length > 6;
-    root.innerHTML = pageHead(`${cap(word(rows.length))} agent${rows.length === 1 ? "" : "s"} connected.`, "Each agent can have its own spending and step limits.", `<a class="btn primary" href="/connect">Connect an agent</a>`) +
+    const waiting = rows.filter((a) => a.tool === "preset").length, joined = rows.length - waiting;
+    const head = joined ? `${cap(word(joined))} agent${joined === 1 ? "" : "s"} connected.${waiting ? ` ${cap(word(waiting))} waiting for ${waiting === 1 ? "its" : "their"} first call.` : ""}`
+      : `${cap(word(waiting))} agent${waiting === 1 ? "" : "s"} waiting for ${waiting === 1 ? "its" : "their"} first call.`;
+    root.innerHTML = pageHead(head, "Each agent can have its own spending and step limits.", `<button class="btn" type="button" data-add-agent>Set up an agent first</button><a class="btn primary" href="/connect">Connect an agent</a>`) +
       (many ? `<div class="row" style="margin-bottom:18px"><input type="search" id="agent-q" placeholder="Find an agent" aria-label="Find an agent by name or ID" value="${esc(agentQuery)}" style="max-width:420px;flex:1 1 260px"></div>
        <div class="card" id="agent-none" hidden><div class="empty">${icon("users", "ic-big")}<h2>No agents match</h2><p>Try part of the name or the ID.</p></div></div>` : "") +
       `<div class="agents">${rows.map((a, i) => {
@@ -580,7 +591,7 @@
         const fresh = a.last_seen_ms && Date.now() - a.last_seen_ms < 3600e3;
         const tool = [TOOLS[a.tool] || cap(String(a.tool || "API")), a.billing === "subscription" ? "Subscription" : ""].filter(Boolean).join(" · ");
         return `<div class="card agent" data-find="${esc((a.name + " " + a.id).toLowerCase())}"><div class="head">${avatar(a.name, i)}<div><b>${esc(a.name)}</b><small>${esc(tool)}</small></div></div>
-          <div class="line">${a.paused ? status("red", "Paused") : fresh ? status("green", "Connected") : status("grey", "Idle")}${a.effective.mode === "enforce" ? pill("", "Protect") : pill("orange", "Watch only")}</div>
+          <div class="line">${a.paused ? status("red", "Paused") : a.tool === "preset" ? status("blue", "Waiting for its first call") : fresh ? status("green", "Connected") : status("grey", "Idle")}${a.effective.mode === "enforce" ? pill("", "Protect") : pill("orange", "Watch only")}</div>
           <div class="line"><span class="spend">${money(used)} today</span><span class="muted">${b ? "of " + money(b) : "no budget"}</span></div>
           <div class="meter" role="progressbar" aria-label="Daily budget used" aria-valuenow="${pct.toFixed(0)}" aria-valuemin="0" aria-valuemax="100"><i class="${pct >= 100 ? "red" : pct >= 80 ? "orange" : ""}" style="width:${pct.toFixed(1)}%"></i></div>
           <div class="facts">${plural(a.today.requests, "call")} · ${num(a.today.blocked)} blocked · ${ago(a.last_seen_ms)}<br>${num(a.effective.max_steps_per_session)} calls per task${a.effective.customer_reply ? " · customer reply on" : ""}${(a.effective.opt_in_rules_on || []).includes("X09") ? (a.effective.personal_id_action === "replace" ? " · personal IDs replaced" : " · personal IDs kept back") : ""} · <span class="mono">${esc(a.id)}</span></div>
@@ -596,24 +607,44 @@
     const pj = (n) => `/projects/${encodeURIComponent(n)}`;
     $$("[data-ppause]").forEach((b) => b.onclick = async () => { await api(pj(b.dataset.ppause) + "/pause", { body: {} }); toast("Project paused. Other projects keep running."); render(true); });
     $$("[data-presume]").forEach((b) => b.onclick = async () => { await api(pj(b.dataset.presume) + "/resume", { body: {} }); toast("Project resumed."); render(true); });
-    $$("[data-pbudget]").forEach((b) => b.onclick = () => sheet(`Budget for ${b.dataset.pbudget}`, `<div class="field-row"><label class="t" for="f-pb"><b>Daily budget (US$)</b><small>0 means no limit for this project. Blank follows the default.</small></label><input id="f-pb" type="number" min="0" step="any" name="daily_budget_usd" value="${esc(b.dataset.pcur === "0" ? "" : b.dataset.pcur)}"></div>`, async (f) => {
+    $$("[data-pbudget]").forEach((b) => b.onclick = () => sheet(`Budget for ${b.dataset.pbudget}`, `<div class="field-row"><label class="t" for="f-pb"><b>Daily budget (${curSym()})</b><small>0 means no limit for this project. Blank follows the default.</small></label><input id="f-pb" type="number" min="0" step="any" name="daily_budget_usd" value="${esc(b.dataset.pcur === "0" ? "" : shown(b.dataset.pcur))}"></div>`, async (f) => {
       const v = f.daily_budget_usd.value;
-      await api(pj(b.dataset.pbudget), { method: "PUT", body: { daily_budget_usd: v === "" ? null : Number(v) } });
+      await api(pj(b.dataset.pbudget), { method: "PUT", body: { daily_budget_usd: v === "" ? null : toUsd(v) } });
       toast("Saved. The new budget applies to the next request."); render(true);
     }));
     $$("[data-apause]").forEach((b) => b.onclick = async () => { await api(`/agents/${encodeURIComponent(b.dataset.apause)}/pause`, { body: {} }); toast("Agent paused."); render(true); });
     $$("[data-aresume]").forEach((b) => b.onclick = async () => { await api(`/agents/${encodeURIComponent(b.dataset.aresume)}/resume`, { body: {} }); toast("Agent resumed."); render(true); });
     $$("[data-edit]").forEach((b) => b.onclick = () => editAgent(rows.find((a) => a.id === b.dataset.edit)));
+    $$("[data-add-agent]").forEach((b) => b.onclick = addAgent);
     if (many) { drawAgentFilter(); $("#agent-q").addEventListener("input", (e) => { agentQuery = e.target.value; drawAgentFilter(); }); }
   };
+  // R2-03: a support bot's reply and budgets can be ready before its first call
+  function addAgent() {
+    const rate = cur.rate;
+    sheet("Set up an agent first", `<label class="f" for="f-name">Name</label><input id="f-name" name="name" maxlength="80" required placeholder="Support bot" autocomplete="off">
+      <p class="hint">The name its calls will send (the <code>x-haltdog-agent</code> header), or use the address Haltdog shows after saving.</p>
+      <label class="f" for="f-reply" style="margin-top:18px">Reply to customers when stopped</label><textarea id="f-reply" name="customer_reply" rows="3" maxlength="1000" placeholder="Thanks for waiting! A colleague will reply to you here shortly."></textarea>
+      <p class="hint">When this agent is stopped, its users get this text as a normal reply instead of an error.</p>
+      <div class="field-row"><label class="t" for="f-cdb"><b>Each customer's limit per day (${curSym()})</b><small>Start with ${curSym()}0.50.</small></label><input id="f-cdb" type="number" min="0" step="any" name="customer_daily_budget_usd" placeholder="0.50"></div>
+      <p class="hint">${CUSTOMER_HINT("the reply above")}</p>
+      <div class="field-row"><label class="t" for="f-adb"><b>Daily budget for this agent (${curSym()})</b><small>Blank follows Settings.</small></label><input id="f-adb" type="number" min="0" step="any" name="daily_budget_usd"></div>`, async (f) => {
+      const body = { name: f.name.value.trim() };
+      if (f.customer_reply.value.trim()) body.customer_reply = f.customer_reply.value.trim();
+      for (const k of ["customer_daily_budget_usd", "daily_budget_usd"]) if (f[k].value !== "") body[k] = toUsd(f[k].value, rate);
+      const r = await api("/agents", { body });
+      infoBox(`${r.name} is ready`, `Its first call takes these settings. Send the header ${r.header}, or call through ${location.origin}${r.path}<provider>/... from a tool that can't add headers.`);
+      render(true);
+    });
+  }
   function editAgent(a) {
     const c = a.config || {}, e = a.effective;
-    const row = (k, label, step = "any") => `<div class="field-row"><label class="t" for="f-${k}"><b>${label}</b></label><input id="f-${k}" type="number" min="0" step="${step}" name="${k}" value="${esc(c[k] ?? "")}" placeholder="${esc(e[k])}"></div>`;
+    const m = MONEY_KEYS, rate = cur.rate;
+    const row = (k, label, step = "any") => `<div class="field-row"><label class="t" for="f-${k}"><b>${label}</b></label><input id="f-${k}" type="number" min="0" step="${step}" name="${k}" value="${esc(m.has(k) ? shown(c[k]) : c[k] ?? "")}" placeholder="${esc(m.has(k) ? shown(e[k]) : e[k])}"></div>`;
     const own = new Set(c.enabled_rules || []), onAll = new Set((e.opt_in_rules_on || []).filter((r) => !own.has(r)));
     const optIn = (rid, label, sub) => `<div class="field-row"><div class="t"><b>${label}</b><small>${onAll.has(rid) ? "On for every agent in Rules & modes." : esc(sub)}</small></div><label class="switch"><input type="checkbox" role="switch" name="enabled_rules" value="${rid}" aria-label="${esc(label)}"${own.has(rid) || onAll.has(rid) ? " checked" : ""}${onAll.has(rid) ? " disabled" : ""}><span class="track"></span></label></div>`;
     sheet(a.name, `<label class="f" for="f-mode">Mode</label><select id="f-mode" name="mode"><option value="">Use global mode</option><option value="enforce"${c.mode === "enforce" ? " selected" : ""}>Protect</option><option value="shadow"${c.mode === "shadow" ? " selected" : ""}>Watch only</option></select>
       <p class="hint" style="margin-bottom:14px">Blank limits follow global settings.</p>
-      ${row("daily_budget_usd", "Daily budget per agent (US$)")}${row("burst_cost_usd", "Stop after wasting (US$)")}${row("spend_per_minute_usd", "Max spend per minute (US$)")}
+      ${row("daily_budget_usd", `Daily budget per agent (${curSym()})`)}${row("burst_cost_usd", `Stop after wasting (${curSym()})`)}${row("spend_per_minute_usd", `Max spend per minute (${curSym()})`)}
       ${row("loop_repeat", "Identical calls in a row", "1")}${row("drift_steps", "Steps without progress", "1")}${row("max_steps_per_session", "Max model calls per task", "1")}
       <label class="f" for="f-dom" style="margin-top:18px">Hosts that may receive keys</label><input id="f-dom" type="text" name="allowed_domains" value="${esc((c.allowed_domains || []).join(", "))}" placeholder="api.mycorp.com">
       <p class="hint">For this agent, on top of the hosts in Settings. A key or credentials file sent anywhere else is stopped.</p>
@@ -625,13 +656,13 @@
       ${optIn("X07", "Flag refund or discount promises", "A reply that promises money or goods is flagged. For support bots.")}
       <label class="f" for="f-reply" style="margin-top:18px">Reply to customers when stopped</label><textarea id="f-reply" name="customer_reply" rows="3" maxlength="1000" placeholder="Thanks for waiting! A colleague will reply to you here shortly.">${esc(c.customer_reply || "")}</textarea>
       <p class="hint">For support bots. When this agent is stopped, its users get this text as a normal reply instead of an error. Blank keeps the error.</p>
-      ${row("customer_daily_budget_usd", "Daily budget per customer (US$)")}
-      <p class="hint">For support bots that say who they are talking to (OpenAI <code>user</code> or <code>safety_identifier</code>, Anthropic <code>metadata.user_id</code>, or <code>x-haltdog-user</code>). A customer who reaches it gets the reply above; everyone else carries on. 0 = no limit.</p>`, async (f) => {
+      ${row("customer_daily_budget_usd", `Each customer's limit per day (${curSym()}; start with ${curSym()}0.50)`)}
+      <p class="hint">For support bots: one customer can't run up the bill. ${CUSTOMER_HINT("the reply above")}</p>`, async (f) => {
       const body = c.disabled_rules ? { disabled_rules: c.disabled_rules } : {};  // set through the API; keep it
       for (const [k, v] of new FormData(f).entries()) {
         if (v.trim() === "") continue;
         if (k === "enabled_rules") { (body.enabled_rules = body.enabled_rules || []).push(v); continue; }
-        body[k] = k === "allowed_domains" || k === "guarded_tools" ? v.split(/[\s,]+/).filter(Boolean) : k === "mode" || k === "customer_reply" || k === "personal_id_action" ? v : Number(v);
+        body[k] = k === "allowed_domains" || k === "guarded_tools" ? v.split(/[\s,]+/).filter(Boolean) : k === "mode" || k === "customer_reply" || k === "personal_id_action" ? v : m.has(k) ? toUsd(v, rate) : Number(v);
       }
       await api(`/agents/${encodeURIComponent(a.id)}/config`, { method: "PUT", body });
       toast("Saved. New limits apply to the next request."); render(true);
@@ -1090,16 +1121,17 @@ ${rulePackCard(pk)}
     const pref = themePref();
     const keepDays = +s.retention_days || 0, keep = keepDays ? `keeps ${plural(keepDays, "day")}` : "keeps everything";
     const lvl = (n, t, d) => `<label class="radio-row"><input type="radio" name="record_level" value="${n}"${+s.record_level === n ? " checked" : ""}><span><b>${t}</b><small>${d}</small></span></label>`;
-    const fld = (k, label, step = "any") => `<div class="field-row"><label class="t" for="s-${k}"><b>${label}</b></label><input id="s-${k}" type="number" min="0" step="${step}" name="${k}" value="${esc(s[k])}"></div>`;
+    const fld = (k, label, step = "any") => `<div class="field-row"><label class="t" for="s-${k}"><b>${label}</b></label><input id="s-${k}" type="number" min="0" step="${step}" name="${k}" value="${esc(MONEY_KEYS.has(k) ? shown(s[k]) : s[k])}"></div>`;
+    const formRate = cur.rate;  // the rate the money fields on this form were shown at
     root.innerHTML = pageHead("Your data stays on this device.", "Local only. No account, tracking or automatic update checks.") +
       `<form id="set-form" class="stack"><div class="grid g2" style="align-items:start">
         <div class="card"><h2 style="margin-bottom:10px">Safety limits</h2>
           <div class="field-row"><div class="t"><b>Fail open</b><small>If ${esc(window.HD.brand)} fails, allow traffic to pass through.</small></div><label class="switch"><input type="checkbox" role="switch" name="fail_open" aria-label="Fail open"${s.fail_open ? " checked" : ""}><span class="track"></span></label></div>
-          ${fld("daily_budget_usd", "Daily budget per agent (US$)")}
-          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:2px 0 14px"><div class="seg" role="group" aria-label="Budget presets">${[0.5, 1, 5, 20].map((v) => `<button type="button" data-budget="${v}" aria-pressed="${+s.daily_budget_usd === v}">$${v < 1 ? v.toFixed(2) : v}</button>`).join("")}</div><small class="muted">Warns at 80%, stops at 100%.</small></div>
-          ${fld("global_daily_budget_usd", "Daily budget for all agents together (US$)")}
+          ${fld("daily_budget_usd", `Daily budget per agent (${curSym()})`)}
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:2px 0 14px"><div class="seg" role="group" aria-label="Budget presets">${[0.5, 1, 5, 20].map((v) => `<button type="button" data-budget="${v}" aria-pressed="${shown(s.daily_budget_usd) === v}">${curSym() === "A$" ? "A$" : "$"}${v < 1 ? v.toFixed(2) : v}</button>`).join("")}</div><small class="muted">Warns at 80%, stops at 100%.</small></div>
+          ${fld("global_daily_budget_usd", `Daily budget for all agents together (${curSym()})`)}
           <p class="hint" style="margin:-6px 0 12px">Counts every agent, also one that shows up under a new name. 0 = no limit.</p>
-          ${fld("burst_cost_usd", "Stop after wasting (US$)")}${fld("spend_per_minute_usd", "Max spend per minute (US$)")}${fld("loop_repeat", "Identical calls in a row", "1")}${fld("drift_steps", "Steps without progress", "1")}${fld("max_steps_per_session", "Max model calls per task", "1")}
+          ${fld("burst_cost_usd", `Stop after wasting (${curSym()})`)}${fld("spend_per_minute_usd", `Max spend per minute (${curSym()})`)}${fld("loop_repeat", "Identical calls in a row", "1")}${fld("drift_steps", "Steps without progress", "1")}${fld("max_steps_per_session", "Max model calls per task", "1")}
           <div class="field-row"><label class="t" for="s-approval_wait_s"><b>Ask me before dangerous actions</b><small>Seconds to wait for Allow once. 0 blocks at once. No answer = not run.</small></label><input id="s-approval_wait_s" type="number" min="0" max="300" step="1" name="approval_wait_s" value="${esc(s.approval_wait_s)}"></div>
           <div class="field-row"><label class="t" for="s-alert_timeout_min"><b>Pause if nobody answers an alert</b><small>Minutes before a looping or costly task you were alerted about is paused, if it keeps going. 0 = never.</small></label><input id="s-alert_timeout_min" type="number" min="0" max="1440" step="1" name="alert_timeout_min" value="${esc(s.alert_timeout_min)}"></div>
           <label class="f" for="s-guarded_tools" style="margin-top:14px">Tools that always need a person</label><input id="s-guarded_tools" type="text" name="guarded_tools" value="${esc((s.guarded_tools || []).join(", "))}" placeholder="deploy_prod, send_email, post_*">
@@ -1120,7 +1152,7 @@ ${rulePackCard(pk)}
             <label class="f" for="s-share_hide_words" style="margin-top:8px">Words to hide on shared cards</label><input id="s-share_hide_words" type="text" name="share_hide_words" value="${esc((s.share_hide_words || []).join(", "))}" placeholder="Client names, brands">
             <p class="hint">Project names and ids (client_42, cus_…, emails, web addresses) are always taken out of an agent name on a card.</p></div>
           <div class="card"><h2 style="margin-bottom:16px">Appearance</h2><div class="seg fill" role="group" aria-label="Appearance">${["system", "light", "dark"].map((k) => `<button type="button" data-theme-set="${k}" aria-pressed="${pref === k}">${cap(k)}</button>`).join("")}</div>
-            <div class="field-row" style="border:0;margin-top:8px;padding-bottom:0"><div class="t"><b>Show money in</b><small>Providers bill in US$. Limits stay in US$.</small></div><div class="seg" role="group" aria-label="Currency">${[["USD", "US$"], ["AUD", "A$"]].map(([k, t]) => `<button type="button" data-cur="${k}" aria-pressed="${(s.currency || "USD") === k}">${t}</button>`).join("")}</div></div>
+            <div class="field-row" style="border:0;margin-top:8px;padding-bottom:0"><div class="t"><b>Show money in</b><small>Providers bill in US$. Limits are typed in this currency too, at your rate.</small></div><div class="seg" role="group" aria-label="Currency">${[["USD", "US$"], ["AUD", "A$"]].map(([k, t]) => `<button type="button" data-cur="${k}" aria-pressed="${(s.currency || "USD") === k}">${t}</button>`).join("")}</div></div>
             <input type="hidden" name="currency" value="${esc(s.currency || "USD")}">
             <div class="field-row" id="aud-rate"${s.currency === "AUD" ? "" : " hidden"}><label class="t" for="s-aud_per_usd"><b>A$ per US$1</b><small>Your rate. Nothing is looked up online.</small></label><input id="s-aud_per_usd" type="number" min="0.1" max="10" step="0.0001" name="aud_per_usd" value="${esc(s.aud_per_usd)}"></div>
             <div class="field-row"><label class="t" for="s-timezone"><b>Daily budgets start again at</b><small>Midnight in this time zone. Empty for midnight UTC.</small></label><input id="s-timezone" type="text" name="timezone" list="tz-list" value="${esc(s.timezone || "")}" placeholder="UTC" style="max-width:220px"><datalist id="tz-list">${["Australia/Sydney", "Australia/Melbourne", "Australia/Brisbane", "Australia/Perth", "Asia/Hong_Kong", "Asia/Singapore", "Asia/Tokyo", "Europe/London", "America/New_York", "America/Los_Angeles", (Intl.DateTimeFormat().resolvedOptions().timeZone || "")].filter((z, i, a) => z && a.indexOf(z) === i).map((z) => `<option value="${esc(z)}">`).join("")}</datalist></div></div>
@@ -1186,7 +1218,7 @@ ${rulePackCard(pk)}
     $("#set-form").onsubmit = async (e) => {
       e.preventDefault();
       const f = e.target, body = {};
-      ["daily_budget_usd", "global_daily_budget_usd", "burst_cost_usd", "spend_per_minute_usd", "loop_repeat", "drift_steps", "max_steps_per_session", "approval_wait_s", "alert_timeout_min"].forEach((k) => body[k] = f[k].value);
+      ["daily_budget_usd", "global_daily_budget_usd", "burst_cost_usd", "spend_per_minute_usd", "loop_repeat", "drift_steps", "max_steps_per_session", "approval_wait_s", "alert_timeout_min"].forEach((k) => body[k] = MONEY_KEYS.has(k) ? toUsd(f[k].value, formRate) : f[k].value);
       body.guarded_tools = f.guarded_tools.value; body.allowed_domains = f.allowed_domains.value;
       body.private_folders_ok = f.private_folders_ok.value;
       body.allowed_agents = f.allowed_agents.value; body.allowed_projects = f.allowed_projects.value;

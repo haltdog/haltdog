@@ -20,7 +20,7 @@ from pydantic import BaseModel
 from . import __version__, apikey, auditlog, brand, entitlements, pricing
 from .alerts.channels import Alert, TelegramChannel
 from .config import LIMITS, check_limit
-from .core import SETTING_KEYS, Watchdog
+from .core import SETTING_KEYS, Watchdog, clean_name, slug
 from .lan import is_this_computer, lan_addresses
 from .office import office, this_computer
 from .money import fmt as money_fmt
@@ -31,7 +31,7 @@ from .report.tips import compute as savings_tips
 from .report.weekly import safe_name
 from .rules.engine import DEFAULT_OFF, RULES
 from .rules.mask import mask
-from .store import day_of, now_ms
+from .store import PRESET_TOOL, day_of, now_ms
 
 router = APIRouter(prefix="/api/v1")
 
@@ -558,10 +558,44 @@ async def _known_agent(request: Request, actor_id: str) -> None:
                                  "It appears on the Agents page after its first call.")
 
 
+class NewAgent(AgentConfig):
+    name: str
+
+
+PRESETS_MAX = 200  # agents added before their first call that have not called yet
+
+
+@router.post("/agents")
+async def add_agent(body: NewAgent, request: Request) -> dict[str, Any]:
+    """R2-03: set an agent up before its first call (say, a support bot's customer reply and budget per customer).
+    Its calls are matched by the name they send in x-haltdog-agent, or by /as/<id>/ in the address."""
+    wd = wd_of(request)
+    name = clean_name(body.name)[:80]
+    if not name:
+        raise HTTPException(400, "Give the agent a name: the one its calls will send in x-haltdog-agent.")
+    actor_id = slug(name)
+    if await wd.repo.get_actor(actor_id) is None:
+        waiting = sum(1 for a in await wd.repo.list_actors() if a.get("tool") == PRESET_TOOL)
+        if waiting >= PRESETS_MAX:
+            raise HTTPException(400, f"{PRESETS_MAX} agents are already waiting for their first call. "
+                                     "Remove some, or let them connect first.")
+    cfg = _clean_agent_config(body.model_dump(exclude={"name"}))
+    actor_id = await wd.preset_agent(name, cfg)
+    return {"ok": True, "id": actor_id, "name": name, "config": wd.actor_cfg.get(actor_id, {}),
+            "header": f"{brand.HEADER_PREFIX}agent: {name}", "path": f"/as/{actor_id}/"}
+
+
 @router.put("/agents/{actor_id}/config")
 async def agent_config(actor_id: str, body: AgentConfig, request: Request) -> dict[str, Any]:
     await _known_agent(request, actor_id)
-    cfg = {k: v for k, v in body.model_dump().items() if v not in (None, "", "inherit")}
+    cfg = _clean_agent_config(body.model_dump())
+    await wd_of(request).update_actor_config(actor_id, cfg)
+    return {"ok": True, "config": cfg}
+
+
+def _clean_agent_config(raw: dict[str, Any]) -> dict[str, Any]:
+    """An agent's settings from the agent sheet or the API, checked; HTTP 400 for a value that can't be used."""
+    cfg = {k: v for k, v in raw.items() if v not in (None, "", "inherit")}
     if cfg.get("mode") and cfg["mode"] not in ("shadow", "enforce"):
         raise HTTPException(400, "mode must be shadow or enforce")
     if cfg.get("personal_id_action") and cfg["personal_id_action"] not in ("refuse", "replace"):
@@ -590,8 +624,7 @@ async def agent_config(actor_id: str, body: AgentConfig, request: Request) -> di
             cfg[key] = sorted(set(cfg[key]))
             if not cfg[key]:
                 del cfg[key]
-    await wd_of(request).update_actor_config(actor_id, cfg)
-    return {"ok": True, "config": cfg}
+    return cfg
 
 
 @router.post("/agents/{actor_id}/pause")

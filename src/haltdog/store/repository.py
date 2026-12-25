@@ -18,8 +18,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Iterable
 
-from sqlalchemy import (BigInteger, Float, Integer, String, and_, bindparam, desc, event, func, inspect, select, text,
-                        update)
+from sqlalchemy import (BigInteger, Float, Integer, String, and_, bindparam, case, desc, event, func, inspect, select,
+                        text, update)
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
@@ -40,6 +40,9 @@ from .schema import (
     signals,
     steps,
 )
+
+
+PRESET_TOOL = "preset"  # R2-03: an agent added on the Agents page before its first call
 
 
 @dataclass
@@ -338,7 +341,14 @@ class SqlRepository(Repository):
             id=actor_id, name=name, tool=tool, machine=machine, billing=billing, parent_id=parent_id,
             paused=False, config={}, created_ms=ts, last_seen_ms=ts,
         )
-        return stmt.on_conflict_do_update(index_elements=[actors.c.id], set_={"last_seen_ms": ts})
+        # R2-03: an agent added before its first call ("preset") takes its tool, machine and billing from that call
+        preset = actors.c.tool == PRESET_TOOL
+        return stmt.on_conflict_do_update(index_elements=[actors.c.id], set_={
+            "last_seen_ms": ts,
+            "tool": case((preset, stmt.excluded.tool), else_=actors.c.tool),
+            "machine": case((preset, stmt.excluded.machine), else_=actors.c.machine),
+            "billing": case((preset, stmt.excluded.billing), else_=actors.c.billing),
+        })
 
     async def upsert_actor(self, actor_id: str, name: str, *, tool: str = "api", machine: str = "local",
                            billing: str = "metered", parent_id: str | None = None) -> dict[str, Any]:

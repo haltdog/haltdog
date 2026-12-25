@@ -590,3 +590,7 @@ dialog.sheet .foot { display: flex; justify-content: flex-end; gap: 10px; margin
 .mbar i { background: var(--blue-text); opacity: .75; }
 .mbar b { background: var(--green-text); }
 .stmt-big { font-size: 26px; font-weight: 700; letter-spacing: -.5px; }
+/* R2-03: technical details folded away for the person setting it up */
+details.for-it { margin-top: 6px; }
+details.for-it summary { cursor: pointer; font-size: 13px; color: var(--text-2); }
+details.for-it .hint { margin-top: 6px; }
