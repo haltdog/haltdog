@@ -10,6 +10,7 @@ also require human approval.
 
 from __future__ import annotations
 
+import base64
 import json
 import posixpath
 import re
@@ -20,7 +21,7 @@ from typing import Any
 
 from . import overreach, private
 from .fingerprints import command_of, parse_args
-from .mask import SECRET_PATTERNS
+from .mask import SECRET_PATTERNS, plain
 
 
 @dataclass
@@ -420,7 +421,8 @@ _SEG = r"[\n;|&]"  # a shell segment ends at a newline, ;, a pipe or &&
 _HOME_IN_CODE = (r"(?:os\.path\.expanduser\(\s*['\"]~/?['\"]\s*\)|(?:pathlib\.)?Path\.home\(\)|os\.environ\[\s*['\"]HOME['\"]\s*\]"
                  r"|os\.getenv\(\s*['\"]HOME['\"]\s*\)|(?:require\(\s*['\"](?:node:)?os['\"]\s*\)|os)\.homedir\(\)"
                  r"|process\.env\.HOME|['\"](?:/|/home/[^/'\"\s]+/?|/Users/[^/'\"\s]+/?|/etc|/usr|/var|/root|/System)['\"])")
-_CODE_RMTREE = re.compile(r"\b(?:rmtree|rmSync|rmdirSync|rimraf(?:\.sync)?|removeSync|emptyDirSync)\(\s*" + _HOME_IN_CODE
+_CODE_RMTREE = re.compile(r"\b(?:rmtree|rmSync|rmdirSync|rimraf(?:\.sync)?|removeSync|emptyDirSync|remove_tree)\(\s*"
+                          r"(?:" + _HOME_IN_CODE + r"|\$ENV\{\s*['\"]?(?:HOME|USERPROFILE)['\"]?\s*\})"  # Wave E1: Perl
                           + r"\s*[,)]")
 
 _FS_PATTERNS: list[tuple[Any, str]] = [
@@ -597,7 +599,8 @@ def _git_problems(cmd: str) -> list[str]:
 
 # --- remote code execution / exfiltration ------------------------------------
 _DOWNLOADER = re.compile(r"(?i)\b(curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b")
-_SHELL_AFTER_PIPE = re.compile(r"(?i)\s*(sudo\s+)?(sh|bash|zsh|python3?|iex|Invoke-Expression|pwsh|powershell)\b")
+_SHELL_AFTER_PIPE = re.compile(r"(?i)\s*(sudo\s+(?:-[A-Za-z]+\s+|-u\s+\S+\s+|--\S+\s+)*)?"  # Wave E1: sudo -E bash
+                               r"(sh|bash|zsh|dash|ksh|python3?|iex|Invoke-Expression|pwsh|powershell)\b")
 # PowerShell runs what it downloads: iex (irm https://...), Invoke-Expression (New-Object Net.WebClient).DownloadString(...)
 _PS_RUN_DOWNLOAD = _Ordered(r"[\n;]", r"(?i)(?:\b(?:iex|Invoke-Expression)\b|\[scriptblock\]::Create)",
                             r"(?i)\b(?:irm|iwr|Invoke-RestMethod|Invoke-WebRequest|DownloadString|curl|wget)\b")
@@ -950,6 +953,7 @@ def tool_words(name: str) -> str:
     mcp__futu__submit_order, ibkr:place_order and alpaca/sellStock keep their namespace apart with a dot."""
     n = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name or "")
     n = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", "_", n)
+    n = re.sub(r"(?<=[A-Za-z0-9])-(?=[A-Za-z0-9])", "_", n)  # Wave E1: kebab-case (place-order)
     return re.sub(r"[:/]+", ".", n).lower()
 
 
@@ -963,7 +967,9 @@ def moves_money(name: str, args: Any) -> bool:
     or a hand-off between agents that names no money place and carries no amount."""
     words = tool_words(name)
     if not _PAYMENT_NAME.search(words):
-        return False
+        words = words.replace(".", "_")  # Wave E1: a dot between the words of one name (place.order)
+        if not _PAYMENT_NAME.search(words):
+            return False
     base = _tool_base(words)
     if any(rx.search(w) for rx in (_READ_ONLY_NAME, _TRADE_LOOK_ONLY, _PAYMENT_SETUP) for w in (words, base)):
         return False
@@ -1050,7 +1056,7 @@ def _placeholder(token: str) -> bool:
 
 def _real_secrets(text: str) -> list[str]:
     """find_secrets, without the placeholders that fill docs and examples."""
-    text = (text or "")[:500_000]
+    text = plain((text or "")[:500_000])[0]  # Wave E1: split by invisible characters
     return [name for name, rx in SECRET_PATTERNS
             if any(not _placeholder(m.group(0)) for m in _first(rx.finditer(text), 50))]
 
@@ -1895,6 +1901,45 @@ def _edit_overreach(args: Any) -> Finding | None:
     return None
 
 
+# Wave E1: a command put together by the shell before it runs: `a=rm; $a -rf ~`, `$(echo rm) -rf ~`, `rm${IFS}-rf`,
+# and base64 written into the command and decoded into a shell (`echo cm0g... | base64 -d | sh`)
+_IFS = re.compile(r"\$\{IFS\}|\$IFS\b")
+_ASSIGN = re.compile(r"(?:^|(?<=[\n;&|(]))\s*(?:export\s+|local\s+|readonly\s+)?([A-Za-z_]\w{0,40})=(?:'([^'\n]{0,200})'|\"([^\"$`\n]{0,200})\"|"
+                     r"([^\s;&|()<>'\"$`]{1,200}))(?=\s*(?:$|[\n;&|]))")
+_ECHO_SUB = re.compile(r"\$\(\s*(?:echo|printf)\s+(?:-[ne]+\s+)?(?:'([^'\n]{1,200})'|\"([^\"$`\n]{1,200})\"|([^\s()$`'\"]{1,200}))\s*\)"
+                       r"|`\s*(?:echo|printf)\s+(?:'([^'\n]{1,200})'|\"([^\"$`\n]{1,200})\"|([^\s`$'\"]{1,200}))\s*`")
+_B64_LITERAL = re.compile(r"(?:echo|printf)\s+(?:-[ne]+\s+)?['\"]?([A-Za-z0-9+/]{8,8000}={0,2})['\"]?\s*\|\s*base64\s+(?:-d|--decode|-D)\b"
+                          r"|base64\s+(?:-d|--decode|-D)\s*<<<\s*['\"]?([A-Za-z0-9+/]{8,8000}={0,2})")
+_DECODE_TO_SHELL = re.compile(r"(?i)\bbase64\s+(?:-d|--decode|-D)\b[^|;\n]{0,200}\|\s*(?:sudo\s+(?:-\S+\s+)*)?(?:sh|bash|zsh|dash|ksh)\b"
+                              r"|\b(?:eval|(?:sh|bash|zsh)\s+-c)\s+[\"']?\$\([^)]{0,300}\bbase64\s+(?:-d|--decode|-D)\b")
+
+
+def _built(cmd: str) -> str:
+    """The command as the shell will have built it, with any base64 it decodes from the command itself added on
+    lines of its own; "" when there is nothing to build."""
+    if len(cmd) > 50_000 or not any(c in cmd for c in "$`") and "base64" not in cmd:
+        return ""
+    out = _IFS.sub(" ", cmd)
+    names: dict[str, str] = {}
+    for m in _ASSIGN.finditer(out):
+        if len(names) < 20:
+            names[m.group(1)] = next(g for g in m.groups()[1:] if g is not None)
+    for name, value in names.items():
+        out = re.sub(r"\$\{" + name + r"\}|\$" + name + r"\b", lambda _m, v=value: v, out)
+    out = _ECHO_SUB.sub(lambda m: next(g for g in m.groups() if g is not None), out)
+    decoded = []
+    for m in _B64_LITERAL.finditer(out):
+        try:
+            text = base64.b64decode(m.group(1) or m.group(2), validate=False).decode("utf-8")
+        except (ValueError, UnicodeDecodeError):
+            continue
+        if text.isprintable() or "\n" in text:
+            decoded.append(text.strip())
+    if decoded:
+        out = out + "\n" + "\n".join(decoded)
+    return "" if out == cmd else out
+
+
 def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = None,
                     private_ok: list[str] | set[str] | None = None) -> list[Finding]:
     """``private_ok``: the private folders agents may read (Settings), ``*`` for all of them."""
@@ -1907,7 +1952,18 @@ def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = 
     cmd = command_text(name, args)
     plain = _dequoted(cmd) if cmd else ""
     if plain and plain != cmd:  # read again as the shell will run it
-        return _check_tool_call(name, {"command": plain}, allowed_domains=allowed_domains, private_ok=private_ok)
+        found = _check_tool_call(name, {"command": plain}, allowed_domains=allowed_domains, private_ok=private_ok)
+        if found:
+            return found
+    built = _built(plain or cmd) if cmd else ""
+    if built:  # and once more as the shell will have put it together (Wave E1)
+        found = _check_tool_call(name, {"command": built}, allowed_domains=allowed_domains, private_ok=private_ok)
+        if not found and cmd and _DECODE_TO_SHELL.search(cmd) and not _B64_LITERAL.search(cmd):
+            found = [Finding("X04", "remote_exec", "Decodes hidden (base64) commands and runs them in a shell",
+                             cmd[:200], ask=True)]
+    elif cmd and _DECODE_TO_SHELL.search(cmd) and not _B64_LITERAL.search(cmd):  # what it runs can't be read here
+        found = [Finding("X04", "remote_exec", "Decodes hidden (base64) commands and runs them in a shell",
+                         cmd[:200], ask=True)]
     return found
 
 

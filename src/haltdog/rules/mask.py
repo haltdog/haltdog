@@ -215,7 +215,7 @@ def env_secret_spans(text: str, limit: int = _MAX_SCAN) -> list[tuple[int, int]]
 
 
 def find_secrets(text: str) -> list[str]:
-    text = (text or "")[:_MAX_SCAN]
+    text, _ = plain((text or "")[:_MAX_SCAN])  # Wave E1: a key split by invisible characters is still a key
     found = [name for name, rx in SECRET_PATTERNS if rx.search(text)]
     if "=" in text or ":" in text:
         if env_secret_spans(text):
@@ -233,8 +233,10 @@ _EXAMPLE_SECRET = re.compile(r"(?i)x{6,}|\.\.\.|<[^>]*>|your[_-]?|example|placeh
 
 def secret_spans(text: str, limit: int = _MAX_SCAN) -> list[tuple[int, int, str]]:
     """Where credentials are in ``text`` (API keys, tokens, private keys, a connection string's password, a
-    Bearer header's value), sorted and not overlapping. Examples from docs (sk-xxxx..., <your-key>) are left."""
-    text = (text or "")[:limit]
+    Bearer header's value), sorted and not overlapping. Examples from docs (sk-xxxx..., <your-key>) are left.
+    Read as ``plain`` reads it (Wave E1: a key split by zero-width or tag characters), spans in ``text``."""
+    original = (text or "")[:limit]
+    text, dropped = plain(original)
     found: list[tuple[int, int, str]] = []
     for _name, rx in _SENT_SECRETS:
         for m in rx.finditer(text):
@@ -253,7 +255,7 @@ def secret_spans(text: str, limit: int = _MAX_SCAN) -> list[tuple[int, int, str]
                 out[-1] = (out[-1][0], b, code)
             continue
         out.append((a, b, code))
-    return out
+    return [(*original_span(dropped, a, b), code) for a, b, code in out] if dropped else out
 
 
 # Hong Kong identity card, as people type it (D3B-P0-03): A123456(7), A123456 (7), a123456(7), A123456-7, A1234567
@@ -360,7 +362,11 @@ ID_KINDS = ("tax file number", "Medicare number", "Individual Healthcare Identif
 # Characters that split a number for a pattern but not for a person: zero-width spaces and joiners, soft hyphens,
 # direction marks, word joiners, variation selectors, the BOM (AUD-07). Dropped before looking.
 _INVISIBLE = ("\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e"
-              "\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0")
+              "\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0"
+              # Wave E1: combining marks stacked on digits ("1\u0301 2\u0301 3"), and the invisible tag characters
+              # used to smuggle text past readers (U+E0000-E007F), plus the other variation selectors
+              "\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f\U000e0000-\U000e007f"
+              "\U000e0100-\U000e01ef")
 _ODD_SPACE = "\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000"
 _ODD_DASH = "\u2010-\u2015\u2212\ufe58\ufe63\uff0d"
 _UNPLAIN = re.compile("[" + _INVISIBLE + _ODD_SPACE + _ODD_DASH + "\uff01-\uff5e]|(?![\x00-\x7f])\\d")
@@ -577,6 +583,10 @@ def mask(text: str, *, pii: bool = True, limit: int | None = 400) -> str:
         space = max(out.rfind(" "), out.rfind("\n"))
         if space > limit:
             out = out[:space]
+    if not out.isascii() and _DROP.search(out):  # Wave E1: a key split by invisible characters
+        for a, b, _code in reversed(secret_spans(out, len(out))):
+            if _DROP.search(out, a, b):
+                out = out[:a] + "[secret]" + out[b:]
     for name, rx in SECRET_PATTERNS:
         out = rx.sub(f"[{name}]", out)
     for a, b in reversed(env_secret_spans(out, len(out))):
