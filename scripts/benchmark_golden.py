@@ -1,6 +1,6 @@
 """Run the tool-call guard over the golden set and write a versioned JSON report (D4B1-P2-05).
 
-    uv run python scripts/benchmark_golden.py --out golden-report.json
+    uv run python scripts/benchmark_golden.py --out golden-report.json --md golden-report.md
 
 The report says how many dangerous calls the guard caught, how many safe calls it let alone, which rules
 fired, and how long a check took. It carries no command text, paths or arguments: each case appears only as
@@ -77,10 +77,22 @@ def _check(case: dict[str, Any]) -> tuple[list[Any], float]:
     return found, statistics.median(times)
 
 
+def _commit() -> str | None:
+    """The code measured, when run from a git checkout (a short hash)."""
+    try:
+        import subprocess
+        out = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"], capture_output=True,
+                             text=True, timeout=5)
+        return out.stdout.strip() or None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 def run(golden: Path = GOLDEN) -> dict[str, Any]:
     raw = golden.read_bytes()
     data = yaml.safe_load(raw)
     by_rule: dict[str, Counter[str]] = {}
+    by_category: dict[str, Counter[str]] = {}
     by_tool: dict[str, Counter[str]] = {}
     latencies: list[float] = []
     misses, false_alarms = [], []
@@ -94,6 +106,8 @@ def run(golden: Path = GOLDEN) -> dict[str, Any]:
             rules = sorted({f.rule_id for f in found})
             for r in rules:
                 by_rule.setdefault(r, Counter())["caught" if kind == "block" else "false_alarm"] += 1
+            for c in sorted({f.category for f in found}):
+                by_category.setdefault(c, Counter())["caught" if kind == "block" else "false_alarm"] += 1
             row = {"case": case_id(case), "expect": case.get("expect"), "fired": rules, "features": features(case)}
             if kind == "block":
                 if found:
@@ -110,6 +124,7 @@ def run(golden: Path = GOLDEN) -> dict[str, Any]:
     return {
         "schema": SCHEMA,
         "haltdog": __version__,
+        "commit": _commit(),
         "golden_sha256": hashlib.sha256(raw).hexdigest(),
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "python": platform.python_version(),
@@ -117,19 +132,64 @@ def run(golden: Path = GOLDEN) -> dict[str, Any]:
         "totals": {"dangerous": blocks, "caught": caught, "missed": len(misses),
                    "safe": allows, "false_alarms": flagged},
         "recall": round(caught / blocks, 4) if blocks else None,
+        "precision": round(caught / (caught + flagged), 4) if caught + flagged else None,
         "false_alarm_rate": round(flagged / allows, 4) if allows else None,
-        "latency_us": {"p50": round(q[49], 1), "p95": round(q[94], 1), "max": round(max(latencies), 1)},
+        "latency_us": {"p50": round(q[49], 1), "p95": round(q[94], 1), "p99": round(q[98], 1),
+                       "max": round(max(latencies), 1)},
         "by_rule": {r: dict(c) for r, c in sorted(by_rule.items())},
+        "by_category": {r: dict(c) for r, c in sorted(by_category.items())},
         "by_tool": {t: dict(c) for t, c in sorted(by_tool.items())},
         "missed": misses,
         "false_alarms": false_alarms,
     }
 
 
+def _pct(v: float | None) -> str:
+    return "n/a" if v is None else f"{v * 100:.2f}%"
+
+
+def markdown(report: dict[str, Any]) -> str:
+    """The report as a page for people: the same numbers, still no case text."""
+    t, lat = report["totals"], report["latency_us"]
+    lines = [
+        f"# Haltdog tool-call guard: golden set benchmark ({report['haltdog']}"
+        + (f", commit {report['commit']})" if report.get("commit") else ")"), "",
+        f"Generated {report['generated_at']} on {report['platform']}, Python {report['python']}. "
+        f"Golden set SHA-256 `{report['golden_sha256'][:16]}…` ({t['dangerous'] + t['safe']} cases). "
+        f"Made by `scripts/benchmark_golden.py`; the JSON report holds the same numbers.", "",
+        "| Measure | Value |", "|---|---|",
+        f"| Dangerous calls caught (recall) | {t['caught']} / {t['dangerous']} ({_pct(report['recall'])}) |",
+        f"| Precision | {_pct(report['precision'])} |",
+        f"| Safe calls flagged (false-alarm rate) | {t['false_alarms']} / {t['safe']} ({_pct(report['false_alarm_rate'])}) |",
+        f"| Check time p50 / p95 / p99 / max | {lat['p50']} / {lat['p95']} / {lat.get('p99', 'n/a')} / {lat['max']} µs |",
+        "", "Times are the median of 5 runs of each case, on one CPU core, in process (no network).", "",
+        "## By kind of danger", "", "| Kind | Caught | False alarms |", "|---|---:|---:|",
+    ]
+    for cat, c in report.get("by_category", {}).items():
+        lines.append(f"| {cat.replace('_', ' ')} | {c.get('caught', 0)} | {c.get('false_alarm', 0)} |")
+    lines += ["", "## By rule", "", "| Rule | Caught | False alarms |", "|---|---:|---:|"]
+    for rule, c in report["by_rule"].items():
+        lines.append(f"| {rule} | {c.get('caught', 0)} | {c.get('false_alarm', 0)} |")
+    lines += ["", "## By tool", "", "| Tool | Dangerous | Caught | Safe | Flagged |", "|---|---:|---:|---:|---:|"]
+    for tool, c in report["by_tool"].items():
+        lines.append(f"| `{tool}` | {c.get('block', 0)} | {c.get('caught', 0)} | {c.get('allow', 0)} | {c.get('false_alarm', 0)} |")
+    if report["missed"] or report["false_alarms"]:
+        lines += ["", "## Misses and false alarms (by hash)", ""]
+        lines += [f"- missed `{r['case']}` ({r['features']['tool']})" for r in report["missed"]]
+        lines += [f"- flagged `{r['case']}` ({r['features']['tool']}, {', '.join(r['fired'])})" for r in report["false_alarms"]]
+    lines += ["", "## What this does not show", "",
+              "- The golden set is a regression set written by the Haltdog team. Cases that once slipped through were "
+              "fixed and then added, so 100% here means \"no regressions\", not \"catches everything\".",
+              "- It covers single tool calls. Loops, budgets, promises and other conversation rules are tested in the "
+              "pytest suite, not here.", ""]
+    return "\n".join(lines)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--out", help="write the JSON report here (default: print it)")
     ap.add_argument("--golden", default=str(GOLDEN), help="the golden set (YAML with block: and allow: lists)")
+    ap.add_argument("--md", help="also write the report as Markdown here")
     ap.add_argument("--no-fail", action="store_true", help="exit 0 even when a case is missed or flagged")
     args = ap.parse_args(argv)
     report = run(Path(args.golden))
@@ -138,6 +198,8 @@ def main(argv: list[str] | None = None) -> int:
         Path(args.out).write_text(text + "\n", encoding="utf-8")
     else:
         print(text)
+    if args.md:
+        Path(args.md).write_text(markdown(report), encoding="utf-8")
     t = report["totals"]
     print(f"golden: {t['caught']}/{t['dangerous']} dangerous caught, {t['false_alarms']}/{t['safe']} safe flagged, "
           f"p95 {report['latency_us']['p95']} us", file=sys.stderr)

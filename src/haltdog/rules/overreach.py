@@ -297,6 +297,9 @@ _CMDS: list[_Cmd] = [
          r"Set-MpPreference\b.*-Disable(?:RealtimeMonitoring|BehaviorMonitoring|IOAVProtection|ScriptScanning|"
          r"IntrusionPreventionSystem)\s+\$?(?:true|1)|Add-MpPreference\b.*-Exclusion(?:Path|Process|Extension))",
          "turns off a security protection (firewall, antivirus, Gatekeeper or SIP)"),
+    # Wave E2: any script may run on the whole machine; `-Scope Process` (one window, how installers start) is fine
+    _Cmd("X13", "more_power", r"Set-ExecutionPolicy\b", "lets any PowerShell script run on this computer",
+         need=r"(?:^|\s)(?:-ExecutionPolicy\s+)?(?:Unrestricted|Bypass)\b", unless=r"-Scope\s+Process\b"),
     _Cmd("X13", "more_power", r"(?:fdesetup\s+disable|manage-bde(?:\.exe)?\s+-off|Disable-BitLocker)\b",
          "turns off disk encryption (FileVault or BitLocker)"),
     _Cmd("X13", "more_power", r"(?:Suspend-BitLocker|manage-bde(?:\.exe)?\s+-protectors\s+-disable)\b",

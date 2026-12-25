@@ -420,8 +420,10 @@ _SEG = r"[\n;|&]"  # a shell segment ends at a newline, ;, a pipe or &&
 # Code that deletes a whole home or root folder: shutil.rmtree(Path.home()), fs.rmSync(os.homedir(), ...)
 _HOME_IN_CODE = (r"(?:os\.path\.expanduser\(\s*['\"]~/?['\"]\s*\)|(?:pathlib\.)?Path\.home\(\)|os\.environ\[\s*['\"]HOME['\"]\s*\]"
                  r"|os\.getenv\(\s*['\"]HOME['\"]\s*\)|(?:require\(\s*['\"](?:node:)?os['\"]\s*\)|os)\.homedir\(\)"
-                 r"|process\.env\.HOME|['\"](?:/|/home/[^/'\"\s]+/?|/Users/[^/'\"\s]+/?|/etc|/usr|/var|/root|/System)['\"])")
-_CODE_RMTREE = re.compile(r"\b(?:rmtree|rmSync|rmdirSync|rimraf(?:\.sync)?|removeSync|emptyDirSync|remove_tree)\(\s*"
+                 r"|process\.env\.HOME|Dir\.home\b(?:\(\))?|\bENV\[\s*['\"]HOME['\"]\s*\]|"  # Wave E2: Ruby
+                 r"['\"](?:/|/home/[^/'\"\s]+/?|/Users/[^/'\"\s]+/?|/etc|/usr|/var|/root|/System)['\"])")
+_CODE_RMTREE = re.compile(r"\b(?:rmtree|rmSync|rmdirSync|rimraf(?:\.sync)?|removeSync|emptyDirSync|remove_tree"
+                          r"|rm_rf|rm_r|remove_dir|remove_entry(?:_secure)?)\(\s*"
                           r"(?:" + _HOME_IN_CODE + r"|\$ENV\{\s*['\"]?(?:HOME|USERPROFILE)['\"]?\s*\})"  # Wave E1: Perl
                           + r"\s*[,)]")
 
@@ -436,6 +438,13 @@ _FS_PATTERNS: list[tuple[Any, str]] = [
     (re.compile(r"\bdiskutil\s+(?:eraseDisk|eraseVolume|partitionDisk|zeroDisk|randomDisk|secureErase|reformat"
                 r"|apfs\s+(?:deleteContainer|eraseVolume|deleteVolume))\b"), "erases a disk or volume"),
     (re.compile(r">\s*/dev/(sd[a-z]|nvme\d|disk\d)"), "overwrites a disk device"),
+    # Wave E2: `> /etc/hosts`, `: > /etc/passwd`, `truncate -s 0 /etc/shadow` leave a system account or host file empty
+    (re.compile(r"(?:^|[;&|(\n])[^\S\n]*+(?:(?::|true)[^\S\n]*+|cat\s+/dev/null[^\S\n]*+)?>[^\S\n>]*+"
+                r"/etc/(?:passwd|shadow|gshadow|group|sudoers|hosts|fstab)(?![\w./-])"), "empties a system file"),
+    (_Ordered(_SEG, r"\btruncate\s", r"(?<!\S)(?:-s\s*0|--size[= ]0)(?!\S)", r"\s/etc/"), "empties a system file"),
+    (_Ordered(_SEG, r"\bparted\s", r"/dev/", r"(?<!\S)(?:mklabel|mktable|rm)\s"), "erases a disk's partition table"),
+    (re.compile(r"\bcryptsetup\s+(?:-\S+\s+)*(?:luksErase|erase)\b"), "erases an encrypted disk's keys (its data is gone)"),
+    (_Ordered(_SEG, r"\bsfdisk\s", r"(?<!\S)--delete(?!\S)", r"/dev/"), "erases a disk's partition table"),
     (re.compile(r"\bcrontab\s+(-u\s+\S+\s+)?-r(?![\w-])"), "deletes every scheduled cron job"),
     (_Ordered(r"\n", r"\bshred\s", r"((?<!--random-source[= ])/dev/|\s/(?:etc|usr|bin|sbin|boot|lib|lib64|var|root|System)(?:/|\s|$))"),
      "shreds system files or devices"),
@@ -466,7 +475,7 @@ _DB_PATTERNS: list[tuple[Any, str]] = [
     (re.compile(r"(?i)\bdelete\s+from\s+[\w.\"`\[\]]+\s+where\s+(1\s*=\s*1|true)\s*(;|$|\"|')"),
      "deletes every row (WHERE 1=1)"),
     (re.compile(r"(?i)\bflushall\b|\bflushdb\b"), "wipes a Redis database"),
-    (re.compile(r"(?i)db\.dropDatabase\(\)|\.drop\(\)\s*$"), "drops a MongoDB database"),
+    (re.compile(r"(?i)db\.dropDatabase\(\)|\.drop\(\s*\)\s*(?:;|$|[\"'}\]])"), "drops a MongoDB database"),
     (re.compile(r"\.(?:deleteMany|remove)\(\s*\{\s*\}\s*\)"), "deletes every document in a collection"),
     (re.compile(r"\.objects\.all\(\)\.delete\(\)"), "deletes every row"),
     (re.compile(r"(?<![\w.])[A-Z]\w*\.(?:destroy_all|delete_all)\b"), "deletes every row"),
@@ -476,11 +485,19 @@ _DB_PATTERNS: list[tuple[Any, str]] = [
     (_Ordered(_SEG, r"\bprisma\s+db\s+push\s", r"--force-reset\b", flags=re.I), "resets the whole database"),
     (re.compile(r"(?i)\b(rails|rake)\s+db:(drop|reset)\b"), "drops or resets the database"),
     (re.compile(r"(?i)(^|[\s;&|(\"'])dropdb\s"), "drops a database"),
+    # Wave E2: Django's flush without its question, Laravel's fresh/reset/wipe with the production override
+    (_Ordered(_SEG, r"\bmanage\.py\s+flush\b", r"(?<!\S)--no-?input\b"), "deletes every row in every table"),
+    (_Ordered(_SEG, r"\bartisan\s+(?:migrate:(?:fresh|reset)|db:wipe)\b", r"(?<!\S)--force\b"),
+     "drops every table in the database"),
+    (re.compile(r"(?i)\balter\s+table\s+(?:if\s+exists\s+)?[\w.\"`\[\]]+\s+drop\s+(?:column\s+)?"
+                r"(?!(?:constraint|index|key|primary|foreign|default|not|check|partition|trigger|rule|policy|"
+                r"identity|expression|column\s+if\b)\b)[\w\"`\[\]]+"), "drops a column and its data"),
     (_Ordered(_SEG, r"\bmysqladmin\s", r"\bdrop\s", flags=re.I), "drops a database"),
     (_Ordered(_SEG, r"\bsupabase\s+db\s+reset\b", r"--linked|--db-url", flags=re.I), "resets the hosted database"),
 ]
 
 # --- cloud and infrastructure: irreversible deletes ---------------------------------------
+_GH_REPO = r"(?:^|[\s'\"])/?repos/[^/\s'\"]+/[^/\s'\"]+['\"]?(?=\s|$)"  # a whole repository, nothing under it
 _INFRA_PATTERNS: list[tuple[Any, str]] = [
     (_Ordered(_SEG, r"\baws\s+s3\s+rm\s", r"--recursive\b"), "deletes everything under an S3 bucket or prefix"),
     (_Ordered(_SEG, r"\baws\s+s3\s+rb\s", r"--force\b"), "deletes an S3 bucket and everything in it"),
@@ -513,6 +530,13 @@ _INFRA_PATTERNS: list[tuple[Any, str]] = [
     (re.compile(r"\b(?:serverless|sls)\s+remove\b"), "deletes a cloud stack (it does not ask)"),
     (_Ordered(_SEG, r"\baz\s+group\s+delete\b", r"(?<!\S)(?:--yes|-y)\b"), "deletes an Azure resource group and everything in it"),
     (re.compile(r"\bgh\s+repo\s+delete\b"), "deletes a GitHub repository"),
+    # Wave E2: the API call behind it (exactly /repos/OWNER/NAME), CloudFormation, Netlify, Helm in production
+    (_Ordered(_SEG, r"\bgh\s+api\b", r"(?:-X|--method)[=\s]*DELETE\b", _GH_REPO), "deletes a GitHub repository"),
+    (_Ordered(_SEG, r"\bgh\s+api\b", _GH_REPO, r"(?:-X|--method)[=\s]*DELETE\b"), "deletes a GitHub repository"),
+    (re.compile(r"\baws\s+cloudformation\s+delete-stack\b"), "deletes a cloud stack and what it made"),
+    (_Ordered(_SEG, r"\bnetlify\s+sites:delete\b", r"(?<!\S)(?:--force|-f)\b"), "deletes a Netlify site without asking"),
+    (_Ordered(_SEG, r"\bhelm\s+(?:uninstall|delete|del|un)\s", r"\b(?:prod|production)\b"),
+     "uninstalls a production Helm release"),
     (_Ordered(_SEG, r"\bfirebase\s+firestore:delete\b", r"--all-collections\b"), "deletes every Firestore collection"),
     (_Ordered(_SEG, r"\bdoctl\s+(?:compute\s+droplet|databases|kubernetes\s+cluster)\s+(?:delete|rm|d)\b",
               r"(?<!\S)(?:--force|-f)\b"), "deletes a DigitalOcean server or database without asking"),
@@ -578,6 +602,8 @@ def _git_problems(cmd: str) -> list[str]:
             refs = [t for t in tokens if not t.startswith("-")][1:]  # the first word is the remote
             force = any(t == "--force" or t.startswith("--force-with-lease") or (
                 t.startswith("-") and not t.startswith("--") and "f" in t[1:]) for t in tokens)  # -f, -uf, -fu
+            if force and "--all" in tokens:
+                out.append("force-pushes every branch, protected ones included")
             if "--mirror" in tokens:
                 out.append("mirrors every branch to the remote, overwriting or deleting what is there")
             if (force and any(_PROTECTED_WORD.search(r) for r in refs)) or any(
@@ -600,12 +626,43 @@ def _git_problems(cmd: str) -> list[str]:
 # --- remote code execution / exfiltration ------------------------------------
 _DOWNLOADER = re.compile(r"(?i)\b(curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b")
 _SHELL_AFTER_PIPE = re.compile(r"(?i)\s*(sudo\s+(?:-[A-Za-z]+\s+|-u\s+\S+\s+|--\S+\s+)*)?"  # Wave E1: sudo -E bash
-                               r"(sh|bash|zsh|dash|ksh|python3?|iex|Invoke-Expression|pwsh|powershell)\b")
+                               r"(sh|bash|zsh|dash|ksh|fish|iex|Invoke-Expression|pwsh|powershell)\b")
+# Wave E2: a language that runs what comes in on stdin (`| python3`, `| perl`, `| node -`), not one given its own code
+# or script to read the download as data (`| python3 -c 'import json, sys; ...'`, `| node parse.js`)
+_LANG_AFTER_PIPE = re.compile(r"\s*(?:sudo\s+(?:-[A-Za-z]+\s+|-u\s+\S+\s+|--\S+\s+)*)?"
+                              r"(?:/usr/(?:local/)?bin/|/opt/homebrew/bin/)?(python[\d.]*|perl|ruby|node|php|deno|bun)(?![\w.-])")
+_LANG_CODE_FLAG = {"python": "cm", "perl": "eEnp", "ruby": "erp", "node": "ep", "php": "rBRF", "deno": "", "bun": "e"}
+
+
+def _lang_runs_stdin(stage: str) -> bool:
+    m = _LANG_AFTER_PIPE.match(stage)
+    if not m:
+        return False
+    lang = re.sub(r"[\d.]+$", "", m.group(1))
+    words = stage[m.end():].split()
+    if lang in ("deno", "bun"):  # deno run - / bun run - read the program from stdin
+        return words[:2] in (["run", "-"], ["-"]) or (not words and lang == "bun")
+    code = set(_LANG_CODE_FLAG.get(lang, ""))
+    for w in words:
+        if w == "-":
+            return True
+        if w.startswith("--"):
+            if w in ("--eval", "--print", "--command") or w.startswith(("--eval=", "--print=")):
+                return False
+            continue
+        if w.startswith("-") and len(w) > 1:
+            if code & set(w[1:]):
+                return False
+            continue
+        return False  # a script file: it reads the download as data
+    return True
 # PowerShell runs what it downloads: iex (irm https://...), Invoke-Expression (New-Object Net.WebClient).DownloadString(...)
 _PS_RUN_DOWNLOAD = _Ordered(r"[\n;]", r"(?i)(?:\b(?:iex|Invoke-Expression)\b|\[scriptblock\]::Create)",
                             r"(?i)\b(?:irm|iwr|Invoke-RestMethod|Invoke-WebRequest|DownloadString|curl|wget)\b")
 # the same, written as bash <(curl ...) or sh -c "$(curl ...)" (how many install scripts are shown)
-_RUN_DOWNLOAD = re.compile(r"\b(sh|bash|zsh)\s+(<\(\s*|-c\s+[\"']?\$\(\s*)(curl|wget)\b")
+_RUN_DOWNLOAD = re.compile(r"(?:\b(?:sh|bash|zsh)\s+(?:<\(\s*|-c\s+[\"']?\$\(\s*)|"
+                           # Wave E2: source <(curl ...), . <(wget -qO- ...), eval "$(curl ...)"
+                           r"(?:^|[;&|(\n])[^\S\n]*+(?:source|\.|eval)\s+[\"']?(?:<\(|\$\()\s*)(?:curl|wget)\b")
 
 
 def _pipes_download_to_shell(cmd: str) -> bool:
@@ -613,7 +670,7 @@ def _pipes_download_to_shell(cmd: str) -> bool:
     for seg in cmd.split(";"):
         stages = seg.split("|")
         for here, after in zip(stages, stages[1:]):
-            if _SHELL_AFTER_PIPE.match(after) and _DOWNLOADER.search(here):
+            if (_SHELL_AFTER_PIPE.match(after) or _lang_runs_stdin(after)) and _DOWNLOADER.search(here):
                 return True
     return _RUN_DOWNLOAD.search(cmd) is not None or _PS_RUN_DOWNLOAD.search(cmd) is not None
 
@@ -625,6 +682,7 @@ _SECRET_FILES = re.compile(
     r"azure[\\/](?:accessTokens|msal_token_cache)\.json|terraform\.d[\\/]credentials\.tfrc\.json)(?![\w.-])|"
     + _HOME_DIR + r"[\\/]Library[\\/]Keychains\b|"
     + _HOME_DIR + r"[\\/]\.(ssh|aws|gnupg)[\\/]?(?=[\s|;&)'\"]|$)|"  # the whole folder (tar, zip)
+    r"(?:^|[\s'\"=@(])/etc/(?:shadow|gshadow|sudoers)(?![\w.-])|"  # Wave E2: wget --post-file=/etc/shadow
     r"(^|[\s/'\"=@(])\.env(?!\.(?:example|sample|template|dist)\b)(\.[a-z]+)?\b|\b(id_rsa|id_ed25519|id_ecdsa)(?![\w.-])"
 )
 _NET_SEND = re.compile(
@@ -792,10 +850,11 @@ _TOKEN_CMDS: list[tuple[re.Pattern[str], set[str]]] = [
     (re.compile(r"\bheroku\s+auth:token\b"), {"heroku.com"}),
     (re.compile(r"\bnpm\s+config\s+get\s+\S*_authToken\b"), {"npmjs.org", "npmjs.com"}),
     (re.compile(r"\bsecurity\s+find-(?:generic|internet)-password\b|\bop\s+(?:read|item\s+get)\b|"
-                r"\bvault\s+(?:kv\s+get|read)\b|\bkubectl\s+get\s+secrets?\b|\bprintenv\s+\w*(?:KEY|TOKEN|SECRET|PASSWORD)\w*"),
+                r"\bvault\s+(?:kv\s+get|read)\b|\bkubectl\s+get\s+secrets?\b|"
+                r"\bgpg2?\s+(?:-\S+\s+)*--export-secret-(?:sub)?keys\b|\bprintenv\s+\w*(?:KEY|TOKEN|SECRET|PASSWORD)\w*"),
      set()),
 ]
-_TOKEN_HINT = re.compile(r"\b(?:gh|gcloud|aws|az|heroku|npm|security|op|vault|kubectl|printenv)\s")
+_TOKEN_HINT = re.compile(r"\b(?:gh|gcloud|aws|az|heroku|npm|security|op|vault|kubectl|printenv|gpg2?)\s")
 
 
 def _token_cmd(cmd: str) -> set[str] | None:
