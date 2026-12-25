@@ -396,6 +396,10 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
         cfg = settings.providers.get(provider)
         if cfg is None and settings.demo:
             cfg = DEMO_PROVIDERS.get(provider)
+        if cfg is None and provider in RESERVED:  # /api/v1/<typo>: not a provider, so don't answer as if it were
+            return JSONResponse({"error": {"type": "not_found", "message": f"{brand.NAME} has no address "
+                                           f"/{provider}/{path[:200]}. The API is listed at /api/docs."}},
+                                status_code=404)
         if cfg is None:
             return JSONResponse({"error": {"message": f"Unknown provider '{provider}'. "
                                            f"Use one of: {', '.join(settings.providers)}"}}, status_code=404)

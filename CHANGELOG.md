@@ -57,6 +57,11 @@
   failing model's calls to another one, while its breaker is open and, once per call, when the provider answers
   with an overload or server error before sending anything back. The answer carries `x-haltdog-fallback-model`.
 
+### Fixed
+
+- A mistyped address under `/api/` answers 404 "Haltdog has no address …, the API is listed at /api/docs" instead of
+  "Unknown provider 'api'".
+
 ## 0.3.3 (2026-12-25)
 
 ### Fixed
