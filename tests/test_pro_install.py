@@ -87,7 +87,10 @@ def test_the_key_is_kept_and_pro_installed_once(tmp_path):
     assert (tmp_path / "pro-license.txt").stat().st_mode & 0o077 == 0
     url, body = asked[0]
     assert url == "https://hd.test/dl" and KEY not in url and body["key"] == KEY
-    assert ran[0][-1].endswith("haltdog_pro-0.1.0-py3-none-any.whl") and ran[0][1:4] == ["-m", "pip", "install"]
+    # where Python lacks cryptography (a CI runner), the installer adds it first; the Pro wheel is installed once
+    wheels = [c for c in ran if c[-1].endswith("haltdog_pro-0.1.0-py3-none-any.whl")]
+    assert len(wheels) == 1 and wheels[0][1:4] == ["-m", "pip", "install"]
+    assert all(c[1:4] == ["-m", "pip", "install"] for c in ran)
     # already installed: only the key is saved, nothing downloaded
     asked.clear()
     assert proinstall.install(KEY, tmp_path, fetch=fetch, run=run, have_pro=lambda: True) == "Your license key is saved."
