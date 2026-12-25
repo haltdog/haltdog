@@ -3,6 +3,8 @@ by itself, and uvicorn waits for every open answer: without this a restart hung 
 
 from __future__ import annotations
 
+import logging
+
 import uvicorn
 from fastapi import FastAPI
 
@@ -17,10 +19,16 @@ class Server(uvicorn.Server):
         await super().shutdown(sockets=sockets)
 
 
+def _own_business(record: logging.LogRecord) -> bool:
+    """Not uvicorn's advice to install a WebSocket library: app.py answers those calls (Codex tries one first)."""
+    return not str(record.msg).startswith(("Unsupported upgrade", "No supported WebSocket library"))
+
+
 def serve(app: FastAPI, host: str, port: int) -> bool:
     """Until SIGTERM or Ctrl+C. False when it could not start."""
     server = Server(uvicorn.Config(app, host=host, port=port, log_level="warning", proxy_headers=False,
                                    server_header=False, timeout_graceful_shutdown=GRACE_S))
+    logging.getLogger("uvicorn.error").addFilter(_own_business)
     try:
         server.run()
     except KeyboardInterrupt:

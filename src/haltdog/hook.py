@@ -605,22 +605,39 @@ def _say(out: dict[str, Any] | None, stdout: TextIO) -> int:
     return 0
 
 
+def _wired_bases() -> set[str]:
+    from .wire import _bases
+
+    data_dir = os.environ.get(f"{brand.ENV_PREFIX}DATA_DIR") or Path.home() / f".{brand.SLUG}"
+    return _bases(Path(data_dir).expanduser())
+
+
 def session_start(event: dict[str, Any], env: Any = None, check: Any = None) -> dict[str, Any] | None:
-    """Claude Code, start of a session: when its model calls go to a Haltdog that isn't answering, say so to the
-    person (they would only see connection errors) and how to start it or go direct. Silent otherwise; never blocks."""
+    """Claude Code, start of a session: when its model calls go to a Haltdog that isn't answering, or can't get to it
+    past a proxy, say so to the person (they would only see connection errors) and what to do. Silent otherwise; never
+    blocks."""
     from urllib.parse import urlsplit
 
+    from . import net
     from .failopen import healthy
 
     env = os.environ if env is None else env
     base = str(env.get("ANTHROPIC_BASE_URL") or "")
     parts = urlsplit(base)
-    if not parts.hostname or not parts.path.rstrip("/").endswith("/anthropic"):
-        return None  # not sent through Haltdog
-    if (check or healthy)(base):
-        return None
     where = f"{parts.scheme}://{parts.netloc}"
+    if not parts.hostname or not (parts.path.rstrip("/").endswith("/anthropic") or where in _wired_bases()):
+        return None  # not sent through Haltdog
     local = parts.hostname in ("127.0.0.1", "localhost", "::1")
+    if (check or healthy)(base):
+        # Claude Code uses the first of these for every call, http ones too
+        via = net.proxied({"HTTPS_PROXY": next((env[v] for v in ("https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY")
+                                                if env.get(v)), "")})
+        if via and not any(net.bypassed(parts.hostname, env.get(v) or "") for v in ("NO_PROXY", "no_proxy")):
+            return {"systemMessage": f"This terminal sends its web traffic to the proxy {via}, which can't reach "
+                                     f"{brand.NAME} at {where}, so Claude Code's model calls will fail. To fix: run "
+                                     f"`{brand.command('setup' if local else 'join')}` in this terminal, then start "
+                                     f"Claude Code again."}
+        return None
     start = (f"start it with `{brand.command('service install')}`" if local
              else f"start it on the computer at {parts.hostname}")
     return {"systemMessage": f"{brand.NAME} isn't answering at {where}, and Claude Code sends its model calls there, "

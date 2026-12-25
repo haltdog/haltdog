@@ -18,7 +18,7 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 
-from . import __version__, apikey, brand, redact
+from . import __version__, apikey, brand, net, redact
 from .config import ProviderConfig, Settings, load_settings, own_data_dir
 from .core import Watchdog
 from .demo.fake_upstream import create_fake_app
@@ -171,7 +171,7 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
         # POOL_WAIT_S (5 s) and is then told the provider is busy (D3-P1-10)
         limits = httpx.Limits(max_connections=UPSTREAM_CONNECTIONS, max_keepalive_connections=100)
         upstream = httpx.AsyncClient(transport=upstream_transport, limits=limits, http2=False) \
-            if upstream_transport else httpx.AsyncClient(limits=limits)
+            if upstream_transport else net.client(limits=limits)
         extra: dict[str, httpx.AsyncClient] = {}
         demo_upstream_client = None
         if fake_app is not None:

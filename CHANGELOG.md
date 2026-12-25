@@ -92,6 +92,27 @@
 
 ### Fixed
 
+- **Behind a company's proxy agents keep their models.** `haltdog setup` pointed Claude Code and Codex at this
+  computer, and they sent those calls to the proxy, which can't reach it: every call failed. Setup now adds Haltdog to
+  `NO_PROXY` in each tool's own settings (undo takes it out; `haltdog env` and the framework adapters do the same),
+  and saves the terminal's proxy and certificate settings for the Haltdog that starts at login, which had none of
+  them. A Claude Code session that would still go to the proxy says so when it starts.
+- **Companies' own certificates.** Haltdog trusted only the certificates it brings, so it failed where a company reads
+  its web traffic. It now trusts the ones this computer trusts too, as pip does, for every call it makes.
+- **"Could not reach the provider" says why**: the proxy, its sign-in, a certificate, no network, or nothing running at
+  that address, and what to do. `setup` and `haltdog doctor` ask the running Haltdog whether it reaches each provider
+  (doctor used to skip the check behind a proxy).
+- **`npx haltdog` hands on npm's proxy and certificate settings**, and tries a failed install once more with the
+  certificates this computer trusts.
+- **Codex signed in with a ChatGPT plan keeps working after setup.** Haltdog sent its calls to api.openai.com, which
+  refuses that sign-in, and couldn't read their compressed bodies. They now go to the address OpenAI names for them
+  and are read and guarded like any others, counted as subscription use. Codex no longer loses time trying a
+  WebSocket first.
+- **Agents keep the address they already used.** Setup replaced the address of an agent on GLM, Kimi, OpenRouter or a
+  company's gateway without a word, so its calls and its key went to api.anthropic.com or api.openai.com and it
+  stopped. Haltdog now passes them on to where they went before. A Codex provider set up in `model_providers` goes
+  through Haltdog too; it went past it while setup said it was connected. Claude Code on Bedrock, Vertex or Foundry
+  is told that its calls go direct.
 - The tools on the Connect page overlapped each other, unreadably so on a phone; the token limits in Settings showed
   only their first four digits.
 - **An open dashboard no longer holds up a restart.** Haltdog waited for the dashboard's live connection to end,

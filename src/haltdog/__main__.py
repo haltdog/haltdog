@@ -14,9 +14,12 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.request
 from pathlib import Path
+from typing import Any
+from urllib.parse import quote, urlsplit
 
-from . import __version__, brand
+from . import __version__, brand, net
 
 
 def _run(args: argparse.Namespace) -> None:
@@ -44,6 +47,8 @@ def _run(args: argparse.Namespace) -> None:
         sys.exit(f"{brand.NAME}: check haltdog.yaml and HALTDOG_* settings: {exc}")
     if settings.config_problem:
         print(f"{brand.NAME}: {settings.config_problem}", file=sys.stderr)
+    if service:
+        net.load(settings.data_dir)  # the proxy of the terminal setup ran in; nothing started at login has it
     from .doctor import data_dir_problem, port_state, port_taken_hint
     problem = data_dir_problem(settings.data_dir)
     if problem:
@@ -202,6 +207,11 @@ def env_lines(base: str, shell: str, *, fail_open: bool, project: dict[str, str]
         else:
             sh = headers.replace("'", "'\\''")
             out.append(f"export ANTHROPIC_CUSTOM_HEADERS='{sh}'" if headers else "unset ANTHROPIC_CUSTOM_HEADERS")
+    no_proxy = net.no_proxy_for(base, os.environ) if up else None  # a company's proxy can't reach this computer
+    if no_proxy:
+        for var in ("NO_PROXY", *(["no_proxy"] if os.environ.get("no_proxy") and shell == "sh" else [])):
+            out.append(f"$env:{var} = '{no_proxy}'" if shell == "powershell" else f'set "{var}={no_proxy}"'
+                       if shell == "cmd" else f"export {var}='{no_proxy}'")
     for var, route in ENV_ROUTES.items():
         if shell == "powershell":
             out.append(f'$env:{var} = "{base}{route}"' if up else f"Remove-Item Env:{var} -ErrorAction SilentlyContinue")
@@ -235,7 +245,7 @@ def _open(args: argparse.Namespace) -> None:
     req = urllib.request.Request(f"{url}/api/v1/unlock-link", data=b"{}", method="POST",
                                  headers={apikey.HEADER: key, "content-type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=5) as resp:  # noqa: S310 - our own address from settings
+        with net.direct.open(req, timeout=5) as resp:  # our own address, never by way of a proxy
             link = json.loads(resp.read())["url"]
     except (urllib.error.URLError, OSError, ValueError, KeyError) as e:
         print(f"{brand.NAME} is not answering at {url} ({e}). Start it with `{brand.SLUG} run`.", file=sys.stderr)
@@ -271,12 +281,8 @@ _TEMPORARY_NOTE = (f"This copy of {brand.NAME} may be cleared later; for hooks t
 
 def _boot(base: str) -> str | None:
     """Which Haltdog answers at ``base`` now: its start id, "" for one too old to say, None when none answers."""
-    import json
-    import urllib.request
-
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with opener.open(f"{base}/healthz", timeout=2) as r:
+        with net.direct.open(f"{base}/healthz", timeout=2) as r:
             if r.status != 200:
                 return None
             body = json.loads(r.read() or b"{}")
@@ -298,6 +304,35 @@ def _answers(base: str, wait_s: float = 20.0, not_boot: str | None = None) -> bo
         time.sleep(0.5)
 
 
+def _cut_off(base: str, settings: Any) -> list[str]:
+    """What to say when the Haltdog that just started can't reach a provider the agents here now go through it for."""
+    from . import apikey, connections, upstreams
+
+    names: dict[str, list[str]] = {}
+    for tool, url in connections.wired_addresses(Path(settings.data_dir)):
+        path = re.sub(r"^/as/[^/]+", "", urlsplit(url).path)
+        names.setdefault(path.strip("/").split("/")[0], []).append(tool)
+    try:
+        key = (Path(settings.data_dir) / apikey.FILE).read_text(encoding="utf-8").strip()
+    except OSError:
+        return []
+    out = []
+    providers = {**settings.providers, **upstreams.load(settings.data_dir)}
+    for name, tools in names.items():
+        req = urllib.request.Request(f"{base}/api/v1/providers/{quote(name)}/reach", headers={apikey.HEADER: key})
+        try:
+            with net.direct.open(req, timeout=10) as r:
+                said = json.loads(r.read())
+        except (OSError, ValueError):
+            continue
+        if said.get("ok") is False:
+            host = urlsplit(providers[name].base_url).netloc if name in providers else name
+            out.append(f"{brand.NAME} can't reach {host} right now: {said.get('why')}. Until it does, "
+                       f"{' and '.join(dict.fromkeys(tools))} can't either. To let them go direct meanwhile: "
+                       f"{brand.command('setup --undo')}")
+    return out
+
+
 def _setup(args: argparse.Namespace) -> None:
     """This computer: start at login, and every agent installed here goes through Haltdog. Nothing to edit."""
     from . import service, wire
@@ -315,8 +350,11 @@ def _setup(args: argparse.Namespace) -> None:
     up = True
     if not args.no_service:
         before = _boot(base)  # a Haltdog already running here: setup run again, or an upgrade
+        net.save(settings.data_dir)
         said = service.install(home, settings.data_dir, ["--lan"] if args.lan else [])
         lines.append(said)
+        if net.proxied(os.environ):
+            lines.append(f"Goes out through the proxy {net.proxied(os.environ)}, as this terminal does.")
         started = said.startswith("Starts")
         # not started (no systemd, say): one that was started by hand will do
         up = _answers(base, not_boot=before) if started else _answers(base, wait_s=3.0)
@@ -347,6 +385,7 @@ def _setup(args: argparse.Namespace) -> None:
             lines.append("Cursor: its commands, MCP calls and the files it reads are checked. Its own chat and "
                          "Composer model traffic goes from Cursor's servers, not through Haltdog, so budgets and "
                          "loop stops don't cover it. `haltdog doctor` shows the full coverage map.")
+        lines += _cut_off(base, settings)
     if args.lan:
         from .lan import LanAccess, lan_addresses
         addrs = ", ".join(f"http://{ip}:{settings.port}" for ip in lan_addresses())
@@ -461,6 +500,7 @@ def _service(args: argparse.Namespace) -> None:
         lan = args.lan or service.has_lan(home)  # installing again (doctor's fix) keeps other computers' access
         base = f"http://127.0.0.1:{settings.port}"
         before = _boot(base)
+        net.save(settings.data_dir)
         said = service.install(home, settings.data_dir, ["--lan"] if lan else [])
         print(said)
         if said.startswith("Starts"):

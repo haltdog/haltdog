@@ -21,9 +21,9 @@ import urllib.request
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
-from . import __version__, brand, upstreams
+from . import __version__, brand, net, upstreams
 
 OK, WARN, FAIL, INFO = "ok", "warn", "fail", "info"
 _LOOPBACK = {"127.0.0.1", "localhost", "::1"}
@@ -183,7 +183,7 @@ def _probe(host: str, port: int) -> dict | None | str:
     except OSError:
         return None
     try:
-        with urllib.request.urlopen(f"http://{host}:{port}/healthz", timeout=2) as r:  # noqa: S310 (local)
+        with net.direct.open(f"http://{host}:{port}/healthz", timeout=2) as r:
             data = json.loads(r.read() or b"{}")
             if data.get("name") == brand.NAME:
                 return data
@@ -317,19 +317,37 @@ def _security_events(settings, env: dict[str, str]) -> Check | None:
 
 def _proxied(host: str, scheme: str, env: dict[str, str]) -> str | None:
     proxy = env.get(f"{scheme}_proxy") or env.get(f"{scheme.upper()}_PROXY")
-    if not proxy or host in _LOOPBACK:
+    if not proxy or host in _LOOPBACK or net.bypassed(host, env.get("no_proxy") or env.get("NO_PROXY") or ""):
         return None
-    no_proxy = (env.get("no_proxy") or env.get("NO_PROXY") or "").split(",")
-    if any(n.strip() and (host == n.strip().lstrip("*.") or host.endswith("." + n.strip().lstrip("*."))) for n in no_proxy):
-        return None
-    return urlparse(proxy).hostname or proxy
+    return net.proxied({"HTTPS_PROXY": proxy})
 
 
-def _reach(name: str, base_url: str, env: dict[str, str]) -> Check:
+def _ask(settings, path: str) -> dict:
+    """An answer of the Haltdog that is running here, {} when it gives none."""
+    from . import apikey
+
+    try:
+        key = (Path(settings.data_dir) / apikey.FILE).read_text(encoding="utf-8").strip()
+        req = urllib.request.Request(f"http://127.0.0.1:{settings.port}{path}", headers={apikey.HEADER: key})
+        with net.direct.open(req, timeout=10) as r:
+            data = json.loads(r.read())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _reach(name: str, base_url: str, env: dict[str, str], running=None) -> Check:
     u = urlparse(base_url)
     host = u.hostname or ""
     port = u.port or (443 if u.scheme == "https" else 80)
     via = _proxied(host, u.scheme or "https", env)
+    if running is not None and host not in _LOOPBACK:  # what counts is what the Haltdog that runs can reach
+        said = _ask(running, f"/api/v1/providers/{quote(name)}/reach")
+        if said.get("ok"):
+            return Check(f"Upstream {name}", OK, f"{host} answered {brand.NAME}" + (f" (proxy {via})" if via else ""))
+        if said.get("ok") is False:
+            return Check(f"Upstream {name}", WARN, f"{brand.NAME} can't reach {host}: {said.get('why')}",
+                         "Only matters if your agents use it.")
     if via:
         return Check(f"Upstream {name}", INFO, f"{host} goes through proxy {via} (not tested)")
     try:
@@ -538,8 +556,15 @@ def run_checks(env: dict[str, str] | None = None, *, online: bool = True) -> lis
     if events:
         checks.append(events)
     if online:
+        up = isinstance(port_state(settings.host, settings.port), dict)
+        whys: set[str] = set()
         for name, p in settings.providers.items():
-            checks.append(_reach(name, p.base_url, env))
+            c = _reach(name, p.base_url, env, settings if up else None)
+            head, _, why = c.detail.partition(": ")
+            if c.status == WARN and why and why in whys:  # one proxy in the way: say so once
+                c.detail, c.fix = f"{head}, for the same reason", ""
+            whys.add(why)
+            checks.append(c)
     checks += _selfcheck(settings, env)
     checks += _agent_env(settings, env)
     hook = _claude_hook(env)

@@ -312,3 +312,38 @@ chmod +x "$3/bin/python" "$3/bin/haltdog"
     assert not (tmp_path / "cache").exists()
     (made.with_name("0.1.0") / ".installed").write_text("haltdog==0.1.0\n")
     assert "first run only" in run(tmp_path, ["doctor"], path_dirs=[bare_dir], **env).stderr
+
+
+SHOW_NETWORK = """#!/bin/sh
+if [ "$1" = "--version" ]; then echo "fake 1.0"; exit 0; fi
+echo "$HTTPS_PROXY|$HTTP_PROXY|$NO_PROXY|$NODE_EXTRA_CA_CERTS"
+"""
+
+
+def test_a_proxy_only_npm_was_told_about_is_handed_on(tmp_path, bin_dir):
+    fake(bin_dir, "uvx", SHOW_NETWORK)
+    npm = {"npm_config_https_proxy": "http://proxy.corp:3129", "npm_config_proxy": "http://proxy.corp:3128",
+           "npm_config_noproxy": ".corp", "npm_config_cafile": "/etc/corp.pem"}
+    r = run(tmp_path, ["run"], path_dirs=[bin_dir], **npm)
+    assert r.stdout == "http://proxy.corp:3129|http://proxy.corp:3128|.corp|/etc/corp.pem\n", r.stderr
+    # the terminal's own settings win
+    r = run(tmp_path, ["run"], path_dirs=[bin_dir], https_proxy="http://mine:1", NODE_EXTRA_CA_CERTS="/mine.pem", **npm)
+    assert r.stdout == "|||/mine.pem\n"
+    assert run(tmp_path, ["run"], path_dirs=[bin_dir], npm_config_noproxy="").stdout == "|||\n"
+
+
+def test_an_install_that_fails_is_tried_once_more_with_this_computers_certificates(tmp_path, bin_dir):
+    fake(bin_dir, "uv", f"""#!/bin/sh
+case "$1 $2" in
+  "--version ") echo "uv 1"; exit 0;;
+  "tool dir") echo "$HOME/tools"; exit 0;;
+esac
+echo "$UV_SYSTEM_CERTS|$SSL_CERT_FILE" >> "$HOME/uv.log"
+[ -n "$UV_SYSTEM_CERTS" ] || {{ echo "invalid peer certificate" >&2; exit 2; }}
+mkdir -p "$HOME/tools"
+printf '#!/bin/sh\\nif [ "$1" = "--version" ]; then echo "haltdog {PACKAGE['version']}"; else echo "ran $*"; fi\\n' > "$HOME/tools/haltdog"
+chmod +x "$HOME/tools/haltdog"
+""")
+    r = run(tmp_path, ["setup"], path_dirs=[bin_dir], npm_config_cafile="/etc/corp.pem")
+    assert r.stdout == "ran setup\n", r.stderr
+    assert (tmp_path / "uv.log").read_text() == "|\n1|/etc/corp.pem\n"

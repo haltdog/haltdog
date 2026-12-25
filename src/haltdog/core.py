@@ -24,7 +24,7 @@ from typing import Any
 
 import httpx
 
-from . import brand, pricing
+from . import brand, net, pricing
 from .redact import redact, remember as remember_secret
 from .activity import Activities, describe
 from .alerts.channels import Alert, TelegramChannel, WebhookChannel
@@ -302,7 +302,7 @@ class Watchdog:
         self.refusals: OrderedDict[str, list[float]] = OrderedDict()
         self._retry_lines: dict[str, tuple[asyncio.TimerHandle | None, list[float], CallContext, Block]] = {}
         self._held_back = 0
-        self._alert_client = alert_client or httpx.AsyncClient()
+        self._alert_client = alert_client or net.client()
         self._owns_alert_client = alert_client is None
         self._poller: asyncio.Task | None = None
         self._janitor: asyncio.Task | None = None

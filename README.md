@@ -48,6 +48,16 @@ are kept, a copy of each file is saved first, and running it again changes nothi
 every file back and stops the start at login. Through npx it installs Haltdog for good (`uv tool install`, else
 `pipx install`, else its own environment in `~/.haltdog/runtime`), because the hooks keep calling it.
 
+- **An agent that already uses another address** (a company's gateway, GLM, Kimi, OpenRouter, a custom Codex
+  provider) keeps it: Haltdog sits in between, and its calls go on to that address with the key they carry. The
+  addresses are kept in `~/.haltdog/upstreams.json`.
+- **Codex signed in with a ChatGPT plan** works as it does with an API key: those calls go on to the address OpenAI
+  names for them. They count as subscription use, not as money spent.
+- **On a company network** run `setup` in a terminal where the proxy is set (`HTTPS_PROXY`, `NO_PROXY`). The Haltdog
+  that starts at login goes out the same way, and agents are told to reach Haltdog itself directly (`NO_PROXY` in
+  their own settings). Certificates this computer trusts are trusted; `NODE_EXTRA_CA_CERTS` adds one and
+  `SSL_CERT_FILE` names the only ones to trust. On another network later, run `setup` again.
+
 ### Updating
 
 ```bash
@@ -114,8 +124,9 @@ counted and the loop, token and danger rules still apply. Reasoning text (DeepSe
 `eval "$(haltdog env)"` prints the two variables for the shell you are in (`--shell powershell` or `cmd` on
 Windows). For Claude Code it also sets `ANTHROPIC_CUSTOM_HEADERS` so every call carries the project: the
 `project` (and optional `agent`) in a `.haltdog.json` in the folder or a parent, else the name of the git
-`origin` repository; your own custom headers are kept. If Haltdog itself might not be running, `eval "$(haltdog env --fail-open)"` checks its health
-(150 ms to connect, 500 ms to answer) and, when it does not answer, clears them so the agent talks to the provider
+`origin` repository; your own custom headers are kept. Where a proxy is set, `NO_PROXY` gets this computer added. If
+Haltdog itself might not be running, `eval "$(haltdog env --fail-open)"` checks its health (150 ms to connect, 500 ms
+to answer) and, when it does not answer, clears them so the agent talks to the provider
 directly instead of failing; in code, `haltdog.failopen.pick_base_url(proxy_url, direct_url)` does the same
 (standard library only). For an agent that runs for hours, `haltdog.failopen.Switch(proxy_url,
 direct_url).transport()` is an httpx transport that goes direct as soon as a call can't reach Haltdog and back

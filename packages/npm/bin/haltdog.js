@@ -28,6 +28,30 @@ function works(cmd, args) {
   }
 }
 
+// A proxy that only npm was told about (`npm config set proxy ...`) is needed by what installs Haltdog, and by Haltdog
+// itself; npm hands its settings on as npm_config_*. The same for a company's own certificate.
+function takeNpmNetwork(env) {
+  const told = (...names) => names.some((n) => env[n] || env[n.toLowerCase()]);
+  const { npm_config_https_proxy: https, npm_config_proxy: http, npm_config_noproxy: direct } = env;
+  if ((https || http) && !told("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY")) {
+    env.HTTPS_PROXY = https || http;
+    if (http) env.HTTP_PROXY = http;
+    if (direct && !told("NO_PROXY")) env.NO_PROXY = direct;
+  }
+  if (env.npm_config_cafile && !env.NODE_EXTRA_CA_CERTS) env.NODE_EXTRA_CA_CERTS = env.npm_config_cafile;
+}
+
+// uv, pipx or pip getting something. When it fails, once more with the certificates this computer and npm trust: on a
+// company network the ones these tools bring with them may not do.
+function fetched(cmd, args, env = process.env) {
+  const go = (more) => spawnSync(cmd, args, { stdio: ["ignore", process.stderr, process.stderr], env: { ...env, ...more } });
+  if (go({}).status === 0) return true;
+  say("that did not work; once more with the certificates this computer trusts...");
+  const ca = env.NODE_EXTRA_CA_CERTS;
+  return go({ UV_SYSTEM_CERTS: "1", UV_NATIVE_TLS: "1", PIP_USE_FEATURE: "truststore",
+    ...(ca ? { PIP_CERT: ca, SSL_CERT_FILE: ca } : {}) }).status === 0;
+}
+
 function pythonCandidates() {
   if (process.env.HALTDOG_PYTHON) return [[process.env.HALTDOG_PYTHON]];
   const versions = ["3.13", "3.14", "3.15", "3.12", "3.11"];
@@ -115,8 +139,9 @@ function venvCommand(root = cacheRoot()) {
   const env = uv ? { ...process.env, UV_PYTHON_INSTALL_DIR: path.join(root, "python"), UV_NO_CACHE: "1",
     UV_PYTHON_INSTALL_BIN: "0", UV_PYTHON_INSTALL_REGISTRY: "0" } : process.env; // nothing outside our folder
   for (const [step, args] of steps) {
-    const r = spawnSync(step, args, { stdio: ["ignore", process.stderr, process.stderr], env });
-    if (r.status !== 0) {
+    const local = step === cmd; // `python -m venv` gets nothing from the network
+    if (local ? spawnSync(step, args, { stdio: ["ignore", process.stderr, process.stderr] }).status !== 0
+      : !fetched(step, args, env)) {
       say(`could not install ${SPEC} (${path.basename(step)} ${args.slice(0, 2).join(" ")} failed).`);
       process.exit(1);
     }
@@ -142,9 +167,9 @@ function lastingRunner() {
       const have = installedHere(dir());
       if (have) return [have];
       say(`installing ${SPEC} with uv (once)...`);
-      const r = spawnSync("uv", ["tool", "install", "--quiet", "--force", SPEC],
-        { stdio: ["ignore", process.stderr, process.stderr] });
-      return r.status === 0 ? (installedHere(dir()) ? [installedHere(dir())] : null) : null;
+      if (!fetched("uv", ["tool", "install", "--quiet", "--force", SPEC])) return null;
+      const exe = installedHere(dir());
+      return exe ? [exe] : null;
     },
     pipx: () => {
       if (works("pipx", ["--version"]) === null) return null;
@@ -152,8 +177,9 @@ function lastingRunner() {
       const have = installedHere(dir());
       if (have) return [have];
       say(`installing ${SPEC} with pipx (once)...`);
-      const r = spawnSync("pipx", ["install", "--force", SPEC], { stdio: ["ignore", process.stderr, process.stderr] });
-      return r.status === 0 ? (installedHere(dir()) ? [installedHere(dir())] : null) : null;
+      if (!fetched("pipx", ["install", "--force", SPEC])) return null;
+      const exe = installedHere(dir());
+      return exe ? [exe] : null;
     },
     venv: () => venvCommand(lastingRoot()),
   };
@@ -184,6 +210,7 @@ function chooseRunner() {
 }
 
 function main() {
+  takeNpmNetwork(process.env);
   const runner = chooseRunner();
   if (!runner) {
     say("Haltdog needs Python 3.11 or newer, or uv.");

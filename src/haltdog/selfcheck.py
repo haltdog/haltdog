@@ -95,7 +95,7 @@ def _manifest(data_dir: Path) -> dict[str, dict[str, Any]]:
         return {}
     out: dict[str, dict[str, Any]] = {}
     for r in rows if isinstance(rows, list) else []:
-        if not isinstance(r, dict) or r.get("tool") not in TOOLS or not r.get("file"):
+        if not isinstance(r, dict) or r.get("tool") not in TOOLS or not r.get("file") or r.get("extra"):
             continue
         t = out.setdefault(r["tool"], {"file": r["file"], "bases": set(), "last": ""})
         t["file"] = r["file"]

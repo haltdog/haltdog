@@ -72,6 +72,12 @@ def _addresses(tool: str, path: Path) -> list[str]:
     return [u.rstrip("/") for u in found if isinstance(u, str) and u.startswith(("http://", "https://"))]
 
 
+def wired_addresses(data_dir: Path) -> list[tuple[str, str]]:
+    """(tool, Haltdog address) for each tool setup connected here, as its own settings file has it now."""
+    return [(tool, url) for tool, rec in selfcheck._manifest(data_dir).items()  # noqa: SLF001
+            for url in _addresses(tool, Path(rec["file"])) if wire._ours_url(url, rec["bases"])]  # noqa: SLF001
+
+
 def _hooks(tool: str, path: Path) -> list[str]:
     """The Haltdog hook commands written in the tool's own settings file."""
     data = selfcheck._json(path)  # noqa: SLF001
@@ -148,7 +154,7 @@ async def send_signal(url: str, tool: str, timeout: float = 5.0) -> dict[str, An
     """Send a test signal to the address the tool calls; a Haltdog there answers it without calling the provider."""
     started = time.monotonic()
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:  # never by way of a proxy
             r = await client.post(f"{url}/haltdog-test-signal", json={"tool": tool},
                                   headers={TEST_HEADER: TEST_VALUE, f"{brand.HEADER_PREFIX}agent": tool})
     except httpx.HTTPError as e:

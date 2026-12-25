@@ -18,7 +18,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
-from . import __version__, apikey, auditlog, brand, entitlements, pricing, selfcheck
+from . import __version__, apikey, auditlog, brand, entitlements, net, pricing, selfcheck
 from .alerts.channels import Alert, TelegramChannel
 from .config import LIMITS, check_limit
 from .core import SETTING_KEYS, Watchdog, clean_name, slug
@@ -1051,6 +1051,21 @@ async def providers(request: Request) -> dict[str, Any]:
         local = bool(cfg and cfg.local) or h["provider"] == "ollama"
         h["price"] = "local" if local else pricing.source(h.get("model"), wd.price_extra)
     return {"health": health, "configured": configured, "prices_as_of": pricing.PRICES_AS_OF}
+
+
+@router.get("/providers/{name}/reach")
+async def reach_provider(name: str, request: Request) -> dict[str, Any]:
+    """Whether Haltdog reaches this provider from where it runs, and why not. Sends no key and no content."""
+    cfg = wd_of(request).settings.providers.get(name)
+    if cfg is None:
+        raise HTTPException(404, f"there is no provider {name!r}")
+    if wd_of(request).settings.offline and not cfg.local:
+        return {"ok": None, "why": f"{brand.NAME} is set to offline, so this was not tried"}
+    try:
+        await request.app.state.forwarder.client.get(cfg.base_url, timeout=8.0)
+    except httpx.HTTPError as exc:
+        return {"ok": False, "why": net.explain(exc, cfg.base_url)}
+    return {"ok": True, "why": None}
 
 
 def masked_url(url: str) -> str:

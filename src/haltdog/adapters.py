@@ -51,7 +51,7 @@ from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 from urllib.parse import quote
 
-from . import brand
+from . import brand, net
 
 DEFAULT_URL = "http://127.0.0.1:8787"
 # the path each provider's SDK expects after the host (ENV_ROUTES in __main__ says the same for haltdog env)
@@ -78,7 +78,8 @@ def _segment(text: str, what: str) -> str:
 def base_url(provider: str = "openai", *, agent: str | None = None, project: str | None = None,
              url: str | None = None) -> str:
     """The address to give a framework's model client for ``provider`` (openai, anthropic, or any provider set
-    up in Haltdog, such as gemini or openrouter), naming the agent and its client project."""
+    up in Haltdog, such as gemini or openrouter), naming the agent and its client project. Where this program has a
+    proxy to go through, its calls to Haltdog are kept away from it (NO_PROXY): a proxy can't reach this computer."""
     path = ""
     if agent:
         path = f"/as/{_segment(agent, 'agent')}"
@@ -87,7 +88,11 @@ def base_url(provider: str = "openai", *, agent: str | None = None, project: str
     elif project:
         raise ValueError("name the agent too: Haltdog puts the project after the agent in the address "
                          "(or send the x-haltdog-project header from headers())")
-    return haltdog_url(url) + path + ROUTES.get(provider, f"/{provider.strip('/')}")
+    base = haltdog_url(url)
+    no_proxy = net.no_proxy_for(base, os.environ)
+    if no_proxy:
+        os.environ["no_proxy" if os.environ.get("no_proxy") else "NO_PROXY"] = no_proxy
+    return base + path + ROUTES.get(provider, f"/{provider.strip('/')}")
 
 
 def headers(*, agent: str | None = None, project: str | None = None, task: str | None = None,

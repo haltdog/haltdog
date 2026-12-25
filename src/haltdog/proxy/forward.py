@@ -28,7 +28,7 @@ import httpx
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from .. import brand
+from .. import brand, net
 from ..config import ProviderConfig
 from ..core import Block, CallContext, Watchdog
 from ..rules import danger
@@ -618,10 +618,10 @@ class Forwarder:
                 return self._upstream_error(ctx, protocol, kind, t_start, 503, "busy", exc)
             except httpx.TimeoutException as exc:
                 self._breaker_record(bkey, 0, None)
-                return self._upstream_error(ctx, protocol, kind, t_start, 504, "timeout", exc)
+                return self._upstream_error(ctx, protocol, kind, t_start, 504, "timeout", exc, url)
             except httpx.HTTPError as exc:
                 self._breaker_record(bkey, 0, None)
-                return self._upstream_error(ctx, protocol, kind, t_start, 502, "connect", exc)
+                return self._upstream_error(ctx, protocol, kind, t_start, 502, "connect", exc, url)
             except BaseException:  # the agent hung up while the model was thinking
                 if ctx is not None:
                     self.wd.call_over(ctx)
@@ -747,7 +747,7 @@ class Forwarder:
             await resp.aclose()
 
     def _upstream_error(self, ctx: CallContext | None, protocol: str, kind: str, t_start: float, status: int,
-                        error_kind: str, exc: Exception) -> Response:
+                        error_kind: str, exc: Exception, url: str = "") -> Response:
         latency = (time.perf_counter() - t_start) * 1000
         if ctx is not None:
             self.wd.mark_evaluating(ctx.session_id)
@@ -760,7 +760,9 @@ class Forwarder:
             if protocol == "anthropic":
                 payload["error"]["type"] = "overloaded_error"
             return JSONResponse(payload, status_code=status, headers={"retry-after": "1", "x-should-retry": "true"})
-        msg = f"{brand.NAME} could not reach the upstream provider ({type(exc).__name__})."
+        why = net.explain(exc, url)
+        log.warning("could not reach the provider: %s (%s)", why, type(exc).__name__)
+        msg = f"{brand.NAME} could not reach the AI provider: {why}{'' if why.endswith('?') else '.'}"
         payload = block_payload(protocol, kind, msg, "upstream_unreachable")
         if protocol == "anthropic":
             payload["error"]["type"] = "api_error"

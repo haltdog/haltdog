@@ -2,10 +2,12 @@
 
 Each change is small, made only when the tool is installed, and written down (with a copy of the file it
 changed) so `haltdog setup --undo` puts everything back. A tool that already used another address (a company's
-gateway, GLM, Kimi) keeps it: Haltdog sends its calls on to there (upstreams.py).
+gateway, GLM, Kimi) keeps it: Haltdog sends its calls on to there (upstreams.py). Behind a company's proxy each
+tool is also told to reach Haltdog directly (NO_PROXY): the proxy can't reach this computer.
 
 * Claude Code: ``~/.claude/settings.json``: ``env.ANTHROPIC_BASE_URL`` and the ``haltdog hook`` PreToolUse hook.
-* Codex CLI: ``~/.codex/config.toml``: ``openai_base_url``, and ``base_url`` of the providers set up there.
+* Codex CLI: ``~/.codex/config.toml``: ``openai_base_url``, and ``base_url`` of the providers set up there;
+  ``~/.codex/.env`` for NO_PROXY.
 * OpenClaw: ``~/.openclaw/.env``: ``ANTHROPIC_BASE_URL`` and ``OPENAI_BASE_URL`` (its gateway reads them at start).
 * Cursor: ``~/.cursor/hooks.json``: the hook for shell commands, MCP calls and files it reads.
 * GitHub Copilot CLI: ``~/.copilot/hooks/haltdog.json``: the hook.
@@ -31,7 +33,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit
 
-from . import brand, upstreams
+from . import brand, net, upstreams
 from .lan import lan_addresses
 
 MANIFEST = "wired.json"
@@ -45,6 +47,8 @@ class Change:
     backup: str | None  # a copy of the file before the change; None when the file is new
     sha: str | None = None  # of the text Haltdog wrote: a file that differs later was changed by someone else
     base: str | None = None  # the Haltdog address written into it
+    no_proxy: str | None = None  # the NO_PROXY written into it
+    extra: bool = False  # a second file of the tool, without its address
 
 
 def _sha(text: str) -> str:
@@ -119,7 +123,8 @@ class Wiring:
         shutil.copy2(path, dest)
         return str(dest)
 
-    def _write(self, tool: str, path: Path, text: str, what: str) -> None:
+    def _write(self, tool: str, path: Path, text: str, what: str, *, no_proxy: str | None = None,
+               extra: bool = False) -> None:
         old = path.read_text(encoding="utf-8") if path.exists() else None
         if old == text:
             return
@@ -130,7 +135,7 @@ class Wiring:
         if path.exists():
             shutil.copymode(path, tmp)
         os.replace(tmp, path)
-        self.changes.append(Change(tool, str(path), what, backup, _sha(text), self.base))
+        self.changes.append(Change(tool, str(path), what, backup, _sha(text), self.base, no_proxy, extra))
 
     def _json(self, path: Path) -> dict[str, Any] | None:
         if not path.exists():
@@ -185,6 +190,10 @@ class Wiring:
                           f"itself. To send it through {brand.NAME}, {where}.")
         return None
 
+    def _no_proxy(self, own: dict[str, Any]) -> str | None:
+        """What a tool's NO_PROXY must be to reach Haltdog and not a company's proxy; None when it is fine as it is."""
+        return net.no_proxy_for(self.base, os.environ, {k: str(v) for k, v in own.items() if v})
+
     def _onward(self, route: str, default: str) -> str:
         """" and on to open.bigmodel.cn, as before" for a route that keeps the tool's own address."""
         p = self.providers.get(route.split("/")[1]) if route != default else None
@@ -205,6 +214,9 @@ class Wiring:
         if route is None:
             return
         env["ANTHROPIC_BASE_URL"] = self.url(route)
+        no_proxy = self._no_proxy(env)
+        if no_proxy:
+            env["NO_PROXY"] = no_proxy
         cloud = next((name for var, name in _CLOUDS.items()
                       if str(env.get(var) or os.environ.get(var) or "0").lower() not in ("0", "false", "")), None)
         if cloud:
@@ -225,7 +237,8 @@ class Wiring:
         self._write("Claude Code", path, json.dumps(data, indent=2, ensure_ascii=False) + "\n",
                     f"calls go through {self.base}{self._onward(route, '/anthropic')}; dangerous commands are "
                     f"checked before they run (from the "
-                    f"next session you start: one already open keeps going direct until you restart it)")
+                    f"next session you start: one already open keeps going direct until you restart it)",
+                    no_proxy=no_proxy)
 
     def codex(self) -> None:
         path = self.home / ".codex" / "config.toml"
@@ -244,6 +257,12 @@ class Wiring:
             head = re.sub(r"^\s*openai_base_url\s*=.*$", line, head, count=1, flags=re.M)
         else:
             head = line + "\n" + head
+        dotenv = path.with_name(".env")
+        own = dotenv.read_text(encoding="utf-8") if dotenv.exists() else ""
+        no_proxy = self._no_proxy({v: _dotenv_value(own, v) for v in _PROXY_VARS})
+        if no_proxy:  # Codex reads this file at start, over what the terminal sets
+            self._write("Codex CLI", dotenv, _dotenv_set(own, "NO_PROXY", no_proxy),
+                        f"reaches {self.base} directly, not by way of the proxy", no_proxy=no_proxy, extra=True)
         self._write("Codex CLI", path, head + rest, f"calls go through {self.base}"
                     f"{self._onward(routes[active] or '', '/openai/v1')} from the next time you start it")
 
@@ -257,12 +276,12 @@ class Wiring:
             if route is None:
                 return
             onward = onward or self._onward(route, default)
-            value = f"{var}={self.url(route, 'OpenClaw')}"
-            if re.search(rf"^\s*(?:export\s+)?{var}\s*=", text, re.M):
-                text = re.sub(rf"^\s*(?:export\s+)?{var}\s*=.*$", value, text, count=1, flags=re.M)
-            else:
-                text = (text if not text or text.endswith("\n") else text + "\n") + value + "\n"
-        self._write("OpenClaw", path, text, f"calls go through {self.base}{onward} the next time its gateway starts")
+            text = _dotenv_set(text, var, self.url(route, "OpenClaw"))
+        no_proxy = self._no_proxy({v: _dotenv_value(text, v) for v in _PROXY_VARS})
+        if no_proxy:
+            text = _dotenv_set(text, "NO_PROXY", no_proxy)
+        self._write("OpenClaw", path, text, f"calls go through {self.base}{onward} the next time its gateway starts",
+                    no_proxy=no_proxy)
 
     def cursor(self) -> None:
         path = self.home / ".cursor" / "hooks.json"
@@ -336,6 +355,7 @@ class Wiring:
 # Claude Code set to use a cloud's own service takes no notice of ANTHROPIC_BASE_URL
 _CLOUDS = {"CLAUDE_CODE_USE_BEDROCK": "Amazon Bedrock", "CLAUDE_CODE_USE_VERTEX": "Google Cloud",
            "CLAUDE_CODE_USE_FOUNDRY": "Microsoft Foundry"}
+_PROXY_VARS = tuple(w for v in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY") for w in (v, v.lower()))
 _PROFILES = (".zshenv", ".zprofile", ".zshrc", ".bash_profile", ".bash_login", ".profile", ".bashrc",
              ".config/fish/config.fish")
 
@@ -369,6 +389,13 @@ def shell_value(var: str, home: Path) -> str:
 def _dotenv_value(text: str, var: str) -> str:
     m = re.search(rf"^\s*(?:export\s+)?{var}\s*=\s*['\"]?([^'\"\n]*)", text, re.M)
     return m.group(1).strip() if m else ""
+
+
+def _dotenv_set(text: str, var: str, value: str) -> str:
+    line = f"{var}={value}"
+    if re.search(rf"^\s*(?:export\s+)?{var}\s*=", text, re.M):
+        return re.sub(rf"^\s*(?:export\s+)?{var}\s*=.*$", lambda _: line, text, count=1, flags=re.M)
+    return (text if not text or text.endswith("\n") else text + "\n") + line + "\n"
 
 
 def codex_addresses(text: str) -> tuple[dict[str, str], str]:
@@ -492,7 +519,9 @@ def undo(data_dir: Path) -> list[str]:
             if current is not None and wrote and _sha(current) != wrote:
                 before = Path(c["backup"]).read_text(encoding="utf-8") if c.get("backup") else None
                 bases = {x.get("base") for x in changes if isinstance(x, dict) and x.get("file") == f and x.get("base")}
-                kept = _take_out(str(tool), target, current, before, bases, data_dir)
+                ours = {x["no_proxy"] for x in changes
+                        if isinstance(x, dict) and x.get("file") == f and x.get("no_proxy")}
+                kept = _take_out(str(tool), target, current, before, bases, data_dir, ours)
                 if kept is None:
                     done.append(f"{tool}: {target} was changed since, so it was left as it is; take the Haltdog "
                                 "address and `haltdog hook` out of it by hand")
@@ -527,7 +556,7 @@ def _is_our_hook(h: Any) -> bool:
 
 
 def _take_out(tool: str, target: Path, current: str, before: str | None, bases: set[str],
-              data_dir: Path | None = None) -> str | None:
+              data_dir: Path | None = None, no_proxy: set[str] = frozenset()) -> str | None:  # type: ignore[assignment]
     """``current`` without what Haltdog put in (as it was in ``before`` where it had a value), "" to remove a file
     only Haltdog wrote, or None when it cannot be read."""
     if tool == "Copilot CLI":
@@ -546,6 +575,11 @@ def _take_out(tool: str, target: Path, current: str, before: str | None, bases: 
                         env["ANTHROPIC_BASE_URL"] = old_env["ANTHROPIC_BASE_URL"]
                     else:
                         env.pop("ANTHROPIC_BASE_URL", None)
+                if env.get("NO_PROXY") in no_proxy:
+                    if "NO_PROXY" in old_env:
+                        env["NO_PROXY"] = old_env["NO_PROXY"]
+                    else:
+                        env.pop("NO_PROXY")
                 headers = env.get("ANTHROPIC_CUSTOM_HEADERS")
                 if isinstance(headers, str):
                     lines = [ln for ln in headers.splitlines()
@@ -598,7 +632,8 @@ def _take_out(tool: str, target: Path, current: str, before: str | None, bases: 
         out = []
         for line in current.splitlines(keepends=True):
             m = re.match(r"\s*(?:export\s+)?([A-Za-z_]\w*)\s*=\s*\"?([^\"\n]*)", line)
-            if m and m.group(1) in names and _ours_url(m.group(2).strip(), bases):
+            if m and (m.group(1) in names and _ours_url(m.group(2).strip(), bases)
+                      or m.group(1) == "NO_PROXY" and m.group(2).strip() in no_proxy):
                 prev = next((ln for ln in old_lines
                              if re.match(rf"\s*(?:export\s+)?{m.group(1)}\s*=", ln)), None)
                 if prev is not None:

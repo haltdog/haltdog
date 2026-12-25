@@ -19,7 +19,7 @@ import urllib.request
 from collections.abc import Callable
 from pathlib import Path
 
-from . import __version__, brand
+from . import __version__, brand, net
 
 INDEX = f"https://pypi.org/pypi/{brand.SLUG}/json"
 NOTES = f"https://github.com/{brand.SLUG}/{brand.SLUG}/releases/tag/v{{version}}"
@@ -47,7 +47,7 @@ def newer(candidate: str, current: str) -> bool:
 
 def _fetch(url: str) -> bytes:
     req = urllib.request.Request(url, headers={"accept": "application/json", "user-agent": brand.SLUG})
-    with urllib.request.urlopen(req, timeout=10) as r:
+    with urllib.request.urlopen(req, timeout=10, context=net.ssl_context()) as r:
         return r.read(20_000_000)
 
 

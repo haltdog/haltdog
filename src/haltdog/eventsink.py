@@ -29,7 +29,7 @@ from typing import Any
 
 import httpx
 
-from . import __version__, brand
+from . import __version__, brand, net
 from .otel import _attr, _headers, trace_id_for
 from .rules.mask import mask
 
@@ -310,7 +310,7 @@ class EventSink:
 
     async def _send_otlp(self, batch: list[dict[str, Any]]) -> None:
         if self.client is None:
-            self.client = httpx.AsyncClient(timeout=5.0)
+            self.client = net.client(timeout=5.0)
         try:
             r = await self.client.post(self.otlp_url, json=otlp_payload([otlp_record(e) for e in batch]),
                                        headers=self.otlp_headers)
