@@ -7,7 +7,7 @@
 <title>{{ title }} · {{ brand.NAME }}</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28'%3E%3Crect width='28' height='28' rx='8' fill='%23ff4d4f'/%3E%3Crect x='9' y='8' width='4' height='12' rx='2' fill='%23fff'/%3E%3Crect x='15' y='8' width='4' height='12' rx='2' fill='%23fff'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/static/app.css?v={{ version }}">
-<script>
+<script nonce="{{ nonce }}">
 (function () {
   var d = document.documentElement, t = "system", s = null;
   try { t = localStorage.getItem("hd-theme") || "system"; s = localStorage.getItem("hd-side"); } catch (e) {}
@@ -56,7 +56,7 @@
   </div>
 </div>
 <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
-<script>window.HD = {page: {{ page|tojson }}, view: {{ view|tojson }}, id: {{ (item_id or '')|tojson }}, brand: {{ brand.NAME|tojson }}, version: {{ version|tojson }}, token: {{ api_token|tojson }}};</script>
+<script nonce="{{ nonce }}">window.HD = {page: {{ page|tojson }}, view: {{ view|tojson }}, id: {{ (item_id or '')|tojson }}, brand: {{ brand.NAME|tojson }}, version: {{ version|tojson }}, token: {{ api_token|tojson }}};</script>
 {% for src in addon_scripts %}<script src="{{ src }}"></script>
 {% endfor %}<script src="/static/app.js?v={{ version }}"></script>
 </body>

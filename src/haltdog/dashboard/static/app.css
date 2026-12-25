@@ -178,6 +178,7 @@ html[data-side="rail"] .side-foot .live { justify-content: center; padding: 8px 
 .seg.fill { display: flex; }
 .seg.fill button { flex: 1; }
 .seg.big button { min-height: 44px; }
+.seg.tools { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); } /* nine tools never fit one row */
 .mode-cap { display: grid; grid-template-columns: 1fr 1fr; text-align: center; margin-top: 14px; font-size: 14px; color: var(--text-2); }
 
 /* ------------------------------------------------------------ toggle (native checkbox with role=switch) */
@@ -343,6 +344,7 @@ select { padding-right: 40px; cursor: pointer; background-image: url("data:image
 .field-row .t b { display: block; font-weight: 600; font-size: 15px; }
 .field-row .t small { display: block; font-size: 13px; color: var(--text-2); margin-top: 2px; }
 .field-row input[type="number"] { width: 74px; flex: none; text-align: left; }
+.field-row input[type="number"].wide { width: 128px; } /* a token limit has 8 digits */
 .field-row.stack { display: block; }
 .field-row.stack .t { display: block; margin-bottom: 10px; }
 .radio-row { display: flex; gap: 14px; align-items: flex-start; padding: 12px 0; cursor: pointer; }
@@ -550,6 +552,8 @@ dialog.sheet .foot { display: flex; justify-content: flex-end; gap: 10px; margin
   .rule select { grid-column: 2; }
   .vs .big { font-size: 40px; }
   .field-row input[type="number"] { width: 84px; }
+  .seg.tools { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .seg.tools button { padding: 0 2px; font-size: 13.5px; }
   dialog.sheet { width: 100vw; }
 }
 @media (max-width: 420px) {
@@ -686,3 +690,12 @@ h3.sub { font-size: 14px; margin: 18px 0 6px; }
   .o3-card { left: 8px; right: 8px; top: auto; bottom: 8px; width: auto; max-height: 60%; z-index: 5; }
   .o3-empty { bottom: 76px; }
 }
+
+/* ------------------------------------------------------------ API page (/api/docs) */
+.api { max-width: 1020px; margin: 0 auto; }
+.api-nav { gap: 8px; flex-wrap: wrap; }
+.api section h2 { scroll-margin-top: 20px; }
+.api .acc summary { padding: 12px 22px; min-height: 60px; }
+.api .acc summary .pill { min-width: 66px; justify-content: center; }
+.api .acc summary .t b { font-size: 14px; overflow-wrap: anywhere; }
+.api .kv td { overflow-wrap: anywhere; }

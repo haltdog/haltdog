@@ -222,15 +222,16 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
                     log.warning("an add-on failed to stop", exc_info=True)
             await wd.stop()
 
-    app = FastAPI(title=f"{brand.NAME}", version=__version__, lifespan=lifespan, docs_url="/api/docs",
+    app = FastAPI(title=f"{brand.NAME}", version=__version__, lifespan=lifespan, docs_url=None,
                   redoc_url=None, openapi_url="/api/openapi.json")
 
     @app.get("/healthz")
     async def healthz() -> dict[str, Any]:
+        """Whether Haltdog answers, its version, and an id that changes each time it starts. Needs no key."""
         return {"ok": True, "name": brand.NAME, "version": __version__, "boot": BOOT}
 
     from .api import router as api_router
-    from .dashboard.routes import add_pages, mount_dashboard
+    from .dashboard.routes import add_pages, mount_dashboard, page_headers
 
     app.include_router(api_router)
     mount_dashboard(app)
@@ -299,7 +300,7 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
     async def login_form(request: Request, next: str = "/"):  # noqa: A002 - the query parameter's name
         if lan is None or is_this_computer(request.client.host if request.client else None):
             return RedirectResponse(_next(next), status_code=303)
-        return HTMLResponse(login_page(nxt=_next(next)))
+        return HTMLResponse(login_page(nxt=_next(next)), headers=page_headers())
 
     @app.post("/login", include_in_schema=False)
     async def login(request: Request):
@@ -310,7 +311,8 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
         client = request.client.host if request.client else ""
         if not lan.check((form.get("password") or [""])[0], client):
             return HTMLResponse(login_page("That is not the password, or there were too many tries. "
-                                           "Wait a few minutes and try again.", nxt), status_code=401)
+                                           "Wait a few minutes and try again.", nxt), status_code=401,
+                                headers=page_headers())
         resp = RedirectResponse(nxt, status_code=303)
         resp.set_cookie(COOKIE, lan.cookie_value(), max_age=COOKIE_DAYS * 86_400, httponly=True, samesite="strict",
                         secure=apikey.https(request))
@@ -328,7 +330,8 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
         if not here or not sessions.redeem(code):
             return HTMLResponse(f"<!doctype html><meta charset=utf-8><title>{brand.NAME}</title><p>This link has been "
                                 f"used or is too old. Run <code>{brand.SLUG} open</code> again on the computer "
-                                f"{brand.NAME} runs on.</p><p><a href=\"/\">Open the dashboard</a></p>", status_code=403)
+                                f"{brand.NAME} runs on.</p><p><a href=\"/\">Open the dashboard</a></p>", status_code=403,
+                                headers=page_headers())
         resp = RedirectResponse(_next(next), status_code=303)
         _session_cookie(resp, sessions.unlock(request.cookies.get(apikey.SESSION_COOKIE)), request)
         await request.app.state.wd.repo.audit("dashboard", "browser_unlocked", {"by": "link"})

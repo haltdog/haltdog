@@ -4,6 +4,10 @@
 
 ### Added
 
+- **Connected with one click from the first screen.** A new dashboard finds the agent tools on this computer and leads
+  with one button that connects them all, instead of a red Panic button with nothing to stop. The Connect page lists
+  them too, says how to connect another computer's agents, and no longer tells people to turn on Protect when it is
+  already on.
 - **Agent frameworks in one line** (G1). `haltdog.adapters.base_url("openai", agent=..., project=...)` gives the
   address for a framework's model client with the agent and project in it; `guard_tools()` makes OpenAI Agents
   SDK, LangChain, CrewAI and AutoGen tools (and plain functions, with the `@guard` decorator) check each call with
@@ -56,6 +60,12 @@
 
 ### Safer
 
+- **The dashboard runs only its own scripts and can't be framed.** Its pages send a content security policy: agents
+  choose much of the text shown there (names, commands, answers), so even a missed escape could not run as a script,
+  and no other site can show the dashboard in a frame to have its buttons clicked.
+- **The API page is drawn by Haltdog.** `/api/docs` loaded its scripts from a public CDN, so opening it contacted a
+  third party, ran that code beside the dashboard, and showed nothing offline. It now lists every address in plain
+  words, with what each takes, and loads nothing from outside. `/api/openapi.json` is unchanged.
 - **The guard reads non-English names** (H1). The golden set grows from 874 to 2,370 calls, the same accidents and
   everyday work written with names in 20 languages, and five misses it found are caught: a SQL statement on a new
   line in a tool's arguments (`BEGIN;\nDROP TABLE accounts;`, also a here-document to `psql`), which was read
@@ -82,6 +92,8 @@
 
 ### Fixed
 
+- The tools on the Connect page overlapped each other, unreadably so on a phone; the token limits in Settings showed
+  only their first four digits.
 - **An open dashboard no longer holds up a restart.** Haltdog waited for the dashboard's live connection to end,
   which it never does, so with a browser tab open every stop hung until launchd (20 s) or systemd (90 s) killed it,
   or for good after Ctrl+C, and agents had nothing to talk to meanwhile. Live connections now end at once (the page

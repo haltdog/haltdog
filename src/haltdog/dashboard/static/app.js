@@ -4,6 +4,9 @@
   "use strict";
   const $ = (s, el = document) => el.querySelector(s);
   const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
+  const andList = (xs) => xs.length > 2 ? xs.slice(0, -1).join(", ") + " and " + xs[xs.length - 1] : xs.join(" and ");
+  // text from us that names a command: `haltdog setup` is shown as code
+  const withCode = (v) => esc(v).replace(/`([^`]+)`/g, "<code>$1</code>");
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   // Money arrives in US$. People who think in A$ can see it converted at the rate they set (no network lookups).
   const cur = { code: "USD", rate: 1 };
@@ -364,7 +367,7 @@
     const waiting = needs.filter((n) => n.paused);
     let st, title, sub;
     if (ov.global_pause) { st = ["red", "Panic active"]; title = "All agents paused."; sub = "New requests are blocked until you resume."; }
-    else if (noTraffic) { st = ["blue", "Waiting for traffic"]; title = "Connect your first agent."; sub = "Change one line, then try the 30-second demo."; }
+    else if (noTraffic) { st = ["blue", "Waiting for traffic"]; title = "Connect your first agent."; sub = "Agent tools take one click, your own apps one line."; }
     else if (ov.mode === "shadow") { st = ["orange", "Automatic stops off"]; title = "Watch only is on."; sub = "New problems will be recorded, not stopped."; }
     else if (waiting.length) {
       st = ["green", "Protection on"]; title = `${cap(word(waiting.length))} task${waiting.length === 1 ? " needs" : "s need"} you.`;
@@ -373,6 +376,8 @@
     } else { st = ["green", "Protection on"]; title = "All quiet."; sub = `${plural(ov.running, "task")} ${ov.running === 1 ? "is" : "are"} running. Nothing needs your attention.`; }
     const adv = homeAdvanced();
     const panicBtn = ov.global_pause ? `<button class="btn primary" type="button" data-act="unpanic">Resume all agents</button>`
+      // nothing to stop yet: the first screen leads with connecting (Panic stays in the top bar)
+      : noTraffic ? `<span id="first-connect"><a class="btn primary" href="/connect">Connect an agent</a></span><a class="btn" href="/demo">Try the demo</a>`
       : `<button class="btn danger" type="button" data-act="panic">Panic: stop all agents</button>`;
     let html = `<section class="hero" aria-label="Status"><div class="state">${status(st[0], st[1])}</div><h1>${esc(title)}</h1><p>${esc(sub)}</p>
       <div class="row hero-actions">${panicBtn}<button class="btn quiet" type="button" data-act="advanced" aria-pressed="${adv}">${adv ? "Simple view" : "Advanced"}</button></div></section>`;
@@ -382,9 +387,9 @@
     if (broken.length) html += `<div class="banner orange">${icon("info")}<span class="grow">Self-check: ${esc(broken.length > 2 ? broken.slice(0, 2).join(", ") + " and others" : broken.join(" and "))} ${broken.length === 1 ? "needs" : "need"} a look.</span><a class="btn primary sm" href="/settings#selfcheck">Open self-check</a></div>`;
     if (noTraffic) {
       html += `<div class="card"><div class="empty">${icon("plug", "ic-big")}<h2>No traffic yet</h2><p id="empty-hint">Point your agent at ${esc(window.HD.brand)}. The first request will show up here.</p>
-        <div class="row"><a class="btn primary" href="/connect">Connect an agent</a><a class="btn" href="/demo">Try the demo</a></div></div></div>`;
+        <div class="row"><a class="btn" href="/connect">Connect an app or another computer</a></div></div></div>`;
       html += `<div id="cov-slot"></div>` + (adv ? `<div id="conn-slot"></div>` : "");
-      root.innerHTML = html; loadCoverage(); loadConnections(); return;
+      root.innerHTML = html; loadFirstConnect(); loadCoverage(); loadConnections(); return;
     }
     const series = ov.series || [];
     html += `<div class="card flush"><div class="stats">
@@ -452,7 +457,7 @@
     const hint = $("#empty-hint"), through = (cols.through_proxy || []).map((i) => i.tool);
     // connected, but nothing yet: the session that was already open when it was connected still goes direct
     if (hint && through.length) {
-      const names = through.length > 2 ? through.slice(0, -1).join(", ") + " and " + through[through.length - 1] : through.join(" and ");
+      const names = andList(through);
       hint.textContent = through.length === 1
         ? `${names} goes through ${window.HD.brand}. Start a new ${names} session (one already open keeps going direct until you restart it); its first call shows up here.`
         : `${names} go through ${window.HD.brand}. Start a new session in one of them (one already open keeps going direct until you restart it); its first call shows up here.`;
@@ -463,7 +468,7 @@
     if (!["through_proxy", "commands_only", "not_protected"].some((k) => (cols[k] || []).length)) { slot.innerHTML = ""; return; }
     const col = (key, title, color, blurb, empty) => {
       const items = cols[key] || [];
-      const rows = items.length ? items.map((i) => `<li><b>${esc(i.tool)}</b><span class="sub">${esc(i.what)}</span>${i.fix ? `<span class="fix">${esc(i.fix)}</span>` : ""}${i.action === "connect" ? ` <button class="link-btn" type="button" data-connect-tool="${esc(i.tool)}">Connect</button>` : i.action === "reconnect" ? ` <a class="link-btn" href="/settings#selfcheck">Connect again</a>` : ""}</li>`).join("")
+      const rows = items.length ? items.map((i) => `<li><b>${esc(i.tool)}</b><span class="sub">${esc(i.what)}</span>${i.fix && i.action !== "connect" ? `<span class="fix">${withCode(i.fix)}</span>` : ""}${i.action === "connect" ? ` <button class="link-btn" type="button" data-connect-tool="${esc(i.tool)}">Connect</button>` : i.action === "reconnect" ? ` <a class="link-btn" href="/settings#selfcheck">Connect again</a>` : ""}</li>`).join("")
         : `<li class="sub">${esc(empty)}</li>`;
       return `<div class="cov-col"><div class="cov-head">${status(color, title)}</div><p class="sub">${esc(blurb)}</p><ul class="cov-list">${rows}</ul></div>`;
     };
@@ -474,6 +479,29 @@
         ${col("not_protected", "Not protected", "red", "What this computer's agents do that Haltdog cannot see.", "Nothing found. Every agent tool here is covered.")}
       </div></div>`;
     bindConnect(slot, loadCoverage);
+  }
+  // The agent tools here that aren't connected, all with one click
+  async function connectTools(names, btn) {
+    btn.disabled = true; btn.textContent = "Connecting…";
+    const done = [], said = [];
+    for (const tool of names) {
+      try { const r = await api("/connections/connect", { method: "POST", body: { tool } }); done.push(r.tool); said.push(...(r.notes || [])); }
+      catch (e) { said.push(String(e.message || e)); if (/view only|Reload this page/.test(said[said.length - 1])) break; }
+    }
+    if (done.length) said.unshift(`${andList(done)} now ${done.length === 1 ? "goes" : "go"} through ${window.HD.brand}. Start a new session of ${done.length === 1 ? "it" : "each"} to use it.`);
+    toast(said.join(" "));
+    render(true);
+  }
+  async function loadFirstConnect() {
+    let c;
+    try { c = await api("/connections"); } catch (e) { return; }
+    const slot = $("#first-connect"), names = (c.tools || []).filter((t) => t.status === "not_connected").map((t) => t.tool);
+    if (!slot || !c.this_computer) return;
+    if (!names.length) { if ((c.tools || []).some((t) => t.status === "connected")) slot.remove(); return; }
+    slot.innerHTML = `<button class="btn primary" type="button">Connect ${esc(names.length > 2 ? `${names.length} agent tools` : andList(names))}</button>`;
+    $("button", slot).onclick = (e) => connectTools(names, e.currentTarget);
+    const sub = $(".hero p");
+    if (sub && !(c.tools || []).some((t) => t.status === "connected")) sub.textContent = `${window.HD.brand} found ${andList(names)} here. Your settings are copied first, so you can undo it.`;
   }
   // Connect an agent tool here from the dashboard (its settings file changes; `haltdog setup --undo` puts it back)
   function bindConnect(slot, reload) {
@@ -487,14 +515,14 @@
     }));
   }
   // ---------------- R1-04: the agent tools on this computer, and a test signal for each that costs nothing
-  async function loadConnections() {
+  async function loadConnections(onConnectPage) {
     const slot = $("#conn-slot");
     if (!slot) return;
     let c;
     try { c = await api("/connections"); } catch (e) { return; }
     if (!c.this_computer || !(c.tools || []).length) { slot.innerHTML = ""; return; }
     const label = { connected: ["green", "Connected"], problem: ["orange", "Needs a look"], not_connected: ["blue", "Not connected"] };
-    slot.innerHTML = `<div class="card flush"><div class="card-head" style="padding:20px 22px 0;margin:0"><h2>Agent tools on this computer</h2><a href="/connect">Connect another</a></div>
+    slot.innerHTML = `<div class="card flush"><div class="card-head" style="padding:20px 22px 0;margin:0"><h2>Agent tools on this computer</h2>${onConnectPage ? "" : `<a href="/connect">Connect another</a>`}</div>
       ${c.tools.map((t) => {
         const [col, txt] = label[t.status] || ["blue", t.status];
         const last = t.last_test;
@@ -502,8 +530,8 @@
         const act = t.can_test ? `<button class="btn sm" type="button" data-test-tool="${esc(t.tool)}">Send test signal</button>` : t.status === "not_connected" ? `<button class="btn sm primary" type="button" data-connect-tool="${esc(t.tool)}">Connect</button>` : `<a class="btn sm" href="/connect">Connect</a>`;
         return `<div class="quiet-row"><span class="grow"><b>${esc(t.tool)}</b> ${status(col, txt)}<br><span class="sub">${esc(said)}</span></span>${act}</div>`;
       }).join("")}
-      <p class="sub" style="padding:0 22px 16px">A test signal never reaches your AI provider and costs nothing. Connect changes that tool's settings file (a copy is kept; <code>haltdog setup --undo</code> puts it back).</p></div>`;
-    bindConnect(slot, loadConnections);
+      <p class="sub" style="padding:0 22px 16px">${c.tools.some((t) => t.can_test) ? "A test signal never reaches your AI provider and costs nothing. " : ""}Connect changes that tool's settings file (a copy is kept; <code>haltdog setup --undo</code> puts it back).</p></div>`;
+    bindConnect(slot, () => loadConnections(onConnectPage));
     slot.querySelectorAll("[data-test-tool]").forEach((b) => b.addEventListener("click", async () => {
       b.disabled = true; b.textContent = "Testing…";
       try {
@@ -511,7 +539,7 @@
         const bad = (r.checks || []).find((x) => !x.ok);
         toast(`${r.tool}: ${r.ok ? (r.checks || []).map((x) => x.detail).join(" ") : (bad || r).detail}`);
       } catch (e) { toast(String(e.message || e)); }
-      loadConnections();
+      loadConnections(onConnectPage);
     }));
   }
   // ---------------- savings tips (read-only): money Haltdog stopped vs lasting cuts the owner can make
@@ -1241,7 +1269,7 @@ ${rulePackCard(pk)}
   PAGES.connect = async () => {
     const base = location.origin;
     const T = {
-      claude: ["Claude Code", `# one line, then use Claude Code as usual\nexport ANTHROPIC_BASE_URL=${base}/anthropic\nclaude\n\n# or let Haltdog set it, naming the project from .haltdog.json or git:\neval "$(haltdog env)"`, "Works with API keys and Pro/Max subscriptions. Subscription spend shows as equivalent cost. To block dangerous commands even when a call skips the proxy, add `haltdog hook` as a PreToolUse hook (see the README)."],
+      claude: ["Claude Code", `# one line, then use Claude Code as usual\nexport ANTHROPIC_BASE_URL=${base}/anthropic\nclaude\n\n# or let Haltdog set it, naming the project from .haltdog.json or git:\neval "$(haltdog env)"`, "Works with API keys and Pro/Max subscriptions. Subscription spend shows as equivalent cost. `npx haltdog setup` does this for good, and adds the hook that checks each command before it runs."],
       anthropic: ["Anthropic SDK", `from anthropic import Anthropic\n\nclient = Anthropic(\n    base_url="${base}/anthropic",\n    default_headers={"x-haltdog-agent": "support-bot"},  # optional: name the agent\n)`, `TypeScript: new Anthropic({ baseURL: "${base}/anthropic" })`],
       openai: ["OpenAI SDK", `from openai import OpenAI\n\nclient = OpenAI(\n    base_url="${base}/openai/v1",\n    default_headers={"x-haltdog-agent": "research-agent"},\n)`, "Chat Completions and Responses are both covered. When streaming, add stream_options={\"include_usage\": True} for exact token counts."],
       langgraph: ["LangGraph", `from langchain_anthropic import ChatAnthropic\n\nllm = ChatAnthropic(\n    model="claude-sonnet-5-6",\n    base_url="${base}/anthropic",\n    default_headers={"x-haltdog-agent": "planner"},\n)\n# use llm inside your LangGraph nodes as usual`, "ChatOpenAI works the same way with base_url set to the OpenAI endpoint."],
@@ -1255,13 +1283,15 @@ ${rulePackCard(pk)}
     const seen = ov.today.requests > 0;
     root.innerHTML = pageHead(seen ? `${window.HD.brand} is receiving traffic.` : "Waiting for the first request.", "Point your agent's base URL at Haltdog. Your API key goes to the provider.",
       `<div style="padding-top:14px">${seen ? status("green", `${plural(ov.today.requests, "call")} today`) : status("orange", "No calls yet")}</div>`) +
-      `<div class="card"><h2 style="margin-bottom:18px">Choose your tool</h2>
-        <div class="seg fill" role="group" aria-label="Tool" style="overflow-x:auto">${Object.entries(T).map(([k, v]) => `<button type="button" data-tab="${k}" aria-pressed="${k === connTab}">${v[0]}</button>`).join("")}</div>
-        <div style="margin-top:18px">${codeBlock(T[connTab][0], T[connTab][1])}</div><p class="hint" style="margin-top:12px">${esc(T[connTab][2])}</p></div>
-      <div class="card"><h2>After your first call</h2><div class="steps-list" style="margin-top:20px">
-        <div class="s"><span class="step-num">1</span><div><b>Watch first</b><p>Try Watch only for a week to see what would be stopped.</p></div></div>
+      `<div id="conn-slot"></div><div class="card"><h2 style="margin-bottom:18px">Choose your tool</h2>
+        <div class="seg tools" role="group" aria-label="Tool">${Object.entries(T).map(([k, v]) => `<button type="button" data-tab="${k}" aria-pressed="${k === connTab}">${v[0]}</button>`).join("")}</div>
+        <div style="margin-top:18px">${codeBlock(T[connTab][0], T[connTab][1])}</div><p class="hint" style="margin-top:12px">${withCode(T[connTab][2])}</p>
+        <p class="hint" style="margin-top:6px">Agents on another computer: turn on <a href="/settings#computers">Other computers</a>, then run <code>npx haltdog join</code> there. It connects all of them.</p></div>
+      <div class="card"><h2>What to do next</h2><div class="steps-list" style="margin-top:20px">
+        <div class="s"><span class="step-num">1</span><div><b>Start a new session</b><p>An agent that is already open keeps going direct until you restart it. Its first call shows up in the <a href="/">Command center</a>.</p></div></div>
         <div class="s"><span class="step-num">2</span><div><b>Set up alerts</b><p>Connect <a href="/alerts">Telegram</a> so you can respond from your phone.</p></div></div>
-        <div class="s"><span class="step-num">3</span><div><b>Turn on Protect</b><p>Once false alarms are rare, switch to Protect in the top bar.</p></div></div></div>
+        ${ov.mode === "shadow" ? `<div class="s"><span class="step-num">3</span><div><b>Turn on Protect</b><p>Watch only records what would have been stopped. Once false alarms are rare, switch to Protect in the top bar.</p></div></div>`
+        : `<div class="s"><span class="step-num">3</span><div><b>Protect is on</b><p>Runaway tasks are stopped and dangerous commands refused. To look first, choose Watch only in the top bar: it records what would have been stopped.</p></div></div>`}</div>
         <a class="btn primary" href="/demo" style="margin-top:22px">Run the 30-second demo</a></div>
       <div class="acc">${accItem("ep", "All endpoints", "Every protocol this proxy speaks", `<table class="kv"><tbody>
         <tr><td>Anthropic Messages</td><td class="mono">${esc(base)}/anthropic/v1/messages</td></tr>
@@ -1270,6 +1300,7 @@ ${rulePackCard(pk)}
         <tr><td>DeepSeek</td><td class="mono">${esc(base)}/deepseek/chat/completions</td></tr>
         <tr><td>Ollama</td><td class="mono">${esc(base)}/ollama/v1/chat/completions</td></tr></tbody></table>`)}</div>`;
     $$("[data-tab]").forEach((b) => b.onclick = () => { connTab = b.dataset.tab; render(); });
+    loadConnections(true);
   };
 
   // ---------------- plan
@@ -1339,7 +1370,7 @@ ${rulePackCard(pk)}
     const pref = themePref();
     const keepDays = +s.retention_days || 0, keep = keepDays ? `keeps ${plural(keepDays, "day")}` : "keeps everything";
     const lvl = (n, t, d) => `<label class="radio-row"><input type="radio" name="record_level" value="${n}"${+s.record_level === n ? " checked" : ""}><span><b>${t}</b><small>${d}</small></span></label>`;
-    const fld = (k, label, step = "any") => `<div class="field-row"><label class="t" for="s-${k}"><b>${label}</b></label><input id="s-${k}" type="number" min="0" step="${step}" name="${k}" value="${esc(MONEY_KEYS.has(k) ? shown(s[k]) : s[k])}"></div>`;
+    const fld = (k, label, step = "any") => `<div class="field-row"><label class="t" for="s-${k}"><b>${label}</b></label><input id="s-${k}"${String(s[k] ?? "").length > 4 ? ` class="wide"` : ""} type="number" min="0" step="${step}" name="${k}" value="${esc(MONEY_KEYS.has(k) ? shown(s[k]) : s[k])}"></div>`;
     const formRate = cur.rate;  // the rate the money fields on this form were shown at
     root.innerHTML = pageHead("Your data stays on this device.", "Local only. No account, tracking or automatic update checks.") +
       `<form id="set-form" class="stack"><div class="grid g2" style="align-items:start">

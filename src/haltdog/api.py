@@ -192,12 +192,14 @@ def _group_needs(wd: Watchdog, incidents: list[dict[str, Any]], sessions: dict[s
 
 @router.get("/overview")
 async def overview(request: Request) -> dict[str, Any]:
+    """The Command center's numbers: today's spend, calls and stops, what waits for a person, each agent."""
     return await overview_data(wd_of(request))
 
 
 @router.get("/sessions")
 async def sessions(request: Request, light: str | None = None, status: str | None = None, agent: str | None = None,
                    project: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
+    """Tasks, newest first. light is red, yellow or green."""
     wd = wd_of(request)
     rows = await wd.repo.list_sessions(light=light, status=status, actor_id=agent, project=project,
                                        limit=min(limit, 500))
@@ -209,6 +211,7 @@ async def sessions(request: Request, light: str | None = None, status: str | Non
 
 @router.get("/sessions/{session_id}")
 async def session_detail(session_id: str, request: Request) -> dict[str, Any]:
+    """One task: its steps, alerts and spend."""
     wd = wd_of(request)
     s = await wd.repo.get_session(session_id)
     if not s:
@@ -229,12 +232,14 @@ class ResumeBody(BaseModel):
 
 @router.post("/sessions/{session_id}/pause")
 async def pause_session(session_id: str, request: Request) -> dict[str, Any]:
+    """Stop one task: its next call is refused."""
     await wd_of(request).pause_session(session_id, "dashboard")
     return {"ok": True}
 
 
 @router.post("/sessions/{session_id}/resume")
 async def resume_session(session_id: str, request: Request, body: ResumeBody | None = None) -> dict[str, Any]:
+    """Let a stopped task go on, with `steps` calls before a loop rule may stop it again."""
     await wd_of(request).resume_session(session_id, "dashboard", extend_steps=(body.steps if body else 10))
     return {"ok": True}
 
@@ -324,6 +329,7 @@ async def get_coverage(request: Request) -> dict[str, Any]:
 
 @router.post("/selfcheck")
 async def run_selfcheck(request: Request) -> dict[str, Any]:
+    """Run the self-check now: the guard, and each agent connected on this computer."""
     return (await wd_of(request).run_selfcheck(by="dashboard")).public()
 
 
@@ -408,6 +414,7 @@ async def reconnect_agent(body: ReconnectIn, request: Request) -> dict[str, Any]
 
 @router.post("/lan/password")
 async def lan_new_password(request: Request) -> dict[str, Any]:
+    """Make a new dashboard password for other computers. Those signed in must sign in again."""
     lan = getattr(request.app.state, "lan", None)
     if lan is None:
         raise HTTPException(400, "other computers are off: start Haltdog with --lan")
@@ -680,6 +687,7 @@ class MachineIn(BaseModel):
 
 @router.put("/machines/{key}")
 async def put_machine(key: str, body: MachineIn, request: Request) -> dict[str, Any]:
+    """Name a computer, or block one (status known or blocked): calls from it are refused."""
     if body.status is not None and body.status not in ("known", "blocked"):
         raise HTTPException(400, "status must be known or blocked")
     if key == "local" and body.status == "blocked":
@@ -691,6 +699,7 @@ async def put_machine(key: str, body: MachineIn, request: Request) -> dict[str, 
 
 @router.get("/agents")
 async def agents(request: Request) -> list[dict[str, Any]]:
+    """Every agent seen: spend, calls and stops today, its settings, and whether it is paused."""
     wd = wd_of(request)
     rows = await wd.repo.list_actors()
     meters = await wd.repo.meter_by_actor(day_of(now_ms()))
@@ -856,6 +865,7 @@ async def add_agent(body: NewAgent, request: Request) -> dict[str, Any]:
 
 @router.put("/agents/{actor_id}/config")
 async def agent_config(actor_id: str, body: AgentConfig, request: Request) -> dict[str, Any]:
+    """Set one agent's own limits. Anything left out follows Settings."""
     await _known_agent(request, actor_id)
     cfg = _clean_agent_config(body.model_dump())
     await wd_of(request).update_actor_config(actor_id, cfg)
@@ -898,6 +908,7 @@ def _clean_agent_config(raw: dict[str, Any]) -> dict[str, Any]:
 
 @router.post("/agents/{actor_id}/pause")
 async def pause_agent(actor_id: str, request: Request) -> dict[str, Any]:
+    """Stop every task of one agent until it is resumed."""
     await _known_agent(request, actor_id)
     await wd_of(request).pause_actor(actor_id, "dashboard")
     return {"ok": True}
@@ -905,6 +916,7 @@ async def pause_agent(actor_id: str, request: Request) -> dict[str, Any]:
 
 @router.post("/agents/{actor_id}/resume")
 async def resume_agent(actor_id: str, request: Request) -> dict[str, Any]:
+    """Let a paused agent go on."""
     await _known_agent(request, actor_id)
     await wd_of(request).resume_actor(actor_id, "dashboard")
     return {"ok": True}
@@ -923,6 +935,7 @@ async def clear_instruction(actor_id: str, request: Request, project: str | None
 
 @router.get("/rules")
 async def rules(request: Request) -> list[dict[str, Any]]:
+    """Every rule: what it catches, whether it is on, its mode, and how often it fired in the last 7 days."""
     wd = wd_of(request)
     cfgs = wd.rule_configs
     since = now_ms() - 7 * 86_400_000
@@ -980,6 +993,7 @@ class RuleBody(BaseModel):
 
 @router.put("/rules/{rule_id}")
 async def set_rule(rule_id: str, body: RuleBody, request: Request) -> dict[str, Any]:
+    """Turn a rule on or off, or give it its own mode: inherit, shadow (record), alert or enforce (stop)."""
     if rule_id not in RULES:
         raise HTTPException(404, "unknown rule")
     if body.mode not in ("inherit", "shadow", "alert", "enforce"):
@@ -994,6 +1008,7 @@ class ModeBody(BaseModel):
 
 @router.post("/mode")
 async def set_mode(body: ModeBody, request: Request) -> dict[str, Any]:
+    """Watch only (shadow) or Protect (enforce), for everything."""
     if body.mode not in ("shadow", "enforce"):
         raise HTTPException(400, "mode must be shadow or enforce")
     await wd_of(request).set_mode(body.mode)
@@ -1006,6 +1021,7 @@ class PanicBody(BaseModel):
 
 @router.post("/panic")
 async def panic(body: PanicBody, request: Request) -> dict[str, Any]:
+    """Stop every agent (on: true), or let them go on (on: false)."""
     await wd_of(request).set_global_pause(body.on, "dashboard")
     return {"ok": True, "on": body.on}
 
@@ -1024,6 +1040,7 @@ def provider_health(wd: Any) -> list[dict[str, Any]]:
 
 @router.get("/providers")
 async def providers(request: Request) -> dict[str, Any]:
+    """The AI providers calls go to, and how each has answered lately."""
     wd = wd_of(request)
     configured = [{"name": n, "base_url": p.base_url, "protocol": p.protocol, "label": p.label}
                   for n, p in wd.settings.providers.items()]
@@ -1068,6 +1085,7 @@ def _settings_view(wd: Watchdog) -> dict[str, Any]:
 
 @router.get("/settings")
 async def get_settings(request: Request) -> dict[str, Any]:
+    """Every setting in force. Tokens and secrets are masked."""
     wd = wd_of(request)
     out = _settings_view(wd)
     out["storage_bytes"] = await wd.repo.storage_bytes()
@@ -1076,6 +1094,7 @@ async def get_settings(request: Request) -> dict[str, Any]:
 
 @router.put("/settings")
 async def put_settings(body: dict[str, Any], request: Request) -> dict[str, Any]:
+    """Change settings: send only the ones to change, by the names GET /api/v1/settings uses."""
     wd = wd_of(request)
     clean: dict[str, Any] = {}
     for k, v in body.items():
@@ -1171,18 +1190,21 @@ async def list_projects(request: Request) -> list[dict[str, Any]]:
 
 @router.post("/projects/{name:path}/pause")
 async def pause_project(name: str, request: Request) -> dict[str, Any]:
+    """Stop every task of one project until it is resumed."""
     await wd_of(request).pause_project(name, "dashboard")
     return {"ok": True}
 
 
 @router.post("/projects/{name:path}/resume")
 async def resume_project(name: str, request: Request) -> dict[str, Any]:
+    """Let a paused project go on."""
     await wd_of(request).resume_project(name, "dashboard")
     return {"ok": True}
 
 
 @router.put("/projects/{name:path}")
 async def set_project_budget(name: str, body: ProjectBudget, request: Request) -> dict[str, Any]:
+    """Set a project's daily budget in US dollars. 0 is no limit, null follows the default."""
     usd = None if body.daily_budget_usd is None else _number("project_daily_budget_usd", body.daily_budget_usd)
     await wd_of(request).set_project_budget(name, usd, "dashboard")
     return {"ok": True}
@@ -1213,6 +1235,7 @@ async def answer_approval(approval_id: str, body: ApprovalAnswer, request: Reque
 
 @router.post("/alerts/test")
 async def test_alert(request: Request) -> dict[str, Any]:
+    """Send a test alert to every channel that is set up."""
     wd = wd_of(request)
     if not wd.channels():
         raise HTTPException(400, "No alert channel configured yet")
@@ -1255,6 +1278,7 @@ async def telegram_detect(body: DetectBody, request: Request) -> dict[str, Any]:
 
 @router.get("/alerts/log")
 async def alerts_log(request: Request) -> list[dict[str, Any]]:
+    """The last 100 alerts, and whether each was delivered."""
     return await wd_of(request).repo.list_alert_logs(100)
 
 
@@ -1264,6 +1288,7 @@ class FeedbackBody(BaseModel):
 
 @router.post("/signals/{signal_id}/feedback")
 async def feedback(signal_id: str, body: FeedbackBody, request: Request) -> dict[str, Any]:
+    """Say whether a stop was right: correct, incorrect, or null to take it back."""
     if body.value not in (None, "correct", "incorrect"):
         raise HTTPException(400, "value must be correct, incorrect or null")
     await wd_of(request).feedback(signal_id, body.value, "dashboard")
@@ -1272,6 +1297,7 @@ async def feedback(signal_id: str, body: FeedbackBody, request: Request) -> dict
 
 @router.get("/audit")
 async def audit(request: Request) -> dict[str, Any]:
+    """The last 200 audit records, and whether the chain of hashes is unbroken."""
     repo = wd_of(request).repo
     entries = await repo.list_audit(200)
     last = max(entries, key=lambda e: e["seq"]) if entries else None
@@ -1340,6 +1366,7 @@ def slug_name(text: str) -> str:
 
 @router.get("/events")
 async def events(request: Request) -> StreamingResponse:
+    """A live stream (Server-Sent Events) of what happens. It ends when Haltdog stops; connect again."""
     wd = wd_of(request)
     q = wd.subscribe()
 
@@ -1368,6 +1395,7 @@ class DemoBody(BaseModel):
 
 @router.post("/demo/start")
 async def demo_start(request: Request, body: DemoBody | None = None) -> dict[str, Any]:
+    """Play the demo with simulated agents: loop, burn, chatter, danger or healthy. Costs nothing."""
     body = body or DemoBody()  # a bare POST runs the default loop scenario
     demo = request.app.state.demo
     if demo is None:
@@ -1378,6 +1406,7 @@ async def demo_start(request: Request, body: DemoBody | None = None) -> dict[str
 
 @router.get("/demo/last")
 async def demo_last(request: Request) -> dict[str, Any]:
+    """The last demo's result."""
     demo = request.app.state.demo
     return {"running": bool(demo and demo.running), "summary": demo.last if demo else {}, "log": demo.log if demo else []}
 
@@ -1390,6 +1419,7 @@ def _card_size(size: str) -> str:
 
 @router.get("/reports/incident/{signal_id}.svg")
 async def incident_card(signal_id: str, request: Request, show_agent: bool = False, size: str = "link") -> Response:
+    """One stop as a picture to share. No prompts, commands or paths."""
     wd = wd_of(request)
     sig = await wd.repo.get_signal(signal_id)
     if not sig:
@@ -1454,6 +1484,7 @@ async def report_badge(request: Request, days: int = 30) -> Response:
 
 @router.get("/reports/summary.svg")
 async def summary_card(request: Request, days: int = 7, size: str = "link") -> Response:
+    """The last days as a picture to share. Numbers only."""
     wd = wd_of(request)
     rows = await wd.repo.meter_range(_days(max(1, min(days, 90))))
     since = now_ms() - days * 86_400_000
@@ -1500,6 +1531,7 @@ async def month_report(request: Request, month: str = "", format: str = "json") 
 
 @router.post("/reports/weekly/send")
 async def weekly_send(request: Request) -> dict[str, Any]:
+    """Send the weekly agent health report to the alert channels now."""
     wd = wd_of(request)
     if not wd.channels():
         raise HTTPException(409, "Connect Telegram or a webhook on the Alerts page first.")
