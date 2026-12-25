@@ -598,6 +598,36 @@ def _unreadable(raw: str) -> tuple[str, str, str] | None:
     return _deny_found("it could not be fully checked and looks destructive") if danger.looks_destructive(raw) else None
 
 
+def _say(out: dict[str, Any] | None, stdout: TextIO) -> int:
+    if out:
+        stdout.write(json.dumps(out))
+        stdout.flush()
+    return 0
+
+
+def session_start(event: dict[str, Any], env: Any = None, check: Any = None) -> dict[str, Any] | None:
+    """Claude Code, start of a session: when its model calls go to a Haltdog that isn't answering, say so to the
+    person (they would only see connection errors) and how to start it or go direct. Silent otherwise; never blocks."""
+    from urllib.parse import urlsplit
+
+    from .failopen import healthy
+
+    env = os.environ if env is None else env
+    base = str(env.get("ANTHROPIC_BASE_URL") or "")
+    parts = urlsplit(base)
+    if not parts.hostname or not parts.path.rstrip("/").endswith("/anthropic"):
+        return None  # not sent through Haltdog
+    if (check or healthy)(base):
+        return None
+    where = f"{parts.scheme}://{parts.netloc}"
+    local = parts.hostname in ("127.0.0.1", "localhost", "::1")
+    start = (f"start it with `{brand.SLUG} service install` (or `npx -y {brand.SLUG} service install`)" if local
+             else f"start it on the computer at {parts.hostname}")
+    return {"systemMessage": f"{brand.NAME} isn't answering at {where}, and Claude Code sends its model calls there, "
+                             f"so they will fail. To fix: {start}. To go direct instead: "
+                             f"`{brand.SLUG} {'setup' if local else 'join'} --undo`."}
+
+
 def main(stdin: TextIO | None = None, stdout: TextIO | None = None, stderr: TextIO | None = None) -> int:
     stdin = stdin or sys.stdin
     stdout = stdout or sys.stdout
@@ -606,6 +636,8 @@ def main(stdin: TextIO | None = None, stdout: TextIO | None = None, stderr: Text
     try:
         raw = stdin.read()
         event = json.loads(raw or "{}")
+        if isinstance(event, dict) and event.get("hook_event_name") == "SessionStart":
+            return _say(session_start(event), stdout)
         out = decide(event, guarded_patterns(), allowed_domains()) if isinstance(event, dict) else None
     except Exception:  # fail open, unless the call plainly looks dangerous
         try:

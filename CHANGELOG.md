@@ -56,6 +56,11 @@
 - **Fallback models** (H2, off until set): `fallback_models: {"claude-opus-5-6": "claude-sonnet-5-6"}` sends a
   failing model's calls to another one, while its breaker is open and, once per call, when the provider answers
   with an overload or server error before sending anything back. The answer carries `x-haltdog-fallback-model`.
+- **Claude Code says why when Haltdog isn't running.** Its calls go through Haltdog after setup, so with Haltdog
+  stopped it only showed connection errors. Setup now adds a SessionStart hook (beside the PreToolUse one; undo
+  takes both out): when the Haltdog its calls go to doesn't answer, the session opens with a message saying so,
+  how to start it (`haltdog service install`) and how to go direct (`haltdog setup --undo`, or `join --undo` on
+  another computer). Silent when Haltdog answers; it checks in 150 ms and never blocks.
 
 ### Fixed
 

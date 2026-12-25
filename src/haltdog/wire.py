@@ -156,6 +156,10 @@ class Wiring:
         pre = hooks.setdefault("PreToolUse", []) if isinstance(hooks, dict) else None
         if isinstance(pre, list) and not _refresh_hooks(pre, hook_command()):
             pre.append({"matcher": "*", "hooks": [{"type": "command", "command": hook_command(), "timeout": 10}]})
+        # at the start of a session, says so when Haltdog isn't answering (Claude Code's calls would fail unexplained)
+        start = hooks.setdefault("SessionStart", []) if isinstance(hooks, dict) else None
+        if isinstance(start, list) and not _refresh_hooks(start, hook_command()):
+            start.append({"hooks": [{"type": "command", "command": hook_command(), "timeout": 5}]})
         self._write("Claude Code", path, json.dumps(data, indent=2, ensure_ascii=False) + "\n",
                     f"calls go through {self.base}; dangerous commands are checked before they run")
 
@@ -403,7 +407,7 @@ def _take_out(tool: str, target: Path, current: str, before: str | None, bases: 
                         env.pop("ANTHROPIC_CUSTOM_HEADERS", None)
                 if not env and "env" not in old:
                     data.pop("env", None)
-            events = ["PreToolUse"]
+            events = ["PreToolUse", "SessionStart"]
         else:
             events = list(CURSOR_EVENTS if tool == "Cursor" else WINDSURF_EVENTS)
         hooks, old_hooks = data.get("hooks"), old.get("hooks") if isinstance(old.get("hooks"), dict) else {}

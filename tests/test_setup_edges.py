@@ -34,7 +34,8 @@ def test_existing_hooks_and_settings_are_kept(tmp_path):
     s = _read(home)
     assert s["env"]["OPENAI_BASE_URL"] == "http://127.0.0.1:9000/v1"  # theirs, untouched
     assert s["env"]["ANTHROPIC_BASE_URL"] == f"{BASE}/anthropic"
-    assert s["hooks"]["SessionStart"] == MINE["hooks"]["SessionStart"]
+    start = s["hooks"]["SessionStart"]  # theirs first and untouched; ours says when Haltdog isn't answering
+    assert start[0] == MINE["hooks"]["SessionStart"][0] and start[1]["hooks"][0]["command"].endswith("haltdog hook")
     pre = s["hooks"]["PreToolUse"]
     assert pre[0] == MINE["hooks"]["PreToolUse"][0] and "haltdog" in pre[1]["hooks"][0]["command"]
     assert s["permissions"] == MINE["permissions"]
