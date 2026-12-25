@@ -625,7 +625,7 @@ async def test_d3bp103_every_sqlite_connection_writes_with_synchronous_normal(tm
 
 
 # ---------------------------------------------------------------------------------------------- D3B-P2-01/02
-def test_d3bp201_a_taken_port_is_said_plainly(monkeypatch, capsys):
+def test_d3bp201_a_taken_port_is_said_plainly(monkeypatch, capsys, tmp_path):
     import socket
 
     from haltdog.__main__ import main as cli
@@ -634,6 +634,7 @@ def test_d3bp201_a_taken_port_is_said_plainly(monkeypatch, capsys):
     s.bind(("127.0.0.1", 0))
     s.listen()
     port = s.getsockname()[1]
+    monkeypatch.setenv("HALTDOG_DATA_DIR", str(tmp_path))  # not the real one of whoever runs the tests
     monkeypatch.setenv("HALTDOG_PORT", str(port))
     try:
         with pytest.raises(SystemExit) as e:
