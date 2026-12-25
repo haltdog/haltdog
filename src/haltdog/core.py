@@ -1892,9 +1892,10 @@ class Watchdog:
         info = ctx.request
         out = min(info.max_output or self._UNSAID_OUTPUT, 128_000)
         tokens = max(info.input_tokens_guess or info.total_chars // 4, 1)
-        raw, _ = pricing.cost_usd(info.model, input_tokens=tokens, output_tokens=out, extra=self.price_extra)
-        raw_in, _ = pricing.cost_usd(info.model, input_tokens=tokens, extra=self.price_extra)
-        per_out, _ = pricing.cost_usd(info.model, output_tokens=1_000_000, extra=self.price_extra)
+        times = pricing.rate(info.model, info.tier, info.geo)
+        raw, _ = pricing.cost_usd(info.model, input_tokens=tokens, output_tokens=out, times=times, extra=self.price_extra)
+        raw_in, _ = pricing.cost_usd(info.model, input_tokens=tokens, times=times, extra=self.price_extra)
+        per_out, _ = pricing.cost_usd(info.model, output_tokens=1_000_000, times=times, extra=self.price_extra)
         per_out /= 1_000_000
         avg = self.call_cost.get(ctx.actor_id)
         typical = max(avg, min(raw, max(avg * 2, 0.0005))) if avg else raw
@@ -1904,7 +1905,7 @@ class Watchdog:
         seen = min(self.seen_input.get(ctx.session_id, 0), tokens)
         if seen:
             fresh, _ = pricing.cost_usd(info.model, input_tokens=tokens - seen, cache_read_tokens=seen,
-                                        extra=self.price_extra)
+                                        times=times, extra=self.price_extra)
             worst_in = min(raw_in, fresh)
         else:
             worst_in = raw_in
@@ -2578,7 +2579,9 @@ class Watchdog:
         cost, estimated = pricing.cost_usd(model, input_tokens=u.input_tokens, output_tokens=u.output_tokens,
                                            cache_read_tokens=u.cache_read_tokens,
                                            cache_write_tokens=u.cache_write_tokens,
-                                           cache_write_1h_tokens=u.cache_write_1h_tokens, extra=self.price_extra)
+                                           cache_write_1h_tokens=u.cache_write_1h_tokens, searches=u.searches,
+                                           times=pricing.rate(model, u.tier or ctx.request.tier, u.geo or ctx.request.geo),
+                                           extra=self.price_extra)
         estimated = estimated or not u.reported
         if status >= 400 and not u.reported:
             cost = 0.0

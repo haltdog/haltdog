@@ -85,6 +85,8 @@ class RequestInfo:
     max_output: int = 0  # the most output tokens the call asked for (max_tokens and the like), 0 when it did not say
     input_tokens_guess: int = 0  # about how many tokens the request is (see token_guess)
     cache_1h: bool = False  # asks Anthropic to keep a cache for an hour: its writes cost twice the input price
+    tier: str = ""  # how fast it asks to be served, when it says (Claude Code's /fast, OpenAI's service_tier)
+    geo: str = ""  # Anthropic's inference_geo: "us" costs a tenth more
 
     @property
     def conversation_key(self) -> str:
@@ -283,6 +285,8 @@ def parse_request(protocol: str, path: str, query: str, body: bytes) -> RequestI
     info.end_user = _end_user(data)
     info.customer = _end_user(data, person_only=True)
     info.max_output = _max_output(data)
+    info.tier = _str(data.get("speed") if protocol == "anthropic" else data.get("service_tier")) or ""
+    info.geo = (_str(data.get("inference_geo")) or "") if protocol == "anthropic" else ""
     try:
         _parse_body(info, protocol, kind, path, data)
     except Exception:  # noqa: BLE001 - keep what was read; the gate still runs on it
@@ -553,7 +557,10 @@ class Usage:
     output_tokens: int = 0
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
-    cache_write_1h_tokens: int = 0  # of the cache writes, those kept an hour (Anthropic: twice the input price)
+    cache_write_1h_tokens: int = 0  # of the cache writes, those kept long (an hour at Anthropic, 12 at OpenAI)
+    searches: int = 0  # web searches the provider made itself, charged on top of the tokens
+    tier: str = ""  # how the provider says it served the call ("fast", "standard", "priority", "flex", ...)
+    geo: str = ""
     reported: bool = False  # True when the upstream told us (not estimated)
 
 
@@ -643,6 +650,7 @@ class ResponseAccumulator:
             self._responses_final(data)
         elif self.protocol == "openai":
             self.model = data.get("model")
+            self.usage.tier = _str(data.get("service_tier")) or ""
             for ch in _dicts(data.get("choices")):
                 msg = _dict(ch.get("message"))
                 if msg.get("content"):
@@ -716,6 +724,7 @@ class ResponseAccumulator:
                 err = data["error"]
                 self.error = err.get("type", "error") if isinstance(err, dict) else str(err)
             self.model = data.get("model") or self.model
+            self.usage.tier = _str(data.get("service_tier")) or self.usage.tier
             for ch in _dicts(data.get("choices")):
                 d = _dict(ch.get("delta"))
                 if d.get("reasoning_content") or d.get("reasoning"):
@@ -766,6 +775,9 @@ class ResponseAccumulator:
                                                    self.usage.cache_write_tokens)
         if "output_tokens" in u:
             self.usage.output_tokens = _tokens(u.get("output_tokens"))
+        self.usage.searches = _tokens(_dict(u.get("server_tool_use")).get("web_search_requests")) or self.usage.searches
+        self.usage.tier = _str(u.get("speed")) or self.usage.tier
+        self.usage.geo = _str(u.get("inference_geo")) or self.usage.geo
 
     def _openai_usage(self, u: dict[str, Any] | None) -> None:
         if not u or not isinstance(u, dict):
@@ -774,13 +786,21 @@ class ResponseAccumulator:
         prompt = _tokens(u.get("prompt_tokens") or u.get("input_tokens"))
         details = _dict(u.get("prompt_tokens_details") or u.get("input_tokens_details"))
         cached = _tokens(details.get("cached_tokens") or u.get("prompt_cache_hit_tokens"))
+        written = min(_tokens(details.get("cache_write_tokens")), max(0, prompt - cached))  # GPT-5.6 on: in the prompt
         self.usage.cache_read_tokens = cached
-        self.usage.input_tokens = max(0, prompt - cached)
+        self.usage.cache_write_tokens = written
+        self.usage.cache_write_1h_tokens = min(
+            _tokens(_dict(details.get("cache_write_tokens_details")).get("ttl_12h_tokens")), written)
+        self.usage.input_tokens = max(0, prompt - cached - written)
         self.usage.output_tokens = _tokens(u.get("completion_tokens") or u.get("output_tokens"))
 
     def _responses_final(self, data: dict[str, Any], text: bool = True) -> None:
         self.model = data.get("model") or self.model
         self.stop_reason = data.get("status") or self.stop_reason
+        self.usage.tier = _str(data.get("service_tier")) or self.usage.tier
+        # one `web_search_call` can also open a page it found, which is not charged
+        self.usage.searches = sum(1 for i in _dicts(data.get("output")) if i.get("type") == "web_search_call"
+                                  and _dict(i.get("action")).get("type", "search") == "search")
         known = {c.id for c in self.tool_calls}
         for item in _dicts(data.get("output")):
             call = responses_call(item)

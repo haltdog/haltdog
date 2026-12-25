@@ -96,6 +96,11 @@
 
 ### Fixed
 
+- **Prices brought up to date, so budgets stop where they should.** The GPT-6 models Codex uses (Astra, Sol, Terra,
+  Luna) and GPT-5.3-Codex were costed at the price for unknown models: Astra at about a third of what it costs, Luna at
+  thirty times. Haiku 5.5 costs five times as much above 100,000 prompt tokens, and Opus 4 and 4.1 three times what was
+  counted. Now also counted as charged: fast mode (Claude Code's `/fast` costs twice as much), OpenAI's Fast, Ultrafast
+  and Flex tiers and its cache writes (GPT-5.6 on), US-only inference, and the web searches a provider makes itself.
 - **Behind a company's proxy agents keep their models.** `haltdog setup` pointed Claude Code and Codex at this
   computer, and they sent those calls to the proxy, which can't reach it: every call failed. Setup now adds Haltdog to
   `NO_PROXY` in each tool's own settings (undo takes it out; `haltdog env` and the framework adapters do the same),

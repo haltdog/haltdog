@@ -1,8 +1,12 @@
 """Price table (USD per million tokens) and cost calculation.
 
-Anthropic prices were read from platform.claude.com/docs/en/about-claude/pricing on 2026-12-22.
-OpenAI prices (Standard tier) were read from developers.openai.com/api/docs/pricing on 2026-12-23: above
-272,000 prompt tokens the GPT-5.4 to 5.6 models charge their long-context rates for the whole request.
+Anthropic prices were read from platform.claude.com/docs/en/about-claude/pricing on 2026-12-25: Haiku 5.5 charges
+five times as much for a request above 100,000 prompt tokens.
+OpenAI prices (Standard tier) were read from developers.openai.com/api/docs/pricing on 2026-12-25: above
+272,000 prompt tokens the GPT-5.4 to 6.3 models charge their long-context rates for the whole request, and from
+GPT-5.6 on writing the cache costs 1.25 times the input price (2.5 times when it is kept 12 hours).
+``rate`` adds what the way a call is served does to its price (Fast mode, OpenAI's Flex and Ultrafast, US-only
+inference), and a web search the provider makes costs US$0.01.
 Gemini prices (paid tier, text) were read from aistudio.google.com/docs/pricing on 2026-12-23; Gemini 3.1 Pro
 charges more above 200,000 prompt tokens and Gemini 3.8 Flash doubles its prices on 2027-01-01. Cache storage
 fees (Gemini) are not per call and are not counted.
@@ -42,13 +46,20 @@ class Price:
     offpeak_factor: float = 1.0  # multiplier outside the provider's peak hours (DeepSeek: 0.5)
     long_above: int = 0  # prompt tokens (input + cache) above which `long` prices apply to the whole call
     long: Price | None = None
+    kept_write: float = 2.0  # a cache write kept long (Anthropic an hour, OpenAI 12), as a multiple of ``input``
     changes_on: str = ""  # ISO date (UTC) from which `changed` prices apply
     changed: Price | None = None
 
 
 def _long(short: Price, above: int, inp: float, out: float, cache: float) -> Price:
-    return Price(short.input, short.output, short.cache_read, short.cache_write, long_above=above,
-                 long=Price(inp, out, cache, inp))
+    return replace(short, long_above=above, long=Price(inp, out, cache, inp * short.cache_write / short.input,
+                                                       kept_write=short.kept_write))
+
+
+def _gpt(inp: float, out: float, cache: float) -> Price:
+    """An OpenAI model from GPT-5.6 on: above 272,000 prompt tokens twice the input price and half as much again
+    for output; writes to its cache are charged."""
+    return _long(Price(inp, out, cache, inp * 1.25, kept_write=2.5), 272_000, inp * 2, out * 1.5, cache * 2)
 
 
 # Longest prefix wins, so "claude-opus-5-6" matches before "claude-opus".
@@ -59,13 +70,20 @@ PRICES: dict[str, Price] = {
     "claude-opus-5-6": Price(4, 20, 0.20, 5),
     "claude-opus-5-5": Price(4, 20, 0.20, 5),
     "claude-opus-5": Price(5, 25, 0.50, 6.25),
-    "claude-opus-4": Price(5, 25, 0.50, 6.25),
+    "claude-opus-4-8": Price(5, 25, 0.50, 6.25),
+    "claude-opus-4-7": Price(5, 25, 0.50, 6.25),
+    "claude-opus-4-6": Price(5, 25, 0.50, 6.25),
+    "claude-opus-4-5": Price(5, 25, 0.50, 6.25),
+    "claude-opus-4": Price(15, 75, 1.50, 18.75),  # Opus 4 and 4.1
     "claude-sonnet-5-6": Price(2, 10, 0.10, 2.5),
     "claude-sonnet-5-5": Price(2, 10, 0.10, 2.5),
     "claude-sonnet-5": Price(2, 10, 0.20, 2.5),
     "claude-sonnet-4": Price(3, 15, 0.30, 3.75),
-    "claude-haiku-5-5": Price(0.10, 0.50, 0.01, 0.125),
+    "claude-haiku-5-5": _long(Price(0.10, 0.50, 0.01, 0.125), 100_000, 0.50, 2.50, 0.05),
     "claude-haiku-4": Price(1, 5, 0.10, 1.25),
+    "claude-mythos-5-2": Price(8, 40, 0.20, 10),
+    "claude-mythos-5-1": Price(10, 50, 0.25, 12.5),
+    "claude-mythos-5": Price(10, 50, 1.0, 12.5),
     # Claude 3 models (D4B1-P1-09): no longer on the price page; their last published prices. Costed by family
     # before, claude-3-5-haiku-20241022 took Haiku 5.5's price and looked eight times cheaper than it is.
     "claude-3-7-sonnet": Price(3, 15, 0.30, 3.75, verified=False),
@@ -82,16 +100,28 @@ PRICES: dict[str, Price] = {
     "deepseek-chat": Price(0.30, 1.20, 0.006, 0.30, verified=False, offpeak_factor=0.5),
     "deepseek-reasoner": Price(0.30, 1.20, 0.006, 0.30, verified=False, offpeak_factor=0.5),
     "deepseek": Price(0.30, 1.20, 0.006, 0.30, verified=False, offpeak_factor=0.5),
-    # OpenAI, Standard tier. Cached input as listed; OpenAI reports no cache writes, so they cost the input price.
-    "gpt-5.6-sol": _long(Price(5.00, 30.00, 0.50, 5.00), 272_000, 10.00, 45.00, 1.00),
-    "gpt-5.6-terra": _long(Price(2.00, 12.00, 0.20, 2.00), 272_000, 4.00, 18.00, 0.40),
-    "gpt-5.6-luna": _long(Price(0.20, 1.20, 0.02, 0.20), 272_000, 0.40, 1.80, 0.04),
+    # OpenAI, Standard tier: the newest of each size first (a size without a version in the table is costed as that).
+    # Before GPT-5.6 a cache write is not charged on its own, so it costs the input price.
+    "gpt-6.3-astra": _gpt(8.00, 40.00, 0.40),
+    "gpt-6.2-astra": _gpt(8.00, 40.00, 0.40),
+    "gpt-6-astra": _gpt(10.00, 50.00, 1.00),
+    "gpt-6.2-sol": _gpt(2.00, 10.00, 0.10),
+    "gpt-6.1-sol": _gpt(2.00, 10.00, 0.10),
+    "gpt-6-sol": _gpt(2.00, 10.00, 0.20),
+    "gpt-6.1-terra": _gpt(1.00, 5.00, 0.05),
+    "gpt-6-luna": _gpt(0.10, 0.50, 0.01),
+    "gpt-6.2-cyber": _gpt(40.00, 200.00, 2.00),
+    "gpt-6-cyber": _gpt(20.00, 100.00, 2.00),
+    "gpt-5.6-sol": _gpt(5.00, 30.00, 0.50),
+    "gpt-5.6-terra": _gpt(2.00, 12.00, 0.20),
+    "gpt-5.6-luna": _gpt(0.20, 1.20, 0.02),
     "gpt-5.5": _long(Price(5.00, 30.00, 0.50, 5.00), 272_000, 10.00, 45.00, 1.00),
     "gpt-5.5-pro": _long(Price(30.00, 180.00, 30.00, 30.00), 272_000, 60.00, 270.00, 60.00),
     "gpt-5.4": _long(Price(2.50, 15.00, 0.25, 2.50), 272_000, 5.00, 22.50, 0.50),
     "gpt-5.4-pro": _long(Price(30.00, 180.00, 30.00, 30.00), 272_000, 60.00, 270.00, 60.00),
     "gpt-5.4-mini": Price(0.75, 4.50, 0.075, 0.75),
     "gpt-5.4-nano": Price(0.20, 1.25, 0.02, 0.20),
+    "gpt-5.3-codex": Price(1.75, 14.00, 0.175, 1.75),
     "gpt-5.2": Price(1.75, 14.00, 0.175, 1.75),
     "gpt-5.2-pro": Price(21.00, 168.00, 21.00, 21.00),
     "gpt-5.1": Price(1.25, 10.00, 0.125, 1.25),
@@ -131,6 +161,8 @@ PRICES: dict[str, Price] = {
 }
 
 FALLBACK = Price(3, 15, 0.30, 3.75, verified=False)
+_GPT_SIZES = ("-astra", "-sol", "-terra", "-luna", "-cyber")
+WEB_SEARCH_USD = 0.01  # one search made by the provider's own tool (Anthropic and OpenAI: US$10 per 1,000)
 FREE = Price(0, 0, 0, 0)  # a router's free variant (OpenRouter's model:free) costs nothing (D4B1-P1-09)
 
 # DeepSeek's peak windows, UTC: (weekday Mon=0..Fri=4, start hour inclusive, end hour exclusive)
@@ -198,7 +230,9 @@ def _match(model: str | None, extra: dict[str, Any] | None) -> tuple[str, Price]
             return best, table[best]
     # Anthropic models are sometimes addressed with a date suffix or an alias (claude-opus-latest): costed as the
     # family's newest, and marked estimated (D4B1-P1-09), as the model may be an older one priced differently
-    for family in ("fable", "opus", "sonnet", "haiku"):
+    # (a new GPT version of a size the table has, gpt-7-sol, the same way)
+    families = ("fable", "opus", "sonnet", "haiku", "mythos") if not name.startswith("gpt-") else _GPT_SIZES
+    for family in families:
         if family in name:
             for prefix, price in table.items():
                 if family in prefix:
@@ -232,26 +266,49 @@ def prices_from(overrides: dict[str, Any] | None) -> dict[str, Price]:
     return out
 
 
+_OPENAI = re.compile(r"gpt-(?!oss)|o\d")
+# Ultrafast on GPT-6.2 costs 3 times Standard until the end of February 2027, and 6 times from then on
+_ULTRAFAST_OFFER = ("gpt-6.2", "2027-03-01")
+
+
+def rate(model: str | None, tier: str = "", geo: str = "", when: datetime | None = None) -> float:
+    """How many times the list price a call costs for the way it is served: ``tier`` is Anthropic's speed ("fast")
+    or OpenAI's service tier ("fast" or "priority", "ultrafast", "flex"), ``geo`` Anthropic's inference_geo. Claude
+    Code's /fast costs twice as much: counted at the list price, a budget let twice its amount through."""
+    name = canonical(model)
+    if name.startswith("claude-"):
+        return (2.0 if tier == "fast" else 1.0) * (1.1 if geo == "us" else 1.0)
+    if not _OPENAI.match(name):  # another provider's tiers have other prices (Groq's flex costs the same)
+        return 1.0
+    if tier in ("fast", "priority"):
+        return 2.5 if name.startswith("gpt-5.5") else 2.0
+    if tier == "ultrafast":
+        day = (when or datetime.now(timezone.utc)).astimezone(timezone.utc).date().isoformat()
+        return 3.0 if name.startswith(_ULTRAFAST_OFFER[0]) and day < _ULTRAFAST_OFFER[1] else 6.0
+    return 0.5 if tier == "flex" else 1.0
+
+
 def cost_usd(model: str | None, *, input_tokens: int = 0, output_tokens: int = 0, cache_read_tokens: int = 0,
-             cache_write_tokens: int = 0, cache_write_1h_tokens: int = 0, extra: dict[str, Any] | None = None,
-             when: datetime | None = None) -> tuple[float, bool]:
+             cache_write_tokens: int = 0, cache_write_1h_tokens: int = 0, searches: int = 0, times: float = 1.0,
+             extra: dict[str, Any] | None = None, when: datetime | None = None) -> tuple[float, bool]:
     """Return (cost, estimated). ``input_tokens`` excludes cache reads and writes (Anthropic convention).
-    ``cache_write_1h_tokens`` are the part of ``cache_write_tokens`` kept for an hour, at twice the input price."""
+    ``cache_write_1h_tokens`` are the part of ``cache_write_tokens`` kept long (an hour at Anthropic, 12 at
+    OpenAI), ``searches`` the web searches the provider made, ``times`` what ``rate`` says."""
     p = lookup(model, extra)
     if p.changed is not None and p.changes_on:
         day = (when or datetime.now(timezone.utc)).astimezone(timezone.utc).date().isoformat()
         if day >= p.changes_on:
             p = p.changed
     if p.long is not None and p.long_above and input_tokens + cache_read_tokens + cache_write_tokens > p.long_above:
-        p = Price(p.long.input, p.long.output, p.long.cache_read, p.long.cache_write, p.verified, p.offpeak_factor)
+        p = replace(p.long, verified=p.verified, offpeak_factor=p.offpeak_factor)
     hour = max(0, min(cache_write_1h_tokens, cache_write_tokens))
     total = (
         input_tokens * p.input
         + output_tokens * p.output
         + cache_read_tokens * p.cache_read
         + (cache_write_tokens - hour) * p.cache_write
-        + hour * p.input * 2
-    ) / 1_000_000
+        + hour * p.input * p.kept_write
+    ) / 1_000_000 * times
     if p.offpeak_factor != 1.0 and not is_peak(when):
         total *= p.offpeak_factor
-    return round(total, 8), not p.verified
+    return round(total + searches * WEB_SEARCH_USD, 8), not p.verified
