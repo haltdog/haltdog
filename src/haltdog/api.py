@@ -1154,10 +1154,18 @@ async def audit_export(request: Request, format: str = "csv", days: int = 0, pro
     """The audit log with every record's SHA-256 chain hash, for an auditor. days=0 is the whole log;
     check a file offline with `haltdog audit verify FILE`. Records hold no prompt text. project=NAME keeps only the
     records that name that project (for a client's auditor, D3-P1-09); each one still checks out on its own."""
-    if format not in ("csv", "json"):
-        raise HTTPException(400, "format must be csv or json")
+    if format not in ("csv", "json", "bundle"):
+        raise HTTPException(400, "format must be csv, json or bundle")
     if not 0 <= days <= 3650:
         raise HTTPException(400, "days must be between 0 and 3650")
+    if format == "bundle":  # R3-04: the evidence bundle (ZIP) for an auditor
+        if project.strip():
+            raise HTTPException(400, "an evidence bundle covers the whole log; leave out project")
+        from .report.bundle import make as make_bundle
+        data = await make_bundle(wd_of(request), days)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d")
+        return Response(data, media_type="application/zip", headers={
+            "content-disposition": f'attachment; filename="{brand.SLUG}-evidence-{stamp}.zip"'})
     project = project.strip()[:100]
     rows = await wd_of(request).repo.audit_rows(now_ms() - days * 86_400_000 if days else None)
     check = auditlog.verify_rows(rows)  # the whole log (or slice) is checked before anything is left out

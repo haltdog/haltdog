@@ -363,3 +363,130 @@ def test_r302_dashboard_copy_post_text_and_the_14_day_rule():
     assert "const HINT_DAYS = 14;" in js and '"hd-hint-snooze-"' in js and "afterShare(shareHint)" in js
     assert "/reports/badge.svg" in js and '<div id="share-hint"></div>' in js
     assert js.count("hintBanner(") >= 3  # the Overview note and the one after a share are the same component
+
+
+# ---------------------------------------------------------------------------------------------- R3-04
+import io  # noqa: E402
+import types  # noqa: E402
+import zipfile  # noqa: E402
+
+from haltdog import auditlog  # noqa: E402
+from haltdog import policy as policy_mod  # noqa: E402
+from haltdog.report import bundle  # noqa: E402
+
+
+async def _with_records(app, client):
+    await client.post("/api/v1/panic", json={"on": True})
+    await client.post("/api/v1/panic", json={"on": False})
+    await client.put("/api/v1/settings", json={"daily_budget_usd": 25})
+    await app.state.wd.drain()
+
+
+async def test_r304_bundle_from_the_dashboard_and_verified(tmp_path):
+    async with running_app(tmp_path, _OK) as (app, client):
+        await _with_records(app, client)
+        r = await client.get("/api/v1/audit/export?format=bundle&days=30")
+        assert r.status_code == 200 and r.headers["content-type"] == "application/zip"
+        assert "haltdog-evidence-" in r.headers["content-disposition"]
+        data = r.content
+        assert (await client.get("/api/v1/audit/export?format=bundle&project=acme")).status_code == 400
+    z = zipfile.ZipFile(io.BytesIO(data))
+    assert sorted(z.namelist()) == sorted([*bundle.FILES, "manifest.json"])
+    manifest = json.loads(z.read("manifest.json"))
+    assert set(manifest["files"]) == set(bundle.FILES) and manifest["hmac"] and manifest["chain_ok"]
+    snap = json.loads(z.read("policy-snapshot.json"))
+    assert snap["schema"] == policy_mod.SCHEMA and snap["settings"]["daily_budget_usd"] == 25
+    assert "webhook_url" not in json.dumps(snap) and "telegram" not in json.dumps(snap)
+    head = json.loads(z.read("audit-head.json"))
+    rows = json.loads(z.read("audit.json"))["entries"]
+    assert head["seq"] == rows[-1]["seq"] and head["hash"] == rows[-1]["hash"] and head["hmac"]
+    assert "not a certification" in z.read("controls.md").decode()
+    html = z.read("summary.html").decode()
+    assert "Hash chain" in html and "global_pause" in html and "<script" not in html
+    key = auditlog.audit_key(tmp_path)
+    res = bundle.verify(data, key)
+    assert res["ok"] and res["records"] == len(rows), res
+    assert not bundle.verify(data, b"x" * 32)["ok"]  # another computer's key: not vouched for
+    assert not bundle.verify(data, None)["ok"]
+
+
+def _rezip(data, name, change):
+    src = zipfile.ZipFile(io.BytesIO(data))
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as z:
+        for n in src.namelist():
+            body = src.read(n)
+            z.writestr(n, change(body) if n == name else body)
+    return out.getvalue()
+
+
+def test_r304_tampering_is_caught(tmp_path):
+    key = b"k" * 32
+    rows, prev = [], "0" * 64
+    for i, ev in enumerate(["global_pause", "settings_changed", "rule_changed"], start=1):
+        h = auditlog.chain_hash(prev, 1000 + i, "dashboard", ev, {"n": i})
+        rows.append({"seq": i, "ts_ms": 1000 + i, "who": "dashboard", "event": ev, "detail": {"n": i},
+                     "prev_hash": prev, "hash": h})
+        prev = h
+    snap = policy_mod.snapshot(types.SimpleNamespace(mode="enforce", daily_budget_usd=50))
+    data = bundle.build(rows, snap, key, days=30, made_ms=1_766_620_800_000)
+    assert bundle.verify(data, key)["ok"]
+    changed = _rezip(data, "summary.html", lambda b: b.replace(b"Hash chain", b"Hash chian"))
+    assert "summary.html was changed" in " ".join(bundle.verify(changed, key)["problems"])
+    cut = _rezip(data, "audit.json", lambda b: json.dumps({**json.loads(b), "entries": json.loads(b)["entries"][:2]}).encode())
+    probs = " ".join(bundle.verify(cut, key)["problems"])
+    assert "audit.json was changed" in probs and "cut short" in probs
+    added = io.BytesIO(data)
+    with zipfile.ZipFile(added, "a") as z:
+        z.writestr("extra.txt", "x")
+    assert "extra.txt is in the ZIP but not in the manifest" in bundle.verify(added.getvalue(), key)["problems"]
+    assert not bundle.verify(b"not a zip", key)["ok"]
+
+
+def test_r304_cli_bundle_verify_and_head_file(tmp_path, monkeypatch, capsys):
+    from haltdog.__main__ import main
+
+    key = auditlog.audit_key(tmp_path, create=True)
+    rows, prev = [], "0" * 64
+    for i in (1, 2):
+        h = auditlog.chain_hash(prev, i, "system", "settings_changed", {"i": i})
+        rows.append({"seq": i, "ts_ms": i, "who": "system", "event": "settings_changed", "detail": {"i": i},
+                     "prev_hash": prev, "hash": h})
+        prev = h
+    out = tmp_path / "b.zip"
+    out.write_bytes(bundle.build(rows, {"fingerprint": "f"}, key, days=30))
+    monkeypatch.setenv("HALTDOG_DATA_DIR", str(tmp_path))
+    with pytest.raises(SystemExit) as ex:
+        main(["audit", "verify", str(out)])
+    assert ex.value.code == 0 and "OK: evidence bundle intact, 2 audit records" in capsys.readouterr().out
+    z = zipfile.ZipFile(out)
+    (tmp_path / "audit.csv").write_bytes(z.read("audit.csv"))
+    (tmp_path / "audit-head.json").write_bytes(z.read("audit-head.json"))
+    with pytest.raises(SystemExit) as ex:
+        main(["audit", "verify", "--head", str(tmp_path / "audit-head.json"), str(tmp_path / "audit.csv")])
+    assert ex.value.code == 0 and "signed audit-head.json" in capsys.readouterr().out
+    forged = json.loads(z.read("audit-head.json"))
+    forged["seq"] = 2
+    forged["records"] = 9
+    (tmp_path / "audit-head.json").write_text(json.dumps(forged))
+    with pytest.raises(SystemExit) as ex:
+        main(["audit", "verify", "--head", str(tmp_path / "audit-head.json"), str(tmp_path / "audit.csv")])
+    assert ex.value.code == 1 and "changed after it was signed" in capsys.readouterr().out
+
+
+async def test_r304_cli_makes_a_bundle_from_the_database(tmp_path, monkeypatch, capsys):
+    async with running_app(tmp_path, _OK) as (app, client):
+        await _with_records(app, client)
+    monkeypatch.setenv("HALTDOG_DATA_DIR", str(tmp_path))
+    out = tmp_path / "ev.zip"
+    rc = await asyncio.to_thread(auditlog.main, types.SimpleNamespace(audit_cmd="bundle", days=30, out=str(out)))
+    assert rc == 0 and "Wrote" in capsys.readouterr().out
+    res = bundle.verify(out.read_bytes(), auditlog.audit_key(tmp_path))
+    assert res["ok"] and res["records"] >= 3
+    snap = json.loads(zipfile.ZipFile(out).read("policy-snapshot.json"))
+    assert snap["settings"]["daily_budget_usd"] == 25  # the dashboard's change, read from the database
+
+
+def test_r304_dashboard_button():
+    js = (STATIC / "app.js").read_text()
+    assert "/api/v1/audit/export?format=bundle&days=30" in js and "Evidence bundle · 30 days" in js

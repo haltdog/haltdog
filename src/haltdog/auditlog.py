@@ -258,6 +258,50 @@ def _need(r: dict[str, Any], what: str) -> None:
         raise ValueError(f"not a Haltdog audit export (no {', '.join(missing)} {what})")
 
 
+def bundle_main(args: Any) -> int:
+    """`haltdog audit bundle --days 30 --out FILE.zip` (R3-04): read from this computer's database."""
+    import asyncio
+    from datetime import datetime, timezone
+
+    from .config import load_settings
+    from .report.bundle import make
+
+    days = int(getattr(args, "days", 30) or 0)
+    if not 0 <= days <= 3650:
+        print("--days must be between 0 and 3650", file=sys.stderr)
+        return 2
+    out = Path(getattr(args, "out", None) or f"haltdog-evidence-{datetime.now(timezone.utc):%Y%m%d}.zip")
+    try:
+        data = asyncio.run(make(load_settings(), days))
+        out.write_bytes(data)
+    except OSError as exc:
+        print(f"Can't write {out}: {exc}", file=sys.stderr)
+        return 2
+    print(f"Wrote {out} ({len(data):,} bytes): audit log, signed head, policy snapshot, summary, controls and a "
+          f"signed manifest. Check it with: haltdog audit verify {out}")
+    return 0
+
+
+def verify_bundle_main(path: Path, args: Any) -> int:
+    from .report.bundle import verify
+
+    try:
+        data = path.read_bytes()
+        key = _cli_key(args)
+    except (OSError, ValueError) as exc:
+        print(f"Can't read {path}: {exc}", file=sys.stderr)
+        return 2
+    res = verify(data, key)
+    if args.json:
+        print(json.dumps(res))
+    elif res["ok"]:
+        print(f"OK: evidence bundle intact, {res['records']} audit records, head #{res['head']['seq']} "
+              f"({'; '.join(res['notes'])}).")
+    else:
+        print("FAILED: " + "; ".join(res["problems"]) + ".")
+    return 0 if res["ok"] else 1
+
+
 def _cli_key(args: Any) -> bytes | None:
     """The key named with --key, else this computer's (HALTDOG_DATA_DIR or ~/.haltdog)."""
     given = getattr(args, "key", None)
@@ -272,12 +316,24 @@ def main(args: Any) -> int:
     """`haltdog audit verify FILE`: 0 when the chain holds, 1 when it is broken or can't be vouched for, 2 when the
     file can't be read. D4B2-P1-09: the end line must be signed by this computer's audit key (or --key), or the file
     must hold the record given with --head; --allow-legacy lets files exported before 0.3.2 pass."""
+    if getattr(args, "audit_cmd", "verify") == "bundle":
+        return bundle_main(args)
     path = Path(args.file)
     legacy = bool(getattr(args, "allow_legacy", False) or getattr(args, "allow_no_end", False))
+    if path.suffix.lower() == ".zip":
+        return verify_bundle_main(path, args)
+    head_sig = ""
     try:
         rows, end = read_export_end(path.read_text(encoding="utf-8"))
-        head = parse_head(args.head) if getattr(args, "head", None) else None
         key = _cli_key(args)
+        head = None
+        if getattr(args, "head", None):
+            given = Path(args.head)
+            if given.suffix.lower() == ".json" and given.is_file():  # R3-04: a bundle's audit-head.json
+                from .report.bundle import read_head_file
+                head, head_sig = read_head_file(given.read_text(encoding="utf-8"), key)
+            else:
+                head = parse_head(args.head)
     except (OSError, ValueError, KeyError, TypeError, csv.Error) as exc:
         print(f"Can't read {path}: {exc}", file=sys.stderr)
         return 2
@@ -288,11 +344,14 @@ def main(args: Any) -> int:
     vouched, unvouched = "", False
     if res.ok and not cut and head is not None:
         cut = head_check(rows, end, head)
-        vouched = "" if cut else "it holds the record given with --head"
+        if not cut and head_sig == "bad":
+            cut = "the audit-head.json given with --head was changed after it was signed"
+        vouched = "" if cut else ("it holds the record in the signed audit-head.json" if head_sig == "ok"
+                                  else "it holds the record given with --head")
     if res.ok and not cut and sig == "bad":
         cut = "its end line was changed after export (the signature doesn't match this computer's audit key)"
     elif res.ok and not cut and sig == "ok":
-        vouched = "end line signed by this computer's audit key"
+        vouched = "; ".join(filter(None, [vouched, "end line signed by this computer's audit key"]))
     if res.ok and not cut and (end is None or not vouched) and not legacy:
         unvouched = True
     if unvouched and end is None:

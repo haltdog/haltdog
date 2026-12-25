@@ -469,13 +469,18 @@ def main(argv: list[str] | None = None) -> None:
     av = au_sub.add_parser("verify", help="recompute the SHA-256 hash chain of an audit export (CSV or JSON)")
     av.add_argument("file")
     av.add_argument("--json", action="store_true", help="machine-readable output")
-    av.add_argument("--head", metavar="#SEQ:HASH",
-                    help="the last record as the dashboard shows it (Settings > Audit log): the file must hold it")
+    av.add_argument("--head", metavar="#SEQ:HASH|FILE",
+                    help="the last record as the dashboard shows it (Settings > Audit log), or an evidence bundle's "
+                         "audit-head.json: the file must hold it")
     av.add_argument("--key", metavar="FILE", help="a copy of the audit-key file of the Haltdog that exported it "
                                                   "(default: this computer's data folder)")
     av.add_argument("--allow-legacy", action="store_true",
                     help="accept a file exported before 0.3.2 (no end line, or one that is not signed)")
     av.add_argument("--allow-no-end", action="store_true", help=argparse.SUPPRESS)
+    ab = au_sub.add_parser("bundle", help="make an evidence bundle (ZIP) for an auditor: the audit log, its signed "
+                                          "head, the policy, a summary and the controls, with a signed manifest")
+    ab.add_argument("--days", type=int, default=30, help="how many days of the audit log (0 = all of it; default 30)")
+    ab.add_argument("--out", metavar="FILE.zip", help="where to write it (default haltdog-evidence-YYYYMMDD.zip)")
     op = sub.add_parser("open", help="open the dashboard in your browser, unlocked for changes")
     op.add_argument("--print", action="store_true", help="print the one-time link instead of opening it")
     e = sub.add_parser("env", help='print the variables that point agents at Haltdog: eval "$(haltdog env)"')

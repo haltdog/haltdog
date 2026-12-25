@@ -326,6 +326,12 @@
   the last 30 days' stops and savings: `GET /api/v1/reports/badge.svg` (Reports > Weekly summary). On Free, the
   first share shows the Pro note once; "Not now" on any Pro note now hides it for 14 days, "Don't show these" for
   good.
+- **Evidence bundle** (R3-04). `haltdog audit bundle --days 30 --out FILE.zip`, Settings > Audit log > Evidence
+  bundle, or `GET /api/v1/audit/export?format=bundle`: one ZIP with the audit log (CSV and JSON), `audit-head.json`
+  (the last record, signed with this computer's audit key), `policy-snapshot.json` (no tokens or addresses),
+  `summary.html`, `controls.md` (each control and where the bundle shows it; not a certification) and
+  `manifest.json` (the SHA-256 of every file, signed). `haltdog audit verify FILE.zip` checks all of it, and
+  `haltdog audit verify --head audit-head.json audit.csv` checks an export against a signed head.
 - **A simple home** (R3-01). The home shows the status light, a Panic button, the coverage map and today's stops and
   savings; Provider health, Report cards and API docs move under **Advanced view**, which is remembered.
 
