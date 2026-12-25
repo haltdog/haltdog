@@ -451,7 +451,7 @@
     if (!["through_proxy", "commands_only", "not_protected"].some((k) => (cols[k] || []).length)) { slot.innerHTML = ""; return; }
     const col = (key, title, color, blurb, empty) => {
       const items = cols[key] || [];
-      const rows = items.length ? items.map((i) => `<li><b>${esc(i.tool)}</b><span class="sub">${esc(i.what)}</span>${i.fix ? `<span class="fix">${esc(i.fix)}</span>` : ""}${i.action === "connect" ? ` <a class="link-btn" href="/connect">Connect</a>` : i.action === "reconnect" ? ` <a class="link-btn" href="/settings#selfcheck">Connect again</a>` : ""}</li>`).join("")
+      const rows = items.length ? items.map((i) => `<li><b>${esc(i.tool)}</b><span class="sub">${esc(i.what)}</span>${i.fix ? `<span class="fix">${esc(i.fix)}</span>` : ""}${i.action === "connect" ? ` <button class="link-btn" type="button" data-connect-tool="${esc(i.tool)}">Connect</button>` : i.action === "reconnect" ? ` <a class="link-btn" href="/settings#selfcheck">Connect again</a>` : ""}</li>`).join("")
         : `<li class="sub">${esc(empty)}</li>`;
       return `<div class="cov-col"><div class="cov-head">${status(color, title)}</div><p class="sub">${esc(blurb)}</p><ul class="cov-list">${rows}</ul></div>`;
     };
@@ -461,6 +461,18 @@
         ${col("commands_only", "Commands only", "orange", "A hook checks commands, MCP calls and files read. No budgets for their chat.", "None.")}
         ${col("not_protected", "Not protected", "red", "What this computer's agents do that Haltdog cannot see.", "Nothing found. Every agent tool here is covered.")}
       </div></div>`;
+    bindConnect(slot, loadCoverage);
+  }
+  // Connect an agent tool here from the dashboard (its settings file changes; `haltdog setup --undo` puts it back)
+  function bindConnect(slot, reload) {
+    slot.querySelectorAll("[data-connect-tool]").forEach((b) => b.addEventListener("click", async () => {
+      b.disabled = true; b.textContent = "Connecting…";
+      try {
+        const r = await api("/connections/connect", { method: "POST", body: { tool: b.dataset.connectTool } });
+        toast(`${r.tool} now goes through ${window.HD.brand}. Start a new session of it to use it.${(r.notes || []).length ? " " + r.notes.join(" ") : ""}`);
+      } catch (e) { toast(String(e.message || e)); }
+      reload();
+    }));
   }
   // ---------------- R1-04: the agent tools on this computer, and a test signal for each that costs nothing
   async function loadConnections() {
@@ -475,10 +487,11 @@
         const [col, txt] = label[t.status] || ["blue", t.status];
         const last = t.last_test;
         const said = last ? `${last.ok ? "Test signal passed" : "Test signal failed"} ${ago(last.at * 1000).toLowerCase()}` : t.detail;
-        const act = t.can_test ? `<button class="btn sm" type="button" data-test-tool="${esc(t.tool)}">Send test signal</button>` : `<a class="btn sm" href="/connect">Connect</a>`;
+        const act = t.can_test ? `<button class="btn sm" type="button" data-test-tool="${esc(t.tool)}">Send test signal</button>` : t.status === "not_connected" ? `<button class="btn sm primary" type="button" data-connect-tool="${esc(t.tool)}">Connect</button>` : `<a class="btn sm" href="/connect">Connect</a>`;
         return `<div class="quiet-row"><span class="grow"><b>${esc(t.tool)}</b> ${status(col, txt)}<br><span class="sub">${esc(said)}</span></span>${act}</div>`;
       }).join("")}
-      <p class="sub" style="padding:0 22px 16px">A test signal never reaches your AI provider and costs nothing.</p></div>`;
+      <p class="sub" style="padding:0 22px 16px">A test signal never reaches your AI provider and costs nothing. Connect changes that tool's settings file (a copy is kept; <code>haltdog setup --undo</code> puts it back).</p></div>`;
+    bindConnect(slot, loadConnections);
     slot.querySelectorAll("[data-test-tool]").forEach((b) => b.addEventListener("click", async () => {
       b.disabled = true; b.textContent = "Testing…";
       try {

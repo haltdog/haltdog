@@ -358,6 +358,34 @@ async def test_connection(body: ConnectionTestIn, request: Request) -> dict[str,
     return result
 
 
+class ConnectIn(BaseModel):
+    tool: str
+
+
+@router.post("/connections/connect")
+async def connect_agent(body: ConnectIn, request: Request) -> dict[str, Any]:
+    """Connect an agent tool on this computer to Haltdog from the dashboard, as `haltdog setup` does: its settings
+    file is changed (a copy kept in the data folder) and `haltdog setup --undo` puts it back."""
+    from . import selfcheck, wire
+
+    if not is_this_computer(request.client.host if request.client else None):
+        raise HTTPException(403, "connect agents on the computer Haltdog runs on")
+    tool = body.tool[:40]
+    slug = selfcheck.SLUG_OF.get(tool)
+    if slug is None:
+        raise HTTPException(400, f"{brand.NAME} does not know how to connect {tool!r}")
+    wd = wd_of(request)
+    home = wd.selfcheck_home or Path.home()
+    w = wire.Wiring(home, Path(wd.settings.data_dir), f"http://127.0.0.1:{wd.settings.port}")
+    changes = await asyncio.to_thread(w.run, [slug])
+    notes = [n for n in w.notes if not n.startswith("Ollama")]
+    if not changes and notes:
+        raise HTTPException(400, " ".join(notes)[:300])
+    await wd.repo.audit("dashboard", "agent_connected", {"tool": tool, "changed": [c.what for c in changes][:10]})
+    report = await wd.run_selfcheck(by="dashboard")
+    return {"tool": tool, "changed": [c.what for c in changes], "notes": notes, "selfcheck": report.public()}
+
+
 class ReconnectIn(BaseModel):
     tool: str
 

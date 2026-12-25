@@ -26,6 +26,11 @@
   `.haltdog-migrate-backup/` first (`--undo` puts them back), writes a LiteLLM config's providers, budget and
   fallbacks to `haltdog.migrate.yaml` and a LangSmith project name to `.haltdog.json`. Keys are never copied or
   shown. Guides in `docs/migrate/`.
+- **Connect from the dashboard.** An agent tool installed on this computer but not connected (Claude Code, Codex
+  CLI, OpenClaw, Cursor, Copilot CLI, Windsurf) has a Connect button in "What Haltdog covers" and "Agent tools on
+  this computer": it changes that tool's settings as `haltdog setup` does, keeping a copy (`haltdog setup --undo`
+  puts it back), and the check runs again. Only from this computer, and only in an unlocked dashboard.
+  `POST /api/v1/connections/connect`.
 - **What each agent is doing now.** The Agent office says it live, in plain words: Thinking, Editing cart.py, Running
   tests: npm test, Searching for…, or that it gave its answer. An agent whose first call is still with the model has a
   desk at once, and one long answer no longer reads as idle. Kept in memory only and masked; with record level 0 it
