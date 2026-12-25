@@ -646,6 +646,7 @@
       <p class="hint" style="margin-bottom:14px">Blank limits follow global settings.</p>
       ${row("daily_budget_usd", `Daily budget per agent (${curSym()})`)}${row("burst_cost_usd", `Stop after wasting (${curSym()})`)}${row("spend_per_minute_usd", `Max spend per minute (${curSym()})`)}
       ${row("loop_repeat", "Identical calls in a row", "1")}${row("drift_steps", "Steps without progress", "1")}${row("max_steps_per_session", "Max model calls per task", "1")}
+      ${row("max_tokens_per_session", "Max tokens per task, cached ones too", "1")}${row("tokens_per_minute", "Max tokens per minute", "1")}${row("requests_per_minute", "Max model calls per minute", "1")}
       <label class="f" for="f-dom" style="margin-top:18px">Hosts that may receive keys</label><input id="f-dom" type="text" name="allowed_domains" value="${esc((c.allowed_domains || []).join(", "))}" placeholder="api.mycorp.com">
       <p class="hint">For this agent, on top of the hosts in Settings. A key or credentials file sent anywhere else is stopped.</p>
       <label class="f" for="f-guard" style="margin-top:18px">Tools that always need a person</label><input id="f-guard" type="text" name="guarded_tools" value="${esc((c.guarded_tools || []).join(", "))}" placeholder="${esc((e.guarded_tools || []).join(", ") || "deploy_prod, send_email")}">
@@ -1132,6 +1133,8 @@ ${rulePackCard(pk)}
           ${fld("global_daily_budget_usd", `Daily budget for all agents together (${curSym()})`)}
           <p class="hint" style="margin:-6px 0 12px">Counts every agent, also one that shows up under a new name. 0 = no limit.</p>
           ${fld("burst_cost_usd", `Stop after wasting (${curSym()})`)}${fld("spend_per_minute_usd", `Max spend per minute (${curSym()})`)}${fld("loop_repeat", "Identical calls in a row", "1")}${fld("drift_steps", "Steps without progress", "1")}${fld("max_steps_per_session", "Max model calls per task", "1")}
+          ${fld("max_tokens_per_session", "Max tokens per task, cached ones too", "1")}${fld("tokens_per_minute", "Max tokens per minute, cached ones too", "1")}${fld("requests_per_minute", "Max model calls per minute", "1")}
+          <p class="hint" style="margin:-6px 0 12px">A prompt cache or a cheap model can make a huge loop cost little; these count tokens, not dollars. 0 = no limit.</p>
           <div class="field-row"><label class="t" for="s-approval_wait_s"><b>Ask me before dangerous actions</b><small>Seconds to wait for Allow once. 0 blocks at once. No answer = not run.</small></label><input id="s-approval_wait_s" type="number" min="0" max="300" step="1" name="approval_wait_s" value="${esc(s.approval_wait_s)}"></div>
           <div class="field-row"><label class="t" for="s-alert_timeout_min"><b>Pause if nobody answers an alert</b><small>Minutes before a looping or costly task you were alerted about is paused, if it keeps going. 0 = never.</small></label><input id="s-alert_timeout_min" type="number" min="0" max="1440" step="1" name="alert_timeout_min" value="${esc(s.alert_timeout_min)}"></div>
           <label class="f" for="s-guarded_tools" style="margin-top:14px">Tools that always need a person</label><input id="s-guarded_tools" type="text" name="guarded_tools" value="${esc((s.guarded_tools || []).join(", "))}" placeholder="deploy_prod, send_email, post_*">
@@ -1218,7 +1221,7 @@ ${rulePackCard(pk)}
     $("#set-form").onsubmit = async (e) => {
       e.preventDefault();
       const f = e.target, body = {};
-      ["daily_budget_usd", "global_daily_budget_usd", "burst_cost_usd", "spend_per_minute_usd", "loop_repeat", "drift_steps", "max_steps_per_session", "approval_wait_s", "alert_timeout_min"].forEach((k) => body[k] = MONEY_KEYS.has(k) ? toUsd(f[k].value, formRate) : f[k].value);
+      ["daily_budget_usd", "global_daily_budget_usd", "burst_cost_usd", "spend_per_minute_usd", "loop_repeat", "drift_steps", "max_steps_per_session", "max_tokens_per_session", "tokens_per_minute", "requests_per_minute", "approval_wait_s", "alert_timeout_min"].forEach((k) => body[k] = MONEY_KEYS.has(k) ? toUsd(f[k].value, formRate) : f[k].value);
       body.guarded_tools = f.guarded_tools.value; body.allowed_domains = f.allowed_domains.value;
       body.private_folders_ok = f.private_folders_ok.value;
       body.allowed_agents = f.allowed_agents.value; body.allowed_projects = f.allowed_projects.value;

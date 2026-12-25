@@ -130,6 +130,9 @@ class Settings(BaseModel):
     loop_repeat: int = 3
     spend_per_minute_usd: float = 5.0
     max_steps_per_session: int = 300
+    max_tokens_per_session: int = 50_000_000  # B07, cached tokens included; 0 = no limit
+    tokens_per_minute: int = 10_000_000  # B08, one task; 0 = no limit
+    requests_per_minute: int = 0  # B08, one task's model calls; 0 = no limit
 
     # Alerts
     telegram_bot_token: str = ""
@@ -184,6 +187,9 @@ _ENV_CASTS: dict[str, Any] = {
     "loop_repeat": int,
     "spend_per_minute_usd": float,
     "max_steps_per_session": int,
+    "max_tokens_per_session": int,
+    "tokens_per_minute": int,
+    "requests_per_minute": int,
     "pricing": json.loads,  # HALTDOG_PRICING='{"gpt-5": {"input": 1.25, "output": 10}}'
     "project_budgets": json.loads,
     "guarded_tools": lambda v: [t.strip() for t in v.split(",") if t.strip()],  # HALTDOG_GUARDED_TOOLS=a,b*
@@ -211,6 +217,9 @@ LIMITS: dict[str, tuple[float, float, bool, str]] = {
     "drift_steps": (2, 100_000, True, "Steps without progress"),
     "loop_repeat": (2, 1_000, True, "Identical calls in a row"),
     "max_steps_per_session": (1, 10_000_000, True, "Max model calls per task"),
+    "max_tokens_per_session": (0, 1e13, True, "Max tokens per task, cached included"),  # 0 = no limit
+    "tokens_per_minute": (0, 1e12, True, "Max tokens per minute, cached included"),  # 0 = no limit
+    "requests_per_minute": (0, 100_000, True, "Max model calls per minute"),  # 0 = no limit
     "record_level": (0, 2, True, "Record level"),
     "retention_days": (0, 3650, True, "Keep finished tasks (days)"),  # 0 = keep everything
     "approval_wait_s": (0, 300, True, "Ask me before dangerous actions (seconds)"),  # 0 = off

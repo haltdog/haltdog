@@ -33,6 +33,9 @@ NOTES: dict[str, list[str]] = {
         "More personal IDs (IBAN in lower case, 8-digit TFN, IHI, a BSB on its own); order and invoice numbers are no "
         "longer hidden as phone numbers (X09).",
         "A budget wait answers \"busy, retry in a second\" (429) instead of stopping the agent (B05).",
+        "New: a token budget per task and a token rate per minute, cached tokens included, so a cheap or cached loop "
+        "can't hide behind a small bill (B07, B08); and a compaction loop, where the agent keeps reading again what the "
+        "last compaction took out without any error, is stopped (L03).",
     ],
     "0.3.1": [
         "Your own \"don't do X until I say\" holds after a restart and when an agent changes its name (U02).",

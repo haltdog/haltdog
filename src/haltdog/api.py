@@ -442,6 +442,8 @@ async def agents(request: Request) -> list[dict[str, Any]]:
         r["effective"] = {"mode": g.mode, "daily_budget_usd": g.daily_budget_usd, "burst_cost_usd": g.burst_cost_usd,
                           "drift_steps": g.drift_steps, "loop_repeat": g.loop_repeat,
                           "spend_per_minute_usd": g.spend_per_minute_usd, "max_steps_per_session": g.max_steps_per_session,
+                          "max_tokens_per_session": g.max_tokens_per_session, "tokens_per_minute": g.tokens_per_minute,
+                          "requests_per_minute": g.requests_per_minute,
                           "allowed_domains": sorted(g.allowed_domains), "customer_reply": g.customer_reply,
                           "customer_daily_budget_usd": g.customer_daily_budget_usd,
                           "guarded_tools": sorted(g.guarded_tools), "personal_id_action": g.personal_id_action,
@@ -523,6 +525,9 @@ class AgentConfig(BaseModel):
     loop_repeat: int | None = None
     spend_per_minute_usd: float | None = None
     max_steps_per_session: int | None = None
+    max_tokens_per_session: int | None = None
+    tokens_per_minute: int | None = None
+    requests_per_minute: int | None = None
     allowed_domains: list[str] | None = None
     disabled_rules: list[str] | None = None
     enabled_rules: list[str] | None = None  # opt-in rules (DEFAULT_OFF) turned on for this agent only

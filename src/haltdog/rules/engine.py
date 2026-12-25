@@ -51,6 +51,7 @@ CRITICAL, WARN, INFO = "critical", "warn", "info"
 RULES: dict[str, dict[str, str]] = {
     "L01": {"label": "stuck_in_loop", "name": "No-progress burst", "desc": "Spent money or tokens over several steps without any new progress."},
     "L02": {"label": "stuck_in_loop", "name": "No-progress drift", "desc": "Many steps in a row without progress (slow loop)."},
+    "L03": {"label": "stuck_in_loop", "name": "Compaction loop", "desc": "The agent's context keeps being compacted and it keeps reading again what it already read, with no errors: no new information and nothing changed for many steps across two compactions or more (a livelock). Warns after one compaction, stops after two."},
     "W03": {"label": "stuck_in_loop", "name": "Tool retry loop", "desc": "The same tool call, or nearly the same (only a number, an id or a word changed), again and again with no progress; the same error five times in a row; or the same failing call in several tasks within 10 minutes (starting over does not help: the agent is paused)."},
     "W08": {"label": "stuck_in_loop", "name": "Request storm", "desc": "The identical request was re-sent within seconds (retry without backoff)."},
     "W01": {"label": "token_burn_spike", "name": "Context bloat", "desc": "Input context jumped sharply between turns."},
@@ -60,6 +61,8 @@ RULES: dict[str, dict[str, str]] = {
     "B06": {"label": "token_burn_spike", "name": "Total budget", "desc": "All agents together reached the daily budget for everything Haltdog guards. Every agent is refused until midnight UTC or until a person raises it; a new agent name does not get round it."},
     "B03": {"label": "token_burn_spike", "name": "Customer budget", "desc": "One customer of an agent (a support bot's user) reached their daily budget. Only that customer is refused; the agent keeps answering everyone else."},
     "B04": {"label": "token_burn_spike", "name": "Step cap", "desc": "Task exceeded the maximum number of model calls."},
+    "B07": {"label": "token_burn_spike", "name": "Token budget", "desc": "A task used more tokens than its limit, cached tokens included. A cheap model or a prompt cache that answers 95% of the input keeps the bill small while a loop sends billions of tokens; a dollar budget alone misses it. Warns at 80%, stops at 100%."},
+    "B08": {"label": "token_burn_spike", "name": "Token rate", "desc": "Tokens per minute (cached ones included) above the limit: warns above it, stops at twice it. With a limit on model calls per minute set, more calls than that stop the task."},
     "C1": {"label": "multi_agent_chatter", "name": "Agent ping-pong", "desc": "Two agents handing work back and forth with no progress."},
     "C2": {"label": "multi_agent_chatter", "name": "Pleasantry loop", "desc": "Short acknowledgements back and forth with no new content."},
     "C7": {"label": "multi_agent_chatter", "name": "Talking to itself", "desc": "Near-identical replies, turn after turn, without using tools."},
@@ -98,6 +101,9 @@ class Guardrails:
     loop_repeat: int = 3
     spend_per_minute_usd: float = 5.0
     max_steps_per_session: int = 300
+    max_tokens_per_session: int = 50_000_000  # B07: cached tokens included; 0 = no limit
+    tokens_per_minute: int = 10_000_000  # B08: one task's tokens in the last minute, cached included; 0 = no limit
+    requests_per_minute: int = 0  # B08: one task's model calls in the last minute; 0 = no limit
     chatter_turns: int = 3
     allowed_domains: set[str] = field(default_factory=set)
     disabled_rules: set[str] = field(default_factory=set)
@@ -132,6 +138,7 @@ class StepInput:
     stop_reason: str | None = None
     input_tokens: int = 0  # total prompt size: uncached + cache read + cache write
     output_tokens: int = 0
+    cached_tokens: int = 0  # of input_tokens, read from the provider's prompt cache
     cost_usd: float = 0.0
     status_code: int = 200
     ts: float = field(default_factory=time.time)
@@ -163,6 +170,37 @@ class Pending:
     state: str | None
     edit: bool = False
     verify_kind: str = ""  # test | check (build, lint, type check)
+
+
+# L03: what a compacted conversation starts with (Claude Code, Codex, OpenCode, Cline and others) - or the context
+# simply shrinks by half or more from one call to the next
+_COMPACTED = re.compile(
+    r"(?i)session is being continued from a previous conversation|conversation (?:was )?(?:summari[sz]ed|compacted)"
+    r"|summary of (?:the|our) (?:earlier|previous|prior) conversation|context (?:was |has been )?(?:compacted|condensed)"
+    r"|\[(?:compacted|context compacted|conversation summary)\]|<(?:conversation_)?summary>")
+_COMPACT_FROM = 30_000  # a context smaller than this shrinking is not a compaction worth counting
+_LINE_BITS = 1 << 18  # 32 KB per task with tool output: about 1% false "seen" at 20,000 different lines
+_NEW_LINES = 0.10  # a result is new information when at least this share of its lines were not seen before
+_MIN_RESULT = 64
+
+
+def _new_share(st: "SessionState", text: str) -> float:
+    """Share of the lines of a tool result this task had not seen; notes them as seen."""
+    lines = [ln.strip() for ln in text[:200_000].splitlines()[:4000]]
+    lines = [ln for ln in lines if len(ln) >= 4]
+    if not lines:
+        return 0.0
+    if st.lines is None:
+        st.lines = bytearray(_LINE_BITS // 8)
+    bits, new = st.lines, 0
+    for ln in lines:
+        h = hash(ln) & 0xFFFFFFFFFFFFFFFF
+        idx = (h % _LINE_BITS, (h >> 21) % _LINE_BITS, (h >> 42) % _LINE_BITS)
+        if not all(bits[i >> 3] & (1 << (i & 7)) for i in idx):
+            new += 1
+            for i in idx:
+                bits[i >> 3] |= 1 << (i & 7)
+    return new / len(lines)
 
 
 @dataclass
@@ -198,6 +236,11 @@ class SessionState:
     handoffs_np: int = 0
     total_cost: float = 0.0
     total_tokens: int = 0
+    total_cached: int = 0
+    token_log: deque = field(default_factory=lambda: deque(maxlen=2000))  # (ts, tokens) for B08
+    compactions: int = 0  # L03: compactions since the last step that brought new information or changed something
+    strict_np: int = 0  # L03: steps since then
+    lines: bytearray | None = None  # L03: a Bloom filter of the tool-output lines this task has seen
     used_tools: bool = False
     last_result_error: bool = False
     unreachable_step: int = 0  # the last step whose tool results said a real service could not be reached
@@ -523,6 +566,8 @@ class RuleEngine:
         tokens = step.input_tokens + step.output_tokens
         st.total_cost += step.cost_usd
         st.total_tokens += tokens
+        st.total_cached += step.cached_tokens
+        st.token_log.append((now, tokens))
         st.spend.append((now, step.cost_usd))
         in_grace = st.steps <= st.grace_until_step
 
@@ -538,12 +583,18 @@ class RuleEngine:
                 p = st.pending[i]
             matched.append((p, r))
 
+        # L03: did this call start from a compacted conversation? (a summary in place of the history, or half the
+        # context gone at once)
+        compacted = bool(_COMPACTED.search((req.new_user_text or "")[:4000])) or (
+            st.last_input_tokens >= _COMPACT_FROM and 0 < step.input_tokens <= st.last_input_tokens // 2)
+        fresh = st.steps == 1  # L03: new information or a change, counted strictly (a compaction summary is neither)
         if st.steps == 1:
             progress = True
             st.last_progress_summary = "task started"
         if req.new_user_text.strip() and not results:
             progress = True  # a human (or orchestrator) supplied new input
             st.last_progress_summary = "new instruction"
+            fresh = fresh or not compacted
         failed_calls: list[tuple[Pending, str]] = []
         if matched:
             only_waits = all(p is not None and p.wait for p, _ in matched)
@@ -558,6 +609,8 @@ class RuleEngine:
                     errors.append((efp, r.text))
                     if p is not None and not p.wait:
                         failed_calls.append((p, efp))
+                if not err and len(r.text or "") >= _MIN_RESULT and _new_share(st, r.text) >= _NEW_LINES:
+                    fresh = True  # L03: at least a tenth of its lines are new to this task
                 rfp = result_fp(r.text, err)
                 new_result = rfp not in st.seen_results
                 st.seen_results.add(rfp)
@@ -567,7 +620,7 @@ class RuleEngine:
                     st.seen_actions.add(p.fp)
                     if p.mutating and not err and p.state:
                         if p.state not in st.seen_states:
-                            progress = True
+                            progress = fresh = True
                             st.last_progress_summary = f"changed something with {p.call.name}"
                         st.seen_states[p.state] = st.seen_states.get(p.state, 0) + 1
                     if p.edit and not err:
@@ -580,7 +633,7 @@ class RuleEngine:
                         st.verify_failed[p.verify_kind or "check"] = _run_failed(r.text, err, sig)
                         st.last_verify_failed = any(st.verify_failed.values())
                         if verification_improved(st.verify_sig, sig):
-                            progress = True
+                            progress = fresh = True
                             st.last_progress_summary = "tests or build improved"
                         if sig:
                             st.verify_sig = sig
@@ -603,9 +656,15 @@ class RuleEngine:
             # pure model-to-model turn: progress only if the text is new
             h = simhash(step.output_text)
             if step.output_text and not any(similar(h, o) for o in st.outputs):
-                progress = True
+                progress = fresh = True
 
         # ---------- 2. meters ----------
+        if fresh:
+            st.compactions, st.strict_np = 0, 0
+        elif not exempt:  # polling a long job is waiting, not a loop
+            st.strict_np += 1
+        if compacted:
+            st.compactions += 1
         st.progress_log.append(progress)
         if progress:
             st.err_streak, st.err_fp = 0, ""
@@ -678,6 +737,15 @@ class RuleEngine:
                 fire("L02", WARN, "Fewer than 3 of the last 12 steps made progress", self._loop_evidence(st))
             if st.state_flips >= 2:
                 fire("L02", WARN, f"Flip-flopped the same file {st.state_flips} times", self._loop_evidence(st))
+            quiet = max(6, guard.drift_steps)
+            if st.compactions >= 2 and st.strict_np >= quiet:
+                fire("L03", CRITICAL, f"{st.strict_np} steps without new information or a change, across "
+                     f"{st.compactions} compactions of the context: it reads again what the last compaction took out "
+                     "(a compaction loop). Writing progress to a file, or a higher compaction limit, gets out of it.",
+                     self._loop_evidence(st))
+            elif st.compactions >= 1 and st.strict_np >= quiet:
+                fire("L03", WARN, f"{st.strict_np} steps without new information or a change since the context was "
+                     "compacted", self._loop_evidence(st))
 
             n = guard.loop_repeat
             recent = list(st.actions)[-n:]
@@ -715,6 +783,26 @@ class RuleEngine:
                  "Client is retrying without backoff")
 
         # ---------- 5. spend rules ----------
+        cached = f", {100 * st.total_cached / st.total_tokens:.0f}% from the prompt cache" if st.total_tokens and \
+            st.total_cached >= st.total_tokens * 0.5 else ""
+        if guard.max_tokens_per_session and st.total_tokens >= guard.max_tokens_per_session:
+            fire("B07", CRITICAL, f"This task used {st.total_tokens:,} tokens{cached}, over its limit of "
+                 f"{guard.max_tokens_per_session:,}", f"It cost {guard.money(st.total_cost)}: a small bill can hide a big loop")
+        elif guard.max_tokens_per_session and st.total_tokens >= guard.max_tokens_per_session * 0.8:
+            fire("B07", WARN, f"This task used {st.total_tokens:,} tokens{cached}, 80% of its limit of "
+                 f"{guard.max_tokens_per_session:,}", f"It cost {guard.money(st.total_cost)} so far")
+        while st.token_log and st.token_log[0][0] < now - 60:
+            st.token_log.popleft()
+        per_min, calls_min = sum(n for _t, n in st.token_log), len(st.token_log)
+        if guard.requests_per_minute and calls_min > guard.requests_per_minute:
+            fire("B08", CRITICAL, f"{calls_min} model calls in the last minute (limit {guard.requests_per_minute})",
+                 f"{per_min:,} tokens in that minute")
+        elif guard.tokens_per_minute and st.steps >= 3 and per_min > guard.tokens_per_minute * 2:
+            fire("B08", CRITICAL, f"{per_min:,} tokens in the last minute{cached}, twice the limit of "
+                 f"{guard.tokens_per_minute:,}", f"{calls_min} calls in that minute, {guard.money(st.total_cost)} spent")
+        elif guard.tokens_per_minute and st.steps >= 3 and per_min > guard.tokens_per_minute:
+            fire("B08", WARN, f"{per_min:,} tokens in the last minute{cached} (limit {guard.tokens_per_minute:,})",
+                 f"{calls_min} calls in that minute")
         rate = st.spend_rate_per_min(now)
         if st.steps >= 3 and rate >= guard.spend_per_minute_usd:
             fire("B02", CRITICAL, f"Spending {guard.money(rate)}/min (limit {guard.money(guard.spend_per_minute_usd)}/min)",
@@ -982,6 +1070,9 @@ def guardrails_from(settings: Any, actor_config: dict[str, Any] | None, rule_con
         loop_repeat=int(cfg.get("loop_repeat", settings.loop_repeat)),
         spend_per_minute_usd=float(cfg.get("spend_per_minute_usd", settings.spend_per_minute_usd)),
         max_steps_per_session=int(cfg.get("max_steps_per_session", settings.max_steps_per_session)),
+        max_tokens_per_session=int(cfg.get("max_tokens_per_session", getattr(settings, "max_tokens_per_session", 50_000_000))),
+        tokens_per_minute=int(cfg.get("tokens_per_minute", getattr(settings, "tokens_per_minute", 10_000_000))),
+        requests_per_minute=int(cfg.get("requests_per_minute", getattr(settings, "requests_per_minute", 0))),
         allowed_domains={str(d).strip().lower() for d in [*(getattr(settings, "allowed_domains", None) or []),
                                                           *(cfg.get("allowed_domains") or [])] if str(d).strip()},
         customer_reply=str(cfg.get("customer_reply") or ""),
