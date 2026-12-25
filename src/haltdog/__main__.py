@@ -481,6 +481,16 @@ def main(argv: list[str] | None = None) -> None:
                                           "head, the policy, a summary and the controls, with a signed manifest")
     ab.add_argument("--days", type=int, default=30, help="how many days of the audit log (0 = all of it; default 30)")
     ab.add_argument("--out", metavar="FILE.zip", help="where to write it (default haltdog-evidence-YYYYMMDD.zip)")
+    po = sub.add_parser("policy", help="policy as code: export what Haltdog enforces, or compare two policies")
+    po_sub = po.add_subparsers(dest="policy_cmd", required=True)
+    pe = po_sub.add_parser("export", help="print (or write) this computer's policy as JSON, read from its database")
+    pe.add_argument("--out", metavar="FILE", help="write it to FILE instead of printing it")
+    pd = po_sub.add_parser("diff", help="what changed from policy A to policy B: loosened, tightened or other")
+    pd.add_argument("a", help="a policy JSON file, or 'live' for this computer's policy now")
+    pd.add_argument("b", help="a policy JSON file, or 'live'")
+    pd.add_argument("--json", action="store_true", help="machine-readable output")
+    pd.add_argument("--fail-on-loosened", action="store_true",
+                    help="exit with 1 when B loosens anything (for a pull request check)")
     op = sub.add_parser("open", help="open the dashboard in your browser, unlocked for changes")
     op.add_argument("--print", action="store_true", help="print the one-time link instead of opening it")
     e = sub.add_parser("env", help='print the variables that point agents at Haltdog: eval "$(haltdog env)"')
@@ -504,6 +514,8 @@ def main(argv: list[str] | None = None) -> None:
         from .hook import main as hook_main
 
         sys.exit(hook_main())
+    if args.cmd == "policy":
+        sys.exit(_policy(args))
     if args.cmd == "audit":
         from .auditlog import main as audit_main
 
@@ -518,6 +530,38 @@ def main(argv: list[str] | None = None) -> None:
         if args.cmd is None:
             args = p.parse_args(["run"] + (argv or sys.argv[1:]))
         _run(args)
+
+
+def _policy(args: argparse.Namespace) -> int:
+    """`haltdog policy export` and `haltdog policy diff A B` (R3-05)."""
+    import asyncio
+
+    from . import policy
+    from .config import load_settings
+
+    def load(where: str) -> dict:
+        if where == "live":
+            return asyncio.run(policy.live(load_settings()))
+        data = json.loads(Path(where).read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or data.get("schema") != policy.SCHEMA:
+            raise ValueError(f"{where} is not a Haltdog policy export ({policy.SCHEMA})")
+        return data
+
+    try:
+        if args.policy_cmd == "export":
+            text = json.dumps(load("live"), indent=2, ensure_ascii=False, default=str) + "\n"
+            if args.out:
+                Path(args.out).write_text(text, encoding="utf-8")
+                print(f"Wrote {args.out}")
+            else:
+                sys.stdout.write(text)
+            return 0
+        changes = policy.diff(load(args.a), load(args.b))
+    except (OSError, ValueError) as exc:
+        print(f"Can't read the policy: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(changes, default=str) if args.json else policy.diff_text(changes))
+    return 1 if args.fail_on_loosened and any(c["direction"] == "loosened" for c in changes) else 0
 
 
 if __name__ == "__main__":

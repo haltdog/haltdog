@@ -490,3 +490,89 @@ async def test_r304_cli_makes_a_bundle_from_the_database(tmp_path, monkeypatch, 
 def test_r304_dashboard_button():
     js = (STATIC / "app.js").read_text()
     assert "/api/v1/audit/export?format=bundle&days=30" in js and "Evidence bundle · 30 days" in js
+
+
+# ---------------------------------------------------------------------------------------------- R3-05
+def _snap(**settings):
+    base = {"mode": "enforce", "daily_budget_usd": 50, "loop_repeat": 3, "guarded_tools": ["deploy_prod"],
+            "allowed_domains": [], "allowed_agents": [], "fail_open": True, "offline": False}
+    return policy_mod.snapshot(types.SimpleNamespace(**{**base, **settings}))
+
+
+def test_r305_diff_says_loosened_or_tightened():
+    a = _snap()
+    b = _snap(daily_budget_usd=0, loop_repeat=2, guarded_tools=["deploy_prod", "send_email"],
+              allowed_domains=["api.acme.com"], allowed_agents=["billing"], mode="shadow")
+    b["rules"]["X09"] = {**b["rules"]["X09"], "enabled": False}
+    b["rules"]["L01"] = {**b["rules"]["L01"], "mode": "shadow"}
+    b["agents"] = {"billing": {"daily_budget_usd": 5}}
+    got = {c["path"]: c["direction"] for c in policy_mod.diff(a, b)}
+    assert got["settings.daily_budget_usd"] == "loosened"  # 0 is no budget at all
+    assert got["settings.loop_repeat"] == "tightened"
+    assert got["settings.guarded_tools"] == "tightened" and got["settings.allowed_domains"] == "loosened"
+    assert got["settings.allowed_agents"] == "tightened"  # an empty list let every name through
+    assert got["settings.mode"] == "loosened" and got["rules.X09"] == "loosened" and got["rules.L01"] == "loosened"
+    assert got["agents.billing.daily_budget_usd"] == "changed"
+    assert policy_mod.diff(a, _snap()) == [] and a["fingerprint"] == _snap()["fingerprint"]
+    assert {c["path"]: c["direction"] for c in policy_mod.diff(b, a)}["settings.daily_budget_usd"] == "tightened"
+    text = policy_mod.diff_text(policy_mod.diff(a, b))
+    assert "- loosened  settings.daily_budget_usd: 50 -> 0" in text and "loosened," in text.splitlines()[-1]
+
+
+def test_r305_timeline_from_the_audit_log():
+    rows = [{"seq": 1, "ts_ms": 1, "who": "dashboard", "event": "settings_changed", "detail": {"daily_budget_usd": 50}},
+            {"seq": 2, "ts_ms": 2, "who": "dashboard", "event": "global_pause", "detail": {}},
+            {"seq": 3, "ts_ms": 3, "who": "dashboard", "event": "settings_changed",
+             "detail": {"daily_budget_usd": 80, "webhook_url": "https://x"}},
+            {"seq": 4, "ts_ms": 4, "who": "api", "event": "rule_changed",
+             "detail": {"rule": "X01", "enabled": False, "mode": "inherit"}},
+            {"seq": 5, "ts_ms": 5, "who": "dashboard", "event": "settings_changed", "detail": {"daily_budget_usd": 20}}]
+    t = policy_mod.timeline(rows)
+    assert [i["seq"] for i in t] == [5, 4, 3, 1]  # newest first, pauses are not policy
+    assert t[0]["direction"] == "tightened" and t[0]["changes"][0]["from"] == 80
+    assert t[1]["direction"] == "loosened" and t[1]["changes"][0]["path"] == "rules.X01"
+    assert t[2]["direction"] == "loosened" and all(c["path"] != "settings.webhook_url" for c in t[2]["changes"])
+    assert t[3]["direction"] == "changed"  # the first value seen: nothing to compare with
+
+
+async def test_r305_api_and_page(tmp_path):
+    async with running_app(tmp_path, _OK) as (app, client):
+        await client.put("/api/v1/settings", json={"daily_budget_usd": 25})
+        await client.put("/api/v1/settings", json={"daily_budget_usd": 40})
+        await app.state.wd.drain()
+        now = (await client.get("/api/v1/policy")).json()
+        assert now["schema"] == policy_mod.SCHEMA and now["settings"]["daily_budget_usd"] == 40
+        assert "telegram_bot_token" not in json.dumps(now)
+        t = (await client.get("/api/v1/policy/timeline")).json()
+        assert t["items"][0]["direction"] == "loosened" and t["items"][0]["changes"][0]["from"] == 25
+        assert t["loosened"] == 1 and t["fingerprint"] == now["fingerprint"]
+        page = await client.get("/policy")
+        assert page.status_code == 200 and "Policy history" in page.text
+    js = (STATIC / "app.js").read_text()
+    assert "PAGES.policy = async" in js and 'api("/policy/timeline")' in js and '#side a[href="/policy"]' in js
+
+
+def test_r305_cli_export_and_diff(tmp_path, monkeypatch, capsys):
+    from haltdog.__main__ import main
+
+    monkeypatch.setenv("HALTDOG_DATA_DIR", str(tmp_path))
+    out = tmp_path / "p.json"
+    with pytest.raises(SystemExit) as ex:
+        main(["policy", "export", "--out", str(out)])
+    assert ex.value.code == 0
+    a = json.loads(out.read_text())
+    assert a["schema"] == policy_mod.SCHEMA and a["rules"]["X01"]["enabled"] is True
+    b = json.loads(out.read_text())
+    b["settings"]["daily_budget_usd"] = 0
+    (tmp_path / "b.json").write_text(json.dumps(b))
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as ex:
+        main(["policy", "diff", str(out), str(tmp_path / "b.json"), "--fail-on-loosened"])
+    assert ex.value.code == 1 and "loosened  settings.daily_budget_usd" in capsys.readouterr().out
+    with pytest.raises(SystemExit) as ex:
+        main(["policy", "diff", str(tmp_path / "b.json"), str(out), "--json"])
+    assert ex.value.code == 0 and json.loads(capsys.readouterr().out)[0]["direction"] == "tightened"
+    (tmp_path / "bad.json").write_text("{}")
+    with pytest.raises(SystemExit) as ex:
+        main(["policy", "diff", str(out), str(tmp_path / "bad.json")])
+    assert ex.value.code == 2

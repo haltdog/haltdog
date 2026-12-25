@@ -423,6 +423,28 @@ async def pro_install(body: ProKeyIn, request: Request) -> dict[str, Any]:
             "next": "" if loaded or restart else f"Restart {brand.NAME} to turn Pro on."}
 
 
+@router.get("/policy")
+async def policy_now(request: Request) -> dict[str, Any]:
+    """R3-05: the policy in force, as `haltdog policy export` writes it (no tokens, secrets or addresses)."""
+    from . import policy
+    wd = wd_of(request)
+    return policy.snapshot(wd.settings, wd.rule_configs, await wd.repo.list_actors(), at_ms=now_ms())
+
+
+@router.get("/policy/timeline")
+async def policy_timeline(request: Request, limit: int = 200) -> dict[str, Any]:
+    """R3-05, read-only: every change to settings, rules and agent limits in the hash-chained audit log, newest
+    first, each marked loosened, tightened or changed, with who made it."""
+    from . import policy
+    wd = wd_of(request)
+    rows = await wd.repo.audit_rows(None)
+    items = policy.timeline(rows, max(1, min(limit, 1000)))
+    now = policy.snapshot(wd.settings, wd.rule_configs, await wd.repo.list_actors())
+    return {"fingerprint": now["fingerprint"], "items": items,
+            "loosened": sum(1 for i in items if i["direction"] == "loosened"),
+            "tightened": sum(1 for i in items if i["direction"] == "tightened")}
+
+
 @router.get("/events/status")
 async def security_events_status(request: Request) -> dict[str, Any]:
     """R3-03: where security events go (file, OTLP logs, CEF over syslog), what is held back and the counts."""

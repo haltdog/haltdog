@@ -434,7 +434,7 @@
   // R3-01: Provider health, Report cards and API docs are folded away until Advanced is on (the page you are on stays)
   function foldNav() {
     const adv = homeAdvanced();
-    $$('#side a[href="/providers"], #side a[href="/reports"], #side a[href="/api/docs"]').forEach((a) => {
+    $$('#side a[href="/providers"], #side a[href="/reports"], #side a[href="/policy"], #side a[href="/api/docs"]').forEach((a) => {
       a.hidden = !adv && a.getAttribute("aria-current") !== "page";
     });
   }
@@ -800,6 +800,17 @@
     ["Fake completion", "Flag results that look unfinished or unverified.", "file", ["fake_completion", "lazy_shortcut"]],
   ];
   const openGroups = new Set();
+  // R3-05: every change to the policy, from the audit log; read-only
+  PAGES.policy = async () => {
+    const t = await api("/policy/timeline");
+    const dirPill = { loosened: pill("orange", "Loosened"), tightened: pill("green", "Tightened"), changed: pill("blue", "Changed") };
+    const val = (v) => v === null || v === undefined ? "—" : esc(typeof v === "object" ? JSON.stringify(v) : String(v));
+    const rows = t.items.map((i) => `<tr><td class="mono muted">#${i.seq}</td><td>${dirPill[i.direction]}</td><td>${i.changes.map((c) => `<div><span class="mono">${esc(c.path)}</span> <span class="muted">${val(c.from)} → </span>${val(c.to)}</div>`).join("")}</td><td>${esc(i.who === "dashboard" ? "You" : cap(String(i.who || "")))}</td><td class="num muted">${ago(i.ts_ms)}</td></tr>`).join("");
+    root.innerHTML = pageHead("Policy history", `Every change to limits, rules and agents, from the tamper-evident audit log. Policy now: ${t.fingerprint}.`) +
+      `<div class="card">${t.items.length ? `<p class="muted" style="margin-top:0">${plural(t.loosened, "change")} loosened the policy, ${plural(t.tightened, "change")} tightened it.</p><table><thead><tr><th>Record</th><th>Effect</th><th>What changed</th><th>Who</th><th class="num">When</th></tr></thead><tbody>${rows}</tbody></table>`
+        : `<div class="empty">${icon("shield", "ic-big")}<h2>No policy changes yet</h2><p>Changes to settings, rules and agent limits show here.</p></div>`}
+      <p class="hint" style="margin-top:12px">Export it as code with <span class="mono">haltdog policy export --out policy.json</span>; compare two with <span class="mono">haltdog policy diff old.json new.json</span>.</p></div>`;
+  };
   PAGES.rules = async () => {
     const [rules, s, pk] = await Promise.all([api("/rules"), api("/settings"), api("/rules/pack").catch(() => null)]);
     const on = rules.filter((r) => r.enabled).length;

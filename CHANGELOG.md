@@ -332,6 +332,12 @@
   `summary.html`, `controls.md` (each control and where the bundle shows it; not a certification) and
   `manifest.json` (the SHA-256 of every file, signed). `haltdog audit verify FILE.zip` checks all of it, and
   `haltdog audit verify --head audit-head.json audit.csv` checks an export against a signed head.
+- **Policy as code** (R3-05). `haltdog policy export` writes what Haltdog enforces (limits, lists, every rule's
+  switch, each agent's own limits; no tokens or addresses) as JSON with a fingerprint, and `haltdog policy diff A B`
+  says what changed, each change loosened, tightened or other (`live` for this computer's policy now;
+  `--fail-on-loosened` exits 1 for a pull-request check). **Policy history** in the dashboard and
+  `GET /api/v1/policy/timeline` list every change to settings, rules and agent limits from the hash-chained audit
+  log, newest first, with who made it; read-only. `GET /api/v1/policy` gives the policy in force.
 - **A simple home** (R3-01). The home shows the status light, a Panic button, the coverage map and today's stops and
   savings; Provider health, Report cards and API docs move under **Advanced view**, which is remembered.
 

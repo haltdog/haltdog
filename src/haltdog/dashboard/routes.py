@@ -23,6 +23,7 @@ NAV = [
     {"key": "sessions", "href": "/sessions", "icon": "tasks", "label": "Tasks"},
     {"key": "agents", "href": "/agents", "icon": "users", "label": "Agents"},
     {"key": "rules", "href": "/rules", "icon": "shield", "label": "Rules & modes"},
+    {"key": "policy", "href": "/policy", "icon": "sliders", "label": "Policy history"},
     {"key": "providers", "href": "/providers", "icon": "activity", "label": "Provider health"},
     "-",
     {"key": "alerts", "href": "/alerts", "icon": "bell", "label": "Alerts"},
@@ -41,6 +42,7 @@ PAGES = {
     "session": "Task detail",
     "agents": "Agents",
     "rules": "Rules & modes",
+    "policy": "Policy history",
     "providers": "Provider health",
     "alerts": "Alerts",
     "reports": "Report cards",
@@ -102,7 +104,7 @@ def mount_dashboard(app: FastAPI) -> None:
     async def session(request: Request, session_id: str):
         return render(request, "session", session_id)
 
-    for key in ("office", "agents", "rules", "providers", "alerts", "reports", "demo", "connect", "plan", "settings"):
+    for key in ("office", "agents", "rules", "policy", "providers", "alerts", "reports", "demo", "connect", "plan", "settings"):
         def make(k: str):
             async def handler(request: Request):
                 return render(request, k)
