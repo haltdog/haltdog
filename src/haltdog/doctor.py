@@ -203,7 +203,17 @@ def port_state(host: str, port: int) -> dict | None | str:
     return _probe("127.0.0.1" if host in ("0.0.0.0", "::", "") else host, port)
 
 
-def _server(settings) -> list[Check]:
+def start_command(env: Mapping[str, str] | None = None) -> str:
+    """How to start Haltdog from here (D4B2-P2-01): `npx haltdog run` for someone who has npx but no haltdog
+    command (or ran doctor through npx), else `haltdog run`."""
+    env = os.environ if env is None else env
+    through_npx = "npm/" in (env.get("npm_config_user_agent") or "") or bool(env.get("npm_execpath"))
+    if through_npx or (shutil.which("npx") and not shutil.which(brand.SLUG)):
+        return f"npx {brand.SLUG} run"
+    return f"{brand.SLUG} run"
+
+
+def _server(settings, env: Mapping[str, str] | None = None) -> list[Check]:
     host = "127.0.0.1" if settings.host in ("0.0.0.0", "::", "") else settings.host
     out: list[Check] = []
     state = _probe(host, settings.port)
@@ -215,7 +225,7 @@ def _server(settings) -> list[Check]:
     else:
         out.append(Check("Server", WARN, f"{brand.NAME} is not running on {host}:{settings.port}: agents pointed "
                                          f"at it can't reach their AI provider until it is",
-                         f"Start it: {brand.SLUG} run   (to start it at every login: npx {brand.SLUG} setup)"))
+                         f"Start it: {start_command(env)}   (to start it at every login: npx {brand.SLUG} setup)"))
     if settings.host not in _LOOPBACK:
         out.append(Check("Network exposure", WARN,
                          f"listening on {settings.host}: other machines can open the dashboard and proxy",
@@ -266,6 +276,11 @@ def _reach(name: str, base_url: str, env: dict[str, str]) -> Check:
             pass
     except OSError as exc:
         local = host in _LOOPBACK or host.startswith("host.docker")
+        if name == "ollama" and local:
+            # D4B2-P2-01: local models are optional; no error class for someone who never installed Ollama
+            wsl = (" If it runs on Windows, set OLLAMA_HOST=http://<Windows IP>:11434 (WSL doesn't reach Windows "
+                   "at 127.0.0.1).") if in_wsl(env) else ""
+            return Check(f"Upstream {name}", INFO, f"not running (optional: only for local models).{wsl}")
         hint = "Is it running?" if local else "Only matters if your agents use it: check DNS, firewall or proxy."
         if local and in_wsl(env):
             hint = ("Is it running? If it runs on Windows, WSL reaches it at the Windows address, not 127.0.0.1: "
@@ -420,7 +435,7 @@ def run_checks(env: dict[str, str] | None = None, *, online: bool = True) -> lis
                             "Resume them on the dashboard Home page when you are ready."))
     checks += _data_dir(Path(settings.data_dir))
     checks.append(_database(settings))
-    checks += _server(settings)
+    checks += _server(settings, env)
     checks.append(_alerts(settings))
     tracing = _tracing(settings, env)
     if tracing:

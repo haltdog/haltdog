@@ -332,7 +332,7 @@ async def test_aud23_a_credential_is_refused_when_the_gate_failed_before_it_knew
         r = await client.post("/anthropic/v1/messages", headers=_hdr(session="r3-23a"), json=anthropic_body(
             [{"role": "user", "content": f"deploy with {KEY}"}]))
         assert r.status_code == 403 and up.requests == [] and KEY not in r.text
-        assert r.headers["x-haltdog-blocked"] == "personal_data"
+        assert r.headers["x-haltdog-blocked"] == "credential_leak"  # a key alone: X01, not personal data (D4B2-P2-04)
         r = await client.post("/anthropic/v1/messages", headers=_hdr(session="r3-23b"), json=anthropic_body(
             [{"role": "user", "content": "hello"}]))
         assert r.status_code == 200 and len(up.requests) == 1  # the rest stays fail-open

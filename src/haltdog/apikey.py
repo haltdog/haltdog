@@ -93,15 +93,25 @@ def may_start_session(request: Request) -> bool:
     return request.headers.get("sec-fetch-site", "none").lower() in ("none", "same-origin")
 
 
-def same_origin(request: Request) -> bool:
-    """A request from the dashboard's own pages (a browser says where a request comes from)."""
+def same_origin(request: Request, public_origin: str = "") -> bool:
+    """A request from the dashboard's own pages (a browser says where a request comes from). D4B2-P1-07: behind a
+    reverse proxy that rewrites Host to 127.0.0.1:<port>, the browser's Origin is HALTDOG_PUBLIC_URL's address."""
     site = request.headers.get("sec-fetch-site", "").lower()
     if site and site not in ("same-origin", "none"):
         return False
     origin = request.headers.get("origin", "")
-    if origin and origin.split("://", 1)[-1].rstrip("/").lower() != request.headers.get("host", "").lower():
+    if origin and origin.split("://", 1)[-1].rstrip("/").lower() not in \
+            {request.headers.get("host", "").lower(), (public_origin or "").lower()} - {""}:
         return False
     return True
+
+
+def https(request: Request) -> bool:
+    """The browser reached the dashboard over HTTPS: directly, or through a reverse proxy that says so
+    (X-Forwarded-Proto). Cookies are then marked Secure (D4B2-P1-07). Not from HALTDOG_PUBLIC_URL alone: the same
+    dashboard is still opened over plain http on this computer, where a Secure cookie would be dropped."""
+    proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+    return request.url.scheme == "https" or proto == "https"
 
 
 class Sessions:
@@ -219,7 +229,8 @@ def key_ok(request: Request, key: str) -> bool:
     return bool(sent) and hmac.compare_digest(sent.encode(), key.encode())
 
 
-def refusal(request: Request, key: str, sessions: Sessions | None = None, signed_in: bool = False) -> str | None:
+def refusal(request: Request, key: str, sessions: Sessions | None = None, signed_in: bool = False,
+            public_origin: str = "") -> str | None:
     """Why a use of Haltdog's API is refused, or None. "api_key_needed": no key and no session; "unlock_needed": a
     view-only session asked for a change. ``signed_in``: a browser on the network signed in with the LAN password,
     which may read."""
@@ -231,7 +242,7 @@ def refusal(request: Request, key: str, sessions: Sessions | None = None, signed
         return None
     if key_ok(request, key):
         return None
-    if sessions is not None and same_origin(request):
+    if sessions is not None and same_origin(request, public_origin):
         scope = sessions.scope(request.cookies.get(SESSION_COOKIE))
         if scope == WRITE or scope == READ and (method in _READS or path in UNLOCK_PATHS):
             return None
@@ -240,5 +251,6 @@ def refusal(request: Request, key: str, sessions: Sessions | None = None, signed
     return "api_key_needed"
 
 
-def write_refused(request: Request, key: str, sessions: Sessions | None = None, signed_in: bool = False) -> bool:
-    return refusal(request, key, sessions, signed_in) is not None
+def write_refused(request: Request, key: str, sessions: Sessions | None = None, signed_in: bool = False,
+                  public_origin: str = "") -> bool:
+    return refusal(request, key, sessions, signed_in, public_origin) is not None

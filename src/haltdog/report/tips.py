@@ -93,7 +93,7 @@ def compute(rows: Iterable[dict[str, Any]], *, days: int, stopped_usd: float,
                         "full price. Mark it with cache_control and those tokens cost a tenth.",
                         round(cache_save, 2), cache_calls, round(cache_spend, 2)))
 
-    # 2. Off-peak prices (DeepSeek: half price outside its peak hours); the saving is each model's own factor
+    # 2. Off-peak prices; the saving is each model's own factor, and who charges less and when come from pricing
     peak_spend, peak_calls, peak_save, peak_names = 0.0, 0, 0.0, set()
     for calls in by_session.values():
         for r in calls:
@@ -105,17 +105,15 @@ def compute(rows: Iterable[dict[str, Any]], *, days: int, stopped_usd: float,
                     peak_spend += cost
                     peak_save += cost * (1.0 - p.offpeak_factor)
                     peak_calls += 1
-                    peak_names.add("DeepSeek" if pricing.canonical(str(r.get("model") or "")).startswith("deepseek")
-                                   else "")
+                    peak_names.add(pricing.offpeak_provider(r.get("model")))
     if peak_save >= MIN_TIP_USD:
-        who = "DeepSeek" if peak_names == {"DeepSeek"} else ""
+        who = next(iter(peak_names)) if len(peak_names) == 1 else ""
         share = round(100 * peak_save / peak_spend) if peak_spend else 0
         tips.append(Tip("offpeak", f"Run {who + ' ' if who else ''}batch work off-peak",
-                        f"{peak_calls:,} {who + ' ' if who else ''}calls ran in peak hours (weekdays 01:00–04:00 and "
-                        f"06:00–10:00 UTC). The same calls cost {'half' if share == 50 else f'{share}% less'} at other "
-                        "times.",
+                        f"{peak_calls:,} {who + ' ' if who else ''}calls ran in peak hours ({pricing.peak_hours_text()}). "
+                        f"The same calls cost {'half' if share == 50 else f'{share}% less'} at other times.",
                         round(peak_save, 2), peak_calls, round(peak_spend, 2),
-                        {"peak_utc": [[1, 4], [6, 10]]}))
+                        {"peak_utc": [list(span) for span in pricing.PEAK_HOURS_UTC]}))
 
     # 3. A smaller model for short calls on the largest models
     small_save, small_calls, small_spend = 0.0, 0, 0.0

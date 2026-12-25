@@ -121,6 +121,10 @@ PRICES: dict[str, Price] = {
     "gemini-3-flash": Price(0.50, 3.00, 0.05, 0.50),
     "gemini-2.5-flash-lite": Price(0.10, 0.40, 0.01, 0.10),
     "gemini-2.5-flash": Price(0.30, 2.50, 0.03, 0.30, verified=False),  # last published; output $2.50 still listed
+    # Groq (D4B2-P1-01): open models it serves, costed at the fallback before (five to ten times too dear).
+    # Prices from model price lists, not Groq's own page, so estimated; no cache discount assumed.
+    "llama-3.3-70b-versatile": Price(0.59, 0.79, 0.59, 0.59, verified=False),
+    "qwen3-32b": Price(0.29, 0.59, 0.29, 0.29, verified=False),
     # Demo models used by the built-in simulator (priced like Opus 5.6 so the demo is realistic).
     "demo-opus": Price(4, 20, 0.20, 5),
     "demo-sonnet": Price(2, 10, 0.10, 2.5),
@@ -131,11 +135,25 @@ FREE = Price(0, 0, 0, 0)  # a router's free variant (OpenRouter's model:free) co
 
 # DeepSeek's peak windows, UTC: (weekday Mon=0..Fri=4, start hour inclusive, end hour exclusive)
 _DEEPSEEK_PEAK = ((1, 4), (6, 10))
+PEAK_HOURS_UTC = _DEEPSEEK_PEAK
+# who charges less off-peak, by model-name prefix: named in savings tips (D4B2-P2-02: not written into the tip)
+OFFPEAK_PROVIDERS = {"deepseek": "DeepSeek"}
 
 
 def is_peak(when: datetime | None = None) -> bool:
     t = (when or datetime.now(timezone.utc)).astimezone(timezone.utc)
-    return t.weekday() < 5 and any(a <= t.hour < b for a, b in _DEEPSEEK_PEAK)
+    return t.weekday() < 5 and any(a <= t.hour < b for a, b in PEAK_HOURS_UTC)
+
+
+def offpeak_provider(model: str | None) -> str:
+    name = canonical(model)
+    return next((label for prefix, label in OFFPEAK_PROVIDERS.items() if name.startswith(prefix)), "")
+
+
+def peak_hours_text() -> str:
+    """"weekdays 01:00–04:00 and 06:00–10:00 UTC", from PEAK_HOURS_UTC."""
+    spans = [f"{a:02d}:00–{b:02d}:00" for a, b in PEAK_HOURS_UTC]
+    return "weekdays " + (" and ".join([", ".join(spans[:-1]), spans[-1]]) if len(spans) > 1 else spans[0]) + " UTC"
 
 
 # a router's variant of a model (OpenRouter): priced as the model

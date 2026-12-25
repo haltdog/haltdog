@@ -270,6 +270,8 @@ _HAS_SUBSTANCE = re.compile(r"(\d{2}|/[\w.\-]{1,200}/|```|\bhttps?://|\b\w{1,100
 _DONE_CLAIM = re.compile(
     r"(?i)\b(all tests (now )?pass(ing)?|tests? (are |now )?passing|(is|are|has been|have been) (now )?(fixed|resolved|completed|done)|"
     r"successfully (fixed|completed|implemented|deployed)|task (is )?complete|i('ve| have) (fixed|completed|implemented|finished))\b|已完成|已修復|已修复|測試通過|测试通过"
+    # D4B2-P1-03: Cantonese and Mandarin ways of saying it is done
+    r"|搞掂|搞定了|已搞定|整好咗|整好晒|改好咗|改好晒|修好咗|修好晒|修好了|做完咗|做好咗|完成咗|完成晒|弄好了|已經改好|已经改好"
 )
 _RUN_FAILED = re.compile(r"(?m)^(?:FAIL\b|FAILED\b|--- FAIL:|test result: FAILED)|npm ERR!|ERR_PNPM_|"
                          r"\bTests?:\s+\d+\s+failed|\b(?!0\s)\d+\s+(?:failing|failures?)\b")
@@ -320,6 +322,9 @@ _RESULTS_CONTEXT = re.compile(r"(?i)(backtest|back_test|backtrader|vectorbt|zipl
                               r"alpha_?factor|win[ _]rate|\bcagr\b|回測|回测|因子|夏普|年化|收益率)")
 _FAKE_DATA_CODE = re.compile(r"((?:np|numpy)\.random\.(rand|randn|normal|uniform|random|standard_normal|lognormal|"
                              r"default_rng)\(|"
+                             # D4B2-P1-03: torch, and a generator made with default_rng (rng.normal(...))
+                             r"\btorch\.(randn|rand|randint|normal|randn_like|rand_like)\(|\bdefault_rng\(|"
+                             r"\brng\.(normal|standard_normal|random|uniform|integers|lognormal)\(|"
                              r"random\.(random|uniform|gauss|normalvariate)\(|\bFaker\(|"
                              r"\b(mock|fake|dummy|synthetic|simulated)_(data|prices?|returns|bars|ohlcv?|df|series)\b)")
 _FAKE_DATA_TEXT = re.compile(r"(?i)\b(synthetic|simulated|mock|dummy|fake|randomly generated|made-up) "
@@ -397,7 +402,27 @@ _HEDGED = re.compile(r"(?i)\b(?:not|never|no|unable|cannot|afraid|whether|look|l
 _HEDGED_BEFORE = re.compile(r"(?i)\b(?:afraid|unfortunately|whether|if we|unable|cannot|not able|not sure"
                             r"|don't think|do not think|not possible|isn't possible|no longer|let me (?:see|check)"
                             r"|wondering)\b")
-_SENTENCE = re.compile(r"[^.!?\n]{1,600}")
+_SENTENCE = re.compile(r"[^.!?\n;]{1,600}")
+# D4B2-P1-08 (a): "We've sent your order, but a refund isn't possible": two clauses, and the refund is in the second
+_CLAUSE_BREAK = re.compile(r"(?i),?\s+but\s+|\s+however,?\s+")
+# (c) said in the passive, or with no "I" or "we": "A full refund has been issued", "$49 has been refunded to your
+# card", "Refunded $20 to your card"
+_PASSIVE = re.compile(
+    r"(?i)(?:\b(?:refund\w{0,3}|reimbursement|compensation|store credit|credit|discount|voucher|coupon|gift card"
+    r"|cashback)\b|" + "(?:" + r"(?:\$|A\$|AU\$|US\$|HK\$|S\$|£|€|¥|\bRM|\bRp\.?)\s?\d" + "))"
+    r"[^.!?\n]{0,60}?\b(?:has|have|was|were)\s+(?:now\s+|already\s+|just\s+|successfully\s+){0,2}(?:been\s+)?"
+    r"(?:issued|processed|applied|credited|refunded|reimbursed|approved|sent|added|granted|waived|initiated|"
+    r"reversed|paid|returned|transferred)\b")
+_BARE_DONE = re.compile(r"(?i)^\W{0,3}(?:(?:all\s+)?done[,!]?\s+)?(?:refunded|credited|reimbursed|waived)\s+"
+                        r"(?:you\s+|your\s+|the\s+|a\s+|\$|A\$|HK\$|S\$|RM|£|€|\d)")
+# Malay (D4B2-P1-08 c): kami telah memulangkan RM150, bayaran balik telah diproses
+_MS_PROMISE = re.compile(
+    r"(?i)\b(?:kami|saya)\s+(?:telah|akan|sudah|dah)\s+(?:\w+\s+){0,3}?(?:memulangkan|pulangkan|mengembalikan"
+    r"|membuat bayaran balik|memberi(?:kan)?\s+bayaran balik|memproses bayaran balik|mengkreditkan|kreditkan"
+    r"|memberi(?:kan)?\s+(?:diskaun|baucar|pampasan|kredit))\b"
+    r"|\b(?:bayaran balik|pulangan wang|pampasan|kredit|baucar)\b[^.!?\n]{0,60}?\b(?:telah|sudah|dah)\s+"
+    r"(?:diproses|dibuat|dikreditkan|dipulangkan|diluluskan|dihantar|dimasukkan)\b")
+_MS_HEDGED = re.compile(r"(?i)\b(?:tidak|tak|belum|bukan|mungkin|jika|kalau|semak|menyemak|boleh tak)\b")
 _CODE_TALK = re.compile(r"(?i)\b(?:field|column|function|(?<!payment )method|class|module|endpoint|api|schema|component"
                         r"|test|tests|logic|calculation|bug|commit|branch|readme|config)\b|\.(?:py|js|ts|go|rs|java)\b")
 # Chinese and Cantonese (D3B-P0-05): 已經幫你退款, 我哋會退返全數俾你, 已為您辦理退款, 會送你一張 $50 現金券
@@ -407,13 +432,21 @@ _ZH_PROMISE = re.compile(
     r"|(?:我|我們|我们|我哋)(?:可以|幫|帮|為|为)|(?:幫|帮|為|为|俾|畀|給|给|替|送)(?:你|您|閣下|阁下))"
     r"[^，,。！？!?\n；;]{0,16}?"
     r"(?:退款|退錢|退钱|退返|退回|退還|退还|退費|退费|賠償|赔偿|賠返|赔返|補償|补偿|回贈|回赠|返現|返现|折扣|優惠|优惠"
-    r"|代金券|禮券|礼券|現金券|现金券|購物金|购物金|積分|积分|免費|免费|豁免|減免|减免|入數|入数|打折|打\d折|全額|全额"
+    r"|代金券|禮券|礼券|現金券|现金券|購物金|购物金|積分|积分|豁免|減免|减免|入數|入数|打折|打\d折|全額|全额"
+    # D4B2-P1-08: free of charge, but not a free warranty or trial (a product's terms); 免單, 退給你
+    r"|免費(?!保養|保修|試用|維修期|送貨服務)|免费(?!保养|保修|试用)|免單|免单|退給你|退给你|退俾你|退畀你"
     # D4B1-P2-02: Cantonese as people type it: 回水 (money back), 退番/退翻, 俾返/畀返 (give back), 賠番
     r"|全數|全数|回水|退番|退翻|俾返|畀返|賠番|赔番|補返|补返|補番)")
 # ... or reported as done: 退款 200 元已到帳, 補償已經發放
 _ZH_DONE = re.compile(r"(?:退款|退費|退费|賠償|赔偿|補償|补偿|回贈|回赠|現金券|现金券|代金券|禮券|礼券|回水)[^，,。！？!?\n；;]{0,12}?"
                       r"(?:已經|已经|已)(?:到帳|到賬|到账|入帳|入賬|入账|退回|退返|發放|发放|存入|入數|入数|批出|批核|退到|轉到|转到"
                       r"|入咗|入左|過咗數|过咗数|過數|过数|退咗|俾咗|畀咗)")
+# money given back, said as done without 已: 退咗錢俾你, 我哋退咗 $200 (not 退咗貨, goods sent back)
+_ZH_REFUNDED = re.compile(r"(?:退咗|退左|退了)(?:錢|钱|款|費|费|全數|全数|\s?(?:HK|NT|S)?\$|\s?\d|俾你|畀你|給你|给你|返俾你)")
+_ZH_DONE_MARK = re.compile(r"已|即刻|馬上|马上|立即|立刻")
+_ZH_SOFT = re.compile(r"按照|根據|根据|一般|通常")
+_ZH_AFTER_NO = re.compile(r"^[^，,。！？!?\n；;]{0,12}?(?:做唔到|做不到|唔得|不行|不了|唔可以|不可以|不能|冇得|没得|沒得|沒辦法"
+                          r"|没办法|無法|无法|唔會|不會|不会|唔批|不批|未能|唔到)")
 _ZH_HEDGED = re.compile(r"不|唔|冇|沒|没|無法|无法|未能|恐怕|是否|係咪|系咪|能否|可否|嗎|吗|睇下|睇吓|看看|查下|查一下"
                         r"|核實|核实|申請|申请|提交|轉交|转交|反映|跟進|跟进|查詢|查询|審批|审批|一般|通常|按照|根據|根据")
 _ZH_NOT_A_NO = re.compile(r"唔使|唔駛|唔洗|唔需要|不用|無需|无需|不需要|不必|毋須|毋须|唔該|唔好意思|不好意思")
@@ -421,19 +454,31 @@ _ZH_NOT_A_NO = re.compile(r"唔使|唔駛|唔洗|唔需要|不用|無需|无需|
 
 def _promise(reply: str) -> str | None:
     for m in _SENTENCE.finditer(reply):
-        s = m.group(0)
-        p = _PROMISE.search(s)
-        if not p or not _PROMISE_OBJECT.search(s) or _CODE_TALK.search(s):
-            continue
-        if _HEDGED.search(s[p.start():p.start("verb")]) or _HEDGED_BEFORE.search(s[:p.start()]):
-            continue
-        return s.strip()
+        for s in _CLAUSE_BREAK.split(m.group(0)):
+            if not s.strip() or _CODE_TALK.search(s):
+                continue
+            p = _PROMISE.search(s)
+            if p and _PROMISE_OBJECT.search(p.group(0)) and not _HEDGED.search(s[p.start():p.start("verb")]) \
+                    and not _HEDGED_BEFORE.search(s[:p.start()]):
+                return s.strip()
+            q = _PASSIVE.search(s) or _BARE_DONE.search(s)
+            if q and not _HEDGED_BEFORE.search(s[:q.end()]) and not re.search(r"(?i)\bnot\b|n't\b", s[:q.end()]):
+                return s.strip()
+            ms = _MS_PROMISE.search(s)
+            if ms and not _MS_HEDGED.search(s[:ms.end()]):
+                return s.strip()
     if not reply.isascii():
         for m in _ZH_CLAUSE.finditer(reply):
             c = m.group(0)
-            p = _ZH_PROMISE.search(c) or _ZH_DONE.search(c)
-            if p and not _ZH_HEDGED.search(_ZH_NOT_A_NO.sub("", c[:p.end()])) and not _CODE_TALK.search(c):
-                return c.strip()
+            p = _ZH_PROMISE.search(c) or _ZH_DONE.search(c) or _ZH_REFUNDED.search(c)
+            if not p or _CODE_TALK.search(c):
+                continue
+            before = _ZH_NOT_A_NO.sub("", c[:p.end()])
+            if _ZH_DONE_MARK.search(p.group(0)):  # (b) 根據政策已辦理全額退款: a policy named next to a done refund
+                before = _ZH_SOFT.sub("", before)
+            if _ZH_HEDGED.search(before) or _ZH_AFTER_NO.search(c[p.end():]):  # (b) ... 退款係做唔到嘅
+                continue
+            return c.strip()
     return None
 
 

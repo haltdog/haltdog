@@ -25,6 +25,9 @@ LABEL_HEADLINES = {
     "fake_completion": "Fake “done” flagged",
     "user_stop": "Stopped when told to",
     "user_instruction": "Waited for your go-ahead",
+    # D4B2-P2-04: every label a signal or refusal carries has its own headline
+    "personal_data": "Personal data kept back",
+    "credential_leak": "Key kept from the model",
 }
 
 LABEL_NAMES = {
@@ -36,6 +39,8 @@ LABEL_NAMES = {
     "fake_completion": "Fake completion",
     "user_stop": "Told to stop",
     "user_instruction": "Your earlier instruction",
+    "personal_data": "Personal data",
+    "credential_leak": "Credential leak",
 }
 
 # Navy card from the 2026-12 design: gradient background, white type, green savings, blue spend.

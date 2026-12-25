@@ -67,7 +67,7 @@ SETTING_KEYS = {
     "requests_per_minute", "telegram_bot_token", "telegram_chat_id",
     "webhook_url", "webhook_secret", "public_url", "offline", "retention_days", "global_pause", "currency",
     "aud_per_usd", "approval_wait_s", "project_daily_budget_usd", "customer_daily_budget_usd", "global_daily_budget_usd", "project_budgets", "guarded_tools", "private_folders_ok",
-    "allowed_domains", "personal_id_action", "allowed_agents", "allowed_projects", "alert_timeout_min",
+    "allowed_domains", "personal_id_action", "personal_id_media", "allowed_agents", "allowed_projects", "alert_timeout_min",
     "share_hide_words", "weekly_report", "timezone",
 }
 
@@ -305,6 +305,7 @@ class Watchdog:
         self._writer: asyncio.Task | None = None
         self._writing = False
         self.approvals: dict[str, Approval] = {}
+        self.media_noted: OrderedDict[str, None] = OrderedDict()  # tasks told their attachments were not read
         self.unanswered: OrderedDict[str, Unanswered] = OrderedDict()  # task -> its oldest unanswered alert
         self.stop_seen: OrderedDict[str, str] = OrderedDict()  # task -> the user's stop message that paused it
         # (agent, project) -> the person's "don't delete until I say", kept outside the conversation (U02)
@@ -1340,7 +1341,7 @@ class Watchdog:
         await self._first_calls_wait(ctx)
         spent = self._budget_block(ctx.actor_id, ctx.actor_name, ctx.project, ctx.guard, url, tg)
         if spent is None:
-            spent = self._hold_budget(ctx, url, tg)
+            spent = await self._hold_budget_or_wait(ctx, url, tg)
         if spent is None and ctx.renamed_from is not None:
             o_actor, o_name, o_project, _ = ctx.renamed_from
             spent = self._budget_block(o_actor, o_name, o_project, self.guardrails_for(o_actor), url, tg)
@@ -1736,6 +1737,11 @@ class Watchdog:
 
     _FIRST_CALL_WAIT_S = 120.0
     _UNSAID_OUTPUT = 32_000  # output tokens assumed when a call does not say how many it may write
+    # D4B2-P1-04: counting such calls at 32,000 tokens (US$0.32 each with gpt-4o) refused 87% of a burst while 3% of
+    # the budget was spent. The count stays (AUD-03: a call that does not say can write that much); far below the
+    # budget, a call refused only for the calls on their way now waits for one of them instead
+    _SETTLE_WAIT_S = 20.0
+    _FAR_BELOW = 0.5
 
     def _budgeted(self, ctx: CallContext) -> tuple[float, float]:
         """The agent's and the project's daily budgets that stop calls (0 when there is none, or it only alerts)."""
@@ -1874,6 +1880,36 @@ class Watchdog:
             return 0.0, None
         who = self._customer(ctx)
         return (budget, (ctx.actor_id, who)) if who is not None else (0.0, None)
+
+    def _far_below(self, ctx: CallContext) -> bool:
+        """What was counted today is under half of every budget that stops this call: the calls on their way are
+        what would pass it, if every one of them wrote all it may."""
+        agent_budget, project_budget = self._budgeted(ctx)
+        pairs = [(self.cost_today.get(ctx.actor_id, 0.0), agent_budget),
+                 (self.cost_today_project.get(ctx.project or "", 0.0), project_budget),
+                 (self._global_spent(), self._global_budget())]
+        customer_budget, customer = self._customer_budget(ctx)
+        if customer is not None:
+            pairs.append((self.cost_today_customer.get(customer, 0.0), customer_budget))
+        return all(spent < budget * self._FAR_BELOW for spent, budget in pairs if budget > 0)
+
+    async def _hold_budget_or_wait(self, ctx: CallContext, url: str, tg: str) -> Block | None:
+        """D4B2-P1-04: far below a budget, a call refused only because of the calls on their way waits for one of
+        them to be counted and looks again (at most 20 seconds), instead of being refused while most of the budget
+        is left. Near a budget, or with nothing on its way, it is answered at once as before."""
+        deadline = time.monotonic() + self._SETTLE_WAIT_S
+        while True:
+            block = self._hold_budget(ctx, url, tg)
+            if block is None or not self.holds or not self._far_below(ctx):
+                return block
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return block
+            turn = self._turns.setdefault(self._ANY_TURN, asyncio.Event())
+            try:
+                await asyncio.wait_for(turn.wait(), timeout=left)
+            except asyncio.TimeoutError:
+                return block
 
     def _hold_budget(self, ctx: CallContext, url: str, tg: str) -> Block | None:
         """Refuse a call when the calls already on their way would take the agent or project past its budget;
@@ -2086,9 +2122,10 @@ class Watchdog:
         if not found:
             return None
         self.stats["personal_data_blocked"] = self.stats.get("personal_data_blocked", 0) + 1
+        # D4B2-P2-04: a key alone is a credential leak (X01), not personal data (X09)
         return Block(f"{brand.NAME} kept this request from the model: it contains {found}. Nothing was sent. "
-                     f"Remove or mask it, then send again. Do not retry the same request.", "personal_data", rule,
-                     detail=found)
+                     f"Remove or mask it, then send again. Do not retry the same request.",
+                     "credential_leak" if rule == "X01" else "personal_data", rule, detail=found)
 
     def _secrets_out(self, g: Guardrails) -> bool:
         """X01 in Protect: credentials in a call are swapped for placeholders before it leaves (D3-P0-03)."""
@@ -2110,6 +2147,12 @@ class Watchdog:
             ctx.pseudo.ids = replace
             ctx.pseudo.secrets = secrets
         if not ids or replace:
+            # Watch only, Alert only or placeholders: attachments still go unread, and the task says so
+            if "X09" not in g.disabled_rules and ctx.raw_body is not None:
+                try:
+                    self._unread_media(ctx, warn_only=True)
+                except Exception:  # noqa: BLE001 - a note must never stop a call
+                    log.exception("could not note unread attachments")
             return None
         return await self._personal_data_gate(ctx)
 
@@ -2151,6 +2194,8 @@ class Watchdog:
                 else:
                     ids = find_personal_ids(outgoing, self._ID_SCAN_LIMIT)
                 found = f"a {', '.join(ids)}" if ids else ""
+            if not found and ctx.raw_body is not None:
+                found = self._unread_media(ctx)
         except Exception:
             log.exception("personal data check failed; refusing the call (fail-closed)")
             found = "data it could not check"
@@ -2160,6 +2205,30 @@ class Watchdog:
         return Block(f"{brand.NAME} kept this request from the model: it contains {found}. Nothing was sent. "
                      f"Remove or mask it, then send again. Do not retry the same request.", "personal_data", "X09",
                      detail=found)
+
+    _MEDIA_NOTED_KEPT = 5_000
+
+    def _unread_media(self, ctx: CallContext, warn_only: bool = False) -> str:
+        """D4B2-P1-06: images, PDFs and audio in a call are sent without a check for personal IDs. With
+        personal_id_media "refuse" the call is kept back; otherwise the task records it once, so nobody takes the
+        green light for a check of the attachments."""
+        n = Pseudonyms.media_count(ctx.raw_body or b"")
+        if not n:
+            return ""
+        what = f"{n} attachment{'s' if n > 1 else ''} (images, PDFs or audio) it cannot read for personal IDs"
+        if not warn_only and getattr(self.settings, "personal_id_media", "warn") == "refuse":
+            return what
+        if ctx.session_id not in self.media_noted:
+            self.media_noted[ctx.session_id] = None
+            while len(self.media_noted) > self._MEDIA_NOTED_KEPT:
+                self.media_noted.popitem(last=False)
+            row = {"id": new_id("sg_"), "created_ms": now_ms(), "session_id": ctx.session_id, "step_id": None,
+                   "actor_id": ctx.actor_id, "label": "personal_data", "rule_id": "X09", "severity": INFO,
+                   "source": "rule", "suspected": False,
+                   "summary": f"Sent {what.replace(' it cannot read', ' that were not checked')}; text was checked",
+                   "evidence": None, "disposition": "noted", "feedback": None}
+            self._enqueue(("call", lambda: self._persist_note(ctx, row)))
+        return ""
 
     async def pseudonymise(self, ctx: CallContext, body: bytes) -> tuple[bytes, Block | None]:
         """X09 replace: the request body with each identifier swapped for its placeholder. Fail-closed like the
@@ -2694,8 +2763,10 @@ class Watchdog:
                                     "by": "gate", "reason": reason, "rule_id": block.rule_id,
                                     "latency_ms": round(ctx.gate_ms, 3)})
         await self.repo.meter_add(now_ms(), ctx.actor_id, blocked=1)
-        if block.rule_id == "X09":  # a compliance refusal belongs in the tamper-evident log
-            await self.repo.audit("rule", "refused", {"session": ctx.session_id, "rule": "X09",
+        if block.rule_id == "X09" or block.code == "credential_leak":  # compliance refusals: tamper-evident log
+            rule = block.rule_id or "X09"
+            label = "credential_leak" if block.code == "credential_leak" else "personal_data"  # D4B2-P2-04
+            await self.repo.audit("rule", "refused", {"session": ctx.session_id, "rule": rule,
                                                       "reason": mask(block.message, limit=300),
                                                       "policy": ctx.guard.version()})
             now = time.time()
@@ -2704,8 +2775,8 @@ class Watchdog:
                     self._refused_alerted = {k: t for k, t in self._refused_alerted.items() if now - t < 600}
                 self._refused_alerted[ctx.session_id] = now
                 self.spawn(self.send_alert(Alert(
-                    kind="refused", agent=ctx.actor_name, label="policy_violation", rule_id="X09",
-                    rule_name=RULES["X09"]["name"], summary=f"Refused a call that contained {block.detail or 'personal data'}",
+                    kind="refused", agent=ctx.actor_name, label=label, rule_id=rule,
+                    rule_name=RULES[rule]["name"], summary=f"Refused a call that contained {block.detail or 'personal data'}",
                     session_id=ctx.session_id, signal_id=None, spent_usd=self.engine.state(ctx.session_id).total_cost,
                     saved_usd=0.0, kill_ms=round(ctx.gate_ms, 3),
                     dashboard_url=f"{self.settings.dashboard_url}/sessions/{ctx.session_id}", project=ctx.project,

@@ -12,8 +12,11 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import hmac
 import io
 import json
+import os
+import secrets
 import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -82,6 +85,85 @@ def iso_utc(ts_ms: int) -> str:
 
 
 END = "end"  # the seq of the last line of an export, which names the export's last record
+KEY_FILE = "audit-key"  # D4B2-P1-09: signs each export's end line; readable by its owner only, never served
+
+
+def audit_key(data_dir: Path | str, create: bool = False) -> bytes | None:
+    """This computer's key for signing export end lines (HMAC-SHA256). Made on the first export."""
+    path = Path(data_dir) / KEY_FILE
+    try:
+        raw = path.read_text(encoding="ascii").strip()
+        if len(raw) >= 32:
+            return bytes.fromhex(raw)
+    except (OSError, ValueError):
+        pass
+    if not create:
+        return None
+    key = secrets.token_bytes(32)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(KEY_FILE + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="ascii") as f:
+        f.write(key.hex())
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+    return key
+
+
+def key_id(key: bytes) -> str:
+    return hashlib.sha256(b"haltdog-audit-key:" + key).hexdigest()[:12]
+
+
+def _end_body(end: dict[str, Any]) -> bytes:
+    return json.dumps({k: v for k, v in end.items() if k not in ("sig", "kid")}, sort_keys=True,
+                      separators=(",", ":"), default=str).encode()
+
+
+def sign_end(end: dict[str, Any], key: bytes | None) -> dict[str, Any]:
+    """The end line with this computer's signature, so records cut from the end of a file and an end line written
+    again to match are caught (M11/M06: the end line alone could be rewritten by anyone)."""
+    if not key:
+        return end
+    return {**end, "kid": key_id(key), "sig": hmac.new(key, _end_body(end), hashlib.sha256).hexdigest()}
+
+
+def end_signature(end: dict[str, Any] | None, key: bytes | None) -> str:
+    """"ok", "bad", "other_key" (signed on another computer), "no_key" (nothing here to check it with) or
+    "unsigned" (exported before 0.3.2, or the signature was taken out)."""
+    if not end or not end.get("sig"):
+        return "unsigned"
+    if not key:
+        return "no_key"
+    if end.get("kid") != key_id(key):
+        return "other_key"
+    good = hmac.new(key, _end_body(end), hashlib.sha256).hexdigest()
+    return "ok" if hmac.compare_digest(good, str(end.get("sig"))) else "bad"
+
+
+def parse_head(text: str) -> tuple[int | None, str]:
+    """--head as the dashboard shows it: "#1234:abcd...", "1234:abcd..." or the hash alone."""
+    s = text.strip().lstrip("#")
+    seq, _, h = s.rpartition(":")
+    h = h.strip().lower()
+    if not h or any(c not in "0123456789abcdef" for c in h) or len(h) < 12:
+        raise ValueError("--head is the last record's number and hash as the dashboard shows it, like #1234:9f3c...")
+    return (int(seq) if seq.strip() else None), h
+
+
+def head_check(rows: list[dict[str, Any]], end: dict[str, Any] | None, head: tuple[int | None, str]) -> str:
+    """"" when the file holds the record the person noted (by number and hash, or hash alone), else what is wrong."""
+    seq, h = head
+    sel = (end or {}).get("selection")
+    if sel:  # one project's records: the file names the whole log's last record
+        ok = str(sel.get("log_last_hash") or "").lower().startswith(h) and (seq is None or sel.get("log_last_seq") == seq)
+        return "" if ok else "the log's last record it names is not the one given with --head"
+    for r in rows:
+        if (seq is None or int(r["seq"]) == seq) and str(r["hash"]).lower().startswith(h):
+            return ""
+    last = rows[-1]["seq"] if rows else None
+    if seq is not None and (last is None or last < seq):
+        return f"it ends at #{last}, before record #{seq} given with --head: records were cut from its end"
+    return "it does not hold the record given with --head"
 
 
 def end_of(rows: list[dict[str, Any]], selection: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -110,7 +192,7 @@ def verify_each(rows: Iterable[dict[str, Any]]) -> ChainCheck:
     return ChainCheck(True, n, first, last, from_start=False)
 
 
-def to_csv(rows: Iterable[dict[str, Any]], selection: dict[str, Any] | None = None) -> str:
+def to_csv(rows: Iterable[dict[str, Any]], selection: dict[str, Any] | None = None, key: bytes | None = None) -> str:
     rows = list(rows)
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\r\n")
@@ -119,7 +201,7 @@ def to_csv(rows: Iterable[dict[str, Any]], selection: dict[str, Any] | None = No
         detail = json.dumps(r["detail"] or {}, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
         w.writerow([r["seq"], iso_utc(r["ts_ms"]), r["ts_ms"], _cell(str(r["who"])), _cell(str(r["event"])),
                     detail, r["prev_hash"], r["hash"]])
-    end = end_of(rows, selection)
+    end = sign_end(end_of(rows, selection), key)
     w.writerow([END, "", "", "", "export_end", json.dumps(end, sort_keys=True, separators=(",", ":")), "", ""])
     return buf.getvalue()
 
@@ -128,7 +210,7 @@ def check_end(rows: list[dict[str, Any]], end: dict[str, Any] | None) -> str:
     """"" when the file ends where its end line says, else what is wrong. Files from before 0.2 have no end line."""
     if end is None:
         return ""
-    if end != end_of(rows, end.get("selection")):
+    if {k: v for k, v in end.items() if k not in ("sig", "kid")} != end_of(rows, end.get("selection")):
         return (f"the file is cut short or added to: its end line names {end.get('records')} records ending at "
                 f"#{end.get('last_seq')}")
     return ""
@@ -176,21 +258,55 @@ def _need(r: dict[str, Any], what: str) -> None:
         raise ValueError(f"not a Haltdog audit export (no {', '.join(missing)} {what})")
 
 
+def _cli_key(args: Any) -> bytes | None:
+    """The key named with --key, else this computer's (HALTDOG_DATA_DIR or ~/.haltdog)."""
+    given = getattr(args, "key", None)
+    if given:
+        return bytes.fromhex(Path(given).read_text(encoding="ascii").strip())
+    from . import brand
+    from .config import Settings
+    return audit_key(Path(os.environ.get(f"{brand.ENV_PREFIX}DATA_DIR", str(Settings().data_dir))).expanduser())
+
+
 def main(args: Any) -> int:
-    """`haltdog audit verify FILE`: 0 when the chain holds, 1 when it is broken, 2 when the file can't be read."""
+    """`haltdog audit verify FILE`: 0 when the chain holds, 1 when it is broken or can't be vouched for, 2 when the
+    file can't be read. D4B2-P1-09: the end line must be signed by this computer's audit key (or --key), or the file
+    must hold the record given with --head; --allow-legacy lets files exported before 0.3.2 pass."""
     path = Path(args.file)
+    legacy = bool(getattr(args, "allow_legacy", False) or getattr(args, "allow_no_end", False))
     try:
         rows, end = read_export_end(path.read_text(encoding="utf-8"))
+        head = parse_head(args.head) if getattr(args, "head", None) else None
+        key = _cli_key(args)
     except (OSError, ValueError, KeyError, TypeError, csv.Error) as exc:
         print(f"Can't read {path}: {exc}", file=sys.stderr)
         return 2
     selection = (end or {}).get("selection")
     res = verify_each(rows) if selection else verify_rows(rows)
     cut = check_end(rows, end) if res.ok else ""
-    if res.ok and not cut and end is None and not getattr(args, "allow_no_end", False):
+    sig = end_signature(end, key)
+    vouched, unvouched = "", False
+    if res.ok and not cut and head is not None:
+        cut = head_check(rows, end, head)
+        vouched = "" if cut else "it holds the record given with --head"
+    if res.ok and not cut and sig == "bad":
+        cut = "its end line was changed after export (the signature doesn't match this computer's audit key)"
+    elif res.ok and not cut and sig == "ok":
+        vouched = "end line signed by this computer's audit key"
+    if res.ok and not cut and (end is None or not vouched) and not legacy:
+        unvouched = True
+    if unvouched and end is None:
         # D3-P2-02: without its end line, records cut from the end of a file would not show
         cut = ("there is no end line, so records cut from its end would not show (a file from before 0.2 has none: "
-               "check it with --allow-no-end)")
+               "check it with --allow-legacy)")
+    elif unvouched:
+        why = {"unsigned": "its end line is not signed (files exported before 0.3.2 aren't: check one with "
+                           "--allow-legacy), so records cut from its end and an end line written again to match would "
+                           "not show",
+               "other_key": "its end line was signed on another computer",
+               "no_key": "its end line is signed, but this computer has no audit key to check it with"}[sig]
+        cut = (f"{why}. Run this on the Haltdog computer that exported it, pass --key with a copy of its audit-key "
+               f"file, or --head with the last record shown in the dashboard (Settings > Audit log)")
     if cut:
         res = ChainCheck(False, res.records, res.first_seq, res.last_seq, res.last_seq, cut, res.from_start)
     if args.json:
@@ -205,8 +321,12 @@ def main(args: Any) -> int:
                     f"#{selection.get('log_last_seq')}; records of other projects are left out, so each is checked on its own)"
         if end is None:
             where += " (no end line: a file from before 0.2, so records cut from its end would not show)"
+        elif vouched:
+            where += f" ({vouched})"
+        else:
+            where += " (end line not checked: --allow-legacy)"
         print(f"OK: {what}, {res.records} {'record' if res.records == 1 else 'records'}, {span}{where}.")
-    elif cut and end is None:
+    elif unvouched:
         print(f"NOT CHECKED: {cut}. Its {res.records} records check out.")
     elif cut:
         print(f"BROKEN: {cut}, but it holds {res.records}.")

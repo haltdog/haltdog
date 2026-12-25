@@ -74,6 +74,53 @@
 
 ### Fixed
 
+- **From the Day 4 test batch 2 (D4B2), P0:**
+  - Trading tools named in camelCase or inside a namespace (`placeOrder`, `mcp__futu__submitOrder`,
+    `ibkr:place_order`, `alpaca/sellStock`) need a person (X04), as `place_order` did; reading tools
+    (`getOrderStatus`, `placeOrderPreview`) and hand-offs between agents stay fine (P0-01).
+  - A pause, a paused agent, project or machine, and the panic button withdraw every call waiting for "Allow once";
+    an Allow that crosses a pause is overruled and the call is not run (P0-02).
+  - A crew whose agents hand work back and forth is seen by project, not per agent, so two agents bouncing one
+    task are caught (C1, P0-04).
+  - Hong Kong account numbers in all the banks' layouts, FPS IDs with Chinese labels, and e-wallets and virtual
+    banks (PayMe, ZA Bank, Mox, WeLab, livi, Airstar, Fusion, Ant) count as bank details (P0-06).
+  - A reply that makes a tool call is still read for fake "done" (S06) and promises (X07) (P0-07).
+  - A compressed body (gzip, br) or one that isn't UTF-8 is refused while personal-ID checks are on, instead of
+    passing unread (P0-08).
+- **From the Day 4 test batch 2 (D4B2), P1 and P2:**
+  - Prices for Groq's `llama-3.3-70b-versatile` and `qwen/qwen3-32b` (not yet checked against Groq's own page);
+    seventeen more trading actions need a person (modify or cancel-replace an order, open a short, set leverage,
+    margin borrow, exercise options, stake, bridge, rebalance) (P1-01, P1-02).
+  - A broker answering HTTP 200 with an error inside (`"status": "rejected"`, `"retType": -1`) counts as a failed
+    tool call; prices made up with `torch.randn()` or `np.random.default_rng()` are flagged (S05); "搞掂", "改好晒" and
+    other Cantonese ways of saying done are read (S02) (P1-03).
+  - Far below its budget (under half spent), a burst of calls waits up to 20 s for earlier calls to settle instead
+    of being refused for their worst-case holds (P1-04).
+  - A placeholder the model escaped for Markdown (`[HKID\_1]`) is restored (P1-05).
+  - Images, PDFs and audio in a call can't be read for personal IDs: the task notes it once, or the call is refused
+    with `personal_id_media: refuse` (Settings, `HALTDOG_PERSONAL_ID_MEDIA`) (P1-06).
+  - Behind a reverse proxy with `HALTDOG_PUBLIC_URL`, an unlocked dashboard can save changes (every write was
+    refused, as the browser's Origin is the public address); cookies are marked Secure when the proxy says
+    `X-Forwarded-Proto: https` (P1-07).
+  - Promises (X07) are read clause by clause, so "we've shipped it, but a refund isn't possible" is not one; promises
+    in the passive ("a full refund has been issued"), in Malay, and in Cantonese (退咗錢俾你, 免單) are; a free warranty
+    or trial is not a promise (P1-08).
+  - `haltdog audit verify`: an export's end line is signed with this computer's audit key (`audit-key` in the data
+    folder), so records cut from the end of a file and an end line written again to match are caught. On another
+    computer, check it with `--head #SEQ:HASH` as Settings > Audit log shows it. A file without an end line, or
+    with an unsigned one, fails unless `--allow-legacy` (files exported before 0.3.2) (P1-09).
+  - A credential put back into a tool call's arguments is written escaped, so the call stays valid JSON; Bearer
+    tokens with `+ / = % ~` (X API, Base64) are hidden whole (P1-10).
+  - Cursor: a file read that needs a person is refused without telling the person to allow it, and `haltdog setup`
+    adds the file-read hook to a hooks file written before it (P1-11).
+  - `haltdog doctor` suggests `npx haltdog run` when Haltdog came through npx, and Ollama not running is a note
+    (optional), not a warning with an error name (P2-01).
+  - Savings tips take who charges less off-peak, and when, from the price table; the Plan page and the month
+    statement read plan prices from one place (P2-02).
+  - A BSB and account number next to an Australian bank's name (CommBank, NAB, Westpac, ANZ, Macquarie, Bendigo,
+    Suncorp and others) count as bank details; a TFN typed across lines after its label is found (P2-03).
+  - A key alone is refused as a credential leak (`x-haltdog-blocked: credential_leak`, X01), not as personal data;
+    Settings shows a webhook's address with its path hidden (P2-04).
 - **From the Day 4 test batch (D4B1):**
   - A pause made while the model was thinking before its first byte, or before a whole answer came back, was
     missed: the stops were noted when the first byte came. They are noted as the call is sent, and the wait for the

@@ -246,7 +246,7 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
                     return JSONResponse({"detail": "Sign in first: open this address in a browser."}, status_code=401)
                 return RedirectResponse(f"/login?next={quote(path)}", status_code=303)
         signed_in = lan is not None and lan.cookie_ok(request.cookies.get(COOKIE))
-        why = apikey.refusal(request, api_key, sessions, signed_in)
+        why = apikey.refusal(request, api_key, sessions, signed_in, public_origin=guard.public_origin)
         if why == "unlock_needed":
             return JSONResponse({"detail": f"This browser can look but not change anything yet. Run `{brand.SLUG} "
                                            f"open` in a terminal on this computer, or paste the key kept in "
@@ -297,13 +297,13 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
                                            "Wait a few minutes and try again.", nxt), status_code=401)
         resp = RedirectResponse(nxt, status_code=303)
         resp.set_cookie(COOKIE, lan.cookie_value(), max_age=COOKIE_DAYS * 86_400, httponly=True, samesite="strict",
-                        secure=request.url.scheme == "https")
+                        secure=apikey.https(request))
         await request.app.state.wd.repo.audit("dashboard", "signed_in", {"address": client})
         return resp
 
     def _session_cookie(resp: Response, sid: str, request: Request) -> None:
         resp.set_cookie(apikey.SESSION_COOKIE, sid, max_age=apikey.WRITE_SESSION_S, httponly=True, samesite="strict",
-                        secure=request.url.scheme == "https", path="/")
+                        secure=apikey.https(request), path="/")
 
     @app.get("/unlock", include_in_schema=False)
     async def unlock_link(request: Request, code: str = "", next: str = "/"):  # noqa: A002

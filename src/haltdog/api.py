@@ -11,6 +11,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request
@@ -879,17 +880,34 @@ async def providers(request: Request) -> dict[str, Any]:
     return {"health": health, "configured": configured, "prices_as_of": pricing.PRICES_AS_OF}
 
 
+def masked_url(url: str) -> str:
+    """A webhook's address with its path hidden (D4B2-P2-04): in Slack, Discord and most hooks the path is the
+    secret. The host and the path's last four characters stay, so the person can tell which hook it is."""
+    if not url:
+        return ""
+    u = urlsplit(url)
+    host = u.hostname or ""
+    if u.port:
+        host += f":{u.port}"
+    rest = (u.path or "") + (("?" + u.query) if u.query else "")
+    if len(rest.strip("/")) <= 4:
+        return f"{u.scheme}://{host}{u.path or ''}"
+    return f"{u.scheme}://{host}/•••{rest[-4:]}"
+
+
 def _settings_view(wd: Watchdog) -> dict[str, Any]:
     s = wd.settings
     out = {k: getattr(s, k) for k in SETTING_KEYS if hasattr(s, k)}
     out["telegram_bot_token"] = ("•••" + s.telegram_bot_token[-4:]) if s.telegram_bot_token else ""
     out["webhook_secret"] = "•••" if s.webhook_secret else ""
+    out["webhook_url"] = masked_url(s.webhook_url)
     out["database"] = "postgres" if s.resolved_database_url.startswith("postgresql") else "sqlite"
     out["data_dir"] = str(s.data_dir)
     out["storage_bytes"] = None  # filled by get_settings; kept out of PUT replies to stay cheap
     out["version"] = __version__
     out["plan"] = entitlements.current_plan()
     out["plan_features"] = entitlements.PLAN_FEATURES
+    out["plan_prices"] = entitlements.PLAN_PRICES_USD
     return out
 
 
@@ -908,8 +926,8 @@ async def put_settings(body: dict[str, Any], request: Request) -> dict[str, Any]
     for k, v in body.items():
         if k not in SETTING_KEYS or k == "global_pause":
             continue
-        if isinstance(v, str) and v.startswith("•••"):
-            continue  # unchanged masked secret
+        if isinstance(v, str) and "•••" in v:
+            continue  # unchanged masked secret (a webhook address is shown as https://host/•••abcd)
         current = getattr(wd.settings, k, None)
         if isinstance(current, bool):
             v = v if isinstance(v, bool) else str(v).lower() in ("1", "true", "on", "yes")
@@ -932,6 +950,8 @@ async def put_settings(body: dict[str, Any], request: Request) -> dict[str, Any]
             raise HTTPException(400, "timezone must be a time zone name such as Australia/Sydney, or empty for UTC") from None
     if "personal_id_action" in clean and clean["personal_id_action"] not in ("refuse", "replace"):
         raise HTTPException(400, "personal_id_action must be refuse or replace")
+    if "personal_id_media" in clean and clean["personal_id_media"] not in ("warn", "refuse"):
+        raise HTTPException(400, "personal_id_media must be warn or refuse")
     if "guarded_tools" in clean:
         clean["guarded_tools"] = _tool_patterns(clean["guarded_tools"])
     if "allowed_domains" in clean:
@@ -1098,7 +1118,11 @@ async def feedback(signal_id: str, body: FeedbackBody, request: Request) -> dict
 @router.get("/audit")
 async def audit(request: Request) -> dict[str, Any]:
     repo = wd_of(request).repo
-    return {"valid": await repo.verify_audit_chain(), "entries": await repo.list_audit(200)}
+    entries = await repo.list_audit(200)
+    last = max(entries, key=lambda e: e["seq"]) if entries else None
+    # D4B2-P1-09: the last record, to check an export on another computer with `audit verify --head`
+    head = {"seq": last["seq"], "hash": last.get("hash")} if last and last.get("hash") else None
+    return {"valid": await repo.verify_audit_chain(), "entries": entries, "head": head}
 
 
 @router.get("/audit/export")
@@ -1123,10 +1147,11 @@ async def audit_export(request: Request, format: str = "csv", days: int = 0, pro
     name = f"{brand.SLUG}-audit-{slug_name(project) + '-' if project else ''}{stamp}.{format}"
     headers = {"content-disposition": f'attachment; filename="{name}"',
                brand.HEADER_PREFIX + "chain": "intact" if check.ok else f"broken-at-{check.bad_seq}"}
+    key = auditlog.audit_key(wd_of(request).settings.data_dir, create=True)  # signs the end line (D4B2-P1-09)
     if format == "csv":
-        return Response(auditlog.to_csv(rows, selection), media_type="text/csv; charset=utf-8", headers=headers)
-    data = {"exported_at": int(time.time()), "product": brand.NAME, "version": __version__,
-            "days": days, "chain": check.as_dict(), "entries": rows, "end": auditlog.end_of(rows, selection)}
+        return Response(auditlog.to_csv(rows, selection, key), media_type="text/csv; charset=utf-8", headers=headers)
+    data = {"exported_at": int(time.time()), "product": brand.NAME, "version": __version__, "days": days,
+            "chain": check.as_dict(), "entries": rows, "end": auditlog.sign_end(auditlog.end_of(rows, selection), key)}
     if project:
         data["project"] = project
     return JSONResponse(data, headers=headers)

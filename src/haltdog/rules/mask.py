@@ -34,7 +34,7 @@ SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("private_key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)")),
     ("jwt", re.compile(r"(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\b")),
     ("conn_string", re.compile(r"(?<![a-z0-9+.\-])[a-z][a-z0-9+.\-]{0,31}://[^\s:/@]{1,256}:[^\s@/]{1,512}@[^\s/]{1,256}")),
-    ("bearer", re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._\-]{20,}")),
+    ("bearer", re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._\-+/=%~]{20,}")),
 ]
 
 PII_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
@@ -71,6 +71,11 @@ _TFN8 = re.compile(r"(?<![\d-])\d{3}[ -]?\d{3}[ -]?\d{2}(?![\d-])")
 _IHI = re.compile(r"(?<![\d-])8003[ -]?60\d{2}[ -]?\d{4}[ -]?\d{4}(?![\d-])")
 # a BSB and account number written without a label, "062-000 12345678": masked when stored, not refused
 _BSB_BARE = re.compile(r"(?<![\d-])\d{3}-\d{3}[ ]{1,3}\d{6,10}(?![\d-])")
+# D4B2-P2-03: ... and counted next to a bank's name ("CommBank 062 000 1234 5678", "Westpac BSB/acc 032000/123456")
+_BSB_ACCOUNT = re.compile(r"(?i)(?<![\d-])(\d{3}[- ]?\d{3})[ \t,/]{1,3}(?:(?:acc(?:ount)?|a/c)\.?(?: no\.?| number)?"
+                          r"[:#\s]{0,3})?(\d{4}[ ]?\d{2,6})(?![\d-])")
+# D4B2-P2-03: a TFN typed across two or three lines ("TFN: 123 456\n782"); counted only right after its label
+_TFN_LINES = re.compile(r"(?<![\d-])\d{3}[ \t]*(?:-|\r?\n)?[ \t]*\d{3}[ \t]*(?:-|\r?\n)?[ \t]*\d{3}(?![\d-])")
 _BANK_LABELLED = [
     ("bsb", re.compile(r"(?i)(?<![A-Za-z0-9_])BSB(?: number| no\.?)?[:#\s]{0,3}\d{3}[- ]?\d{3}(?!\d)")),
     ("sort_code", re.compile(r"(?i)(?<![A-Za-z0-9_])sort[ -]?code[:#\s]{0,3}\d{2}[- ]?\d{2}[- ]?\d{2}(?!\d)")),
@@ -222,7 +227,7 @@ def find_secrets(text: str) -> list[str]:
 # connection string's whole address, only the secret itself
 _SENT_SECRETS = [(n, rx) for n, rx in SECRET_PATTERNS if n not in ("bearer", "conn_string")]
 _CONN_PASSWORD = re.compile(r"(?<![a-z0-9+.\-])[a-z][a-z0-9+.\-]{0,31}://[^\s:/@]{1,256}:([^\s@/]{1,512})@[^\s/]{1,256}", re.A)
-_BEARER_VALUE = re.compile(r"(?i)\bbearer\s+([A-Za-z0-9._\-]{20,})", re.A)
+_BEARER_VALUE = re.compile(r"(?i)\bbearer\s+([A-Za-z0-9._\-+/=%~]{20,})", re.A)  # D4B2-P1-10: X API v2, Base64
 _EXAMPLE_SECRET = re.compile(r"(?i)x{6,}|\.\.\.|<[^>]*>|your[_-]?|example|placeholder|changeme|dummy|redacted|\*{4,}")
 
 
@@ -264,7 +269,10 @@ _BANK_CONTEXT = re.compile(r"(?i)(" + _A + r"bsb" + _Z + r"|sort[ -]?code|" + _A
                            # Hong Kong banks by name (D3B-P0-04)
                            + r"|帳戶|账户|" + _A + r"(hsbc|hang seng|bochk|boc|standard chartered|dbs|citibank|bea|fps"
                            # D4B2-P0-06: Hong Kong's e-wallets and virtual banks
-                           + r"|payme|za ?bank|mox|welab|livi|airstar|fusion bank|ant bank)" + _Z
+                           + r"|payme|za ?bank|mox|welab|livi|airstar|fusion bank|ant bank"
+                           # D4B2-P2-03: Australian banks
+                           + r"|commbank|commonwealth bank|cba|nab|national australia bank|westpac|anz|macquarie"
+                           + r"|bendigo|suncorp|bankwest|st\.? george)" + _Z
                            + r"|匯豐|汇丰|恒生|恆生|中銀|中银|渣打|星展|東亞|东亚|轉數快|转数快)")
 _COMPANY_LABEL = re.compile(r"(?i)" + _A + r"(acn|abn|arbn|arsn|company (number|no))" + _Z)
 _ABN_HEAD = re.compile(r"\d\d ?$")
@@ -307,7 +315,17 @@ def _tfn8_found(text: str, m: re.Match[str]) -> bool:
     return _tfn8_ok(_digits(m.group(0))) and bool(_TFN_LABEL.search(text, max(0, m.start() - 40), m.start()))
 
 
+def _tfn_lines_found(text: str, m: re.Match[str]) -> bool:
+    return "\n" in m.group(0) and _tfn_ok(_digits(m.group(0))) \
+        and bool(_TFN_LABEL.search(text, max(0, m.start() - 40), m.start())) and not _company_number(text, m)
+
+
+def _near_bank(text: str, m: re.Match[str]) -> bool:
+    return bool(_BANK_CONTEXT.search(text, max(0, m.start() - 80), m.end() + 80))
+
+
 def _mask_tfn8(text: str) -> str:
+    text = _TFN_LINES.sub(lambda m: "[tfn]" if _tfn_lines_found(text, m) else m.group(0), text)
     return _TFN8.sub(lambda m: "[tfn]" if _tfn8_found(text, m) else m.group(0), text)
 
 
@@ -333,7 +351,7 @@ def _card_like(d: str) -> bool:
 
 # Every identifier X09 looks for holds six digits close together (spaces or dashes between them), or starts
 # like an IBAN. Only the text around such spots is scanned in full: most prompts and code have few of them.
-_ID_CANDIDATE = re.compile(r"\d[ -]?\d[ -]?\d[ -]?\d[ -]?\d[ -]?\d|[A-Za-z]{2}\d{2} ?[A-Za-z0-9]{4}")
+_ID_CANDIDATE = re.compile(r"\d[ -]?\d[ -]?\d(?:[ -]|[ \t]*\r?\n[ \t]*)?\d[ -]?\d[ -]?\d|[A-Za-z]{2}\d{2} ?[A-Za-z0-9]{4}")
 _ID_MARGIN = 160  # covers the longest identifier (an IBAN) and the label or bank words looked for around it
 ID_KINDS = ("tax file number", "Medicare number", "Individual Healthcare Identifier", "IBAN", "card number",
             "UK National Insurance number", "HKID number", "bank account details")
@@ -423,7 +441,8 @@ def _scan_ids(text: str) -> list[str]:
         return any(ok(m) for m in rx.finditer(text))
 
     if seen(_TFN, lambda m: _tfn_ok(_digits(m.group(0))) and _labelled(text, m, _TFN_LABEL)
-            and not _company_number(text, m)) or seen(_TFN8, lambda m: _tfn8_found(text, m)):
+            and not _company_number(text, m)) or seen(_TFN8, lambda m: _tfn8_found(text, m)) \
+            or seen(_TFN_LINES, lambda m: _tfn_lines_found(text, m)):
         found.append("tax file number")
     if seen(_IHI, lambda m: _ihi_ok(_digits(m.group(0)))):
         found.append("Individual Healthcare Identifier")
@@ -442,7 +461,8 @@ def _scan_ids(text: str) -> list[str]:
     banks = dict(_BANK_LABELLED)
     near_bank = lambda m: bool(_BANK_CONTEXT.search(text, max(0, m.start() - 80), m.end() + 80))  # noqa: E731
     if banks["bsb"].search(text) or banks["sort_code"].search(text) or banks["fps"].search(text) \
-            or seen(banks["account_number"], near_bank) or seen(banks["hk_account"], near_bank):
+            or seen(banks["account_number"], near_bank) or seen(banks["hk_account"], near_bank) \
+            or seen(_BSB_ACCOUNT, near_bank):
         found.append("bank account details")  # a customer's account number in a shop is not a bank account
     return found
 
@@ -463,6 +483,12 @@ def personal_id_spans(text: str, limit: int = _MAX_SCAN) -> list[tuple[int, int,
     for m in _TFN8.finditer(text):
         if _tfn8_found(text, m):
             found.append((m.start(), m.end(), "TFN"))
+    for m in _TFN_LINES.finditer(text):
+        if _tfn_lines_found(text, m):
+            found.append((m.start(), m.end(), "TFN"))
+    for m in _BSB_ACCOUNT.finditer(text):
+        if _near_bank(text, m):
+            found += [(m.start(1), m.end(1), "BSB"), (m.start(2), m.end(2), "ACCOUNT")]
     for m in _IHI.finditer(text):
         if _ihi_ok(_digits(m.group(0))):
             found.append((m.start(), m.end(), "IHI"))
@@ -566,6 +592,7 @@ def mask(text: str, *, pii: bool = True, limit: int | None = 400) -> str:
         out = _IHI_SUB(out)  # before cards too: an IHI is 16 digits that pass the Luhn check
     out = _CARD.sub(_card, out)
     if pii:
+        out = _BSB_ACCOUNT.sub(lambda m: "[bsb] [account_number]" if _near_bank(out, m) else m.group(0), out)
         for name, rx in _BANK_LABELLED:
             out = rx.sub(f"[{name}]", out)
         out = _BSB_BARE.sub("[bsb] [account_number]", out)

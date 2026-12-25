@@ -22,9 +22,12 @@ CODES = ("TFN", "MEDICARE", "IBAN", "CARD", "NINO", "HKID", "BSB", "SORTCODE", "
 PLACEHOLDER = re.compile(r"\[(?:" + "|".join(CODES) + r")_\d{1,5}\]")
 # The same placeholder with its brackets written as JSON escapes (\u005b...\u005d), as a model may write it inside a
 # tool call's arguments: the agent decodes it to [TFN_1], so it is restored too (AUD-10)
-_ESCAPED = re.compile(r"(?:\[|\\u005[bB])((?:" + "|".join(CODES) + r")_\d{1,5})(?:\]|\\u005[dD])")
+# D4B2-P1-05: and as Markdown writes it, the underscore or the brackets escaped with a backslash ([HKID\_1],
+# \[TFN\_2\]), once more inside JSON (\\_): the backslashes go with the placeholder
+_ESCAPED = re.compile(r"(?:\\{1,2}(?=\[))?(?:\[|\\u005[bB])((?:" + "|".join(CODES) + r")(?:\\{1,2})?_\d{1,5})"
+                      r"(?:\\{1,2}(?=\]))?(?:\]|\\u005[dD])")
 _ESCAPE_MARK = re.compile(rb"\\u005[bB]")
-_PARTIAL = re.compile(r"\[[A-Z]{0,8}(?:_\d{0,5})?\Z")  # the start of a placeholder at the end of a piece
+_PARTIAL = re.compile(r"\\{0,2}\[[A-Z]{0,8}(?:\\{0,2}(?:_\d{0,5}\\{0,2})?)?\Z")  # a placeholder's start ending a piece
 _MAX_TEXT = 5_000_000  # characters per string; the X09 check refuses bigger requests before this runs
 _CACHE_FROM = 256  # strings this long or longer are remembered once rewritten
 _CACHE_CHARS = 2_000_000  # per task
@@ -259,29 +262,68 @@ class Pseudonyms:
         walk(json.loads(body))
         return "\n".join(parts)
 
+    @staticmethod
+    def media_count(body: bytes) -> int:
+        """D4B2-P1-06: how many images, PDFs or audio clips the request carries (left out of readable_text)."""
+        if not body or (b"base64" not in body and b"data" not in body and b"images" not in body):
+            return 0
+        try:
+            data = json.loads(body)
+        except (ValueError, RecursionError):
+            return 0
+        n = 0
+
+        def walk(value: Any, kind: str = "", depth: int = 0) -> None:
+            nonlocal n
+            if depth > 64:
+                return
+            if isinstance(value, str):
+                if (kind == _MEDIA and _B64.fullmatch(value)) or _MEDIA_URL.fullmatch(value):
+                    n += 1
+            elif isinstance(value, list):
+                for v in value:
+                    walk(v, kind, depth + 1)
+            elif isinstance(value, dict):
+                kinds = _value_kinds(value)
+                for k, v in value.items():
+                    walk(v, kinds.get(k, ""), depth + 1)
+
+        walk(data)
+        return n
+
     # ---------------------------------------------------------------- incoming
     def drop_cache(self) -> None:
         with self._lock:
             self._done.clear()
             self._done_chars = 0
 
-    def restore_text(self, text: str) -> str:
+    def restore_text(self, text: str, json_inner: bool = False) -> str:
+        """Placeholders back to what they stand for. ``json_inner``: the text is JSON written inside a string (a tool
+        call's arguments), so a value with a quote, backslash or line break is written escaped, or the tool call
+        would no longer be JSON (D4B2-P1-10)."""
         if not self.to_value or ("[" not in text and "\\u005" not in text):
             return text
-        return _ESCAPED.sub(lambda m: self.to_value.get(f"[{m.group(1)}]", m.group(0)), text)
+
+        def put(m: re.Match[str]) -> str:
+            value = self.to_value.get(f"[{m.group(1).replace(chr(92), '')}]")
+            if value is None:
+                return m.group(0)
+            return json.dumps(value, ensure_ascii=False)[1:-1] if json_inner else value
+
+        return _ESCAPED.sub(put, text)
 
     @staticmethod
     def may_hold(raw: bytes) -> bool:
         """Could these bytes hold a placeholder: a bracket, or a bracket written as a JSON escape."""
         return b"[" in raw or bool(_ESCAPE_MARK.search(raw))
 
-    def restore_json(self, value: Any) -> Any:
+    def restore_json(self, value: Any, key: Any = None) -> Any:
         if isinstance(value, str):
-            return self.restore_text(value)
+            return self.restore_text(value, json_inner=_json_text(key, value))
         if isinstance(value, list):
             return [self.restore_json(v) for v in value]
         if isinstance(value, dict):
-            return {k: self.restore_json(v) for k, v in value.items()}
+            return {k: self.restore_json(v, k) for k, v in value.items()}
         return value
 
     def restore_body(self, raw: bytes) -> bytes:
@@ -297,6 +339,7 @@ class Pseudonyms:
 
     def holds(self, tail: str) -> bool:
         """Could this end of a piece be the start of one of our placeholders?"""
+        tail = tail.replace("\\", "")
         return any(ph.startswith(tail) for ph in self.to_value)
 
 
@@ -334,6 +377,28 @@ class Tables:
                     if older._done:
                         older.drop_cache()
             return table
+
+
+# fields that hold JSON written as a string: Chat Completions and Responses tool calls' arguments, Anthropic's
+# streamed tool input (D4B2-P1-10)
+_JSON_TEXT_KEYS = frozenset({"arguments", "partial_json"})
+
+
+def _json_text(key: Any, value: str) -> bool:
+    return key in _JSON_TEXT_KEYS and value.lstrip()[:1] in ("{", "[")
+
+
+def _json_piece(key: Any) -> bool:
+    """Is this streamed piece part of a tool call's JSON arguments (pieces of it don't start with "{")?"""
+    if not isinstance(key, tuple) or not key:
+        return False
+    if key[0] == "a":
+        return key[-1] == "partial_json"
+    if key[0] == "c":
+        return len(key) > 2 and key[2] == "tool"
+    if key[0] == "r":
+        return "arguments" in str(key[1])
+    return False
 
 
 # ---------------------------------------------------------------------------------------------- streams
@@ -414,8 +479,8 @@ class StreamRestorer:
         ending = _ends_block(self.protocol, event, data)
         for key, holder, name in fields:
             text = self.carry.pop(key, "") + holder[name]
-            text = self.table.restore_text(text)
-            tail = _PARTIAL.search(text[-16:]) if not ending else None
+            text = self.table.restore_text(text, json_inner=_json_piece(key))
+            tail = _PARTIAL.search(text[-24:]) if not ending else None
             if tail and self.table.holds(tail.group(0)):
                 self.carry[key] = tail.group(0)
                 text = text[: len(text) - len(tail.group(0))]
@@ -437,7 +502,7 @@ class StreamRestorer:
 
         def walk(v: Any, parent: Any = None, key: Any = None) -> Any:
             if isinstance(v, str):
-                return v if (id(parent), key) in skip else self.table.restore_text(v)
+                return v if (id(parent), key) in skip else self.table.restore_text(v, json_inner=_json_text(key, v))
             if isinstance(v, list):
                 return [walk(x, v, i) for i, x in enumerate(v)]
             if isinstance(v, dict):

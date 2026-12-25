@@ -14,7 +14,10 @@ Register it in ``~/.claude/settings.json`` (or a project's ``.claude/settings.js
 Cursor, in ``~/.cursor/hooks.json`` (or a project's ``.cursor/hooks.json``)::
 
     {"version": 1, "hooks": {"beforeShellExecution": [{"command": "haltdog hook", "timeout": 10}],
-                             "beforeMCPExecution": [{"command": "haltdog hook", "timeout": 10}]}}
+                             "beforeMCPExecution": [{"command": "haltdog hook", "timeout": 10}],
+                             "beforeReadFile": [{"command": "haltdog hook", "timeout": 10}]}}
+
+(``haltdog setup`` writes all three.)
 
 GitHub Copilot CLI, in ``~/.copilot/hooks/haltdog.json`` (or a repository's ``.github/hooks/``)::
 
@@ -142,6 +145,9 @@ def verdict(name: str, args: Any, cwd: Any = None, guarded: Iterable[str] = (), 
     return None
 
 
+_ALLOW_IF_MEANT = "Allow it only if you meant it."
+
+
 def answer(kind: str, event: Mapping[str, Any], found: tuple[str, str, str] | None) -> dict[str, Any] | None:
     """The verdict in the format of the tool that asked, or None to print nothing (the tool's own checks go on)."""
     if kind == "cursor":
@@ -150,6 +156,10 @@ def answer(kind: str, event: Mapping[str, Any], found: tuple[str, str, str] | No
         if found is None:
             return {"permission": "allow"}  # Cursor reads no answer as a broken hook
         decision, short, reason = found
+        if decision == "ask" and event.get("hook_event_name") in ("beforeReadFile", "preToolUse"):
+            # D4B2-P1-11: turned into a refusal below, so the person is not told to allow what was blocked
+            short = short.replace(_ALLOW_IF_MEANT, "Cursor can't ask here, so it was blocked.")
+            reason = reason.replace(" " + _ALLOW_IF_MEANT, "")
         if decision == "ask" and event.get("hook_event_name") == "beforeReadFile":
             # this hook can only allow or deny: a file that needs a person is not read
             decision, reason = "deny", (reason + " Cursor cannot ask before reading a file, so it was not read: "

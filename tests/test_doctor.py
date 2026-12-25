@@ -5,7 +5,7 @@ import sqlite3
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from haltdog.doctor import FAIL, OK, WARN, run_checks
+from haltdog.doctor import FAIL, INFO, OK, WARN, run_checks
 
 
 def _by_name(checks):
@@ -102,7 +102,9 @@ def test_upstream_reachability(tmp_path):
         f"providers:\n  ollama:\n    base_url: http://127.0.0.1:{port}\n    protocol: openai\n    label: Local\n")
     checks = run_checks({"HALTDOG_DATA_DIR": str(tmp_path), "HALTDOG_PORT": str(_free_port())}, online=True)
     c = _by_name(checks)
-    assert c["Upstream ollama"].status == WARN and "Is it running?" in c["Upstream ollama"].fix
+    # D4B2-P2-01: Ollama is optional, so it is a note, without the connection error's name
+    assert c["Upstream ollama"].status == INFO and "not running (optional" in c["Upstream ollama"].detail
+    assert "Error" not in c["Upstream ollama"].detail
 
 
 def test_doctor_changes_nothing(tmp_path):
@@ -229,6 +231,8 @@ def test_cursor_and_copilot_hooks_and_wsl_are_reported(tmp_path, monkeypatch):
     assert "localhost forwarding" in _by_name(run_checks(env, online=False))["WSL"].detail
     assert doctor.in_wsl({"WSL_DISTRO_NAME": "Haltdog-Ubuntu"})
     c = doctor._reach("ollama", "http://127.0.0.1:1", {})
+    assert c.status == INFO and "OLLAMA_HOST" in c.detail  # optional (D4B2-P2-01), with the WSL hint
+    c = doctor._reach("openai", "http://127.0.0.1:1", {})
     assert c.status == WARN and "mirrored" in c.fix
 
 

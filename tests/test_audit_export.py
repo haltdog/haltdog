@@ -9,7 +9,7 @@ import httpx
 import pytest
 
 from haltdog.__main__ import main as cli
-from haltdog.auditlog import GENESIS, read_export, to_csv, verify_rows
+from haltdog.auditlog import audit_key, GENESIS, read_export, to_csv, verify_rows
 from haltdog.store import SqlRepository
 from helpers import Upstream, anthropic_json, running_app
 
@@ -62,9 +62,11 @@ async def test_export_endpoint_csv_and_json_verify(tmp_path):
         assert verify_rows(read_export((await client.get("/api/v1/audit/export", params={"days": 1})).text)).from_start
 
 
-async def test_cli_verify_ok_tampered_and_unreadable(tmp_path, capsys):
+async def test_cli_verify_ok_tampered_and_unreadable(tmp_path, capsys, monkeypatch):
     repo = await _repo_with_records(tmp_path)
-    text = to_csv(await repo.audit_rows())
+    # the end line is signed with this computer's audit key, which verify finds in the data folder (D4B2-P1-09)
+    monkeypatch.setenv("HALTDOG_DATA_DIR", str(tmp_path))
+    text = to_csv(await repo.audit_rows(), None, audit_key(tmp_path, create=True))
     await repo.close()
     good = tmp_path / "audit.csv"
     good.write_text(text, encoding="utf-8")

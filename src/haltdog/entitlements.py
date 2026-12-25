@@ -31,6 +31,10 @@ PAID_FEATURES = {
     "compliance_packs": "Enterprise",
 }
 
+# Prices in US dollars, read by the Plan page and the monthly statement's payback (D4B2-P2-02: one place, so
+# neither can drift from the other). Founder pricing is for the first customers; Team is a waitlist.
+PLAN_PRICES_USD = {"founder_month": 19.0, "founder_year": 49.0, "pro_month": 39.0, "team_month": 59.0}
+
 # The Plan page's lists, in the order shown.
 PLAN_FEATURES = {
     "free": ["Kill switch and every rule", "Telegram and webhook alerts", "Dashboard, demo and report cards",

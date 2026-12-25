@@ -79,7 +79,8 @@ def mount_dashboard(app: FastAPI) -> None:
             if apikey.may_start_session(request):
                 # view only (D4B1-P0-01): headers a program can send as well never unlock changes
                 resp.set_cookie(apikey.SESSION_COOKIE, sessions.start(apikey.READ), max_age=apikey.SESSION_S,
-                                httponly=True, samesite="strict", secure=request.url.scheme == "https", path="/")
+                                httponly=True, samesite="strict", path="/",
+                                secure=apikey.https(request))
             elif apikey.browser_page(request) and request.headers.get("sec-fetch-site", "").lower() in (
                     "cross-site", "same-site"):
                 # D4B1-P1-05: a link in an alert email or chat opens the page from another site, where the browser

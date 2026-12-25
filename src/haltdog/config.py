@@ -87,6 +87,9 @@ class Settings(BaseModel):
     # X09 (personal IDs, opt-in): "refuse" the call, or "replace" each ID with a placeholder such as [TFN_1]
     # before it is sent and put the real value back in the answer. The table stays in memory only.
     personal_id_action: str = "refuse"
+    # D4B2-P1-06: images, PDFs and audio are not read for personal IDs: "warn" records it on the task (a person
+    # sees the call was not fully checked), "refuse" keeps such calls from the model while X09 is in Protect
+    personal_id_media: str = "warn"
     allowed_agents: list[str] = Field(default_factory=list)  # when set, other agent names are refused
     allowed_projects: list[str] = Field(default_factory=list)  # when set, calls must name one of these projects
     # An agent that retries a refused call in a loop: from the 4th refusal of one task in a minute, each answer
@@ -198,6 +201,7 @@ _ENV_CASTS: dict[str, Any] = {
     "timezone": lambda v: v.strip(),  # HALTDOG_TIMEZONE
     "share_hide_words": lambda v: [t.strip() for t in v.split(",") if t.strip()],  # HALTDOG_SHARE_HIDE_WORDS
     "personal_id_action": lambda v: "replace" if v.strip().lower() == "replace" else "refuse",
+    "personal_id_media": lambda v: "refuse" if v.strip().lower() == "refuse" else "warn",  # HALTDOG_PERSONAL_ID_MEDIA
     "allowed_agents": lambda v: [t.strip() for t in v.split(",") if t.strip()],  # HALTDOG_ALLOWED_AGENTS=a,b*
     "allowed_projects": lambda v: [t.strip() for t in v.split(",") if t.strip()],
 }

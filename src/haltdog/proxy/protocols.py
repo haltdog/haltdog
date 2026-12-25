@@ -451,8 +451,17 @@ _ERROR_RE = re.compile(
 
 
 _FAIL_CODES = ("errcode", "err_code", "error_code", "errno", "retcode", "ret_code")  # any value but 0 is a failure
-_NEG_CODES = ("code", "ret", "status", "status_code", "result_code", "resultcode")  # a negative value is a failure
-_FAIL_WORDS = {"error", "fail", "failed", "failure", "errored"}
+_NEG_CODES = ("code", "ret", "rettype", "ret_type", "status", "status_code", "result_code", "resultcode")  # < 0 fails
+_FAIL_WORDS = {"error", "fail", "failed", "failure", "errored",
+               # D4B2-P1-03: an order the broker turned down, said in the order's own status
+               "rejected", "declined", "denied"}
+_STATUS_KEYS = ("status", "order_status", "orderstatus", "state", "order_state")
+# a positive business code (OKX "51008", Alpaca 40310000, Tiger 1010) counts when its message says what failed
+_FAIL_MSG = re.compile(r"(?i)insufficient|not enough|reject|denied|declin|invalid|exceed|forbidden|unauthori[sz]ed|"
+                       r"not allowed|not permitted|failed|failure|error|margin call|halted|suspended|"
+                       r"餘額不足|余额不足|保證金不足|保证金不足|拒絕|拒绝|失敗|失败|錯誤|错误")
+_MSG_KEYS = ("msg", "message", "ret_msg", "retmsg", "error_msg", "errmsg", "smsg", "s_msg", "reason", "reject_reason")
+_OK_CODES = {0, 200, 201, 202, 204}
 
 
 def _int_of(v: Any) -> int | None:
@@ -494,8 +503,32 @@ def json_error(text: str) -> bool:
         n = _int_of(v)
         if n is not None and n < 0:
             return True
-        if k == "status" and isinstance(v, str) and v.strip().lower() in _FAIL_WORDS:
+    return _business_error(low) or any(_business_error({str(k).lower(): v for k, v in d.items()})
+                                       for d in _inner(low.get("data")) + _inner(low.get("result")))
+
+
+def _inner(value: Any) -> list[dict[str, Any]]:
+    """The order a broker answers with: {"data": {...}} or {"data": [{...}]} (first few)."""
+    if isinstance(value, dict):
+        return [value]
+    if isinstance(value, list):
+        return [v for v in value[:5] if isinstance(v, dict)]
+    return []
+
+
+def _business_error(low: dict[str, Any]) -> bool:
+    """D4B2-P1-03: a broker that answers HTTP 200 and says no in the body: an order status of rejected, or a
+    code other than 0 or 2xx whose message says what failed (OKX sCode 51008 "Insufficient balance")."""
+    for k in _STATUS_KEYS:
+        v = low.get(k)
+        if isinstance(v, str) and v.strip().lower() in _FAIL_WORDS:
             return True
+    msg = " ".join(str(low[k]) for k in _MSG_KEYS if isinstance(low.get(k), str))[:500]
+    if msg and _FAIL_MSG.search(msg):
+        for k in ("code", "scode", "s_code", "ret", "status_code", "result_code", *_FAIL_CODES):
+            n = _int_of(low.get(k))
+            if n is not None and n not in _OK_CODES:
+                return True
     return False
 
 

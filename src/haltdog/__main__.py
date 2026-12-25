@@ -461,8 +461,13 @@ def main(argv: list[str] | None = None) -> None:
     av = au_sub.add_parser("verify", help="recompute the SHA-256 hash chain of an audit export (CSV or JSON)")
     av.add_argument("file")
     av.add_argument("--json", action="store_true", help="machine-readable output")
-    av.add_argument("--allow-no-end", action="store_true",
-                    help="accept a file without an end line (exported before 0.2)")
+    av.add_argument("--head", metavar="#SEQ:HASH",
+                    help="the last record as the dashboard shows it (Settings > Audit log): the file must hold it")
+    av.add_argument("--key", metavar="FILE", help="a copy of the audit-key file of the Haltdog that exported it "
+                                                  "(default: this computer's data folder)")
+    av.add_argument("--allow-legacy", action="store_true",
+                    help="accept a file exported before 0.3.2 (no end line, or one that is not signed)")
+    av.add_argument("--allow-no-end", action="store_true", help=argparse.SUPPRESS)
     op = sub.add_parser("open", help="open the dashboard in your browser, unlocked for changes")
     op.add_argument("--print", action="store_true", help="print the one-time link instead of opening it")
     e = sub.add_parser("env", help='print the variables that point agents at Haltdog: eval "$(haltdog env)"')

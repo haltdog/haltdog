@@ -8,7 +8,9 @@ import re
 from datetime import date
 from typing import Any
 
-FOUNDER_USD = 19.0  # Pro Founder, per month: the lowest Pro price, so payback is never flattered
+from .. import entitlements
+
+FOUNDER_USD = entitlements.PLAN_PRICES_USD["founder_month"]  # the lowest Pro price, so payback is never flattered
 MONTH = re.compile(r"^(\d{4})-(0[1-9]|1[0-2])$")
 
 

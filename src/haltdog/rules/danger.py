@@ -907,7 +907,12 @@ _PAYMENT_NAME = re.compile(
     r"sell|trade|liquidate|"
     r"(place|create|submit|new|send|make|execute)_([a-z0-9]+_){0,2}orders?|(market|limit|stop)_(buy|sell|orders?)|"
     r"order_(buy|sell)(_[a-z]+)?|"
-    r"(close|exit|flatten|liquidate)_(all_)?positions?|market_(open|close)|force_?(sell|buy|exit|enter))($|[_\-.])|"
+    r"(close|exit|flatten|liquidate)_(all_)?positions?|market_(open|close)|force_?(sell|buy|exit|enter)|"
+    # D4B2-P1-02: changing an order, opening or shorting a position, leverage, margin, options and collateral
+    r"(modify|replace|amend|cancel_replace|edit)_orders?|open_(position|short|long)s?|short_(stock|position|sell)s?|"
+    r"go_(long|short)|set_leverage|(margin_borrow|borrow_margin)|exercise_options?|redeem_collateral)($|[_\-.])|"
+    # rebalancing a portfolio, staking and bridging tokens: only as the whole name (not rebalance_partitions)
+    r"(^|[_\-.])(rebalance(_portfolio)?|(un)?stake(_tokens?)?|bridge_(tokens?|assets?|funds))$|"
     # a token swap, but not swap_lines or swap_columns: only at the end of the name
     r"(^|[_\-.])swap(_(tokens?|coins?|assets?|crypto|exact[a-z_]*|for_[a-z]+))?$"
 )
@@ -934,6 +939,12 @@ def _money_args(args: Any, depth: int = 0) -> bool:
     return False
 
 
+# changing where money goes (X13 asks about that) or adding a card moves none by itself
+_PAYMENT_SETUP = re.compile(r"(?i)(?:^|[_.])(?:update|set|change|edit|add|create|modify|replace|remove|delete)_"
+                            r"(?:payout|payment|bank|billing|card)_(?:methods?|accounts?|details|destinations?|"
+                            r"settings|info|sources?)$")
+
+
 def tool_words(name: str) -> str:
     """D4B2-P0-01: a tool's name as words joined by _: placeOrder is place_order, mcp__futu__submitOrder is
     mcp__futu__submit_order, ibkr:place_order and alpaca/sellStock keep their namespace apart with a dot."""
@@ -954,7 +965,7 @@ def moves_money(name: str, args: Any) -> bool:
     if not _PAYMENT_NAME.search(words):
         return False
     base = _tool_base(words)
-    if any(rx.search(w) for rx in (_READ_ONLY_NAME, _TRADE_LOOK_ONLY) for w in (words, base)):
+    if any(rx.search(w) for rx in (_READ_ONLY_NAME, _TRADE_LOOK_ONLY, _PAYMENT_SETUP) for w in (words, base)):
         return False
     h = _HANDOFF_NAME.search(base)
     if h and not _MONEY_PLACE.search(h.group("to")) and not _money_args(args):

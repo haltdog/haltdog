@@ -508,8 +508,8 @@ async def test_d3p109_audit_export_for_one_project_checks_out(tmp_path, capsys):
     for name, text in (("p.json", r.text), ("p.csv", csv.text)):
         f = tmp_path / name
         f.write_text(text, encoding="utf-8")
-        with pytest.raises(SystemExit) as e:
-            cli(["audit", "verify", str(f)])
+        with pytest.raises(SystemExit) as e:  # signed with that Haltdog's audit key (D4B2-P1-09)
+            cli(["audit", "verify", str(f), "--key", str(next(tmp_path.rglob("audit-key")))])
         assert e.value.code == 0, capsys.readouterr().out
         assert "only the records naming project" in capsys.readouterr().out
     tampered = _json.loads(r.text)
