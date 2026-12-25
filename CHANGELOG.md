@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Agent frameworks in one line** (G1). `haltdog.adapters.base_url("openai", agent=..., project=...)` gives the
+  address for a framework's model client with the agent and project in it; `guard_tools()` makes OpenAI Agents
+  SDK, LangChain, CrewAI and AutoGen tools (and plain functions, with the `@guard` decorator) check each call with
+  the hook's rules before they run, answering a refused call with Haltdog's reason. One-liners for the OpenAI Agents
+  SDK (`openai_agents()`), LangChain and LangGraph (`langchain_callback()`) and the Claude Agent SDK
+  (`claude_agent_hooks()`, `claude_agent_env()`). The npm package adds `haltdog/ai-sdk` for the Vercel AI SDK. No
+  framework is a dependency.
+- **`haltdog wrap --mcp -- <server command>`** (G1) puts the guard in front of a local MCP server: each `tools/call`
+  is checked before the server sees it, and a refused one is answered as a tool error (`isError`). Tools in
+  `guarded_tools` match as `mcp__<name>__<tool>`; Watch only records and lets it through; `--print-config` prints
+  the `mcpServers` entry. What it and the adapters refuse shows in the dashboard as "MCP servers" and "Agent
+  frameworks".
+
 ## 0.3.3 (2026-12-25)
 
 ### Fixed

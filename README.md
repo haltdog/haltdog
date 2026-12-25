@@ -247,6 +247,63 @@ the tool asks you before each call (Cursor asks for MCP calls; its `preToolUse` 
 are blocked). The hook reads the list from `HALTDOG_GUARDED_TOOLS`, `haltdog.yaml` or
 the dashboard's Settings, and `allowed_domains` the same way.
 
+### Agent frameworks in one line (optional)
+
+`haltdog.adapters` puts an agent built with a framework behind Haltdog. `base_url()` gives the address for the
+framework's model client, with the agent and its client project in it (no headers needed); `guard_tools()` makes
+its tools check each call with the hook's rules before they run. A refused call returns Haltdog's reason as the
+tool's result, so the model reads why (`on_block="raise"` raises `haltdog.adapters.Blocked` instead). No framework
+is a dependency.
+
+```python
+from haltdog import adapters
+
+# OpenAI Agents SDK: Haltdog becomes the default client for every agent
+adapters.openai_agents(agent="Support bot", project="acme")
+agent = Agent(name="Support bot", tools=adapters.guard_tools([refund, lookup]))
+
+# LangChain / LangGraph
+llm = ChatOpenAI(model="gpt-4.1", base_url=adapters.base_url("openai", agent="Researcher"))
+graph.invoke(inputs, config={"callbacks": [adapters.langchain_callback()]})
+
+# CrewAI
+llm = LLM(model="anthropic/claude-sonnet-4-5", base_url=adapters.base_url("anthropic", agent="Crew"))
+
+# AutoGen
+client = OpenAIChatCompletionClient(model="gpt-4.1", base_url=adapters.base_url("openai", agent="Coder"))
+AssistantAgent("coder", model_client=client, tools=adapters.guard_tools([run_shell]))
+
+# Claude Agent SDK
+ClaudeAgentOptions(hooks=adapters.claude_agent_hooks(), env=adapters.claude_agent_env(agent="Release bot"))
+
+# any tool function
+@adapters.guard
+def run_shell(command: str) -> str: ...
+```
+
+Vercel AI SDK (TypeScript), from the npm package:
+
+```js
+import { createOpenAI } from "@ai-sdk/openai";
+import { haltdogBaseURL } from "haltdog/ai-sdk";
+const openai = createOpenAI({ baseURL: haltdogBaseURL("openai", { agent: "Support bot", project: "acme" }) });
+```
+
+### Local MCP servers: `haltdog wrap --mcp` (optional)
+
+Put `haltdog wrap --mcp` in front of a local (stdio) MCP server's command, and every `tools/call` is checked by
+the same guard as the hook before the server sees it. A refused call is answered as a tool error, so the model
+reads why and the server never runs it; one that needs a person is refused too, saying so, because a server cannot
+ask you mid-call. Everything else passes through unchanged. In Claude Desktop, Cursor, Windsurf or VS Code:
+
+```json
+{"mcpServers": {"github": {"command": "haltdog",
+  "args": ["wrap", "--mcp", "--name", "github", "--", "npx", "-y", "@modelcontextprotocol/server-github"]}}}
+```
+
+`haltdog wrap --mcp --name github --print-config -- <command>` prints that entry. Tools in `guarded_tools` match as
+`mcp__<name>__<tool>`; Watch only records what would have been refused and lets it through.
+
 ### OpenTelemetry (optional)
 
 Set `OTEL_EXPORTER_OTLP_ENDPOINT=http://<collector>:4318` (and `OTEL_EXPORTER_OTLP_HEADERS` if it needs a key)

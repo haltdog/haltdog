@@ -24,5 +24,13 @@ version for you, using the first of these it finds:
 environment in `~/.haltdog/runtime`), because the agent hooks and the start at login they write keep calling it;
 those hooks call it directly, not through npx.
 
+Vercel AI SDK: send an app's model calls through Haltdog (agent and project in the address, no headers):
+
+```js
+import { createOpenAI } from "@ai-sdk/openai";
+import { haltdogBaseURL } from "haltdog/ai-sdk";
+const openai = createOpenAI({ baseURL: haltdogBaseURL("openai", { agent: "Support bot", project: "acme" }) });
+```
+
 Docker: `docker run -p 127.0.0.1:8787:8787 -v haltdog-data:/data ghcr.io/haltdog/haltdog`. Docs, source and issues:
 [github.com/haltdog/haltdog](https://github.com/haltdog/haltdog). Licence: Apache-2.0. © LEAF GLOW PTY LTD.

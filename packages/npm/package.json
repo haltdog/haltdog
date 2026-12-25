@@ -9,6 +9,7 @@
   "license": "Apache-2.0",
   "author": "LEAF GLOW PTY LTD",
   "bin": { "haltdog": "bin/haltdog.js" },
-  "files": ["bin/haltdog.js"],
+  "files": ["bin/haltdog.js", "lib/ai-sdk.js"],
+  "exports": { "./ai-sdk": "./lib/ai-sdk.js", "./package.json": "./package.json" },
   "engines": { "node": ">=18" }
 }

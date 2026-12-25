@@ -741,7 +741,7 @@ class Watchdog:
             log.debug("could not write %s", path, exc_info=True)
 
     HOOK_TOOLS = {"claude": "Claude Code", "cursor": "Cursor", "copilot": "Copilot CLI", "codex": "Codex",
-                  "windsurf": "Windsurf"}
+                  "windsurf": "Windsurf", "mcp": "MCP servers", "sdk": "Agent frameworks"}  # G1: wrap --mcp, adapters
 
     async def ingest_hook_shadow(self) -> int:
         """Watch only in the hook (D3-P1-09): what it would have asked about or blocked becomes a watch-only finding

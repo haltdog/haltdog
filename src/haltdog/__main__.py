@@ -516,6 +516,13 @@ def main(argv: list[str] | None = None) -> None:
                     help="exit with 1 when B loosens anything (for a pull request check)")
     op = sub.add_parser("open", help="open the dashboard in your browser, unlocked for changes")
     op.add_argument("--print", action="store_true", help="print the one-time link instead of opening it")
+    wr = sub.add_parser("wrap", help="put Haltdog's guard in front of a local MCP server: "
+                                    "haltdog wrap --mcp --name NAME -- <server command>")
+    wr.add_argument("--mcp", action="store_true", required=True, help="the program is an MCP server (stdio)")
+    wr.add_argument("--name", default="", help="the server's name, as in your MCP settings (tools match "
+                                                "guarded_tools as mcp__NAME__tool)")
+    wr.add_argument("--print-config", action="store_true", help="print the mcpServers entry instead of running it")
+    wr.add_argument("server", nargs=argparse.REMAINDER, help="-- then the MCP server's command and its arguments")
     e = sub.add_parser("env", help='print the variables that point agents at Haltdog: eval "$(haltdog env)"')
     e.add_argument("--fail-open", action="store_true",
                    help="if Haltdog is not answering (150 ms), clear them instead so agents go direct")
@@ -530,6 +537,10 @@ def main(argv: list[str] | None = None) -> None:
     if args.cmd == "open":
         _open(args)
         return
+    if args.cmd == "wrap":
+        from .mcpwrap import main as wrap_main
+
+        sys.exit(wrap_main(args.server, args.name, print_config=args.print_config))
     if args.cmd in ("setup", "join", "service", "pro"):
         {"setup": _setup, "join": _join, "service": _service, "pro": _pro}[args.cmd](args)
         return

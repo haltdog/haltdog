@@ -209,13 +209,16 @@ def answer(kind: str, event: Mapping[str, Any], found: tuple[str, str, str] | No
 
 
 def decide(event: dict[str, Any], guarded: Iterable[str] = (),
-           domains: set[str] | None = None) -> dict[str, Any] | None:
+           domains: set[str] | None = None, *, source: str | None = None) -> dict[str, Any] | None:
     """The hook's JSON answer for one event, or None to stay out of the way.
 
     ``guarded`` holds lower-case tool-name patterns that always need a person (see ``guarded_patterns``);
-    ``domains`` the hosts that may receive keys (see ``allowed_domains``).
+    ``domains`` the hosts that may receive keys (see ``allowed_domains``). ``source`` names what asked in
+    what the server is told ("mcp" for ``haltdog wrap --mcp``, "sdk" for the framework adapters, G1); the
+    event is read and answered in Claude Code's format either way.
     """
     kind = dialect(event)
+    label = source or kind
     call = _call(kind, event)
     if call is None:
         return answer(kind, event, None) if kind == "cursor" else None
@@ -231,7 +234,7 @@ def decide(event: dict[str, Any], guarded: Iterable[str] = (),
     if found is None and _QUIET_FOUND[0] is not None and not test:
         rule_id, short = _QUIET_FOUND[0]
         # D4B1-P2-04: a rule set to alert only is recorded as an alert, and the server sends it
-        _record_shadow(kind, session, name, short, rule_id, alert=rule_id in _ALERTING[0])
+        _record_shadow(label, session, name, short, rule_id, alert=rule_id in _ALERTING[0])
     if found is None:
         found = _flood(name, args, session)
         if found is not None:
@@ -242,12 +245,12 @@ def decide(event: dict[str, Any], guarded: Iterable[str] = (),
             _LAST_RULE[0] = "U02"
     if found is not None and watch_only():
         if not test:
-            _record_shadow(kind, session, name, found[1], _LAST_RULE[0])  # D3-P1-09: shown as "would have stopped"
+            _record_shadow(label, session, name, found[1], _LAST_RULE[0])  # D3-P1-09: shown as "would have stopped"
         found = None  # Watch only: Haltdog records and stops nothing, the hook included
     out = answer(kind, event, found)
     if found is not None and not test and _denied(out) and _security_events_on():
         # R3-03: a denial becomes a security event; the server reads the line and sends it to the SIEM
-        _record_shadow(kind, session, name, found[1], _LAST_RULE[0] or "X04", denied=True)
+        _record_shadow(label, session, name, found[1], _LAST_RULE[0] or "X04", denied=True)
     return out
 
 
