@@ -278,7 +278,7 @@ def _security_events(settings, env: dict[str, str]) -> Check | None:
             held.append("syslog: offline mode")
         else:
             where.append(f"CEF over {settings.security_events_syslog_protocol} syslog to "
-                         f"{settings.security_events_syslog} (needs Haltdog Team)")
+                         f"{settings.security_events_syslog} (needs Haltdog Enterprise)")
     if not where:
         return Check("Security events", WARN, "turned on but sent nowhere" + (f" ({'; '.join(held)})" if held else ""),
                      "Set security_events_file: true, or an OTLP endpoint or syslog address.")

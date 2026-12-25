@@ -1172,7 +1172,7 @@ ${rulePackCard(pk)}
     const yr = billing === "year";
     const li = (items) => `<ul>${(items || []).map((t) => `<li>${icon("check")}<span>${esc(t)}</span></li>`).join("")}</ul>`;
     const pf = s.plan_features || {};  // one list for the dashboard and the add-on (entitlements.PLAN_FEATURES)
-    const pp = { founder_month: 19, founder_year: 49, pro_month: 39, team_month: 59, ...(s.plan_prices || {}) };  // entitlements.PLAN_PRICES_USD
+    const pp = { founder_month: 19, founder_year: 49, pro_month: 39, ...(s.plan_prices || {}) };  // entitlements.PLAN_PRICES_USD
     const usd = (n) => `$${Number(n).toFixed(Number(n) % 1 ? 2 : 0)}`;
     root.innerHTML = pageHead("Local features are free forever.", "Every safety rule, the kill switch, alerts, reports and unlimited local traffic are included.") +
       `<div class="row between" style="margin-bottom:18px"><div><h2 style="font-size:20px">${esc(String(s.plan.label).split(" ·")[0])} is active on this machine.</h2><p class="muted" style="font-size:13px;margin-top:4px">US dollars · The first 50 customers qualify for founder pricing.</p></div>
@@ -1180,7 +1180,6 @@ ${rulePackCard(pk)}
       <div class="plans">
         <div class="plan"><div class="kicker">Self-hosted</div><h3>Free</h3><div class="price">$0</div><div class="per">Forever</div><button class="btn quiet" type="button" disabled>Current plan</button>${li(pf.free)}</div>
         <div class="plan rec"><div class="kicker">Recommended</div><h3>Pro · Founder</h3><div class="price">${yr ? usd(pp.founder_year) : usd(pp.founder_month)}</div><div class="per">${yr ? "Once for 12 months" : "Per month"}</div><button class="btn primary" type="button" id="founder-btn">Become a founder</button>${li(pf.pro)}</div>
-        <div class="plan"><div class="kicker">2 to 15 people</div><h3>Team</h3><div class="price">${usd(pp.team_month)}</div><div class="per">Per month · flat price</div><a class="btn" href="mailto:support@haltdog.com?subject=Haltdog%20Team%20waitlist">Join the waitlist</a>${li(pf.team)}</div>
         <div class="plan"><div class="kicker">Annual agreement</div><h3>Enterprise</h3><div class="price">Custom</div><div class="per">Private deployment</div><a class="btn" href="mailto:support@haltdog.com?subject=Haltdog%20Enterprise">Talk to us</a>${li(pf.enterprise)}</div>
       </div>
       <p style="margin-top:18px;font-size:14px"><b>Pro · Founder</b>&nbsp;&nbsp; ${yr ? `US${usd(pp.founder_year)} once for 12 months, with no automatic renewal. Before it ends, continue at US${usd(pp.founder_month)}/month.` : `US${usd(pp.founder_month)}/month for as long as you stay subscribed, or US${usd(pp.founder_year)} once for 12 months.`} Standard Pro is US${usd(pp.pro_month)}/month after the founder seats.</p>

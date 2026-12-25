@@ -474,7 +474,7 @@ dialog.sheet .foot { display: flex; justify-content: flex-end; gap: 10px; margin
 .phone.mini .notif .n-app { font-size: 9.5px; } .phone.mini .notif .n-app .tg { width: 14px; height: 14px; font-size: 8px; border-radius: 4px; }
 
 /* ------------------------------------------------------------ plans */
-.plans { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; align-items: stretch; }
+.plans { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; align-items: stretch; }
 .plan { background: var(--surface); border: 1px solid var(--line); border-radius: 20px; padding: 20px 18px 22px; display: flex; flex-direction: column; box-shadow: var(--shadow-1); }
 .plan.rec { background: var(--blue-tint); border: 2px solid var(--blue); padding: 19px 17px 21px; }
 .plan .kicker { font-size: 13px; color: var(--text-2); }
@@ -509,7 +509,6 @@ dialog.sheet .foot { display: flex; justify-content: flex-end; gap: 10px; margin
   html[data-side="full"] .app { grid-template-columns: 80px minmax(0, 1fr); }
   html[data-side="full"] .side { position: fixed; left: 0; top: 0; width: 248px; box-shadow: var(--shadow-2); }
   .agents { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .plans { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .content { padding: 26px 28px 48px; }
 }
 @media (max-width: 1050px) {

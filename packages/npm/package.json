@@ -1,6 +1,6 @@
 {
   "name": "haltdog",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Haltdog: the sleep-safe kill switch for AI agents. Runs the Haltdog watchdog with npx, no manual Python install.",
   "keywords": ["ai-agents", "llm", "kill-switch", "guardrails", "claude-code", "proxy", "observability"],
   "homepage": "https://haltdog.com",

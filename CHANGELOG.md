@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.3.2 (2026-12-25)
+
+0.3.1 was not published: upgrading from 0.3.0 also brings everything under 0.3.1 below. Read its upgrade notes
+(reading the API needs the key; Pro installs only what haltdog.com signed).
 
 ### Added
 
@@ -71,6 +74,8 @@
   With `--lan`, a browser on another computer gets no session from the page.
 - **A link to the dashboard from email, Telegram or Slack** opens a page with one link into the dashboard, instead
   of a silent 401 (D4B1-P1-05).
+- **The Plan page shows the plans haltdog.com sells**: Free, Pro and Enterprise. Team is no longer offered, and
+  Pro says one key covers up to 3 of your computers.
 
 ### Fixed
 
@@ -317,7 +322,7 @@
   cut off while it was coming in. Each says the rule, the disposition (blocked, denied, cut), the reason code, the
   agent, task, project and a masked one-line reason, never the prompt or the command. They go to
   `~/.haltdog/events/security-YYYYMMDD.jsonl` (UTC), to OTLP logs at your collector (Haltdog Pro) and as CEF over
-  syslog UDP or TCP (`security_events_syslog: host:514`, Haltdog Team). Offline mode writes the file only.
+  syslog UDP or TCP (`security_events_syslog: host:514`, Haltdog Enterprise). Offline mode writes the file only.
   `haltdog doctor` and `GET /api/v1/events/status` say where they go. Refused and cut calls are now ERROR spans in
   the trace export, with `haltdog.rule_id`, `haltdog.disposition` and `haltdog.reason`.
 - **Share kit** (R3-02). Every report card, in all three sizes, ends with `npx haltdog`. Each card has **Copy post
@@ -341,7 +346,7 @@
 - **A simple home** (R3-01). The home shows the status light, a Panic button, the coverage map and today's stops and
   savings; Provider health, Report cards and API docs move under **Advanced view**, which is remembered.
 
-## 0.3.1 (2026-12-24)
+## 0.3.1 (2026-12-24, not published: shipped in 0.3.2)
 
 ### Upgrade notes
 
