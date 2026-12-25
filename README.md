@@ -304,6 +304,19 @@ ask you mid-call. Everything else passes through unchanged. In Claude Desktop, C
 `haltdog wrap --mcp --name github --print-config -- <command>` prints that entry. Tools in `guarded_tools` match as
 `mcp__<name>__<tool>`; Watch only records what would have been refused and lets it through.
 
+### Coming from LangSmith, Langfuse, Helicone or LiteLLM
+
+```
+haltdog migrate --from helicone            # what changes, file by file
+haltdog migrate --from helicone --write    # make the address and header changes (originals kept; --undo)
+```
+
+It reads the project's code, `.env` files and configs, says what Haltdog does in place of each setting, changes
+Helicone's addresses and headers for you, turns a LiteLLM config's providers, budget and fallbacks into
+`haltdog.yaml` settings, and puts a LangSmith project name in `.haltdog.json`. Keys are never copied or shown.
+Guides: [Helicone](docs/migrate/helicone.md), [LangSmith](docs/migrate/langsmith.md),
+[Langfuse](docs/migrate/langfuse.md), [LiteLLM](docs/migrate/litellm.md).
+
 ### OpenTelemetry (optional)
 
 Set `OTEL_EXPORTER_OTLP_ENDPOINT=http://<collector>:4318` (and `OTEL_EXPORTER_OTLP_HEADERS` if it needs a key)

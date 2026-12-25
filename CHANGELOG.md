@@ -20,6 +20,12 @@
   Postgres (or another SQLite file), read in one snapshot, and checks the audit chain on both ends: the source must
   verify from its first record, and the target must hold the same records ending on the same hash. Postgres's
   record counter is moved past the copied records. The source is only read.
+- **`haltdog migrate --from langsmith|langfuse|helicone|litellm`** (I1) reads a project's code, `.env` files and
+  configs and says, place by place, what Haltdog does instead. `--write` makes the changes that are only a name or
+  an address (Helicone's base URLs, user, session and project headers, and its key line), copying each file into
+  `.haltdog-migrate-backup/` first (`--undo` puts them back), writes a LiteLLM config's providers, budget and
+  fallbacks to `haltdog.migrate.yaml` and a LangSmith project name to `.haltdog.json`. Keys are never copied or
+  shown. Guides in `docs/migrate/`.
 
 ### Safer
 

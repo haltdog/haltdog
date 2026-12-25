@@ -531,6 +531,16 @@ def main(argv: list[str] | None = None) -> None:
                                                 "guarded_tools as mcp__NAME__tool)")
     wr.add_argument("--print-config", action="store_true", help="print the mcpServers entry instead of running it")
     wr.add_argument("server", nargs=argparse.REMAINDER, help="-- then the MCP server's command and its arguments")
+    mg = sub.add_parser("migrate", help="move a project from LangSmith, Langfuse, Helicone or LiteLLM: says what "
+                                        "changes, and makes the address and header changes with --write")
+    mg.add_argument("--from", dest="source", choices=["langsmith", "langfuse", "helicone", "litellm"],
+                    help="the tool you are moving from")
+    mg.add_argument("path", nargs="?", default=".", help="the project folder (default: this folder)")
+    mg.add_argument("--write", action="store_true", help="make the changes (originals kept in "
+                                                          ".haltdog-migrate-backup/)")
+    mg.add_argument("--undo", action="store_true", help="put back the files the last --write changed")
+    mg.add_argument("--url", help="Haltdog's address (default: HALTDOG_URL or this computer's)")
+    mg.add_argument("--json", action="store_true", help="print the report as JSON")
     e = sub.add_parser("env", help='print the variables that point agents at Haltdog: eval "$(haltdog env)"')
     e.add_argument("--fail-open", action="store_true",
                    help="if Haltdog is not answering (150 ms), clear them instead so agents go direct")
@@ -549,6 +559,10 @@ def main(argv: list[str] | None = None) -> None:
         from .store.migrate import main as migrate_main
 
         sys.exit(migrate_main(args))
+    if args.cmd == "migrate":
+        from .migrate_from import main as move_main
+
+        sys.exit(move_main(args))
     if args.cmd == "wrap":
         from .mcpwrap import main as wrap_main
 
