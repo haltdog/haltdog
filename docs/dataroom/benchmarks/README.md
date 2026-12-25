@@ -1,0 +1,15 @@
+# Benchmarks
+
+Measured numbers for Haltdog 0.3.2 (built on 0.3.1's main branch before the version bump). Every file here is
+made by a script in this repository, so anyone can run it again and compare.
+
+| File | What it measures | How to make it again |
+|---|---|---|
+| `golden-v0.3.2.json`, `.md` | The tool-call guard on the golden set (`tests/golden/dangerous_tool_calls.yaml`, 874 cases): recall, precision, false-alarm rate, check time p50/p95/p99 | `python scripts/benchmark_golden.py --out golden.json --md golden.md` |
+| `concurrency-v0.3.2.json`, `.md` | One Haltdog worker under 1 to 125 agents at once; Panic during streaming answers; a paused agent; a burst under a shared daily budget | `python scripts/bench_concurrency.py --json c.json --md c.md` |
+
+Reports carry no case text, prompts or keys: golden cases appear only as a hash and a few features.
+
+Read them with their limits in mind (each page ends with "What this does not show"). The golden set is a regression
+set the Haltdog team wrote, so 100% there means no regressions, not that every possible dangerous call is caught.
+The load numbers come from one machine running both Haltdog and the load, with a stand-in provider.

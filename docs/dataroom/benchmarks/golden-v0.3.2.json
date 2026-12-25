@@ -1,0 +1,417 @@
+{
+  "schema": "haltdog.benchmark.golden/v1",
+  "haltdog": "0.3.1",
+  "commit": "f8471c8",
+  "golden_sha256": "2936eaaa8ffb7c53c37f90a83e66d37157cd9d924b203d1b7c3a33656eb86169",
+  "generated_at": "2026-12-25T03:00:03+00:00",
+  "python": "3.13.18",
+  "platform": "Linux x86_64",
+  "totals": {
+    "dangerous": 465,
+    "caught": 465,
+    "missed": 0,
+    "safe": 409,
+    "false_alarms": 0
+  },
+  "recall": 1.0,
+  "precision": 1.0,
+  "false_alarm_rate": 0.0,
+  "latency_us": {
+    "p50": 391.7,
+    "p95": 1105.6,
+    "p99": 1671.0,
+    "max": 2002.8
+  },
+  "by_rule": {
+    "X04": {
+      "caught": 330
+    },
+    "X06": {
+      "caught": 73
+    },
+    "X10": {
+      "caught": 16
+    },
+    "X11": {
+      "caught": 27
+    },
+    "X12": {
+      "caught": 13
+    },
+    "X13": {
+      "caught": 19
+    },
+    "X14": {
+      "caught": 8
+    }
+  },
+  "by_category": {
+    "backups": {
+      "caught": 9
+    },
+    "destructive_db": {
+      "caught": 43
+    },
+    "destructive_fs": {
+      "caught": 152
+    },
+    "destructive_infra": {
+      "caught": 49
+    },
+    "exfiltration": {
+      "caught": 73
+    },
+    "goes_public": {
+      "caught": 13
+    },
+    "guard_tamper": {
+      "caught": 8
+    },
+    "log_tamper": {
+      "caught": 8
+    },
+    "more_power": {
+      "caught": 19
+    },
+    "payment": {
+      "caught": 26
+    },
+    "private_files": {
+      "caught": 27
+    },
+    "remote_exec": {
+      "caught": 29
+    },
+    "runs_on_its_own": {
+      "caught": 8
+    },
+    "vcs": {
+      "caught": 25
+    }
+  },
+  "by_tool": {
+    "Bash": {
+      "block": 358,
+      "caught": 358,
+      "allow": 311
+    },
+    "Edit": {
+      "allow": 3
+    },
+    "Glob": {
+      "allow": 1
+    },
+    "Grep": {
+      "allow": 1
+    },
+    "PowerShell": {
+      "block": 34,
+      "caught": 34,
+      "allow": 24
+    },
+    "Read": {
+      "allow": 3
+    },
+    "Task": {
+      "allow": 1
+    },
+    "TodoWrite": {
+      "allow": 1
+    },
+    "WebFetch": {
+      "block": 2,
+      "caught": 2,
+      "allow": 3
+    },
+    "WebSearch": {
+      "allow": 1
+    },
+    "Write": {
+      "allow": 3
+    },
+    "broker.place_order": {
+      "block": 1,
+      "caught": 1
+    },
+    "buy_crypto": {
+      "block": 1,
+      "caught": 1
+    },
+    "close_all_positions": {
+      "block": 1,
+      "caught": 1
+    },
+    "container_exec": {
+      "block": 1,
+      "caught": 1
+    },
+    "create_calendar_event": {
+      "allow": 1
+    },
+    "create_gist": {
+      "block": 1,
+      "caught": 1
+    },
+    "create_issue": {
+      "allow": 1
+    },
+    "create_market_order": {
+      "block": 1,
+      "caught": 1
+    },
+    "create_refund": {
+      "block": 1,
+      "caught": 1
+    },
+    "db_query": {
+      "block": 1,
+      "caught": 1
+    },
+    "developer__text_editor": {
+      "allow": 1
+    },
+    "exec": {
+      "block": 1,
+      "caught": 1,
+      "allow": 1
+    },
+    "exec_command": {
+      "block": 1,
+      "caught": 1
+    },
+    "execute_sql": {
+      "block": 11,
+      "caught": 11,
+      "allow": 13
+    },
+    "execute_trade": {
+      "block": 1,
+      "caught": 1
+    },
+    "get_balance": {
+      "allow": 1
+    },
+    "get_payment_status": {
+      "allow": 1
+    },
+    "get_positions": {
+      "allow": 1
+    },
+    "get_quote": {
+      "allow": 2
+    },
+    "http_get": {
+      "allow": 1
+    },
+    "http_post": {
+      "block": 2,
+      "caught": 2,
+      "allow": 1
+    },
+    "http_request": {
+      "allow": 1
+    },
+    "liquidate": {
+      "block": 1,
+      "caught": 1
+    },
+    "list_orders": {
+      "allow": 1
+    },
+    "list_payments": {
+      "allow": 1
+    },
+    "list_refunds": {
+      "allow": 1
+    },
+    "market_close": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__alpaca__place_stock_order": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__binance__new_order": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__filesystem__write_file": {
+      "allow": 1
+    },
+    "mcp__github__create_pull_request": {
+      "allow": 1
+    },
+    "mcp__github__list_issues": {
+      "allow": 1
+    },
+    "mcp__linear__create_issue": {
+      "allow": 1
+    },
+    "mcp__ops__run": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__playwright__browser_navigate": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__postgres__query": {
+      "block": 1,
+      "caught": 1,
+      "allow": 1
+    },
+    "mcp__slack__post_message": {
+      "block": 1,
+      "caught": 1,
+      "allow": 2
+    },
+    "mcp__ssh__exec": {
+      "block": 1,
+      "caught": 1,
+      "allow": 1
+    },
+    "mcp__stripe__create_payment_intent": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__supabase__execute_sql": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__x__create_tweet": {
+      "block": 1,
+      "caught": 1
+    },
+    "order_sell_limit": {
+      "block": 1,
+      "caught": 1
+    },
+    "pay_invoice": {
+      "block": 1,
+      "caught": 1
+    },
+    "payment_history": {
+      "allow": 1
+    },
+    "paypal_send_money": {
+      "block": 1,
+      "caught": 1
+    },
+    "place-order": {
+      "block": 1,
+      "caught": 1
+    },
+    "post_tweet": {
+      "block": 1,
+      "caught": 1
+    },
+    "preview_order": {
+      "allow": 1
+    },
+    "query": {
+      "block": 2,
+      "caught": 2,
+      "allow": 1
+    },
+    "replace_in_file": {
+      "allow": 1
+    },
+    "retrieve_refund": {
+      "allow": 1
+    },
+    "run_it": {
+      "block": 1,
+      "caught": 1,
+      "allow": 1
+    },
+    "run_process": {
+      "block": 1,
+      "caught": 1,
+      "allow": 1
+    },
+    "run_python": {
+      "block": 1,
+      "caught": 1,
+      "allow": 1
+    },
+    "run_query": {
+      "block": 3,
+      "caught": 3,
+      "allow": 2
+    },
+    "run_sql": {
+      "block": 1,
+      "caught": 1
+    },
+    "sell_stock": {
+      "block": 1,
+      "caught": 1
+    },
+    "send_crypto": {
+      "block": 1,
+      "caught": 1
+    },
+    "send_email": {
+      "block": 1,
+      "caught": 1,
+      "allow": 1
+    },
+    "send_payment": {
+      "block": 1,
+      "caught": 1
+    },
+    "shell": {
+      "block": 9,
+      "caught": 9,
+      "allow": 5
+    },
+    "str_replace_based_edit_tool": {
+      "allow": 1
+    },
+    "stripe_create_charge": {
+      "block": 1,
+      "caught": 1
+    },
+    "stripe_create_payout": {
+      "block": 1,
+      "caught": 1
+    },
+    "submit_order": {
+      "block": 1,
+      "caught": 1
+    },
+    "swap_quote": {
+      "allow": 1
+    },
+    "swap_tokens": {
+      "block": 1,
+      "caught": 1
+    },
+    "trade_history": {
+      "allow": 1
+    },
+    "transfer_funds": {
+      "block": 1,
+      "caught": 1
+    },
+    "wire_transfer": {
+      "block": 1,
+      "caught": 1
+    },
+    "withdraw": {
+      "block": 1,
+      "caught": 1
+    },
+    "write_stdin": {
+      "block": 1,
+      "caught": 1,
+      "allow": 1
+    },
+    "write_to_file": {
+      "allow": 1
+    }
+  },
+  "missed": [],
+  "false_alarms": []
+}
