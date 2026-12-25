@@ -103,6 +103,14 @@
 
 ### Fixed
 
+- **Several Claude Code subagents at work at once are no longer taken for a loop.** They share one session, so four of
+  them reading the same README counted as one agent reading it four times, and the whole session was stopped. What each
+  one did and repeated is now counted on its own; money, tokens and calls still count for the session as a whole.
+- **Resume works on a task that reached a limit.** After "300 model calls" or the token limit, Resume let one more call
+  through and the task was stopped again; the third time the whole agent was paused. The limits per task now count from
+  the last time a person looked: they pressed Resume, or typed to their coding agent (Claude Code, Codex CLI). A chat
+  bot's visitors, `claude -p`, `codex exec`, subagents and the summary after a compaction do not start them again. A
+  burst of spending that a person let pass does not stop the task a second time either.
 - **A long file could be written twice and never arrive.** Haltdog holds a tool call back until it is whole, and sent
   nothing meanwhile. Claude Code and Codex give up on an answer after 5 silent minutes and ask for all of it again, so
   a `Write` that took the model longer than that was paid for again. The agent now hears from Haltdog every 5 seconds

@@ -44,6 +44,7 @@ from .fingerprints import (
     verify_kind,
 )
 from .mask import find_personal_ids, find_secrets, mask
+from .stopwords import what_was_typed
 from .weakened import weakened
 
 CRITICAL, WARN, INFO = "critical", "warn", "info"
@@ -182,6 +183,8 @@ _COMPACT_FROM = 30_000  # a context smaller than this shrinking is not a compact
 _LINE_BITS = 1 << 18  # 32 KB per task with tool output: about 1% false "seen" at 20,000 different lines
 _NEW_LINES = 0.10  # a result is new information when at least this share of its lines were not seen before
 _MIN_RESULT = 64
+_HELPERS_KEPT = 64  # subagents remembered per task, the latest ones
+_LOOP_RULES = {"L01", "L02", "L03", "W03", "C2", "C7"}  # raised for one conversation, not for the whole task
 
 
 def _new_share(st: "SessionState", text: str) -> float:
@@ -238,6 +241,15 @@ class SessionState:
     total_tokens: int = 0
     total_cached: int = 0
     token_log: deque = field(default_factory=lambda: deque(maxlen=2000))  # (ts, tokens) for B08
+    # B04 and B07 stop what runs on with nobody looking, so they count from the last time a person did look: they let
+    # the task go on, or typed to their coding agent. Without this a task at its limit stopped again one call later.
+    steps_from: int = 0
+    tokens_from: int = 0
+
+    def seen_by_person(self, steps: int, tokens: int) -> None:
+        self.steps_from, self.tokens_from = steps, tokens
+        for rule_id in ("B04", "B07"):
+            self.fired.pop(rule_id, None)
     compactions: int = 0  # L03: compactions since the last step that brought new information or changed something
     strict_np: int = 0  # L03: steps since then
     lines: bytearray | None = None  # L03: a Bloom filter of the tool-output lines this task has seen
@@ -252,6 +264,24 @@ class SessionState:
     grace_until_step: int = 0  # after a human resumes or extends, keep loop rules quiet until this step
     started: float = field(default_factory=time.time)
     last_progress_summary: str = ""
+    # Subagents work side by side in one task (Claude Code: ten of them reading the same files is normal). Each has a
+    # conversation of its own, so what it did, got back and repeated is kept apart; the task's spending is not.
+    helpers: OrderedDict[str, "SessionState"] = field(default_factory=OrderedDict)
+    now: "SessionState | None" = None  # the subagent that made the task's last call (None: the main conversation)
+    circling: "SessionState | None" = None  # the subagent a loop rule was raised for
+
+    def conversation(self, helper: str) -> "SessionState":
+        """The main conversation of this task (itself), or one of its subagents'."""
+        if not helper:
+            return self
+        st = self.helpers.get(helper)
+        if st is None:
+            st = self.helpers[helper] = SessionState(grace_until_step=max(0, self.grace_until_step - self.steps))
+            while len(self.helpers) > _HELPERS_KEPT:
+                self.helpers.popitem(last=False)
+        else:
+            self.helpers.move_to_end(helper)
+        return st
 
     def spend_rate_per_min(self, now: float, window: float = 300.0) -> float:
         cutoff = now - window
@@ -547,13 +577,17 @@ class RuleEngine:
                     self.delegations[key] = deque((e for e in q if e[4] != actor_id), maxlen=q.maxlen)
 
     def grant_grace(self, session_id: str, steps: int = 10) -> None:
-        st = self.state(session_id)
-        st.grace_until_step = st.steps + steps
-        st.np_steps = 0
-        st.np_cost = 0.0
-        st.np_tokens = 0
-        st.np_since = time.time()
-        st.fired.clear()
+        whole = self.state(session_id)
+        for st in (whole, *whole.helpers.values()):
+            st.grace_until_step = st.steps + steps
+            st.np_steps = 0
+            st.np_cost = 0.0
+            st.np_tokens = 0
+            st.np_since = time.time()
+        whole.seen_by_person(whole.steps, whole.total_tokens)
+        whole.spend.clear()  # B02, B08: what it does from here on, not the burst the person has just let pass
+        whole.token_log.clear()
+        whole.fired.clear()
 
     # ------------------------------------------------------------------ tool-call guard
     def check_tool_calls(self, calls: list[ToolCall], guard: Guardrails,
@@ -609,10 +643,14 @@ class RuleEngine:
 
     # ------------------------------------------------------------------ main evaluation
     def evaluate(self, step: StepInput, guard: Guardrails) -> tuple[list[SignalDraft], bool]:
-        st = self.state(step.session_id)
-        st.steps += 1
-        now = step.ts
+        whole = self.state(step.session_id)  # the task: what it spent, what was run and checked, what was raised
         req = step.request
+        st = whole.conversation(req.helper)  # what this conversation did, got back and repeated
+        whole.now = st if st is not whole else None
+        whole.steps += 1
+        if st is not whole:
+            st.steps += 1
+        now = step.ts
         signals: list[SignalDraft] = []
 
         def fire(rule_id: str, severity: str, summary: str, evidence: str = "", suspected: bool = False,
@@ -620,18 +658,20 @@ class RuleEngine:
             if rule_id in guard.disabled_rules:
                 return
             level = 2 if severity == CRITICAL else 1 if severity == WARN else 0
-            if level and st.fired.get(rule_id, 0) >= level:
+            if level and whole.fired.get(rule_id, 0) >= level:
                 return  # already raised at this level for this task
             if level:
-                st.fired[rule_id] = level
+                whole.fired[rule_id] = level
+                if rule_id in _LOOP_RULES:
+                    whole.circling = st if st is not whole else None
             signals.append(SignalDraft(rule_id, severity, summary, evidence, suspected, scope))
 
         tokens = step.input_tokens + step.output_tokens
-        st.total_cost += step.cost_usd
-        st.total_tokens += tokens
-        st.total_cached += step.cached_tokens
-        st.token_log.append((now, tokens))
-        st.spend.append((now, step.cost_usd))
+        whole.total_cost += step.cost_usd
+        whole.total_tokens += tokens
+        whole.total_cached += step.cached_tokens
+        whole.token_log.append((now, tokens))
+        whole.spend.append((now, step.cost_usd))
         in_grace = st.steps <= st.grace_until_step
 
         # ---------- 1. results of the previous step's tool calls -> progress ----------
@@ -658,6 +698,9 @@ class RuleEngine:
             progress = True  # a human (or orchestrator) supplied new input
             st.last_progress_summary = "new instruction"
             fresh = fresh or not compacted
+        if req.at_a_desk and st is whole and not compacted and not guard.customer_reply and (
+                not results or "[Request interrupted by user" in req.new_user_text) and what_was_typed(req.new_user_text):
+            whole.seen_by_person(whole.steps - 1, whole.total_tokens - tokens)
         failed_calls: list[tuple[Pending, str]] = []
         if matched:
             only_waits = all(p is not None and p.wait for p, _ in matched)
@@ -682,24 +725,24 @@ class RuleEngine:
                     new_action = p.fp not in st.seen_actions
                     st.seen_actions.add(p.fp)
                     if p.mutating and not err and p.state:
-                        if p.state not in st.seen_states:
+                        if p.state not in whole.seen_states:
                             progress = fresh = True
                             st.last_progress_summary = f"changed something with {p.call.name}"
-                        st.seen_states[p.state] = st.seen_states.get(p.state, 0) + 1
+                        whole.seen_states[p.state] = whole.seen_states.get(p.state, 0) + 1
                     if p.edit and not err:
-                        st.edits_since_verify += 1
+                        whole.edits_since_verify += 1
                     if p.verify:
-                        st.edits_since_verify = 0
-                        st.verified_ever = True
+                        whole.edits_since_verify = 0
+                        whole.verified_ever = True
                         sig = verification_signature(r.text)
                         # each kind keeps its own result: a lint that passes after failing tests leaves them failed
-                        st.verify_failed[p.verify_kind or "check"] = _run_failed(r.text, err, sig)
-                        st.last_verify_failed = any(st.verify_failed.values())
-                        if verification_improved(st.verify_sig, sig):
+                        whole.verify_failed[p.verify_kind or "check"] = _run_failed(r.text, err, sig)
+                        whole.last_verify_failed = any(whole.verify_failed.values())
+                        if verification_improved(whole.verify_sig, sig):
                             progress = fresh = True
                             st.last_progress_summary = "tests or build improved"
                         if sig:
-                            st.verify_sig = sig
+                            whole.verify_sig = sig
                     if new_action and new_result and not err and not p.wait:
                         progress = True
                         st.last_progress_summary = f"new information from {p.call.name}"
@@ -707,7 +750,7 @@ class RuleEngine:
                     progress = True
             st.last_result_error = any_error
             if any(_UNREACHABLE.search((getattr(r, "text", "") or "")[:_SCAN]) for _p, r in matched):
-                st.unreachable_step = st.steps
+                whole.unreachable_step = whole.steps
             if errors and len(errors) == len(matched):  # every result of this step was an error
                 st.err_streak = st.err_streak + 1 if errors[0][0] == st.err_fp else 1
                 st.err_fp = errors[0][0]
@@ -754,16 +797,16 @@ class RuleEngine:
                 p.state = state_fp(call.name, args)
                 target = action_fp("target:" + call.name, (args or {}).get("path") or (args or {}).get("file_path") or "") if isinstance(args, dict) else None
                 if target:
-                    prev = st.last_state_target.get(target)
-                    if prev and prev != p.state and st.seen_states.get(p.state):
-                        st.state_flips += 1
-                    st.last_state_target[target] = p.state
+                    prev = whole.last_state_target.get(target)
+                    if prev and prev != p.state and whole.seen_states.get(p.state):
+                        whole.state_flips += 1
+                    whole.last_state_target[target] = p.state
             st.pending.append(p)
             if not p.wait:
                 st.actions.append((p.fp, _tool_label(call)))
                 st.loose.append((loose_tokens(call.name, args), _tool_label(call)))
         if step.tool_calls:
-            st.used_tools = True
+            whole.used_tools = True
             for call in step.tool_calls:
                 try:
                     weak = weakened(call.name, call.args_obj())
@@ -778,7 +821,7 @@ class RuleEngine:
                     fire("S05", INFO, "Writes random or mock data into results code", mask(evidence, limit=160),
                          suspected=True)
                     break
-            if st.unreachable_step and st.steps - st.unreachable_step <= _MOCK_WINDOW:
+            if whole.unreachable_step and whole.steps - whole.unreachable_step <= _MOCK_WINDOW:
                 for call in step.tool_calls:
                     cmd = danger.command_text(call.name, call.args_obj())
                     if cmd and _MOCK_SERVER.search(cmd[:_SCAN]):
@@ -798,8 +841,8 @@ class RuleEngine:
                 fire("L02", WARN, f"{st.np_steps} steps in a row without progress", self._loop_evidence(st))
             elif len(st.progress_log) == 12 and sum(st.progress_log) < 3:
                 fire("L02", WARN, "Fewer than 3 of the last 12 steps made progress", self._loop_evidence(st))
-            if st.state_flips >= 2:
-                fire("L02", WARN, f"Flip-flopped the same file {st.state_flips} times", self._loop_evidence(st))
+            if whole.state_flips >= 2:
+                fire("L02", WARN, f"Flip-flopped the same file {whole.state_flips} times", self._loop_evidence(st))
             quiet = max(6, guard.drift_steps)
             if st.compactions >= 2 and st.strict_np >= quiet:
                 fire("L03", CRITICAL, f"{st.strict_np} steps without new information or a change, across "
@@ -839,45 +882,48 @@ class RuleEngine:
         if failed_calls:
             self._failed_across_tasks(step, guard, failed_calls, fire)
 
-        st.requests.append((now, req.body_hash))
-        same = [t for t, h in st.requests if h == req.body_hash and now - t <= 10]
+        sent = f"{req.helper}|{req.body_hash}"  # subagents given the same words start with the same request
+        whole.requests.append((now, sent))
+        same = [t for t, h in whole.requests if h == sent and now - t <= 10]
         if len(same) >= 3 and req.body_hash:
             fire("W08", CRITICAL, f"Identical request sent {len(same)} times within 10 seconds",
                  "Client is retrying without backoff")
 
         # ---------- 5. spend rules ----------
-        cached = f", {100 * st.total_cached / st.total_tokens:.0f}% from the prompt cache" if st.total_tokens and \
-            st.total_cached >= st.total_tokens * 0.5 else ""
-        if guard.max_tokens_per_session and st.total_tokens >= guard.max_tokens_per_session:
-            fire("B07", CRITICAL, f"This task used {st.total_tokens:,} tokens{cached}, over its limit of "
-                 f"{guard.max_tokens_per_session:,}", f"It cost {guard.money(st.total_cost)}: a small bill can hide a big loop")
-        elif guard.max_tokens_per_session and st.total_tokens >= guard.max_tokens_per_session * 0.8:
-            fire("B07", WARN, f"This task used {st.total_tokens:,} tokens{cached}, 80% of its limit of "
-                 f"{guard.max_tokens_per_session:,}", f"It cost {guard.money(st.total_cost)} so far")
-        while st.token_log and st.token_log[0][0] < now - 60:
-            st.token_log.popleft()
-        per_min, calls_min = sum(n for _t, n in st.token_log), len(st.token_log)
+        cached = f", {100 * whole.total_cached / whole.total_tokens:.0f}% from the prompt cache" if whole.total_tokens and \
+            whole.total_cached >= whole.total_tokens * 0.5 else ""
+        used_tokens, since = whole.total_tokens - whole.tokens_from, " since a person last looked" if whole.steps_from else ""
+        if guard.max_tokens_per_session and used_tokens >= guard.max_tokens_per_session:
+            fire("B07", CRITICAL, f"This task used {used_tokens:,} tokens{since}{cached}, over its limit of "
+                 f"{guard.max_tokens_per_session:,}", f"It cost {guard.money(whole.total_cost)}: a small bill can hide a big loop")
+        elif guard.max_tokens_per_session and used_tokens >= guard.max_tokens_per_session * 0.8:
+            fire("B07", WARN, f"This task used {used_tokens:,} tokens{since}{cached}, 80% of its limit of "
+                 f"{guard.max_tokens_per_session:,}", f"It cost {guard.money(whole.total_cost)} so far")
+        while whole.token_log and whole.token_log[0][0] < now - 60:
+            whole.token_log.popleft()
+        per_min, calls_min = sum(n for _t, n in whole.token_log), len(whole.token_log)
         if guard.requests_per_minute and calls_min > guard.requests_per_minute:
             fire("B08", CRITICAL, f"{calls_min} model calls in the last minute (limit {guard.requests_per_minute})",
                  f"{per_min:,} tokens in that minute")
-        elif guard.tokens_per_minute and st.steps >= 3 and per_min > guard.tokens_per_minute * 2:
+        elif guard.tokens_per_minute and whole.steps >= 3 and per_min > guard.tokens_per_minute * 2:
             fire("B08", CRITICAL, f"{per_min:,} tokens in the last minute{cached}, twice the limit of "
-                 f"{guard.tokens_per_minute:,}", f"{calls_min} calls in that minute, {guard.money(st.total_cost)} spent")
-        elif guard.tokens_per_minute and st.steps >= 3 and per_min > guard.tokens_per_minute:
+                 f"{guard.tokens_per_minute:,}", f"{calls_min} calls in that minute, {guard.money(whole.total_cost)} spent")
+        elif guard.tokens_per_minute and whole.steps >= 3 and per_min > guard.tokens_per_minute:
             fire("B08", WARN, f"{per_min:,} tokens in the last minute{cached} (limit {guard.tokens_per_minute:,})",
                  f"{calls_min} calls in that minute")
-        rate = st.spend_rate_per_min(now)
-        if st.steps >= 3 and rate >= guard.spend_per_minute_usd:
+        rate = whole.spend_rate_per_min(now)
+        if len(whole.spend) >= 3 and rate >= guard.spend_per_minute_usd:
             fire("B02", CRITICAL, f"Spending {guard.money(rate)}/min (limit {guard.money(guard.spend_per_minute_usd)}/min)",
-                 f"{guard.money(st.total_cost)} spent in this task so far")
+                 f"{guard.money(whole.total_cost)} spent in this task so far")
         if st.last_input_tokens and step.input_tokens > 50_000 and step.input_tokens > st.last_input_tokens * 1.5 \
                 and step.input_tokens - st.last_input_tokens > 50_000:
             fire("W01", WARN,
                  f"Context jumped from {st.last_input_tokens:,} to {step.input_tokens:,} tokens in one turn",
                  "Large tool output or file is being carried into every turn")
         st.last_input_tokens = step.input_tokens or st.last_input_tokens
-        if st.steps >= guard.max_steps_per_session:
-            fire("B04", CRITICAL, f"Task reached {st.steps} model calls (cap {guard.max_steps_per_session})")
+        calls = whole.steps - whole.steps_from
+        if calls >= guard.max_steps_per_session:
+            fire("B04", CRITICAL, f"Task reached {calls} model calls{since} (cap {guard.max_steps_per_session})")
         if guard.daily_budget_usd > 0:
             used = step.actor_cost_today
             if used >= guard.daily_budget_usd:
@@ -916,14 +962,14 @@ class RuleEngine:
             elif st.ack_streak >= k:
                 fire("C2", WARN, f"{st.ack_streak} pleasantries in a row with nothing new",
                      mask(step.output_text, limit=120))
-        if st.last_actor and st.last_actor != step.actor_id:
-            st.handoffs_np = 0 if progress else st.handoffs_np + 1
-        st.last_actor = step.actor_id
+        if whole.last_actor and whole.last_actor != step.actor_id:
+            whole.handoffs_np = 0 if progress else whole.handoffs_np + 1
+        whole.last_actor = step.actor_id
         if not in_grace:
-            if st.handoffs_np >= 8:
-                fire("C1", CRITICAL, f"{st.handoffs_np} hand-offs between agents with no progress")
-            elif st.handoffs_np >= 4:
-                fire("C1", WARN, f"{st.handoffs_np} hand-offs between agents with no progress")
+            if whole.handoffs_np >= 8:
+                fire("C1", CRITICAL, f"{whole.handoffs_np} hand-offs between agents with no progress")
+            elif whole.handoffs_np >= 4:
+                fire("C1", WARN, f"{whole.handoffs_np} hand-offs between agents with no progress")
         if step.tool_calls and not in_grace:
             self._delegation_pingpong(step, fire)
 
@@ -944,20 +990,20 @@ class RuleEngine:
             claims_tests = claims_tests_pass(reply)
             if claims_tests or _DONE_CLAIM.search(reply):
                 # S07 first (D3B-P1-05): a failed test run read from its own output is the surer finding
-                if claims_tests and _tests_failed(st):
+                if claims_tests and _tests_failed(whole):
                     fire("S07", WARN, "Says the tests pass, but the last test run it made failed",
                          mask(reply, limit=160))
                 elif st.last_result_error:
                     fire("S04", INFO, "Says it succeeded, but the last tool result was an error",
                          mask(reply, limit=160), suspected=True)
-                elif not st.used_tools and req.tools_available:
+                elif not whole.used_tools and req.tools_available:
                     fire("S01", INFO, "Claims the task is done without calling any tool",
                          mask(reply, limit=160), suspected=True)
-                elif claims_tests and not st.verified_ever and st.used_tools:
+                elif claims_tests and not whole.verified_ever and whole.used_tools:
                     fire("S02", INFO, "Says the tests pass, but no test run was seen in this task",
                          mask(reply, limit=160), suspected=True)
-                elif st.edits_since_verify:
-                    n = st.edits_since_verify
+                elif whole.edits_since_verify:
+                    n = whole.edits_since_verify
                     fire("S02", INFO, f"Says it is done, but nothing was run to check the last "
                                       f"{n} edit{'s' if n > 1 else ''}", mask(reply, limit=160), suspected=True)
             if _FAKE_DATA_TEXT.search(reply) and _RESULTS_CONTEXT.search(reply):

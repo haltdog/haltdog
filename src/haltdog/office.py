@@ -59,10 +59,11 @@ def task_status(wd: Any, sid: str, actor_id: str, now: float) -> tuple[str, str]
     if st is None:
         return "working", f"Last call {_ago(now - last)}"
     if any(rid in _LOOP for rid in st.fired):
-        return "looping", f"Going round in circles: {wd.engine._loop_evidence(st)}"
+        return "looping", f"Going round in circles: {wd.engine._loop_evidence(st.circling or st)}"
     if any(rid in _DOUBT for rid in st.fired):
         return "check", "Says it is done; check its work"
     guard = wd.guardrails_for(actor_id)
+    st = st.now or st  # what the subagent (or the main conversation) of the last call is at
     if st.np_steps >= max(3, guard.drift_steps // 2):
         return "stuck", f"No progress for {st.np_steps} calls (${st.np_cost:,.2f})"
     done = st.last_progress_summary or "working"

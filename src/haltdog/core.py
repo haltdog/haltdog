@@ -1005,6 +1005,10 @@ class Watchdog:
                or headers.get(f"{brand.HEADER_PREFIX}run")
                or headers.get("x-claude-code-session-id") or headers.get("x-session-id")
                or headers.get("x-conversation-id"))
+        info.helper = _SAFE_ID.sub("_", headers.get("x-claude-code-agent-id") or "")[:80]
+        # "claude -p", "codex exec" and the agent SDKs get their messages from a program, not from someone typing
+        info.at_a_desk = tool in ("claude-code", "codex") and not any(
+            w in low or w in headers.get("originator", "").lower() for w in ("sdk", "exec"))
         if sid:
             sid = _SAFE_ID.sub("_", sid)[:80]
         else:

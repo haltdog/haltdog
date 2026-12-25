@@ -87,6 +87,8 @@ class RequestInfo:
     cache_1h: bool = False  # asks Anthropic to keep a cache for an hour: its writes cost twice the input price
     tier: str = ""  # how fast it asks to be served, when it says (Claude Code's /fast, OpenAI's service_tier)
     geo: str = ""  # Anthropic's inference_geo: "us" costs a tenth more
+    helper: str = ""  # which of a task's subagents sent it (Claude Code names them); "" for the main conversation
+    at_a_desk: bool = False  # from a coding agent its owner types to, so a new message means that they are there
 
     @property
     def conversation_key(self) -> str:
