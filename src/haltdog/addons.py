@@ -18,6 +18,17 @@ A start hook gets the Watchdog. To tighten limits for a while (Pro's night mode)
 for every call, so it must be quick; an exception in one leaves the limits as they were. Haltdog keeps only
 what tightens: a budget that would grow stays as it was and one set to 0 (which means no budget) becomes
 US$0.0001; an alert timeout that would grow, or become 0 (never), stays as it was.
+
+Three more lists on the Watchdog let an add-on add controls of its own. None can loosen one of Haltdog's:
+
+- ``wd.key_checks``: ``(provider, credentials) -> KeyUse | None``, asked before a call goes on. ``credentials`` are the
+  keys the client sent. A ``KeyUse`` refuses the call, or puts the provider's key in the place of the client's and
+  says which project and agent the call belongs to, whatever the client says. An exception refuses the call: a key
+  only the add-on knows must not go out to a provider.
+- ``wd.shared_budgets``: ``(ctx) -> [SharedBudget]``, daily budgets over several agents or projects this call counts
+  toward. ``wd.spend_listeners`` hear what each call cost: ``(ctx, usd)``. Calls on their way count too.
+- ``wd.approval_checks``: ``(approval) -> str``, asked when a person presses Allow once. A reason means that press is
+  not enough yet (a second person has to agree, say); "" lets it through. An exception counts as a reason.
 """
 
 from __future__ import annotations
@@ -37,6 +48,26 @@ GROUP = f"{brand.SLUG}.addons"
 _KEY = re.compile(r"[a-z][a-z0-9-]{1,30}")
 _OPEN = re.compile(r"/api/v1/addons(?:/[a-z0-9][a-z0-9_-]*){2,6}")
 TAKEN: set[str] = set()  # Haltdog's own addresses; app.py fills it
+
+
+@dataclass(frozen=True)
+class KeyUse:
+    """What to do with a call that carries a key an add-on knows (``wd.key_checks``)."""
+
+    refuse: str = ""  # why the call is not sent; the agent reads it
+    provider_key: str = field(default="", repr=False)  # sent to the provider instead of what the client sent
+    project: str = ""
+    agent: str = ""
+
+
+@dataclass(frozen=True)
+class SharedBudget:
+    """A daily budget (UTC, or the day set in Settings) that several agents or projects spend from together."""
+
+    key: str  # the same key is the same budget
+    label: str  # how the refusal names it: "client Acme"
+    spent_usd: float
+    budget_usd: float
 
 
 @dataclass

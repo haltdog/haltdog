@@ -282,8 +282,8 @@
         ${(a.calls && a.calls.length > 1) ? `<p style="margin:0 0 6px"><b>${a.calls.length} calls at once.</b> Read each one: Allow once runs them all.</p>` : ""}
         ${(a.calls && a.calls.length ? a.calls : [{ text: a.preview }]).map((c, i, all) => `${all.length > 1 ? `<div class="muted mono" style="font-size:12px;margin-top:6px">Call ${i + 1} of ${all.length}</div>` : ""}<pre class="approval-call">${esc(c.text)}</pre>`).join("")}
         ${a.complete === false ? `<p class="hint" style="margin:8px 0 0;color:var(--danger,#c0392b)">A call is too long to show in full, so it can only be denied.</p>` : ""}
-        <p class="hint" style="margin:8px 0 12px">It is on hold. If nobody answers in time, it is not run.</p>
-        <div class="row" style="gap:8px;justify-content:flex-end"><button class="btn" data-ap-deny="${esc(a.id)}">Deny</button>${a.complete === false ? "" : `<button class="btn primary" data-ap-allow="${esc(a.id)}">${a.calls && a.calls.length > 1 ? `Allow all ${a.calls.length} once` : "Allow once"}</button>`}</div></div>`).join("");
+        <p class="hint" style="margin:8px 0 12px">${a.wants ? esc(a.wants) + " " : ""}It is on hold. If nobody answers in time, it is not run.</p>
+        <div class="row" style="gap:8px;justify-content:flex-end"><button class="btn" data-ap-deny="${esc(a.id)}">Deny</button>${a.complete === false || a.wants ? "" : `<button class="btn primary" data-ap-allow="${esc(a.id)}">${a.calls && a.calls.length > 1 ? `Allow all ${a.calls.length} once` : "Allow once"}</button>`}</div></div>`).join("");
     const answer = async (id, allow) => {
       try { await api(`/approvals/${encodeURIComponent(id)}`, { body: { allow } }); toast(allow ? "Allowed once." : "Denied. It was not run."); }
       catch (e) { toast(e.message); }

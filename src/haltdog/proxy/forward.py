@@ -90,6 +90,41 @@ def chatgpt_sign_in(headers: Any) -> bool:
     return isinstance(claims, dict) and any(k.startswith("https://api.openai.com/") for k in claims)
 
 
+CREDENTIAL_HEADERS = ("x-api-key", "authorization", "x-goog-api-key", "api-key")
+
+
+def _credentials(request: Request) -> list[str]:
+    """Every key the client sent, in a header or (Gemini) in the address."""
+    out = []
+    for name in CREDENTIAL_HEADERS:
+        for value in request.headers.getlist(name):
+            scheme, _, rest = value.strip().partition(" ")
+            out.append(rest.strip() if name == "authorization" and rest and scheme.isalpha() else value.strip())
+    out += [unquote(p[4:]) for p in request.url.query.split("&") if p.startswith("key=")]
+    return [c for c in out if c]
+
+
+def _take_over(request: Request, use: Any, protocol: str) -> None:
+    """Put the add-on's provider key, project and agent in the place of what the client sent."""
+    drop: set[bytes] = set()
+    add: list[tuple[bytes, bytes]] = []
+    if use.provider_key:
+        key = use.provider_key.encode()
+        drop |= {n.encode() for n in CREDENTIAL_HEADERS}
+        add.append({"anthropic": (b"x-api-key", key), "gemini": (b"x-goog-api-key", key)}.get(
+            protocol, (b"authorization", b"Bearer " + key)))
+        query = "&".join(p for p in request.url.query.split("&") if p and not p.startswith("key="))
+        request.scope["query_string"] = query.encode()
+    for name, value in (("project", use.project), ("agent", use.agent)):
+        if value:
+            header = f"{brand.HEADER_PREFIX}{name}".encode()
+            drop.add(header)
+            add.append((header, value[:100].encode("utf-8", "replace")))
+    request.scope["headers"] = [(k, v) for k, v in request.scope["headers"] if k.lower() not in drop] + add
+    for kept in ("_headers", "_url"):  # Starlette keeps what it already read
+        request.__dict__.pop(kept, None)
+
+
 def _move_query_key(query: str, headers: dict[str, str]) -> str:
     keep = []
     for part in query.split("&"):
@@ -517,9 +552,32 @@ class Forwarder:
         await self.wd.slow_repeat(ctx)
         return stopped_response(ctx, block, body, query)
 
+    def _check_key(self, request: Request, provider_name: str, protocol: str) -> Block | None:
+        """An add-on's own keys (``wd.key_checks``). Not part of failing open: a key only the add-on knows is worth
+        nothing to the provider, and must not be sent there."""
+        sent = _credentials(request)
+        for check in self.wd.key_checks:
+            try:
+                use = check(provider_name, sent)
+                if use is None:
+                    continue
+                if not use.refuse:
+                    _take_over(request, use, protocol)
+                    return None
+            except Exception:  # noqa: BLE001
+                log.exception("a key check failed; the call is not sent")
+                return Block(f"{brand.NAME} could not check this call's key, so it was not sent.", "key_not_checked")
+            return Block(use.refuse, "key_refused")
+        return None
+
     async def handle(self, request: Request, provider_name: str, provider: ProviderConfig, path: str) -> Response:
         t_start = time.perf_counter()
         body = await request.body()
+        if self.wd.key_checks:
+            speaks = effective_protocol(provider.protocol, path)
+            refused = self._check_key(request, provider_name, speaks)
+            if refused is not None:
+                return block_response(speaks, "chat", refused)
         if (provider_name == "openai" and "chatgpt" in self.wd.settings.providers
                 and urlsplit(provider.base_url).hostname == "api.openai.com" and chatgpt_sign_in(request.headers)):
             provider_name, provider = "chatgpt", self.wd.settings.providers["chatgpt"]
