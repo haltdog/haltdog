@@ -398,13 +398,11 @@
     html += `<div id="cov-slot"></div>`;
     if (!ov.alerts_configured) html += `<div class="banner blue">${icon("bell")}<span class="grow">Get an alert on your phone when an agent stops.</span><a class="btn primary sm" href="/alerts">Set up alerts</a></div>`;
     const hint = ov.upgrade_hint;
-    if (hint && !localStorage.getItem("hd-hint-off-all") && !localStorage.getItem("hd-hint-off-" + hint.reason)) {
-      html += `<div class="banner blue" id="upgrade-hint">${icon("info")}<span class="grow"><b>${esc(hint.title)}</b> ${esc(hint.text)}</span><a class="btn sm" href="/plan">See Pro</a><button class="btn quiet sm" type="button" data-hint-off="${esc(hint.reason)}">Not now</button><button class="link-btn" type="button" data-hint-off="all">Don't show these</button></div>`;
-    }
+    if (hint && !hintHidden(hint.reason)) html += hintBanner(hint);
     if (!adv) {  // R3-01: the simple home stops here; the rest is one click away and remembered
       html += `<p class="sub center"><button class="link-btn" type="button" data-act="advanced">Show provider health, trends, tips and every agent tool</button></p>`;
       root.innerHTML = html;
-      $$("[data-hint-off]").forEach((b) => b.onclick = () => { localStorage.setItem("hd-hint-off-" + b.dataset.hintOff, "1"); const el = $("#upgrade-hint"); if (el) el.remove(); });
+      wireHint();
       loadCoverage();
       return;
     }
@@ -427,7 +425,7 @@
         <div class="card flush"><div class="card-head" style="padding:20px 22px 0;margin:0"><h3>Provider health</h3><a href="/providers">Details</a></div>${providerMini(ov.providers || [])}</div>
       </div></div>`;
     root.innerHTML = html;
-    $$("[data-hint-off]").forEach((b) => b.onclick = () => { localStorage.setItem("hd-hint-off-" + b.dataset.hintOff, "1"); const el = $("#upgrade-hint"); if (el) el.remove(); });
+    wireHint();
     loadTips();
     loadCoverage();
     loadConnections();
@@ -922,22 +920,27 @@ ${rulePackCard(pk)}
     const size = SIZES[localStorage.getItem("hd-card-size")] ? localStorage.getItem("hd-card-size") : "link";
     const [, cw, ch] = SIZES[size], dims = `${cw} × ${ch}`;
     const frame = (src, title, meta, dl, share) => `<div class="card report-frame${size === "tall" ? " tall" : ""}"><img src="${src}" alt="${esc(title)} card" width="${cw}" height="${ch}">
-      <div class="report-foot"><div class="t"><b>${esc(title)}</b><small>${esc(meta)}</small></div><button class="btn primary" type="button" data-share="${esc(share)}">Share</button><a class="btn" href="${src}" download="${esc(dl)}.svg">Download SVG</a><button class="btn" type="button" data-png="${src}" data-name="${esc(dl)}">Download PNG</button></div>
-      <button class="link-btn" type="button" data-copy="${esc(share)}" data-copied="Share text copied">Share text</button></div>`;
+      <div class="report-foot"><div class="t"><b>${esc(title)}</b><small>${esc(meta)}</small></div><button class="btn primary" type="button" data-share="${esc(share)}">Share</button><a class="btn" href="${src}" download="${esc(dl)}.svg" data-shared>Download SVG</a><button class="btn" type="button" data-png="${src}" data-name="${esc(dl)}">Download PNG</button></div>
+      <button class="link-btn" type="button" data-copy="${esc(share)}" data-copied="Post text copied" data-shared>Copy post text</button></div>`;
+    let shareHint = null;
     let body;
     if (reportTab === "health") body = await healthReport();
     else if (reportTab === "month") body = await monthStatement();
     else if (reportTab === "week") {
       const n = await api("/reports/summary?days=7").catch(() => null);  // the card's own numbers (D3B-P1-07)
-      body = frame(`/api/v1/reports/summary.svg?days=7&size=${size}&ts=${Date.now()}`, "Weekly summary", `${dims} · Names hidden`, `haltdog-week-${size}`, weekShareText(n));
+      shareHint = n && n.pro_hint;
+      body = frame(`/api/v1/reports/summary.svg?days=7&size=${size}&ts=${Date.now()}`, "Weekly summary", `${dims} · Names hidden`, `haltdog-week-${size}`, (n && n.post_text) || weekShareText(n)) +
+        `<div class="card tight"><div class="row"><img src="/api/v1/reports/badge.svg?days=30&ts=${Date.now()}" alt="Haltdog badge: stops and savings in the last 30 days" height="20"><div style="flex:1;min-width:220px"><b>README badge</b><div class="muted" style="font-size:14px">Stops and savings in the last 30 days. Numbers only.</div></div><a class="btn" href="/api/v1/reports/badge.svg?days=30" download="haltdog-badge.svg" data-shared>Download badge</a><button class="btn" type="button" data-copy="![Haltdog](haltdog-badge.svg)" data-copied="Markdown copied">Copy Markdown</button></div></div>`;
     }
     else {
       const list = want ? [...stops.filter((s) => s.id === want), ...stops.filter((s) => s.id !== want)] : stops;
-      body = list.length ? list.slice(0, 6).map((s) => frame(`/api/v1/reports/incident/${encodeURIComponent(s.id)}.svg?show_agent=${showName}&size=${size}`, `${s.agent || "Agent"} · ${s.rule_name || s.rule_id}`, `${dims} · ${showName ? "Names shown, client names taken out" : "Names hidden"} · ${ago(s.created_ms)}`, `haltdog-${s.id}-${size}`, incidentShareText(s))).join("")
+      const posts = await Promise.all(list.slice(0, 6).map((s) => api(`/reports/incident/${encodeURIComponent(s.id)}/post`).catch(() => null)));
+      shareHint = (posts.find((x) => x && x.pro_hint) || {}).pro_hint || null;
+      body = list.length ? list.slice(0, 6).map((s, i) => frame(`/api/v1/reports/incident/${encodeURIComponent(s.id)}.svg?show_agent=${showName}&size=${size}`, `${s.agent || "Agent"} · ${s.rule_name || s.rule_id}`, `${dims} · ${showName ? "Names shown, client names taken out" : "Names hidden"} · ${ago(s.created_ms)}`, `haltdog-${s.id}-${size}`, (posts[i] && posts[i].text) || incidentShareText(s))).join("")
         : `<div class="card"><div class="empty">${icon("chart", "ic-big")}<h2>No stops in the last 24 hours</h2><p>Run the demo to see a caught-in-the-act card.</p><div class="row"><a class="btn primary" href="/demo">Try the demo</a></div></div></div>`;
     }
     root.innerHTML = pageHead("Agent names are hidden by default.", "Reports omit prompts, commands, file paths, code and keys.") +
-      `<div class="row between"><div class="seg" role="group" aria-label="Card type"><button type="button" data-tab="week" aria-pressed="${reportTab === "week"}">Weekly summary</button><button type="button" data-tab="act" aria-pressed="${reportTab === "act"}">Caught in the act</button><button type="button" data-tab="health" aria-pressed="${reportTab === "health"}">Agent health</button><button type="button" data-tab="month" aria-pressed="${reportTab === "month"}">Month statement</button></div>
+      `<div id="share-hint"></div><div class="row between"><div class="seg" role="group" aria-label="Card type"><button type="button" data-tab="week" aria-pressed="${reportTab === "week"}">Weekly summary</button><button type="button" data-tab="act" aria-pressed="${reportTab === "act"}">Caught in the act</button><button type="button" data-tab="health" aria-pressed="${reportTab === "health"}">Agent health</button><button type="button" data-tab="month" aria-pressed="${reportTab === "month"}">Month statement</button></div>
         <div class="seg" role="group" aria-label="Card size">${Object.entries(SIZES).map(([k, v]) => `<button type="button" data-size="${k}" aria-pressed="${k === size}">${esc(v[0])}</button>`).join("")}</div>
         <label class="row nowrap" style="gap:6px"><span>Show agent names</span><span class="switch"><input type="checkbox" role="switch" id="show-name"${showName ? " checked" : ""}><span class="track"></span></span></label></div>
       ${body}
@@ -945,14 +948,15 @@ ${rulePackCard(pk)}
     $$("[data-tab]").forEach((b) => b.onclick = () => { reportTab = b.dataset.tab; history.replaceState(null, "", "/reports"); render(); });
     $$("[data-size]").forEach((b) => b.onclick = () => { localStorage.setItem("hd-card-size", b.dataset.size); render(); });
     $("#show-name").onchange = (e) => { localStorage.setItem("hd-card-name", e.target.checked ? "1" : "0"); if (reportTab === "act") render(); else toast(e.target.checked ? "Names will show on caught-in-the-act cards." : "Names hidden."); };
-    $$("[data-png]").forEach((b) => b.onclick = () => svgToPng(b.dataset.png, b.dataset.name));
+    $$("[data-png]").forEach((b) => b.onclick = () => { svgToPng(b.dataset.png, b.dataset.name); afterShare(shareHint); });
+    $$("[data-shared]").forEach((b) => b.addEventListener("click", () => setTimeout(() => afterShare(shareHint), 300)));
     const sm = $("#stmt-month");
     if (sm) sm.onchange = () => { statementMonth = sm.value; render(); };
     const ws = $("#weekly-send");
     if (ws) ws.onclick = async () => { try { const r = await api("/reports/weekly/send", { body: {} }); toast(r.sent ? "Sent to your alert channels." : "Nothing was sent. Check the delivery log on the Alerts page."); } catch (e) { toast(e.message); } };
     $$("[data-share]").forEach((b) => b.onclick = async () => {
-      if (navigator.share) { try { await navigator.share({ text: b.dataset.share }); return; } catch (_) { return; } }
-      if (await copy(b.dataset.share)) toast("Share text copied. Attach the downloaded card.");
+      if (navigator.share) { try { await navigator.share({ text: b.dataset.share }); afterShare(shareHint); return; } catch (_) { return; } }
+      if (await copy(b.dataset.share)) { toast("Post text copied. Attach the downloaded card."); afterShare(shareHint); }
     });
   };
   let statementMonth = "";
@@ -983,16 +987,39 @@ ${rulePackCard(pk)}
     return `<div class="card"><div class="card-head"><h2>Agent health · ${esc(r.first_day)} to ${esc(r.last_day)}</h2>${r.channels ? `<button class="btn" type="button" id="weekly-send">Send it now</button>` : ""}</div>
       <p class="muted" style="font-size:14px;margin:0 0 12px">${t.agents} ${t.agents === 1 ? "agent" : "agents"} · ${t.calls.toLocaleString("en-US")} model calls · ${money(t.spend_usd)} spent (${chg(t.spend_change_pct)} on the week before) · ${money(t.saved_usd)} saved · ${plural(t.stops, "stop")}. ${esc(when)}</p>${rows}</div>`;
   }
+  // R1-01 / R3-02: one quiet note about Pro. "Not now" hides it for 14 days, "Don't show these" for good; after a
+  // share it shows at most once every 14 days. Never while Pro is on (the server sends no hint then).
+  const HINT_DAYS = 14;
+  function hintHidden(reason) {
+    if (localStorage.getItem("hd-hint-off-all") || localStorage.getItem("hd-hint-off-" + reason)) return true;
+    return Number(localStorage.getItem("hd-hint-snooze-" + reason) || 0) > Date.now();
+  }
+  function snoozeHint(reason) { localStorage.setItem("hd-hint-snooze-" + reason, String(Date.now() + HINT_DAYS * 86400000)); }
+  function hintBanner(hint) {
+    return `<div class="banner blue" id="upgrade-hint">${icon("info")}<span class="grow"><b>${esc(hint.title)}</b> ${esc(hint.text)}</span><a class="btn sm" href="/plan">See Pro</a><button class="btn quiet sm" type="button" data-hint-off="${esc(hint.reason)}">Not now</button><button class="link-btn" type="button" data-hint-off="all">Don't show these</button></div>`;
+  }
+  function wireHint() {
+    $$("[data-hint-off]").forEach((b) => b.onclick = () => {
+      if (b.dataset.hintOff === "all") localStorage.setItem("hd-hint-off-all", "1"); else snoozeHint(b.dataset.hintOff);
+      const el = $("#upgrade-hint"); if (el) el.hidden = true;
+    });
+  }
+  function afterShare(hint) {
+    if (!hint || hintHidden(hint.reason) || ($("#upgrade-hint") && !$("#upgrade-hint").hidden)) return;
+    snoozeHint(hint.reason);  // shown once; again at the earliest in 14 days
+    const slot = $("#share-hint");
+    if (slot) { slot.innerHTML = hintBanner(hint); wireHint(); }
+  }
   // What each card says, in words to paste next to it: the weekly card's 7 days, a stop's own rule (D3B-P1-07).
   // No agent names: the card shows them only when asked, with client names taken out.
   function weekShareText(n) {
-    const tail = "Sleep-safe kill switch for AI agents. haltdog.com";
+    const tail = "Sleep-safe kill switch for AI agents. Try it: npx haltdog";
     if (!n) return `${window.HD.brand}: my AI agents this week. ${tail}`;
     return `${window.HD.brand} stopped ${plural(n.stops, "runaway AI agent task")} in the last 7 days and saved an estimated ${money(n.saved_usd)}. ${tail}`;
   }
   function incidentShareText(s) {
     const what = s.disposition === "blocked" ? "blocked the action" : s.disposition === "paused" ? "stopped the task" : "flagged it";
-    return `${window.HD.brand} caught an AI agent: ${s.rule_name || s.rule_id}. It ${what}. Sleep-safe kill switch for AI agents. haltdog.com`;
+    return `${window.HD.brand} caught an AI agent: ${s.rule_name || s.rule_id}. It ${what}. Sleep-safe kill switch for AI agents. Try it: npx haltdog`;
   }
   async function svgToPng(url, name) {
     const svg = await (await fetch(url)).text();

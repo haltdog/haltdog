@@ -52,6 +52,7 @@ RED = "#FF4D4F"
 GREEN = "#5FE3A1"
 BLUE = "#8FB8FF"
 RULE = "#3A4D70"
+MONO = "ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace"  # R3-02: npx haltdog
 FONT = "-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
 
 
@@ -187,7 +188,7 @@ def _frame(body: str, size: str = "link", when: str = "") -> str:
 {body}
 <line x1="72" y1="{foot}" x2="{w - 72}" y2="{foot}" stroke="{RULE}" stroke-width="2"/>
 <text x="72" y="{foot + 50}" font-size="{tag_size}" fill="{INK}">{escape(brand.TAGLINE.replace("The sleep", "Sleep"))}</text>
-<text x="{w - 72}" y="{foot + 50}" font-size="{url_size}" fill="{MUTED}" text-anchor="end">haltdog.com</text>
+<text x="{w - 72}" y="{foot + 50}" font-size="{url_size}" fill="{MUTED}" text-anchor="end"><tspan font-family="{MONO}" font-weight="700" fill="{GREEN}">npx {brand.SLUG}</tspan> · haltdog.com</text>
 </svg>"""
 
 

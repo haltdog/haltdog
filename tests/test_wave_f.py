@@ -302,3 +302,64 @@ async def test_r303_hook_denials_reach_the_events_file(tmp_path, monkeypatch):
         assert rows[-1]["agent"] == "Claude Code" and rows[-1]["tool"] == "Bash" and rows[-1]["rule_id"]
     async with running_app(tmp_path, _OK) as (app, client):
         assert not (tmp_path / "events" / "hook.on").exists()  # turned off again: the hook stops reporting
+
+
+# ---------------------------------------------------------------------------------------------- R3-02
+from haltdog import entitlements  # noqa: E402
+from haltdog.report import card, share  # noqa: E402
+
+
+def test_r302_every_card_size_says_npx_haltdog():
+    sig = {"rule_id": "W04", "label": "stuck_in_loop", "disposition": "paused", "summary": "same call 3 times",
+           "created_ms": 1_766_620_800_000}
+    for size in card.SIZES:
+        for svg in (card.summary_card_svg([], [], 7, size=size), card.incident_card_svg(sig, {}, None, size=size)):
+            assert ">npx haltdog</tspan> · haltdog.com</text>" in svg, size
+
+
+def test_r302_post_text_is_de_identified():
+    week = share.week_post({"stops": 3, "saved_usd": 412.5, "loops": 2, "dangerous": 1})
+    assert week.startswith("Haltdog stopped 3 runaway AI agent tasks this week and saved an estimated US$412")
+    assert "(2 loops, 1 dangerous action caught)" in week and week.endswith("Try it: npx haltdog")
+    assert share.week_post(None).startswith("My AI agents ran this week") and "npx haltdog" in share.week_post({})
+    sig = {"disposition": "blocked", "summary": "acme-billing ran rm -rf /srv/acme for client Contoso",
+           "session_id": "acme-42", "actor_id": "acme-billing", "project": "contoso"}
+    text = share.incident_post(sig, "Dangerous command", 0.42)
+    assert text == ("Haltdog caught an AI agent: Dangerous command. It blocked the action before it ran in 0.4 ms. "
+                    "Sleep-safe kill switch for AI agents. Try it: npx haltdog")
+    for word in ("acme", "Contoso", "contoso", "/srv", "rm -rf"):
+        assert word not in text
+
+
+def test_r302_badge():
+    svg = share.badge_svg(12, 340.0)
+    assert svg.startswith("<svg") and "12 stops · US$340 saved (30 d)" in svg and "#2EA043" in svg
+    assert "watching · 30 d" in share.badge_svg(0, 0) and 'role="img"' in svg
+
+
+async def test_r302_share_endpoints_and_the_pro_hint(tmp_path, monkeypatch):
+    async with running_app(tmp_path, _OK) as (app, client):
+        wd = app.state.wd
+        await wd.repo.upsert_actor("a1", "acme-billing")
+        await wd.repo.upsert_session("s1", "a1", started_ms=1, last_ms=1)
+        sid = await wd.repo.add_signal({"session_id": "s1", "actor_id": "a1", "rule_id": "W04",
+                                        "label": "stuck_in_loop", "severity": "high", "source": "rule",
+                                        "suspected": False, "summary": "acme-billing looped",
+                                        "disposition": "paused", "created_ms": 1})
+        week = (await client.get("/api/v1/reports/summary?days=7")).json()
+        assert week["post_text"].endswith("npx haltdog") and week["pro_hint"]["reason"] == "share"
+        post = (await client.get(f"/api/v1/reports/incident/{sid}/post")).json()
+        assert "acme" not in post["text"] and "stopped the task" in post["text"]
+        assert (await client.get("/api/v1/reports/incident/nope/post")).status_code == 404
+        r = await client.get("/api/v1/reports/badge.svg")
+        assert r.headers["content-type"].startswith("image/svg+xml") and b"haltdog" in r.content
+        monkeypatch.setattr(entitlements, "current_plan", lambda: {"plan": "pro"})
+        assert (await client.get("/api/v1/reports/summary")).json()["pro_hint"] is None  # never while Pro is on
+
+
+def test_r302_dashboard_copy_post_text_and_the_14_day_rule():
+    js = (STATIC / "app.js").read_text()
+    assert "Copy post text" in js and "Share text<" not in js
+    assert "const HINT_DAYS = 14;" in js and '"hd-hint-snooze-"' in js and "afterShare(shareHint)" in js
+    assert "/reports/badge.svg" in js and '<div id="share-hint"></div>' in js
+    assert js.count("hintBanner(") >= 3  # the Overview note and the one after a share are the same component

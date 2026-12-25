@@ -27,6 +27,7 @@ from .office import office, this_computer
 from .money import fmt as money_fmt
 from .report.card import SIZES as CARD_SIZES
 from .report.card import incident_card_svg, summary_card_svg, summary_numbers
+from .report.share import badge_svg, incident_post, week_post
 from .report.statement import FOUNDER_USD, month_days, month_statement, statement_csv
 from .report.tips import compute as savings_tips
 from .report.weekly import safe_name
@@ -1266,14 +1267,50 @@ async def incident_card(signal_id: str, request: Request, show_agent: bool = Fal
                     headers={"content-disposition": f'inline; filename="{brand.SLUG}-incident-{signal_id}.svg"'})
 
 
+def _share_hint() -> dict[str, Any] | None:
+    """R3-02: the R1-01 note, once, after a Free user shares a card (the dashboard keeps the 14-day rule)."""
+    if entitlements.current_plan().get("plan") != "free":
+        return None
+    return {"reason": "share", "title": "Shared.",
+            "text": "Haltdog Pro sends a monthly report like this to your team on the 1st, with Slack, Microsoft "
+                    "Teams, Discord and email alerts and an audit pack your auditor can check offline."}
+
+
 @router.get("/reports/summary")
 async def summary_numbers_route(request: Request, days: int = 7) -> dict[str, Any]:
-    """The weekly summary card's numbers, for its share text (D3B-P1-07)."""
+    """The weekly summary card's numbers, for its share text (D3B-P1-07), and the post text to copy (R3-02)."""
     wd = wd_of(request)
     days = max(1, min(days, 90))
     rows = await wd.repo.meter_range(_days(days))
     sigs = await wd.repo.list_signals(since_ms=now_ms() - days * 86_400_000, limit=5000)
-    return {"days": days, **summary_numbers(rows, sigs)}
+    numbers = summary_numbers(rows, sigs)
+    return {"days": days, **numbers, "post_text": week_post(numbers, days), "pro_hint": _share_hint()}
+
+
+@router.get("/reports/incident/{signal_id}/post")
+async def incident_post_route(signal_id: str, request: Request) -> dict[str, Any]:
+    """R3-02: words to post next to a caught-in-the-act card: no agent, project, task or client name."""
+    wd = wd_of(request)
+    sig = await wd.repo.get_signal(signal_id)
+    if not sig:
+        raise HTTPException(404, "signal not found")
+    acts = await wd.repo.list_actions(session_id=sig["session_id"], limit=50)
+    stop = next((a for a in acts if a["kind"] in ("pause", "block") and a.get("rule_id") == sig["rule_id"]), None)
+    rule = RULES.get(sig["rule_id"], {}).get("name", sig["rule_id"])
+    return {"text": incident_post(sig, rule, (stop or {}).get("latency_ms")), "pro_hint": _share_hint()}
+
+
+@router.get("/reports/badge.svg")
+async def report_badge(request: Request, days: int = 30) -> Response:
+    """R3-02: a README badge, ``haltdog | 12 stops · US$340 saved (30 d)``. Numbers only."""
+    wd = wd_of(request)
+    days = max(1, min(days, 90))
+    rows = await wd.repo.meter_range(_days(days))
+    sigs = await wd.repo.list_signals(since_ms=now_ms() - days * 86_400_000, limit=5000)
+    n = summary_numbers(rows, sigs)
+    return Response(badge_svg(int(n["stops"]), float(n["saved_usd"]), days), media_type="image/svg+xml",
+                    headers={"cache-control": "max-age=300",
+                             "content-disposition": f'inline; filename="{brand.SLUG}-badge.svg"'})
 
 
 @router.get("/reports/summary.svg")

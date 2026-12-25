@@ -320,6 +320,12 @@
   syslog UDP or TCP (`security_events_syslog: host:514`, Haltdog Team). Offline mode writes the file only.
   `haltdog doctor` and `GET /api/v1/events/status` say where they go. Refused and cut calls are now ERROR spans in
   the trace export, with `haltdog.rule_id`, `haltdog.disposition` and `haltdog.reason`.
+- **Share kit** (R3-02). Every report card, in all three sizes, ends with `npx haltdog`. Each card has **Copy post
+  text**: words to paste next to it with numbers and the rule's name only, never an agent, project, task or client
+  name (`GET /api/v1/reports/incident/{id}/post`, `post_text` in `/api/v1/reports/summary`). A README badge with
+  the last 30 days' stops and savings: `GET /api/v1/reports/badge.svg` (Reports > Weekly summary). On Free, the
+  first share shows the Pro note once; "Not now" on any Pro note now hides it for 14 days, "Don't show these" for
+  good.
 - **A simple home** (R3-01). The home shows the status light, a Panic button, the coverage map and today's stops and
   savings; Provider health, Report cards and API docs move under **Advanced view**, which is remembered.
 
