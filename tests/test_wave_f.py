@@ -96,3 +96,209 @@ def test_r301_the_simple_home_folds_advanced_parts_and_remembers():
         assert f'#side a[href="{href}"]' in js
     assert 'data-act="panic"' in js and "loadCoverage()" in js and 'api("/coverage")' in js
     assert ".cov-list" in (STATIC / "app.css").read_text()
+
+
+# ---------------------------------------------------------------------------------------------- R3-03
+import asyncio  # noqa: E402
+import socket  # noqa: E402
+
+import httpx  # noqa: E402
+
+from haltdog import eventsink, hook  # noqa: E402
+from haltdog.otel import OtlpExporter  # noqa: E402
+from helpers import Upstream, anthropic_body, anthropic_json  # noqa: E402
+
+_OK = Upstream(lambda r: httpx.Response(200, json=anthropic_json([{"type": "text", "text": "ok"}])))
+
+
+def _ev(**kw):
+    base = {"disposition": "blocked", "rule_id": "X01", "reason": "credential_leak",
+            "name": "Haltdog kept this request from the model: it contains an OpenAI key sk-proj-abcdefghijklmnop",
+            "agent": "billing", "session": "s1", "project": "acme", "provider": "openai", "at": 1_766_620_800.5}
+    return eventsink.make_event(**{**base, **kw})
+
+
+def test_r303_an_event_holds_why_never_the_data():
+    ev = _ev()
+    assert ev["time"] == "2025-12-25T00:00:00.500Z" and ev["ts_ms"] == 1_766_620_800_500
+    assert ev["disposition"] == "blocked" and ev["rule_id"] == "X01" and ev["severity"] == 8
+    assert "abcdefghijklmnop" not in json.dumps(ev)  # the reason is masked again
+    assert eventsink.severity(None, "budget_exhausted") == 4 and eventsink.severity("X04", "dangerous_tool_call") == 8
+    assert eventsink.severity(None, "unknown_agent") == 6
+
+
+def test_r303_cef_and_syslog_format():
+    ev = _ev(name="a|b=c\nd", rule_id="X13", reason="dangerous_tool_call", agent="ops=1")
+    line = eventsink.cef(ev)
+    head = line.split("|")
+    assert head[:5] == ["CEF:0", "Haltdog", "haltdog", ev["version"], "X13"]
+    assert "a\\|b=c d" in line  # a pipe in the name is escaped, a new line is a space
+    assert "suser=ops\\=1" in line and "act=blocked" in line and "reason=dangerous_tool_call" in line
+    assert line.endswith("msg=a|b\\=c d")  # extension values escape =, not pipes (new lines were made spaces)
+    assert "cs4Label" not in line  # no tool: no label either
+    assert "msg=x\\ny" in eventsink.cef({**ev, "name": "x\ny"})
+    assert "|8|rt=" in line  # severity, then the extensions
+    raw = eventsink.syslog_line(ev, hostname="mac.local").decode()
+    assert raw.startswith("<107>Dec 25 00:00:00 mac haltdog: CEF:0|")  # facility 13 (log audit), severity err
+    early = eventsink.syslog_line(_ev(at=1_767_225_600), hostname="h").decode()  # 1 January: day padded by a space
+    assert early.startswith("<107>Jan  1 00:00:00 h ")
+
+
+def test_r303_jsonl_file_per_utc_day(tmp_path):
+    sink = eventsink.EventSink(tmp_path)
+    sink.emit(_ev())
+    sink.emit(_ev(at=1_766_707_200, disposition="cut"))  # the next UTC day
+    a, b = tmp_path / "events" / "security-20251225.jsonl", tmp_path / "events" / "security-20251226.jsonl"
+    assert json.loads(a.read_text())["rule_id"] == "X01" and json.loads(b.read_text())["disposition"] == "cut"
+    assert a.stat().st_mode & 0o777 == 0o600 and sink.stats["written"] == 2
+
+
+def test_r303_plans_offline_and_add_on_status(tmp_path):
+    class Addon:
+        def __init__(self, st):
+            self.st = st
+
+        def status(self):
+            return self.st
+
+    assert eventsink.plan_from_addons([]) == "free"
+    assert eventsink.plan_from_addons([Addon({"licensed": False, "plan": "Team"})]) == "free"
+    assert eventsink.plan_from_addons([Addon({"licensed": True, "plan": "Pro"})]) == "pro"
+    env = {"OTEL_EXPORTER_OTLP_ENDPOINT": "http://collector:4318"}
+    free = eventsink.EventSink(tmp_path, otlp=True, syslog="siem:514", env=env)
+    assert not free.allowed("otlp") and not free.allowed("syslog")
+    pro = eventsink.EventSink(tmp_path, otlp=True, syslog="siem:514", env=env, plan=lambda: "pro")
+    assert pro.otlp_url == "http://collector:4318/v1/logs" and pro.allowed("otlp") and not pro.allowed("syslog")
+    team = eventsink.EventSink(tmp_path, otlp=True, syslog="siem:514", env=env, plan=lambda: "team",
+                               offline=lambda: True)
+    assert not team.allowed("otlp") and not team.allowed("syslog")  # offline mode: the file only
+    st = team.status()
+    assert st["sinks"]["syslog"] == "siem:514/udp" and st["needs"] == {"otlp": "pro", "syslog": "team"}
+    assert eventsink.parse_syslog("[::1]:6514") == ("::1", 6514) and eventsink.parse_syslog("siem") == ("siem", 514)
+    assert eventsink.parse_syslog("siem:x") is None
+
+
+async def test_r303_otlp_logs_are_sent_with_pro(tmp_path):
+    got = []
+
+    def collector(req):
+        got.append((str(req.url), json.loads(req.content), req.headers.get("x-key")))
+        return httpx.Response(200)
+
+    env = {"OTEL_EXPORTER_OTLP_ENDPOINT": "http://collector:4318", "OTEL_EXPORTER_OTLP_HEADERS": "x-key=k1"}
+    sink = eventsink.EventSink(tmp_path, file=False, otlp=True, env=env, plan=lambda: "pro",
+                               client=httpx.AsyncClient(transport=httpx.MockTransport(collector)))
+    sink.emit(_ev())
+    await sink.flush()
+    url, body, key = got[0]
+    assert url == "http://collector:4318/v1/logs" and key == "k1"
+    rec = body["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0]
+    attrs = {a["key"]: list(a["value"].values())[0] for a in rec["attributes"]}
+    assert rec["severityText"] == "ERROR" and attrs["haltdog.rule_id"] == "X01"
+    assert attrs["haltdog.disposition"] == "blocked" and attrs["haltdog.reason"] == "credential_leak"
+    assert rec["traceId"] and sink.stats["sent_otlp"] == 1 and not (tmp_path / "events").exists()
+
+
+async def test_r303_cef_over_udp_and_tcp(tmp_path):
+    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    udp.bind(("127.0.0.1", 0))
+    udp.settimeout(5)
+    sink = eventsink.EventSink(tmp_path, file=False, syslog=f"127.0.0.1:{udp.getsockname()[1]}", plan=lambda: "team")
+    sink.emit(_ev())
+    await sink.flush()
+    assert b"CEF:0|Haltdog|haltdog|" in udp.recv(65535) and sink.stats["sent_syslog"] == 1
+    udp.close()
+
+    lines = []
+
+    async def on_conn(reader, writer):
+        lines.append(await reader.readline())
+        writer.close()
+
+    server = await asyncio.start_server(on_conn, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    tcp = eventsink.EventSink(tmp_path, file=False, syslog=f"127.0.0.1:{port}", syslog_protocol="tcp",
+                              plan=lambda: "team")
+    tcp.emit(_ev(disposition="denied"))
+    await tcp.flush()
+    for _ in range(50):
+        if lines:
+            break
+        await asyncio.sleep(0.05)
+    server.close()
+    assert lines and b"act=denied" in lines[0] and lines[0].endswith(b"\n")
+
+
+def _hdr(agent="bookkeeper"):
+    return {"x-api-key": "k", "authorization": "Bearer k", "x-haltdog-agent": agent}
+
+
+async def test_r303_a_refused_call_is_an_event_and_an_error_span(tmp_path):
+    async with running_app(tmp_path, _OK, security_events=True) as (app, client):
+        wd = app.state.wd
+        wd.otel = OtlpExporter("http://127.0.0.1:4318/v1/traces", {}, client=httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda r: httpx.Response(200))))
+        assert (await client.post("/api/v1/panic", json={"on": True})).status_code == 200
+        r = await client.post("/anthropic/v1/messages", headers=_hdr(), json=anthropic_body())
+        assert r.status_code == 403
+        rows = [json.loads(x) for x in next((tmp_path / "events").glob("security-*.jsonl")).read_text().splitlines()]
+        assert rows[-1]["disposition"] == "blocked" and rows[-1]["reason"] == "all_paused"
+        assert rows[-1]["agent"] == "bookkeeper" and rows[-1]["source"] == "proxy"
+        span = wd.otel.buffer[-1]
+        attrs = {a["key"]: list(a["value"].values())[0] for a in span["attributes"]}
+        assert span["status"]["code"] == 2 and attrs["haltdog.disposition"] == "blocked"
+        assert attrs["haltdog.reason"] == "all_paused" and str(attrs["http.response.status_code"]) == "403"
+        st = (await client.get("/api/v1/events/status")).json()
+        assert st["on"] and st["written"] >= 1 and st["sinks"]["otlp"] is None
+
+
+async def test_r303_events_are_off_by_default(tmp_path):
+    async with running_app(tmp_path, _OK) as (app, client):
+        assert app.state.wd.events is None
+        assert (await client.get("/api/v1/events/status")).json()["on"] is False
+        assert not (tmp_path / "events" / "hook.on").exists()
+
+
+async def test_r303_a_cut_stream_is_an_event_and_an_error_span(tmp_path):
+    from test_audit_round2 import _slow_stream
+
+    started = asyncio.Event()
+    up = Upstream(lambda r: httpx.Response(200, content=_slow_stream(started),
+                                           headers={"content-type": "text/event-stream"}))
+    async with running_app(tmp_path, up, mode="enforce", security_events=True) as (app, client):
+        wd = app.state.wd
+        wd.otel = OtlpExporter("http://127.0.0.1:4318/v1/traces", {}, client=httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda r: httpx.Response(200))))
+        hdr = {**_hdr("writer"), "x-haltdog-session": "long-1"}
+        call = asyncio.create_task(client.post("/anthropic/v1/messages", headers=hdr,
+                                               json=anthropic_body(stream=True)))
+        await asyncio.wait_for(started.wait(), 5)
+        await wd.pause_session("long-1", "dashboard")
+        r = await asyncio.wait_for(call, 5)
+        assert "cut this answer off" in r.text
+        await wd.drain()
+        rows = [json.loads(x) for x in next((tmp_path / "events").glob("security-*.jsonl")).read_text().splitlines()]
+        cut = [e for e in rows if e["disposition"] == "cut"]
+        assert len(cut) == 1 and cut[0]["source"] == "stream" and cut[0]["reason"] == "task_paused"
+        spans = [s for s in wd.otel.buffer
+                 if any(a["key"] == "haltdog.disposition" and a["value"].get("stringValue") == "cut"
+                        for a in s["attributes"])]
+        assert spans and spans[0]["status"]["code"] == 2
+
+
+async def test_r303_hook_denials_reach_the_events_file(tmp_path, monkeypatch):
+    monkeypatch.setenv("HALTDOG_DATA_DIR", str(tmp_path))
+    event = {"session_id": "cc-1", "hook_event_name": "PreToolUse", "tool_name": "Bash",
+             "tool_input": {"command": "rm -rf ~/"}}
+    assert hook.decide(dict(event))["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert not (tmp_path / hook.SHADOW_FILE).exists()  # security events off: nothing recorded
+    async with running_app(tmp_path, _OK, security_events=True) as (app, client):
+        assert (tmp_path / "events" / "hook.on").is_file()
+        hook.decide(dict(event))
+        hook.decide({**event, "session_id": hook.TEST_SESSION})  # the test signal is never recorded
+        assert await app.state.wd.ingest_hook_shadow() == 1
+        rows = [json.loads(x) for x in next((tmp_path / "events").glob("security-*.jsonl")).read_text().splitlines()]
+        assert rows[-1]["disposition"] == "denied" and rows[-1]["source"] == "hook"
+        assert rows[-1]["agent"] == "Claude Code" and rows[-1]["tool"] == "Bash" and rows[-1]["rule_id"]
+    async with running_app(tmp_path, _OK) as (app, client):
+        assert not (tmp_path / "events" / "hook.on").exists()  # turned off again: the hook stops reporting

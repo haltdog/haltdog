@@ -244,7 +244,28 @@ def decide(event: dict[str, Any], guarded: Iterable[str] = (),
         if not test:
             _record_shadow(kind, session, name, found[1], _LAST_RULE[0])  # D3-P1-09: shown as "would have stopped"
         found = None  # Watch only: Haltdog records and stops nothing, the hook included
-    return answer(kind, event, found)
+    out = answer(kind, event, found)
+    if found is not None and not test and _denied(out) and _security_events_on():
+        # R3-03: a denial becomes a security event; the server reads the line and sends it to the SIEM
+        _record_shadow(kind, session, name, found[1], _LAST_RULE[0] or "X04", denied=True)
+    return out
+
+
+def _denied(out: dict[str, Any] | None) -> bool:
+    if not out:
+        return False
+    if out.get("exit") == 2 or out.get("permission") == "deny" or out.get("permissionDecision") == "deny":
+        return True
+    return (out.get("hookSpecificOutput") or {}).get("permissionDecision") == "deny"
+
+
+def _security_events_on() -> bool:
+    """The server turns this on with security_events (it writes data_dir/events/hook.on): one stat per denial."""
+    data = Path(os.environ.get(f"{brand.ENV_PREFIX}DATA_DIR") or Path.home() / ".haltdog").expanduser()
+    try:
+        return (data / "events" / "hook.on").is_file()
+    except OSError:
+        return False
 
 
 _LAST_RULE = [""]  # the rule behind the last verdict (this process checks one call)
@@ -255,7 +276,8 @@ SHADOW_FILE = "hook-shadow.jsonl"
 _SHADOW_MAX = 512 * 1024
 
 
-def _record_shadow(kind: str, session: str, tool: str, short: str, rule_id: str, *, alert: bool = False) -> None:
+def _record_shadow(kind: str, session: str, tool: str, short: str, rule_id: str, *, alert: bool = False,
+                   denied: bool = False) -> None:
     """Watch only: what the hook would have asked about or blocked, for the server to show (it reads and empties
     data_dir/hook-shadow.jsonl). No command text, only the one-line summary the person would have seen."""
     try:
@@ -266,6 +288,8 @@ def _record_shadow(kind: str, session: str, tool: str, short: str, rule_id: str,
                "rule_id": rule_id[:20], "summary": short[:300]}
         if alert:
             row["alert"] = True
+        if denied:
+            row["denied"] = True  # R3-03: blocked by the hook, read as a security event only
         line = json.dumps(row)
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as f:

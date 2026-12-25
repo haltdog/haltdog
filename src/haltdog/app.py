@@ -26,6 +26,7 @@ from .addons import TAKEN, AddonContext
 from .addons import load as load_addons
 from .invites import Invites
 from .lan import COOKIE, COOKIE_DAYS, OPEN_PATHS, LanAccess, is_this_computer, login_page
+from .eventsink import EventSink, mark_hook_events, plan_from_addons
 from .otel import OtlpExporter
 from .proxy.forward import Forwarder
 from .store import SqlRepository
@@ -152,6 +153,15 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
             wd.otel.offline_check = lambda: wd.settings.offline
             wd.otel.start()
             log.info("exporting traces to %s", wd.otel.url)
+        if settings.security_events:
+            wd.events = EventSink(settings.data_dir, file=settings.security_events_file,
+                                  otlp=settings.security_events_otlp, syslog=settings.security_events_syslog,
+                                  syslog_protocol=settings.security_events_syslog_protocol,
+                                  offline=lambda: wd.settings.offline,
+                                  plan=lambda: plan_from_addons(getattr(app.state, "addons", [])))
+            wd.events.start()
+            log.info("security events: %s", ", ".join(k for k, v in wd.events.status()["sinks"].items() if v))
+        mark_hook_events(settings.data_dir, settings.security_events)
         # D4B1-P1-03: hundreds of agents streaming at once; a call that finds every connection in use waits at most
         # POOL_WAIT_S (5 s) and is then told the provider is busy (D3-P1-10)
         limits = httpx.Limits(max_connections=UPSTREAM_CONNECTIONS, max_keepalive_connections=100)
@@ -199,6 +209,8 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
                 await alert_client.aclose()
             if wd.otel is not None:
                 await wd.otel.stop()
+            if wd.events is not None:
+                await wd.events.stop()
             for hook in addon_ctx.stop_hooks:
                 try:
                     await hook(wd)

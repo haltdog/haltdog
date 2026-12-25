@@ -23,6 +23,14 @@ max_steps_per_session: 300
 # retry_slowdown_s: 8      # an agent retrying a refused call in a loop waits up to this long per answer (0 = off)
 # alert_timeout_min: 30    # a loop or cost alert nobody answers in this many minutes pauses the task (0 = never)
 
+# Security events for your SIEM: one JSON line per refused call (a call kept from the provider, a command a hook
+# denied, an answer cut off). Off by default; offline mode writes the file only.
+# security_events: true
+# security_events_file: true          # ~/.haltdog/events/security-YYYYMMDD.jsonl (UTC date)
+# security_events_otlp: true          # OTLP logs to OTEL_EXPORTER_OTLP_ENDPOINT + /v1/logs (Haltdog Pro)
+# security_events_syslog: "siem.example.com:514"   # CEF over syslog (Haltdog Team)
+# security_events_syslog_protocol: udp   # or tcp
+
 # Alerts (or set them on the Alerts page)
 telegram_bot_token: ""
 telegram_chat_id: ""

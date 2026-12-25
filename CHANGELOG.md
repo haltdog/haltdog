@@ -312,6 +312,14 @@
   its commands, file reads and MCP calls, but its model traffic does not pass Haltdog, such as Cursor's own chat and
   Composer) and not protected, each with what to do about it. `haltdog setup` says the same about Cursor when it
   wires it.
+- **Security events for your SIEM** (R3-03, `security_events: true`, off by default). One event per refused call: a
+  call kept from the provider (403, or 429 while calls finish), a command or file read a hook denied, and an answer
+  cut off while it was coming in. Each says the rule, the disposition (blocked, denied, cut), the reason code, the
+  agent, task, project and a masked one-line reason, never the prompt or the command. They go to
+  `~/.haltdog/events/security-YYYYMMDD.jsonl` (UTC), to OTLP logs at your collector (Haltdog Pro) and as CEF over
+  syslog UDP or TCP (`security_events_syslog: host:514`, Haltdog Team). Offline mode writes the file only.
+  `haltdog doctor` and `GET /api/v1/events/status` say where they go. Refused and cut calls are now ERROR spans in
+  the trace export, with `haltdog.rule_id`, `haltdog.disposition` and `haltdog.reason`.
 - **A simple home** (R3-01). The home shows the status light, a Panic button, the coverage map and today's stops and
   savings; Provider health, Report cards and API docs move under **Advanced view**, which is remembered.
 

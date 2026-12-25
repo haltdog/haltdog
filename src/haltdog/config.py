@@ -124,6 +124,12 @@ class Settings(BaseModel):
     # Privacy: 0 = numbers and fingerprints only, 1 = + masked evidence snippets, 2 = + full content
     record_level: int = 1
     offline: bool = False  # refuse every outbound host that is not a configured upstream or alert channel
+    # Security events for a SIEM (R3-03, eventsink.py): one line per refused call. Off by default.
+    security_events: bool = False
+    security_events_file: bool = True  # data_dir/events/security-YYYYMMDD.jsonl
+    security_events_otlp: bool = False  # OTLP logs to OTEL_EXPORTER_OTLP_ENDPOINT (Pro)
+    security_events_syslog: str = ""  # host:port for CEF over syslog (Team)
+    security_events_syslog_protocol: str = "udp"  # udp or tcp
 
     # Default per-agent guard rails (each agent can override them in the dashboard)
     daily_budget_usd: float = 50.0
@@ -169,6 +175,10 @@ _ENV_CASTS: dict[str, Any] = {
     "port": int,
     "fail_open": lambda v: v.lower() in {"1", "true", "yes", "on"},
     "offline": lambda v: v.lower() in {"1", "true", "yes", "on"},
+    "security_events": lambda v: v.lower() in {"1", "true", "yes", "on"},
+    "security_events_file": lambda v: v.lower() in {"1", "true", "yes", "on"},
+    "security_events_otlp": lambda v: v.lower() in {"1", "true", "yes", "on"},
+    "security_events_syslog_protocol": lambda v: "tcp" if v.strip().lower() == "tcp" else "udp",
     "lan": lambda v: v.lower() in {"1", "true", "yes", "on"},
     "telegram_poll": lambda v: v.lower() in {"1", "true", "yes", "on"},
     "demo": lambda v: v.lower() in {"1", "true", "yes", "on"},

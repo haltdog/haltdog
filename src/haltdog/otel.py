@@ -230,7 +230,8 @@ class OtlpExporter:
                  response_model: str | None, start_s: float, end_s: float, status: int, stop_reason: str | None,
                  input_tokens: int, output_tokens: int, cache_read_tokens: int, cache_write_tokens: int,
                  cost_usd: float, estimated: bool, light: str, signals: list[str], stopped: bool,
-                 project: str | None = None, error: str | None = None, traceparent: str | None = None) -> None:
+                 project: str | None = None, error: str | None = None, traceparent: str | None = None,
+                 rule_id: str | None = None, disposition: str | None = None, reason: str | None = None) -> None:
         model = response_model or request_model or "unknown"
         parent = parse_traceparent(traceparent)  # the agent's own trace: Haltdog's span joins it
         attrs = [
@@ -254,6 +255,9 @@ class OtlpExporter:
             _attr("haltdog.light", light),
             _attr("haltdog.signals", signals or None),
             _attr("haltdog.stopped", stopped),
+            _attr("haltdog.rule_id", rule_id),  # R3-03: an answer withheld or cut is an ERROR span saying why
+            _attr("haltdog.disposition", disposition),
+            _attr("haltdog.reason", reason),
         ]
         span = {
             "traceId": parent[0] if parent else trace_id_for(session_id),
@@ -264,8 +268,44 @@ class OtlpExporter:
             "startTimeUnixNano": str(int(start_s * 1e9)),
             "endTimeUnixNano": str(int(end_s * 1e9)),
             "attributes": [a for a in attrs if a is not None],
-            "status": {"code": 2, "message": error or f"HTTP {status}"} if (status >= 400 or error) else {"code": 0},
+            "status": {"code": 2, "message": error or f"HTTP {status}"} if (status >= 400 or error) else
+            {"code": 2, "message": f"{disposition}: {reason}"} if disposition else {"code": 0},
         }
+        self._keep(span)
+
+    def add_block(self, *, session_id: str, agent: str, provider: str, request_model: str | None, start_s: float,
+                  end_s: float, status: int, rule_id: str, disposition: str, reason: str,
+                  project: str | None = None, traceparent: str | None = None) -> None:
+        """A call refused before it reached the provider (R3-03): an ERROR span, so a trace backend shows it."""
+        parent = parse_traceparent(traceparent)
+        attrs = [
+            _attr("gen_ai.operation.name", "chat"),
+            _attr("gen_ai.provider.name", PROVIDER_NAMES.get(provider, provider)),
+            _attr("gen_ai.request.model", request_model),
+            _attr("gen_ai.conversation.id", session_id),
+            _attr("gen_ai.agent.name", agent),
+            _attr("http.response.status_code", status),
+            _attr("error.type", reason),
+            _attr("haltdog.provider", provider),
+            _attr("haltdog.project", project),
+            _attr("haltdog.rule_id", rule_id),
+            _attr("haltdog.disposition", disposition),
+            _attr("haltdog.reason", reason),
+            _attr("haltdog.stopped", True),
+        ]
+        self._keep({
+            "traceId": parent[0] if parent else trace_id_for(session_id),
+            "spanId": secrets.token_hex(8),
+            **({"parentSpanId": parent[1]} if parent else {}),
+            "name": f"chat {request_model or 'unknown'}",
+            "kind": 3,  # CLIENT
+            "startTimeUnixNano": str(int(start_s * 1e9)),
+            "endTimeUnixNano": str(int(max(end_s, start_s) * 1e9)),
+            "attributes": [a for a in attrs if a is not None],
+            "status": {"code": 2, "message": f"{disposition}: {reason}"},
+        })
+
+    def _keep(self, span: dict[str, Any]) -> None:
         if len(self.buffer) == self.buffer.maxlen:
             self.dropped += 1
         self.buffer.append(span)

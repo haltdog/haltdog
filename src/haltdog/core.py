@@ -157,6 +157,8 @@ class CallContext:
     said_key: tuple[str, str] | None = None  # the (agent, project) whose standing instruction held this call (U02)
     cap_output: int = 0  # the most output tokens this call may write: what is left of a budget pays for (AUD-13)
     stops_before: frozenset[tuple[str, int]] | None = None  # the stops on it as it was sent (D4B1-P1-01)
+    stream_block: Block | None = None  # why its answer was withheld or cut (R3-03 security events, spans)
+    stream_cut: bool = False  # a stop cut the answer off while it was coming in
 
 
 @dataclass
@@ -345,6 +347,7 @@ class Watchdog:
         self._turns: dict[str, asyncio.Event] = {}  # agent -> set when one of its calls on the way is counted
         self.stats = {"requests": 0, "gate_ms_total": 0.0, "rule_ms_max": 0.0, "fail_open": 0}
         self.otel: Any = None  # OtlpExporter when OTEL_EXPORTER_OTLP_ENDPOINT is set
+        self.events: Any = None  # eventsink.EventSink when security_events is on (R3-03)
         self.extra_channels: list[Any] = []  # add-on alert channels: factory(wd) -> channel or None
 
     # ------------------------------------------------------------------ lifecycle
@@ -733,7 +736,8 @@ class Watchdog:
         except OSError:
             log.debug("could not write %s", path, exc_info=True)
 
-    HOOK_TOOLS = {"claude": "Claude Code", "cursor": "Cursor", "copilot": "Copilot CLI", "codex": "Codex"}
+    HOOK_TOOLS = {"claude": "Claude Code", "cursor": "Cursor", "copilot": "Copilot CLI", "codex": "Codex",
+                  "windsurf": "Windsurf"}
 
     async def ingest_hook_shadow(self) -> int:
         """Watch only in the hook (D3-P1-09): what it would have asked about or blocked becomes a watch-only finding
@@ -758,6 +762,10 @@ class Watchdog:
             try:
                 e = json.loads(line)
                 tool = str(e.get("tool") or "hook")[:20]
+                if e.get("denied") is True:  # R3-03: a hook denial is a security event, not a watch-only finding
+                    self._hook_denial_event(e, tool)
+                    n += 1
+                    continue
                 actor = f"hook-{slug(tool)}"
                 await self.repo.upsert_actor(actor, self.HOOK_TOOLS.get(tool, tool), tool=tool)
                 self.actor_names.setdefault(actor, self.HOOK_TOOLS.get(tool, tool))
@@ -786,6 +794,18 @@ class Watchdog:
         if n:
             self.publish({"type": "signal"})
         return n
+
+    def _hook_denial_event(self, e: dict[str, Any], tool: str) -> None:
+        if self.events is None:
+            return
+        from .eventsink import make_event
+        summary = str(e.get("summary") or "").removeprefix(f"{brand.NAME}: ").removeprefix(
+            f"{brand.NAME} blocked this: ")
+        rule = str(e.get("rule_id") or "")[:20] or "X04"
+        self.events.emit(make_event(
+            disposition="denied", rule_id=rule, reason=RULES.get(rule, {}).get("label", "policy_violation"),
+            name=summary, agent=self.HOOK_TOOLS.get(tool, tool), session=str(e.get("session") or "")[:80],
+            tool=str(e.get("name") or "")[:80], source="hook", at=int(e.get("ms") or now_ms()) / 1000))
 
     async def _hook_shadow_loop(self) -> None:
         while True:
@@ -1310,8 +1330,10 @@ class Watchdog:
             return None
         self.stats["streams_cut"] = self.stats.get("streams_cut", 0) + 1
         why = "because a rule stopped the task" if by_rule else "because a person stopped it"
-        return Block(f"{brand.NAME} cut this answer off while it was coming in, {why}. "
-                     f"{b.message}", b.code, b.rule_id)
+        cut = Block(f"{brand.NAME} cut this answer off while it was coming in, {why}. "
+                    f"{b.message}", b.code, b.rule_id)
+        ctx.stream_block, ctx.stream_cut = cut, True
+        return cut
 
     async def gate(self, ctx: CallContext) -> Block | None:
         ev = self.pending_eval.get(ctx.session_id)
@@ -2309,6 +2331,12 @@ class Watchdog:
 
     # ------------------------------------------------------------------ tool-call guard (before delivery)
     def guard_tool_calls(self, ctx: CallContext, calls: list[ToolCall]) -> Block | None:
+        block = self._guard_tool_calls_safely(ctx, calls)
+        if block is not None and ctx.stream_block is None:
+            ctx.stream_block = block  # R3-03: what the security event and the span say if the answer is withheld
+        return block
+
+    def _guard_tool_calls_safely(self, ctx: CallContext, calls: list[ToolCall]) -> Block | None:
         try:
             return self._guard_tool_calls(ctx, calls)
         except Exception:
@@ -2640,6 +2668,9 @@ class Watchdog:
                                    latency_ms=latency_ms, ttft_ms=ttft_ms, tps=tps, rule_ms=rule_ms,
                                    stream=stream, error_kind=error_kind or acc.error, progress=progress,
                                    blocked=blocked_stream)
+        withheld = ctx.stream_block if blocked_stream else None
+        if withheld is not None:
+            self.security_event(ctx, withheld, "cut" if ctx.stream_cut else "blocked", span=False)
         if self.otel is not None:
             try:
                 self.otel.add_call(
@@ -2649,7 +2680,10 @@ class Watchdog:
                     output_tokens=u.output_tokens, cache_read_tokens=u.cache_read_tokens,
                     cache_write_tokens=u.cache_write_tokens, cost_usd=cost, estimated=estimated, light=light,
                     signals=[d.rule_id for d, _, _ in decisions], stopped=stopped_this_step or blocked_stream,
-                    project=ctx.project, error=error_kind or acc.error, traceparent=ctx.traceparent)
+                    project=ctx.project, error=error_kind or acc.error, traceparent=ctx.traceparent,
+                    rule_id=(withheld.rule_id or withheld.code) if withheld else None,
+                    disposition=("cut" if ctx.stream_cut else "blocked") if withheld else None,
+                    reason=withheld.code if withheld else None)
             except Exception:
                 log.exception("trace export failed; ignoring")
         self._persist(ctx, record, decisions, light, kill_ms)
@@ -2709,6 +2743,7 @@ class Watchdog:
         ctx.refusals = int(entry[1])
         if entry[1] <= _REFUSALS_LISTED:
             self._enqueue(("call", lambda: self._persist_block(ctx, block)))
+            self.security_event(ctx, block, "blocked")
             return
         # A retry loop: count it and write one line for the rest of the minute, so a loop of thousands of
         # refused calls cannot fill the database (or the write queue, which never drops a refusal).
@@ -2722,6 +2757,26 @@ class Watchdog:
                 timer = None
             self._retry_lines[ctx.session_id] = (timer, entry, ctx, block)
 
+    def security_event(self, ctx: CallContext, block: Block, disposition: str, *, repeats: int = 0,
+                       span: bool = True) -> None:
+        """R3-03: a refused call as a security event (eventsink) and, before the provider, an ERROR span."""
+        try:
+            if self.events is not None:
+                from .eventsink import make_event
+                self.events.emit(make_event(
+                    disposition=disposition, rule_id=block.rule_id, reason=block.code,
+                    name=block.message.split(". ")[0], agent=ctx.actor_name, session=ctx.session_id,
+                    project=ctx.project, provider=ctx.provider, source="stream" if disposition == "cut" else "proxy",
+                    repeats=repeats))
+            if span and self.otel is not None and disposition == "blocked" and not repeats:
+                self.otel.add_block(session_id=ctx.session_id, agent=ctx.actor_name, provider=ctx.provider,
+                                    request_model=ctx.request.model, start_s=ctx.wall_start, end_s=time.time(),
+                                    status=429 if block.retry_after else 403, rule_id=block.rule_id or block.code,
+                                    disposition=disposition, reason=block.code, project=ctx.project,
+                                    traceparent=ctx.traceparent)
+        except Exception:  # noqa: BLE001 - recording never gets in a call's way
+            log.debug("security event failed", exc_info=True)
+
     def _list_retries(self, session_id: str) -> None:
         held = self._retry_lines.pop(session_id, None)
         if held is None:
@@ -2732,6 +2787,7 @@ class Watchdog:
         count = int(entry[2])
         if count:
             self._enqueue(("call", lambda: self._persist_retries(ctx, block, count)))
+            self.security_event(ctx, block, "blocked", repeats=count)
 
     async def _persist_retries(self, ctx: CallContext, block: Block, count: int) -> None:
         await self._ensure_actor_session(ctx)

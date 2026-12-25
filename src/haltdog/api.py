@@ -422,6 +422,15 @@ async def pro_install(body: ProKeyIn, request: Request) -> dict[str, Any]:
             "next": "" if loaded or restart else f"Restart {brand.NAME} to turn Pro on."}
 
 
+@router.get("/events/status")
+async def security_events_status(request: Request) -> dict[str, Any]:
+    """R3-03: where security events go (file, OTLP logs, CEF over syslog), what is held back and the counts."""
+    wd = request.app.state.wd
+    if wd.events is None:
+        return {"on": False, "how": "Set security_events: true in haltdog.yaml (or HALTDOG_SECURITY_EVENTS=1)."}
+    return {"on": True, **wd.events.status()}
+
+
 @router.get("/addons")
 async def addons_view(request: Request) -> list[dict[str, Any]]:
     """Installed add-ons (Haltdog Pro): name, version, whether they loaded, and what they report."""

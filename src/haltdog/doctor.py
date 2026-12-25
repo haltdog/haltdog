@@ -254,6 +254,39 @@ def _tracing(settings, env: dict[str, str]) -> Check | None:
     return Check("Tracing (OpenTelemetry)", OK, f"spans go to {url}")
 
 
+def _security_events(settings, env: dict[str, str]) -> Check | None:
+    """R3-03: where security events go, and what will not be sent (offline mode, a plan that does not cover it)."""
+    if not getattr(settings, "security_events", False):
+        return None
+    from .eventsink import _logs_url, parse_syslog
+    where = []
+    if settings.security_events_file:
+        where.append(f"{settings.data_dir / 'events'}/security-YYYYMMDD.jsonl")
+    held = []
+    if settings.security_events_otlp:
+        url = _logs_url(env)
+        if not url:
+            held.append("OTLP: no OTEL_EXPORTER_OTLP_ENDPOINT")
+        elif settings.offline:
+            held.append("OTLP: offline mode")
+        else:
+            where.append(f"OTLP logs to {url} (needs Haltdog Pro)")
+    if settings.security_events_syslog:
+        if parse_syslog(settings.security_events_syslog) is None:
+            held.append(f"syslog: {settings.security_events_syslog!r} is not host:port")
+        elif settings.offline:
+            held.append("syslog: offline mode")
+        else:
+            where.append(f"CEF over {settings.security_events_syslog_protocol} syslog to "
+                         f"{settings.security_events_syslog} (needs Haltdog Team)")
+    if not where:
+        return Check("Security events", WARN, "turned on but sent nowhere" + (f" ({'; '.join(held)})" if held else ""),
+                     "Set security_events_file: true, or an OTLP endpoint or syslog address.")
+    detail = "; ".join(where) + (f". Not sent: {'; '.join(held)}" if held else "")
+    return Check("Security events", WARN if held else OK, detail,
+                 "Offline mode writes the file only." if held else "")
+
+
 def _proxied(host: str, scheme: str, env: dict[str, str]) -> str | None:
     proxy = env.get(f"{scheme}_proxy") or env.get(f"{scheme.upper()}_PROXY")
     if not proxy or host in _LOOPBACK:
@@ -467,6 +500,9 @@ def run_checks(env: dict[str, str] | None = None, *, online: bool = True) -> lis
     tracing = _tracing(settings, env)
     if tracing:
         checks.append(tracing)
+    events = _security_events(settings, env)
+    if events:
+        checks.append(events)
     if online:
         for name, p in settings.providers.items():
             checks.append(_reach(name, p.base_url, env))
