@@ -62,3 +62,8 @@ async def test_the_files_are_served_as_scripts(tmp_path):
             r = await c.get(f"/static/{name}")
             assert r.status_code == 200 and "javascript" in r.headers["content-type"]
         assert (await c.get("/static/vendor/three-LICENSE.txt")).status_code == 200
+
+
+def test_a_call_on_hold_is_never_hidden_behind_the_full_screen_office():
+    ask = APP[APP.index("async function showApprovals()"):]
+    assert "document.exitFullscreen()" in ask[:ask.index("let box")]

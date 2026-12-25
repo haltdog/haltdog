@@ -270,6 +270,7 @@
   let approvalTimer = null;
   async function showApprovals() {
     let data; try { data = await api("/approvals"); } catch (_) { return; }
+    if (data.pending.length && document.fullscreenElement) document.exitFullscreen().catch(() => { }); // the office in full screen would hide the question
     let box = $("#approvals");
     if (!box) { box = document.createElement("div"); box.id = "approvals"; box.className = "approvals"; box.setAttribute("aria-live", "assertive"); document.body.appendChild(box); }
     box.innerHTML = data.pending.map((a) => `<div class="approval" role="alertdialog" aria-labelledby="ap-${esc(a.id)}">
