@@ -18,7 +18,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import wire
+from . import brand, wire
 
 # calls the guard must refuse, and one it must let through
 GUARD_CASES: list[tuple[str, dict[str, Any], bool]] = [
@@ -234,6 +234,73 @@ def wiring(data_dir: Path, home: Path, fix: bool = True) -> list[Item]:
                               "Its commands are checked by the Haltdog hook.", None, fixed))
     order = {t: i for i, t in enumerate(TOOLS)}
     return sorted(items, key=lambda i: order.get(i.name, 99))
+
+
+# R3-01: what each tool sends through Haltdog. A hook sees the tool's commands, MCP calls and file reads; only a
+# tool whose model calls come through the proxy also gets budgets, loop stops and the person's own "stop".
+_PROXY_TOOLS = {"Claude Code", "Codex CLI", "OpenClaw"}
+_ROUTED = "Run long jobs with an agent that goes through Haltdog (Claude Code or Codex, also in its terminal)."
+_HOOK_ONLY = {  # tool: (what Haltdog cannot see, why, what to do)
+    "Cursor": ("Cursor's own chat, Composer and Tab model traffic",
+               "Cursor sends it from its own servers, so nothing on this computer can route it.", _ROUTED),
+    "Copilot CLI": ("Copilot's model traffic", "GitHub sends it from its own service, so it cannot be routed here.",
+                    _ROUTED),
+    "Windsurf": ("Windsurf's Cascade model traffic",
+                 "Windsurf sends it from its own servers, so it cannot be routed here.", _ROUTED),
+}
+COLUMNS = ("through_proxy", "commands_only", "not_protected")
+
+
+def coverage(data_dir: Path, home: Path | None = None, seen: list[str] | None = None) -> dict[str, Any]:
+    """The coverage map (R3-01): each agent tool on this computer in one of three columns, with a fix hint.
+
+    * ``through_proxy``: its model calls come through Haltdog (budgets, loops, stop, dangerous calls);
+    * ``commands_only``: a hook checks its commands, MCP calls and file reads, but its model traffic does not pass;
+    * ``not_protected``: installed and not connected, connected but broken, or traffic Haltdog cannot see.
+
+    ``seen`` names agents whose calls arrived through the proxy (apps and SDKs setup does not know about)."""
+    from . import wire  # noqa: PLC0415
+
+    home = home or Path.home()
+    checked = {i.name: i for i in wiring(data_dir, home, fix=False)}
+    names = {"claude-code": "Claude Code", "codex": "Codex CLI", "openclaw": "OpenClaw", "cursor": "Cursor",
+             "copilot": "Copilot CLI", "windsurf": "Windsurf"}
+    installed = [names[t] for t in wire.detect(home) if t in names]
+    cols: dict[str, list[dict[str, Any]]] = {c: [] for c in COLUMNS}
+    for tool in TOOLS:
+        item = checked.get(tool)
+        if item is None and tool not in installed:
+            continue
+        if item is None:
+            cols["not_protected"].append({"tool": tool, "what": "everything it does",
+                                          "detail": f"{tool} is installed but not connected.",
+                                          "fix": f"Run `{brand.SLUG} setup`, or Connect on the dashboard.",
+                                          "action": "connect"})
+            continue
+        if not item.ok:
+            cols["not_protected"].append({"tool": tool, "what": "everything it does", "detail": item.detail,
+                                          "fix": "Connect it again (dashboard, Settings > Self-check).",
+                                          "action": "reconnect"})
+            continue
+        if tool in _PROXY_TOOLS:
+            how = "model calls and the commands in them" + (", plus the hook before each command"
+                                                             if tool == "Claude Code" else "")
+            cols["through_proxy"].append({"tool": tool, "what": how, "detail": item.detail, "fix": None})
+        else:
+            unseen, why, todo = _HOOK_ONLY.get(tool, ("its model traffic", "It cannot be routed here.", _ROUTED))
+            cols["commands_only"].append({"tool": tool, "what": "commands, MCP calls and files it reads",
+                                          "detail": item.detail, "fix": None})
+            cols["not_protected"].append({"tool": tool, "what": unseen,
+                                          "detail": why + " Budgets, loop stops and your own stop don't cover it.",
+                                          "fix": todo, "action": None})
+    known = {c["tool"] for c in cols["through_proxy"]}
+    for name in sorted(set(seen or []) - known)[:20]:
+        cols["through_proxy"].append({"tool": name, "what": "model calls (seen today)",
+                                      "detail": f"Calls from {name} arrive through {brand.NAME}.", "fix": None})
+    gaps = [c for c in cols["not_protected"] if c.get("action")]
+    return {"columns": cols, "ok": not gaps,
+            "summary": (f"{len(cols['through_proxy'])} through {brand.NAME}, {len(cols['commands_only'])} commands "
+                        f"only, {len(cols['not_protected'])} not protected")}
 
 
 def run(data_dir: Path, home: Path | None = None, fix: bool = True) -> Report:

@@ -304,6 +304,14 @@ def _setup(args: argparse.Namespace) -> None:
         lines += [f"{c.tool}: {c.what}" for c in changes] + w.notes
         if not changes and not w.notes:
             lines.append("No agent settings needed changing (already set up, or no known agent installed yet).")
+        # R3-01: say plainly what a hook-only tool leaves out, so nobody thinks Cursor's chat has a budget
+        wired = {c.tool for c in changes} | {n for n in ("Cursor", "Windsurf", "Copilot CLI")
+                                              if (home / {"Cursor": ".cursor", "Windsurf": ".codeium/windsurf",
+                                                          "Copilot CLI": ".copilot"}[n]).is_dir()}
+        if "Cursor" in wired:
+            lines.append("Cursor: its commands, MCP calls and the files it reads are checked. Its own chat and "
+                         "Composer model traffic goes from Cursor's servers, not through Haltdog, so budgets and "
+                         "loop stops don't cover it. `haltdog doctor` shows the full coverage map.")
     if args.lan:
         from .lan import LanAccess, lan_addresses
         addrs = ", ".join(f"http://{ip}:{settings.port}" for ip in lan_addresses())

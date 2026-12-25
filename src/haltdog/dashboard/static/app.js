@@ -257,7 +257,13 @@
   document.addEventListener("click", (e) => {
     const a = e.target.closest("[data-act]"); if (!a) return;
     if (a.dataset.act === "unpanic") panic(false);
+    if (a.dataset.act === "panic") panic(true);
     if (a.dataset.act === "protect") setMode("enforce");
+    if (a.dataset.act === "advanced") { // R3-01: the simple home, or everything; remembered on this browser
+      if (homeAdvanced()) localStorage.removeItem("hd-home-advanced"); else localStorage.setItem("hd-home-advanced", "1");
+      foldNav();
+      render(true);
+    }
   });
 
   // ------------------------------------------------------------------ calls on hold for a person (any page)
@@ -363,15 +369,19 @@
       const names = [...new Set(waiting.map((w) => w.agent || "An agent"))];
       sub = `${num(ov.running)} running. ${names.length > 2 ? names.slice(0, 2).join(", ") + " and others" : names.join(" and ")} ${waiting.length === 1 ? "is" : "are"} paused for review.`;
     } else { st = ["green", "Protection on"]; title = "All quiet."; sub = `${plural(ov.running, "task")} ${ov.running === 1 ? "is" : "are"} running. Nothing needs your attention.`; }
-    let html = `<section class="hero" aria-label="Status"><div class="state">${status(st[0], st[1])}</div><h1>${esc(title)}</h1><p>${esc(sub)}</p></section>`;
+    const adv = homeAdvanced();
+    const panicBtn = ov.global_pause ? `<button class="btn primary" type="button" data-act="unpanic">Resume all agents</button>`
+      : `<button class="btn danger" type="button" data-act="panic">Panic: stop all agents</button>`;
+    let html = `<section class="hero" aria-label="Status"><div class="state">${status(st[0], st[1])}</div><h1>${esc(title)}</h1><p>${esc(sub)}</p>
+      <div class="row hero-actions">${panicBtn}<button class="btn quiet" type="button" data-act="advanced" aria-pressed="${adv}">${adv ? "Simple view" : "Advanced"}</button></div></section>`;
     // An agent that no longer goes through us sends nothing, so this shows on the empty page too.
     const broken = ov.selfcheck_problems || [];
     if (broken.length) html += `<div class="banner orange">${icon("info")}<span class="grow">Self-check: ${esc(broken.length > 2 ? broken.slice(0, 2).join(", ") + " and others" : broken.join(" and "))} ${broken.length === 1 ? "needs" : "need"} a look.</span><a class="btn primary sm" href="/settings#selfcheck">Open self-check</a></div>`;
     if (noTraffic) {
       html += `<div class="card"><div class="empty">${icon("plug", "ic-big")}<h2>No traffic yet</h2><p>Point your agent at ${esc(window.HD.brand)}. The first request will show up here.</p>
         <div class="row"><a class="btn primary" href="/connect">Connect an agent</a><a class="btn" href="/demo">Try the demo</a></div></div></div>`;
-      html += `<div id="conn-slot"></div>`;
-      root.innerHTML = html; loadConnections(); return;
+      html += `<div id="cov-slot"></div>` + (adv ? `<div id="conn-slot"></div>` : "");
+      root.innerHTML = html; loadCoverage(); loadConnections(); return;
     }
     const series = ov.series || [];
     html += `<div class="card flush"><div class="stats">
@@ -379,14 +389,24 @@
       <div class="stat"><div class="t"><div class="label">AI spend today</div><div class="value">${money(t.cost_usd)}</div><div class="sub">${plural(t.requests, "call")} · ${tok(t.tokens)} tokens</div></div>${spark(series.map((d) => d.cost_usd), "var(--blue)")}</div>
       <div class="stat"><div class="t"><div class="label">Stopped</div><div class="value">${num(t.stops)}</div><div class="sub">${plural(t.blocked, "request")} refused</div></div>${spark(series.map((d) => d.blocked), "var(--text-3)", true)}</div>
     </div></div>`;
-    html += `<div><div class="section-head"><h2>Needs you</h2><a href="/sessions">All tasks</a></div>`;
-    html += needs.length ? `<div class="card flush">${needs.map(needItem).join("")}</div>`
-      : `<div class="card flush"><div class="quiet-row">${icon("check-circle")}<span class="grow">No tasks waiting for review.</span><a href="/sessions">Review recent stops</a></div></div>`;
-    html += `</div>`;
+    if (needs.length || adv) {
+      html += `<div><div class="section-head"><h2>Needs you</h2><a href="/sessions">All tasks</a></div>`;
+      html += needs.length ? `<div class="card flush">${needs.map(needItem).join("")}</div>`
+        : `<div class="card flush"><div class="quiet-row">${icon("check-circle")}<span class="grow">No tasks waiting for review.</span><a href="/sessions">Review recent stops</a></div></div>`;
+      html += `</div>`;
+    }
+    html += `<div id="cov-slot"></div>`;
     if (!ov.alerts_configured) html += `<div class="banner blue">${icon("bell")}<span class="grow">Get an alert on your phone when an agent stops.</span><a class="btn primary sm" href="/alerts">Set up alerts</a></div>`;
     const hint = ov.upgrade_hint;
     if (hint && !localStorage.getItem("hd-hint-off-all") && !localStorage.getItem("hd-hint-off-" + hint.reason)) {
       html += `<div class="banner blue" id="upgrade-hint">${icon("info")}<span class="grow"><b>${esc(hint.title)}</b> ${esc(hint.text)}</span><a class="btn sm" href="/plan">See Pro</a><button class="btn quiet sm" type="button" data-hint-off="${esc(hint.reason)}">Not now</button><button class="link-btn" type="button" data-hint-off="all">Don't show these</button></div>`;
+    }
+    if (!adv) {  // R3-01: the simple home stops here; the rest is one click away and remembered
+      html += `<p class="sub center"><button class="link-btn" type="button" data-act="advanced">Show provider health, trends, tips and every agent tool</button></p>`;
+      root.innerHTML = html;
+      $$("[data-hint-off]").forEach((b) => b.onclick = () => { localStorage.setItem("hd-hint-off-" + b.dataset.hintOff, "1"); const el = $("#upgrade-hint"); if (el) el.remove(); });
+      loadCoverage();
+      return;
     }
     const L = ov.lights || {};
     html += `<div class="grid g2">
@@ -409,8 +429,39 @@
     root.innerHTML = html;
     $$("[data-hint-off]").forEach((b) => b.onclick = () => { localStorage.setItem("hd-hint-off-" + b.dataset.hintOff, "1"); const el = $("#upgrade-hint"); if (el) el.remove(); });
     loadTips();
+    loadCoverage();
     loadConnections();
   };
+  function homeAdvanced() { return localStorage.getItem("hd-home-advanced") === "1"; }
+  // R3-01: Provider health, Report cards and API docs are folded away until Advanced is on (the page you are on stays)
+  function foldNav() {
+    const adv = homeAdvanced();
+    $$('#side a[href="/providers"], #side a[href="/reports"], #side a[href="/api/docs"]').forEach((a) => {
+      a.hidden = !adv && a.getAttribute("aria-current") !== "page";
+    });
+  }
+  foldNav();
+  // ---------------- R3-01: the coverage map: through Haltdog, commands only, not protected
+  async function loadCoverage() {
+    const slot = $("#cov-slot");
+    if (!slot) return;
+    let c;
+    try { c = await api("/coverage"); } catch (e) { return; }
+    const cols = c.columns || {};
+    if (!["through_proxy", "commands_only", "not_protected"].some((k) => (cols[k] || []).length)) { slot.innerHTML = ""; return; }
+    const col = (key, title, color, blurb, empty) => {
+      const items = cols[key] || [];
+      const rows = items.length ? items.map((i) => `<li><b>${esc(i.tool)}</b><span class="sub">${esc(i.what)}</span>${i.fix ? `<span class="fix">${esc(i.fix)}</span>` : ""}${i.action === "connect" ? ` <a class="link-btn" href="/connect">Connect</a>` : i.action === "reconnect" ? ` <a class="link-btn" href="/settings#selfcheck">Connect again</a>` : ""}</li>`).join("")
+        : `<li class="sub">${esc(empty)}</li>`;
+      return `<div class="cov-col"><div class="cov-head">${status(color, title)}</div><p class="sub">${esc(blurb)}</p><ul class="cov-list">${rows}</ul></div>`;
+    };
+    slot.innerHTML = `<div class="card"><div class="card-head"><h2>What ${esc(window.HD.brand)} covers</h2><a href="/connect">Connect an agent</a></div>
+      <div class="grid g3 cov">
+        ${col("through_proxy", "Through " + window.HD.brand, "green", "Model calls: budgets, loops, your stop and dangerous commands.", "Nothing yet. Connect an agent or point an app's base URL here.")}
+        ${col("commands_only", "Commands only", "orange", "A hook checks commands, MCP calls and files read. No budgets for their chat.", "None.")}
+        ${col("not_protected", "Not protected", "red", "What this computer's agents do that Haltdog cannot see.", "Nothing found. Every agent tool here is covered.")}
+      </div></div>`;
+  }
   // ---------------- R1-04: the agent tools on this computer, and a test signal for each that costs nothing
   async function loadConnections() {
     const slot = $("#conn-slot");

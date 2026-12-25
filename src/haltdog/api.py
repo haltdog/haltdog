@@ -18,7 +18,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
-from . import __version__, apikey, auditlog, brand, entitlements, pricing
+from . import __version__, apikey, auditlog, brand, entitlements, pricing, selfcheck
 from .alerts.channels import Alert, TelegramChannel
 from .config import LIMITS, check_limit
 from .core import SETTING_KEYS, Watchdog, clean_name, slug
@@ -301,6 +301,20 @@ async def get_selfcheck(request: Request) -> dict[str, Any]:
     wd = wd_of(request)
     report = wd.selfcheck or await wd.run_selfcheck()
     return report.public()
+
+
+@router.get("/coverage")
+async def get_coverage(request: Request) -> dict[str, Any]:
+    """R3-01: the coverage map: each agent tool here through Haltdog, commands only, or not protected."""
+    wd = wd_of(request)
+    here = is_this_computer(request.client.host if request.client else None)
+    seen = sorted({wd.actor_names.get(a, a) for a in wd.cost_today if a})[:50]
+    if not here:  # another computer sees only what came through the proxy
+        return {"this_computer": False, "ok": True, "summary": "",
+                "columns": {"through_proxy": [{"tool": n, "what": "model calls (seen today)", "detail": "", "fix": None}
+                                              for n in seen], "commands_only": [], "not_protected": []}}
+    out = await asyncio.to_thread(selfcheck.coverage, Path(wd.settings.data_dir), wd.selfcheck_home, seen)
+    return {"this_computer": True, **out}
 
 
 @router.post("/selfcheck")

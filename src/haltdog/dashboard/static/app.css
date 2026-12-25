@@ -599,3 +599,14 @@ details.for-it .hint { margin-top: 6px; }
 dialog.confirm ul.confirm-list { margin: 4px 0 14px; padding-left: 18px; font-size: 13px; color: var(--muted, #6b7280); }
 dialog.confirm ul.confirm-list li { margin: 3px 0; }
 h3.sub { font-size: 14px; margin: 18px 0 6px; }
+
+/* R3-01: the simple home's actions and the coverage map */
+.hero-actions { justify-content: flex-start; margin-top: 18px; gap: 10px; position: relative; }
+#side a[hidden] { display: none; }
+.cov { gap: 18px; }
+.cov-col { min-width: 0; }
+.cov-col > .sub { margin: 6px 0 10px; font-size: 13px; }
+.cov-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.cov-list li { display: grid; gap: 2px; font-size: 14px; }
+.cov-list .sub { font-size: 13px; color: var(--text-2); }
+.cov-list .fix { font-size: 13px; color: var(--text); background: var(--surface-2, rgba(0,0,0,.04)); border-radius: 8px; padding: 6px 8px; margin-top: 4px; }

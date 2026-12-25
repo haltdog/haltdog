@@ -413,6 +413,33 @@ def _tool_hooks(env: dict[str, str]) -> list[Check]:
     return out
 
 
+def _coverage(settings: object, env: dict[str, str]) -> list[Check]:
+    """R3-01: the coverage map, one line per column, with what to do about the third."""
+    home = env.get("HOME") or env.get("USERPROFILE")
+    if not home:
+        return []
+    from . import selfcheck  # noqa: PLC0415
+
+    try:
+        cov = selfcheck.coverage(Path(settings.data_dir), Path(home))  # type: ignore[attr-defined]
+    except Exception as e:  # noqa: BLE001
+        return [Check("Coverage", INFO, f"could not be worked out ({e.__class__.__name__})")]
+    cols = cov["columns"]
+    if not any(cols.values()):
+        return [Check("Coverage", INFO, "no agent tool found on this computer yet")]
+    out = []
+    if cols["through_proxy"]:
+        out.append(Check("Through Haltdog", OK, ", ".join(c["tool"] for c in cols["through_proxy"])
+                         + " (model calls: budgets, loops, stop, dangerous commands)"))
+    if cols["commands_only"]:
+        out.append(Check("Commands only", INFO, ", ".join(c["tool"] for c in cols["commands_only"])
+                         + " (a hook checks commands, MCP calls and files read)"))
+    for c in cols["not_protected"]:
+        out.append(Check(f"Not protected: {c['tool']}", WARN if c.get("action") else INFO,
+                         f"{c['what']}: {c['detail']}", c.get("fix") or ""))
+    return out
+
+
 def run_checks(env: dict[str, str] | None = None, *, online: bool = True) -> list[Check]:
     env = dict(os.environ if env is None else env)
     checks = [Check(brand.NAME, INFO, __version__), _python()]
@@ -449,6 +476,7 @@ def run_checks(env: dict[str, str] | None = None, *, online: bool = True) -> lis
     if hook:
         checks.append(hook)
     checks += _tool_hooks(env)
+    checks += _coverage(settings, env)
     wsl = _wsl(settings, env)
     if wsl:
         checks.append(wsl)

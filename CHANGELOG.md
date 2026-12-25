@@ -305,6 +305,16 @@
 - **Windsurf** is wired by `haltdog setup` (Cascade hooks for commands, files it reads and MCP calls), checked by
   the self-check and the test signal, and taken out by `--undo`.
 
+### From Wave F (coverage, events, sharing, evidence, policy)
+
+- **What Haltdog covers** (R3-01). `haltdog doctor`, the dashboard home and `GET /api/v1/coverage` sort each agent
+  tool into three columns: through Haltdog (every model call goes through the proxy), commands only (a hook checks
+  its commands, file reads and MCP calls, but its model traffic does not pass Haltdog, such as Cursor's own chat and
+  Composer) and not protected, each with what to do about it. `haltdog setup` says the same about Cursor when it
+  wires it.
+- **A simple home** (R3-01). The home shows the status light, a Panic button, the coverage map and today's stops and
+  savings; Provider health, Report cards and API docs move under **Advanced view**, which is remembered.
+
 ## 0.3.1 (2026-12-24)
 
 ### Upgrade notes
