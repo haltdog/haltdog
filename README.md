@@ -48,6 +48,17 @@ are kept, a copy of each file is saved first, and running it again changes nothi
 every file back and stops the start at login. Through npx it installs Haltdog for good (`uv tool install`, else
 `pipx install`, else its own environment in `~/.haltdog/runtime`), because the hooks keep calling it.
 
+### Updating
+
+```bash
+haltdog update                # or npx haltdog@latest update; --check only looks
+```
+
+The same as Settings > Updates > Check for updates. It installs the newest release into the copy that runs at login,
+starts it once to see that it loads on this computer, restarts Haltdog and waits until the new version answers; if it
+doesn't, the version you had is put back. Agents wait a few seconds meanwhile. In Docker, pull the new image. Haltdog
+never looks for updates by itself.
+
 ### Other computers: a Mac mini for agents
 
 On the computer that runs Haltdog: `npx haltdog setup --lan`. On each other computer: `npx haltdog join`. It
@@ -374,8 +385,8 @@ stays free.
 - History is kept until you choose otherwise: Settings > Data > Keep task history (or `HALTDOG_RETENTION_DAYS=30`)
   deletes older finished tasks. Daily totals and the audit log stay.
 - Report cards are de-identified: no prompts, paths, commands or agent names unless you opt in.
-- No telemetry, no update checks. Haltdog contacts nothing but your providers and alert channels, and haltdog.com
-  only when you ask it to install Haltdog Pro.
+- No telemetry, no automatic update checks. Haltdog contacts nothing but your providers and alert channels, and only
+  when you ask it to: pypi.org for a newer version, haltdog.com to install Haltdog Pro.
 - The dashboard has no login on this computer: it trusts whoever can reach it, so it listens on 127.0.0.1 by
   default; with `--lan`, other computers need the password from Settings > Other computers. Web pages
   cannot use it through your browser: requests from other sites and DNS-rebinding host names are refused (set

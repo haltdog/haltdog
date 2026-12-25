@@ -290,6 +290,7 @@ class Watchdog:
         self.selfcheck_home: Path | None = None  # whose agent settings to check (tests set it)
         self._checker: asyncio.Task | None = None
         self._subscribers: set[asyncio.Queue] = set()
+        self.stopping = False  # Haltdog is shutting down: live streams end
         self._alert_times: deque = deque(maxlen=60)
         self._refused_alerted: dict[str, float] = {}  # task -> when its last X09 refusal was alerted
         self.pseudonyms = Tables()  # X09 replace: placeholder tables per task, in memory only
@@ -957,6 +958,17 @@ class Watchdog:
                 q.put_nowait(event)
             except asyncio.QueueFull:
                 pass
+
+    def end_streams(self) -> None:
+        """Haltdog is stopping: an open dashboard must not keep it running. The page connects again by itself."""
+        self.stopping = True
+        for q in list(self._subscribers):
+            while True:
+                try:
+                    q.put_nowait(None)
+                    break
+                except asyncio.QueueFull:
+                    q.get_nowait()
 
     # ------------------------------------------------------------------ identification
     def identify(self, headers: Any, info: RequestInfo, provider: str) -> tuple[str, str, str, str, str]:

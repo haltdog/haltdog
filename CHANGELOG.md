@@ -31,6 +31,13 @@
   this computer": it changes that tool's settings as `haltdog setup` does, keeping a copy (`haltdog setup --undo`
   puts it back), and the check runs again. Only from this computer, and only in an unlocked dashboard.
   `POST /api/v1/connections/connect`.
+- **One-step updates.** `haltdog update`, or Settings > Updates > Check for updates, asks pypi.org for the newest
+  release (only when you do: Haltdog still never looks by itself), installs it into the copy that runs at login,
+  whichever way that was installed, checks that it starts on this computer and restarts Haltdog. A version that
+  doesn't start or doesn't answer is taken out again and the one you had is put back. `--check` only looks. From the
+  dashboard only on this computer, unlocked, and in the audit log (`update_started`, `update_installed`,
+  `update_failed`). Docker and a source checkout are told what to run instead. `POST /api/v1/updates/check` and
+  `/api/v1/updates/install`.
 - **What each agent is doing now.** The Agent office says it live, in plain words: Thinking, Editing cart.py, Running
   tests: npm test, Searching for…, or that it gave its answer. An agent whose first call is still with the model has a
   desk at once, and one long answer no longer reads as idle. Kept in memory only and masked; with record level 0 it
@@ -64,6 +71,13 @@
 
 ### Fixed
 
+- **An open dashboard no longer holds up a restart.** Haltdog waited for the dashboard's live connection to end,
+  which it never does, so with a browser tab open every stop hung until launchd (20 s) or systemd (90 s) killed it,
+  or for good after Ctrl+C, and agents had nothing to talk to meanwhile. Live connections now end at once (the page
+  connects again by itself) and model calls being answered get 8 seconds to finish.
+- **`haltdog setup` again on Linux and Windows runs the new version.** A copy already running was left as it was, so
+  an upgrade or `--lan` waited for the next login; since 0.3.3 setup noticed, but only said "did not answer" and
+  connected no new agents. It now restarts the service, and the new copy waits for the old one to let go of the port.
 - `haltdog service install` (the fix doctor and Claude Code now suggest) keeps `--lan` when the entry it replaces had
   it, reads a broken haltdog.yaml the way the service does, and waits until the new run answers before it says so.
 - `haltdog doctor`: Haltdog stopped while agents are connected to it is a failure that names them, and when it is

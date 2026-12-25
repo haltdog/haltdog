@@ -164,7 +164,7 @@ def test_start_at_login(tmp_path, platform):
     elif platform == "linux":
         unit = (tmp_path / ".config" / "systemd" / "user" / "haltdog.service").read_text()
         assert "-m haltdog run --lan" in unit and "Restart=always" in unit
-        assert ["systemctl", "--user", "enable", "--now", "haltdog.service"] in calls
+        assert ["systemctl", "--user", "enable", "haltdog.service"] in calls
     else:
         assert calls[0][:2] == ["schtasks", "/Create"] and "ONLOGON" in calls[0]
     assert service.installed(tmp_path, run=run, platform=platform)

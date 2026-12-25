@@ -12,6 +12,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 import urllib.error
 from pathlib import Path
 
@@ -19,12 +20,11 @@ from . import __version__, brand
 
 
 def _run(args: argparse.Namespace) -> None:
-    import uvicorn
-
     import yaml
 
     from .app import create_app
     from .config import load_settings, load_settings_for_service
+    from .server import serve
 
     overrides = {}
     if getattr(args, "lan", False):
@@ -49,6 +49,10 @@ def _run(args: argparse.Namespace) -> None:
     if problem:
         sys.exit(problem)
     state = port_state(settings.host, settings.port)  # D3B-P2-01: say it plainly instead of a bind error
+    end = time.monotonic() + (12.0 if service else 0.0)  # restarted: the copy before this one may still be stopping
+    while state is not None and time.monotonic() < end:
+        time.sleep(0.5)
+        state = port_state(settings.host, settings.port)
     if isinstance(state, dict):
         sys.exit(f"{brand.NAME} {state.get('version', '')} is already running on port {settings.port}: open "
                  f"http://127.0.0.1:{settings.port}/ . To run a second one, add --port {settings.port + 1}.")
@@ -69,8 +73,8 @@ def _run(args: argparse.Namespace) -> None:
               f"dashboard password: {LanAccess(settings.data_dir).password}")
     print(f"  Data:       {settings.data_dir}  ({'Postgres' if settings.database_url.startswith('postgres') else 'SQLite'})")
     print(f"  Mode:       {'Protect' if settings.mode == 'enforce' else 'Watch only (records, never stops)'}\n")
-    uvicorn.run(create_app(settings), host=settings.host, port=settings.port, log_level="warning",
-                proxy_headers=False, server_header=False)
+    if not serve(create_app(settings), settings.host, settings.port):
+        sys.exit(3)  # uvicorn has said why
 
 
 def _demo(args: argparse.Namespace) -> None:
@@ -284,8 +288,6 @@ def _boot(base: str) -> str | None:
 def _answers(base: str, wait_s: float = 20.0, not_boot: str | None = None) -> bool:
     """Wait for the service that was just started to answer. ``not_boot``: the Haltdog that answered before it was
     restarted, which can still answer for a moment while it stops and must not count as the new one."""
-    import time
-
     end = time.monotonic() + wait_s
     while True:
         boot = _boot(base)
@@ -462,6 +464,50 @@ def _service(args: argparse.Namespace) -> None:
         print("installed" if service.installed(home) else "not installed")
 
 
+def _update(args: argparse.Namespace) -> None:
+    """Install the newest released version where Haltdog runs from, restart it, and go back if it does not answer."""
+    from . import service, updates, wire
+    from .config import load_settings_for_service
+
+    settings = load_settings_for_service()
+    if settings.offline:
+        sys.exit(f"{brand.NAME} is set to offline, so it does not ask pypi.org for a newer version. Turn offline off "
+                 f"for a moment, or install the package by hand.")
+    home = Path.home()
+    own = service.installed(home)
+    python = (service.python(home) if own else None) or sys.executable
+    current = updates.version_of(python) or __version__
+    try:
+        version = updates.latest()
+        if not updates.newer(version, current):
+            print(f"{brand.NAME} {current} is the newest version.")
+            return
+        print(f"{brand.NAME} {version} is out (you have {current}). What changed: {updates.NOTES.format(version=version)}")
+        hand = updates.by_hand(version, container=os.environ.get(f"{brand.ENV_PREFIX}IN_CONTAINER") == "1",
+                               source=updates.from_source(python), temporary=not own and wire.temporary_install())
+        if hand or args.check:
+            print(hand or f"To update: {brand.SLUG} update")
+            return
+        print("Installing it...")
+        updates.install(version, python=python, current=current)
+    except updates.UpdateError as exc:
+        sys.exit(str(exc))
+    if not own:
+        print(f"{brand.NAME} {version} is installed. If `{brand.SLUG} run` is open somewhere, stop it and start it again.")
+        return
+    base = f"http://127.0.0.1:{settings.port}"
+    before = _boot(base)
+    if service.restart(home) and _answers(base, wait_s=40.0, not_boot=before):
+        print(f"{brand.NAME} {version} is running at {base}.")
+        return
+    log = settings.data_dir / "haltdog.log"
+    if updates.put_back(current, python=python) and service.restart(home) and _answers(base, wait_s=40.0):
+        sys.exit(f"{brand.NAME} {version} did not answer at {base} after the update, so {current} was put back and is "
+                 f"running. The log says why: {log}")
+    sys.exit(f"{brand.NAME} does not answer at {base} after the update. Its log: {log}. Start it again with "
+             f"`{brand.SLUG} service install`, or let the agents go direct with `{brand.SLUG} setup --undo`.")
+
+
 def main(argv: list[str] | None = None) -> None:
     _never_crash_on_output()
     p = argparse.ArgumentParser(prog=brand.SLUG, description=f"{brand.NAME}: {brand.TAGLINE}")
@@ -489,6 +535,8 @@ def main(argv: list[str] | None = None) -> None:
     sv = sub.add_parser("service", help="start Haltdog at login (launchd, systemd or Task Scheduler)")
     sv.add_argument("action", choices=["install", "uninstall", "status"])
     sv.add_argument("--lan", action="store_true")
+    up = sub.add_parser("update", help="install the newest version and restart Haltdog")
+    up.add_argument("--check", action="store_true", help="only say whether there is one")
     pr = sub.add_parser("pro", help="turn on Haltdog Pro from its license key")
     pr.add_argument("action", choices=["install", "status"])
     pr.add_argument("key", nargs="?", help="the key shown after checkout (HDPRO-...)")
@@ -579,8 +627,8 @@ def main(argv: list[str] | None = None) -> None:
         from .mcpwrap import main as wrap_main
 
         sys.exit(wrap_main(args.server, args.name, print_config=args.print_config))
-    if args.cmd in ("setup", "join", "service", "pro"):
-        {"setup": _setup, "join": _join, "service": _service, "pro": _pro}[args.cmd](args)
+    if args.cmd in ("setup", "join", "service", "pro", "update"):
+        {"setup": _setup, "join": _join, "service": _service, "pro": _pro, "update": _update}[args.cmd](args)
         return
     if args.cmd == "hook":
         from .hook import main as hook_main

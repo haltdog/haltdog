@@ -455,6 +455,71 @@ async def pro_install(body: ProKeyIn, request: Request) -> dict[str, Any]:
             "next": "" if loaded or restart else f"Restart {brand.NAME} to turn Pro on."}
 
 
+async def _update_state(request: Request, version: str | None) -> dict[str, Any]:
+    """What Settings > Updates shows: the newest version found, and whether Haltdog can put it in by itself."""
+    from . import proinstall, updates, wire
+
+    new = version if version and updates.newer(version, __version__) else None
+    hand = ""
+    if new:
+        hand = updates.by_hand(new, container=os.environ.get(f"{brand.ENV_PREFIX}IN_CONTAINER") == "1",
+                               source=await asyncio.to_thread(updates.from_source), temporary=wire.temporary_install())
+        if not hand and not proinstall.under_service():
+            hand = f"{brand.NAME} was not started at login by setup, so run `{brand.SLUG} update` in a terminal."
+    return {"current": __version__, "newer": new, "checked": version is not None, "by_hand": hand,
+            "notes": updates.NOTES.format(version=new) if new else ""}
+
+
+@router.post("/updates/check")
+async def check_updates(request: Request) -> dict[str, Any]:
+    """Ask pypi.org for the newest version. Only ever done when a person presses the button or runs `haltdog update`."""
+    from . import updates
+
+    wd = wd_of(request)
+    if wd.settings.offline:
+        raise HTTPException(400, f"{brand.NAME} is set to offline, so it does not ask pypi.org. Turn offline off for a "
+                                 f"moment to look for a newer version.")
+    try:
+        request.app.state.latest_version = await asyncio.to_thread(updates.latest)
+    except updates.UpdateError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    return await _update_state(request, request.app.state.latest_version)
+
+
+@router.post("/updates/install")
+async def install_update(request: Request) -> dict[str, Any]:
+    """Install the version the last check found, and restart. The caller never names a version: only a released one,
+    newer than this, from pypi.org. A version that does not load is taken out again and nothing restarts."""
+    import signal
+
+    from . import updates
+
+    if not is_this_computer(request.client.host if request.client else None):
+        raise HTTPException(403, f"update {brand.NAME} on the computer it runs on")
+    wd = wd_of(request)
+    if wd.settings.offline:
+        raise HTTPException(400, f"{brand.NAME} is set to offline, so it does not download anything.")
+    state = await _update_state(request, getattr(request.app.state, "latest_version", None))
+    if not state["newer"]:
+        raise HTTPException(400, "Check for updates first: no newer version is known.")
+    if state["by_hand"]:
+        raise HTTPException(400, state["by_hand"])
+    if getattr(request.app.state, "updating", False):
+        raise HTTPException(409, "An update is already being installed.")
+    request.app.state.updating = True
+    try:
+        await wd.repo.audit("dashboard", "update_started", {"from": __version__, "to": state["newer"]})
+        await asyncio.to_thread(updates.install, state["newer"], current=__version__)
+    except updates.UpdateError as exc:
+        await wd.repo.audit("haltdog", "update_failed", {"to": state["newer"], "why": str(exc)[:300]})
+        raise HTTPException(502, str(exc)) from exc
+    finally:
+        request.app.state.updating = False
+    await wd.repo.audit("haltdog", "update_installed", {"from": __version__, "to": state["newer"]})
+    asyncio.get_running_loop().call_later(1.0, os.kill, os.getpid(), signal.SIGTERM)
+    return {"ok": True, "version": state["newer"], "restarting": True}
+
+
 @router.get("/policy")
 async def policy_now(request: Request) -> dict[str, Any]:
     """R3-05: the policy in force, as `haltdog policy export` writes it (no tokens, secrets or addresses)."""
@@ -1281,11 +1346,11 @@ async def events(request: Request) -> StreamingResponse:
     async def gen():
         try:
             yield b": connected\n\n"
-            while True:
-                if await request.is_disconnected():
-                    break
+            while not wd.stopping and not await request.is_disconnected():
                 try:
                     ev = await asyncio.wait_for(q.get(), timeout=15)
+                    if ev is None:  # stopping
+                        break
                     yield f"data: {json.dumps(ev, default=str)}\n\n".encode()
                 except asyncio.TimeoutError:
                     yield b": keep-alive\n\n"

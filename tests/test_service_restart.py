@@ -180,3 +180,62 @@ def test_service_install_keeps_lan_and_waits_for_the_new_run(monkeypatch, tmp_pa
 
 def test_has_lan_is_false_without_an_entry(tmp_path):
     assert not service.has_lan(tmp_path, platform="macos") and not service.has_lan(tmp_path, platform="linux")
+
+
+# ---------------------------------------------------------------- Linux and Windows: a copy already running
+class Systemd:
+    """`enable --now` and `start` do nothing to a unit that runs already."""
+
+    def __init__(self, running: str = ""):
+        self.running, self.runs = running, 0
+
+    def run(self, cmd: list[str]) -> tuple[int, str]:
+        if cmd[:2] == ["systemctl", "--user"]:
+            if cmd[2] in ("restart", "start") or "--now" in cmd:
+                if cmd[2] == "restart" or not self.running:
+                    self.runs += 1
+                    self.running = "new"
+        return 0, ""
+
+
+class TaskScheduler:
+    """`/Run` does nothing while the task runs (its default for a second copy)."""
+
+    def __init__(self, running: str = ""):
+        self.running, self.runs = running, 0
+
+    def run(self, cmd: list[str]) -> tuple[int, str]:
+        if "/End" in cmd:
+            if not self.running:
+                return 1, "ERROR: There is no running instance of the task."
+            self.running = ""
+        if "/Run" in cmd and not self.running:
+            self.running, self.runs = "new", self.runs + 1
+        return 0, ""
+
+
+@pytest.mark.parametrize("before", ["", "old"])
+@pytest.mark.parametrize("platform, manager", [("linux", Systemd), ("windows", TaskScheduler)])
+def test_setup_again_runs_the_new_version(tmp_path, platform, manager, before):
+    m = manager(before)
+    said = service.install(tmp_path, tmp_path / "data", ["--lan"], run=m.run, platform=platform, sleep=lambda s: None)
+    assert said.startswith("Starts") and m.running == "new" and m.runs == 1
+
+
+@pytest.mark.parametrize("as_service", [True, False])
+def test_the_new_copy_waits_for_the_old_one_to_let_go_of_the_port(tmp_path, monkeypatch, as_service):
+    from haltdog import doctor, server
+    states = [{"version": "0.3.2"}, {"version": "0.3.2"}, None]
+    served = []
+    monkeypatch.setenv("HALTDOG_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("HALTDOG_SERVICE", "1" if as_service else "")
+    monkeypatch.setattr(doctor, "port_state", lambda host, port: states.pop(0))
+    monkeypatch.setattr(server, "serve", lambda app, host, port: served.append(port) or True)
+    monkeypatch.setattr(cli.time, "sleep", lambda s: None)
+    if as_service:
+        cli.main(["run"])
+        assert served and not states
+    else:  # started by hand: say at once that one runs already
+        with pytest.raises(SystemExit, match="already running on port"):
+            cli.main(["run"])
+        assert not served

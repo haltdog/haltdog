@@ -1310,6 +1310,9 @@ ${rulePackCard(pk)}
           <table><tbody>${sc.items.map((i) => `<tr><td>${i.ok ? status("green", "OK") : status("red", "Not protected")}</td><td><div class="t1">${esc(i.name)}</div><div class="t2">${esc(i.detail)}${i.fixed ? ` ${esc(i.fixed)}` : ""}</div></td><td class="num">${i.fix === "reconnect" ? `<button class="btn sm" type="button" data-reconnect="${esc(i.name)}">Connect again</button>` : ""}</td></tr>`).join("")}</tbody></table>
           ${sc.items.length === 1 ? `<p class="hint" style="margin-top:10px">No agents were connected by <code>haltdog setup</code> on this computer, so only the guard is checked.</p>` : ""}
           <div class="row" style="margin-top:12px"><button class="btn sm" type="button" id="selfcheck-run">Check now</button></div>`, !sc.ok) : ""}
+        ${accItem("updates", "Updates", `Version ${window.HD.version || ""}`,
+          `<p class="muted" style="margin:0 0 12px">${esc(window.HD.brand)} never looks for updates by itself. When you press the button it asks pypi.org for the newest version and sends nothing about you or your agents.</p>
+          <div id="upd-out" role="status"></div><div class="row"><button class="btn sm" type="button" id="upd-check">Check for updates</button></div>`)}
         ${accItem("computers", "Other computers", lan.on ? `On · ${plural(lan.addresses.length, "network address", "network addresses")}` : "Off · this computer only", lan.on
           ? `<p class="muted" style="margin:0 0 12px">On each other computer (a Mac mini for agents, say), run <code>npx haltdog join</code>. It finds this computer by itself, sends every agent there through ${esc(window.HD.brand)} and gives it a desk in the <a href="/office">agent office</a>. Nothing to type.</p>
             <table class="kv"><tbody><tr><td>Address</td><td class="mono">${lan.addresses.map(esc).join("<br>") || "—"}</td></tr>
@@ -1320,6 +1323,31 @@ ${rulePackCard(pk)}
           <div class="row" style="margin-top:14px"><a class="btn" href="/api/v1/export?days=30" download>Export 30 days</a><a class="btn" href="/api/docs" target="_blank" rel="noopener">API docs</a></div><p class="hint" style="margin-top:12px">Switch to Postgres with <code>HALTDOG_DATABASE_URL=postgresql+asyncpg://…</code></p>`)}
         ${accItem("audit", "Audit log", `${audit.valid ? "Hash chain intact" : "Hash chain broken"} · ${plural(audit.entries.length, "record")}`, audit.entries.length ? `<div class="row" style="justify-content:space-between;margin-bottom:6px">${audit.valid ? status("green", "Hash chain intact") : status("red", "Hash chain broken")}<span class="row nowrap" style="gap:6px"><a class="btn sm" href="/api/v1/audit/export?format=bundle&days=30" download title="Audit log, signed head, policy, summary and controls in one ZIP an auditor can check offline">Evidence bundle · 30 days</a><a class="btn sm" href="/api/v1/audit/export?format=csv" download>Download CSV</a></span></div><table><tbody>${audit.entries.slice(0, 15).map((e) => `<tr><td class="mono muted">#${e.seq}</td><td class="mono">${esc(e.event)}</td><td class="muted">${esc(summarizeDetail(e.detail))}</td><td>${esc(e.who === "dashboard" ? "You" : cap(String(e.who || "")))}</td><td class="num muted">${ago(e.ts_ms)}</td></tr>`).join("")}</tbody></table><p class="hint" style="margin-top:8px">The CSV holds every record with its SHA-256 hash and no prompt text. Check it offline on this computer with <span class="mono">haltdog audit verify FILE</span>${audit.head ? `; on another computer, add <span class="mono">--head #${audit.head.seq}:${esc(String(audit.head.hash).slice(0, 16))}</span> (the last record now), so records cut from its end show` : ""}.</p>` : `<p class="muted">No entries yet.</p>`)}
       </div>`;
+    const updCheck = $("#upd-check"), updOut = $("#upd-out");
+    if (updCheck) updCheck.onclick = async () => {
+      updCheck.disabled = true; updCheck.textContent = "Checking…";
+      try {
+        const u = await api("/updates/check", { method: "POST" });
+        updOut.innerHTML = u.newer
+          ? `<p style="margin:0 0 12px"><b>${esc(window.HD.brand)} ${esc(u.newer)} is out.</b> <a href="${esc(u.notes)}" target="_blank" rel="noopener">What changed</a></p>${u.by_hand ? `<p class="muted" style="margin:0 0 12px">${esc(u.by_hand)}</p>` : `<div class="row" style="margin-bottom:12px"><button class="btn primary sm" type="button" id="upd-go">Update and restart</button><span class="hint" style="margin:0 0 0 8px">Agents wait a few seconds while it restarts. If the new version does not start here, ${esc(u.current)} stays.</span></div>`}`
+          : `<p style="margin:0 0 12px">${status("green", `${window.HD.brand} ${u.current} is the newest version.`)}</p>`;
+        const go = $("#upd-go");
+        if (go) go.onclick = async () => {
+          go.disabled = true; updCheck.disabled = true; go.textContent = "Installing…";
+          try {
+            const r = await api("/updates/install", { method: "POST" });
+            go.textContent = "Restarting…";
+            for (let i = 0; i < 40; i++) {
+              await new Promise((ok) => setTimeout(ok, 1500));
+              try { const h = await fetch("/healthz"); if (h.ok && (await h.json()).version === r.version) { toast(`${window.HD.brand} ${r.version} is running.`); setTimeout(() => location.reload(), 1200); return; } } catch (_) { }
+            }
+            updOut.innerHTML = `<p style="margin:0 0 12px">${status("red", `${window.HD.brand} ${r.version} is installed but does not answer yet.`)} Run <code>haltdog doctor</code> in a terminal.</p>`;
+          } catch (err) { toast(err.message); go.disabled = false; go.textContent = "Update and restart"; }
+          updCheck.disabled = false;
+        };
+      } catch (err) { toast(err.message); }
+      updCheck.disabled = false; updCheck.textContent = "Check for updates";
+    };
     const scRun = $("#selfcheck-run");
     if (scRun) scRun.onclick = async () => {
       scRun.disabled = true;
