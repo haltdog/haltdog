@@ -5,6 +5,10 @@
    Never put an API key or the webhook secret in this file.
    ------------------------------------------------------------------ */
 window.HALTDOG = {
+  // "paddle" or "stripe": who takes the payment. "stripe" needs STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET in
+  // Cloudflare first, and the Merchant of Record wording on every page changed from Paddle to Stripe's.
+  paymentProvider: "paddle",
+
   // "sandbox" while testing with sandbox-vendors.paddle.com, "production" for the live account.
   paddleEnvironment: "production",
 

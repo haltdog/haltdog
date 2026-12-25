@@ -1,5 +1,6 @@
-/* Paddle Billing checkout (Paddle.js v2). Works without Paddle too: until a client token and
-   price IDs are set in config.js, buy buttons say so instead of failing. */
+/* Paddle Billing checkout (Paddle.js v2), or Stripe's own checkout page when config.js says paymentProvider:
+   "stripe". Works without Paddle too: until a client token and price IDs are set in config.js, buy buttons say so
+   instead of failing. */
 (function () {
   "use strict";
   var cfg = window.HALTDOG || {};
@@ -43,7 +44,7 @@
   }
 
   function loadPaddle() {
-    if (!cfg.paddleClientToken) return;
+    if (cfg.paymentProvider === "stripe" || !cfg.paddleClientToken) return;
     var s = document.createElement("script");
     s.src = "https://cdn.paddle.com/paddle/v2/paddle.js";
     s.async = true;
@@ -59,10 +60,45 @@
     return data;
   }
 
+  // Stripe: our server makes the checkout and this tab goes there. The order id and the nonce wait in this tab's
+  // storage for the thank-you page, as they do with Paddle.
+  var opening = false;
+  function buyWithStripe(planKey, nonce) {
+    if (opening) return;
+    opening = true;
+    fetch("/api/checkout", { method: "POST", headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify(keyEmail({ plan: planKey, nonce: nonce })) })
+      .then(function (r) { return r.json().then(function (d) { return { status: r.status, d: d || {} }; }); })
+      .then(function (a) {
+        opening = false;
+        if (a.status === 200 && /^https:\/\//.test(a.d.url || "")) {
+          try { sessionStorage.setItem("hd_txn", a.d.order); } catch (e) { /* storage off */ }
+          location.href = a.d.url;
+        } else if (a.d.sold_out) {
+          paint(cfg.founderSeatsTotal || 50);
+          say("The founder seats are gone", "Someone took the last one. Pro is still here at its standard monthly price.");
+        } else if (a.status === 503) {
+          soon();
+        } else {
+          say("Checkout did not open", a.d.error || "Try again in a minute.");
+        }
+      })
+      .catch(function () {
+        opening = false;
+        say("Checkout did not open", "Could not reach haltdog.com. Try again in a minute.");
+      });
+  }
+
+  function say(title, body) {
+    var site = window.HaltdogSite;
+    if (site && site.dialog) site.dialog({ title: title, body: body, actions: [{ label: "Close" }] });
+  }
+
   function buy(planKey) {
     if (/^founder/.test(planKey) && foundersGone) planKey = "proMonthly";  // a page opened before the last seat went
     var priceId = (cfg.prices || {})[planKey];
-    if (!ready || !priceId) {
+    var stripe = cfg.paymentProvider === "stripe";
+    if (!stripe && (!ready || !priceId)) {
       soon();
       return;
     }
@@ -74,6 +110,10 @@
       nonce = Array.prototype.map.call(r, function (b) { return ("0" + b.toString(16)).slice(-2); }).join("");
       sessionStorage.setItem("hd_nonce", nonce);
     } catch (e) { /* no storage: the page shows the key to its order id alone */ }
+    if (stripe) {
+      buyWithStripe(planKey, nonce);
+      return;
+    }
     window.Paddle.Checkout.open({
       items: [{ priceId: priceId, quantity: 1 }],
       customData: keyEmail({ plan: planKey, source: "website", nonce: nonce }),
@@ -88,22 +128,22 @@
   }
 
   var foundersGone = false;
-  function seats() {
+  function paint(taken) {
     var total = cfg.founderSeatsTotal || 50;
-    var paint = function (taken) {
-      taken = Math.max(0, Math.min(total, taken | 0));
-      var left = total - taken;
-      foundersGone = left === 0;
-      document.querySelectorAll("[data-seats-left]").forEach(function (el) { el.textContent = String(left); });
-      document.querySelectorAll("[data-seats-word]").forEach(function (el) { el.textContent = left === 1 ? "seat" : "seats"; });
-      document.querySelectorAll("[data-seats-bar]").forEach(function (el) { el.style.width = (100 * taken / total).toFixed(1) + "%"; });
-      // D3-P1-11: once the founder seats are gone, Pro is offered at its standard monthly price instead
-      var gone = left === 0;
-      document.querySelectorAll("[data-founder-only]").forEach(function (el) { el.hidden = gone; });
-      document.querySelectorAll("[data-after-founders]").forEach(function (el) { el.hidden = !gone; });
-      document.querySelectorAll("[data-pro-name]").forEach(function (el) { el.textContent = gone ? "Pro" : "Pro · Founder"; });
-      document.querySelectorAll("[data-buy^='founder']").forEach(function (b) { b.disabled = gone; });
-    };
+    taken = Math.max(0, Math.min(total, taken | 0));
+    var left = total - taken;
+    foundersGone = left === 0;
+    document.querySelectorAll("[data-seats-left]").forEach(function (el) { el.textContent = String(left); });
+    document.querySelectorAll("[data-seats-word]").forEach(function (el) { el.textContent = left === 1 ? "seat" : "seats"; });
+    document.querySelectorAll("[data-seats-bar]").forEach(function (el) { el.style.width = (100 * taken / total).toFixed(1) + "%"; });
+    // D3-P1-11: once the founder seats are gone, Pro is offered at its standard monthly price instead
+    var gone = left === 0;
+    document.querySelectorAll("[data-founder-only]").forEach(function (el) { el.hidden = gone; });
+    document.querySelectorAll("[data-after-founders]").forEach(function (el) { el.hidden = !gone; });
+    document.querySelectorAll("[data-pro-name]").forEach(function (el) { el.textContent = gone ? "Pro" : "Pro · Founder"; });
+    document.querySelectorAll("[data-buy^='founder']").forEach(function (b) { b.disabled = gone; });
+  }
+  function seats() {
     paint(cfg.founderSeatsTaken || 0);
     fetch("/api/founder-seats", { headers: { accept: "application/json" } })
       .then(function (r) { return r.ok ? r.json() : null; })

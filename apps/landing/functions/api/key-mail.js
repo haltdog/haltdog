@@ -23,6 +23,11 @@ const MAIL_KEPT_S = 400 * MAIL_DAY;
 export const RESENDS_PER_DAY = 5;
 const EMAIL_SHAPE = /^[^\s@<>"',;:]{1,64}@[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?)+$/;
 
+/** An order id: Paddle's transaction (txn_…) or Stripe's Checkout Session (cs_live_…). */
+export function isOrderId(text) {
+  return /^(?:txn_[a-z0-9]{10,60}|cs_(?:live|test)_[A-Za-z0-9]{10,120})$/.test(text);
+}
+
 /** A plain address in lower case, or "" when it isn't one. */
 export function normEmail(text) {
   const s = String(text || "").trim().toLowerCase();
@@ -52,7 +57,9 @@ function keyText(key, txn) {
     "the email you paid with. Keep the key somewhere safe, such as your password manager.",
     "",
     "Haltdog · LEAF GLOW PTY LTD · support@haltdog.com",
-    "Payments are processed by Paddle.com, our Merchant of Record.",
+    txn.startsWith("cs_")
+      ? "Sold through Link, Stripe's Merchant of Record service."
+      : "Payments are processed by Paddle.com, our Merchant of Record.",
   ].join("\n");
 }
 
@@ -123,7 +130,7 @@ export async function mailNewKey(evt, key, env) {
   if (await kv.get(`lic-mailed:${txn}`)) return 0; // once per order, also when Paddle sends the event again
   await kv.put(`lic-mailed:${txn}`, "1", { expirationTtl: MAIL_KEPT_S });
   const ctm = String(d.customer_id || "");
-  const buyer = (ctm && (await kv.get(`cust-mail:${ctm}`))) || (await paddleCustomerEmail(ctm, env));
+  const buyer = normEmail(d.buyer_email) || (ctm && (await kv.get(`cust-mail:${ctm}`))) || (await paddleCustomerEmail(ctm, env));
   const extra = normEmail(d.custom_data && d.custom_data.key_email);
   // the receipt shows Paddle's invoice number; /resend accepts it as well as the order id
   const inv = String(d.invoice_number || "");
@@ -153,9 +160,9 @@ export async function resendKey(request, env, newestKey = async (key) => key) {
   } catch { /* empty */ }
   const order = String(b.txn || "").trim();
   const email = normEmail(b.email);
-  const isTxn = /^txn_[a-z0-9]{10,60}$/.test(order);
+  const isTxn = isOrderId(order);
   if (!isTxn && !/^[0-9]{2,8}-[0-9]{2,12}$/.test(order)) {
-    return mailReply({ error: "That is not a Paddle order number (txn_…) or invoice number (such as 325-10566)." }, 400);
+    return mailReply({ error: "That is not an order number (it starts with txn_ or cs_) or a Paddle invoice number (such as 325-10566)." }, 400);
   }
   if (!email) return mailReply({ error: "That is not an email address." }, 400);
   const kv = env.HALTDOG_KV;
