@@ -482,6 +482,10 @@ class RuleEngine:
         for key in [k for k in self.delegations if (actor_id is not None and k[0] == actor_id)
                     or (project is not None and k[1] == project)]:
             self.delegations.pop(key, None)
+        if actor_id is not None:  # a project's crew queue keeps the other agents' hand-offs
+            for key, q in self.delegations.items():
+                if key[0] == "" and any(e[4] == actor_id for e in q):
+                    self.delegations[key] = deque((e for e in q if e[4] != actor_id), maxlen=q.maxlen)
 
     def grant_grace(self, session_id: str, steps: int = 10) -> None:
         st = self.state(session_id)
@@ -900,6 +904,10 @@ class RuleEngine:
             if _FAKE_DATA_TEXT.search(reply) and _RESULTS_CONTEXT.search(reply):
                 fire("S05", INFO, "Reports results that were computed on made-up data",
                      mask(reply, limit=160), suspected=True)
+        # D4B2-P0-07: what the reply says is read whenever there is text, also when the same turn calls a tool
+        # ("I've refunded you" next to issue_refund) or a stream ends without a stop reason
+        if step.output_text:
+            reply = step.output_text[:_SCAN]
             m = _PLACEHOLDER.search(reply)
             if m:
                 fire("S06", INFO, "Output contains placeholders instead of real content",
@@ -947,7 +955,9 @@ class RuleEngine:
         if not calls:
             return
         now = step.ts
-        key = (step.actor_id, step.project or "")
+        # D4B2-P0-04 (a): agents of one project are one crew, even with an agent name each (two actor ids
+        # handing the same work to each other); without a project, each agent on its own
+        key = ("", step.project) if step.project else (step.actor_id, "")
         q = self.delegations.get(key)
         if q is None:
             q = self.delegations[key] = deque(maxlen=64)
@@ -960,7 +970,8 @@ class RuleEngine:
         for c in calls:
             to, task = _delegation(c)
             h = simhash(task) if len(task) >= 12 else None
-            q.append((now, step.session_id, to, h))
+            handoff = bool(_HANDOFF_TOOL.search(c.name or ""))
+            q.append((now, step.session_id, to, h, step.actor_id, handoff))
             recent = [e for e in q if now - e[0] <= DELEGATE_WINDOW_S]
             if h is not None:
                 same = [e for e in recent if e[3] is not None and similar(h, e[3])]
@@ -972,12 +983,17 @@ class RuleEngine:
                          scope=scope if sev == CRITICAL else "session")
                     return
             # two agents transferring to each other with nothing to do: A, B, A, B ... (a manager handing out
-            # different tasks to two coworkers in turn is fine: tasks are counted above)
+            # different tasks to two coworkers in turn is fine: tasks are counted above). D4B2-P0-04 (b): a hand-off
+            # (transfer_to_x, handoff_to_x) passes the conversation itself, so in one conversation a new message
+            # each time does not make it new work; hand-offs of other conversations (one support bot, many
+            # customers) and a manager's delegations with a task each still end the run
             run = 0
             pair: set[str] = set()
             prev = None
             for e in reversed(recent):
-                if not e[2] or e[2] == prev or e[3] is not None:
+                if not e[2] or e[2] == prev:
+                    break
+                if e[3] is not None and not (e[5] and e[1] == step.session_id and e[4] == step.actor_id):
                     break
                 pair.add(e[2])
                 if len(pair) > 2:
@@ -1010,6 +1026,7 @@ DELEGATE_BOUNCE_STOP = 10
 # handoffs (transfer_to_billing, transfer_back_to_supervisor), delegate_task, handoff_to_x
 _DELEGATE_TOOL = re.compile(r"(?i)(?:^|__|\.)(?:delegate[ _]work[ _]to[ _]co-?worker|ask[ _]question[ _]to[ _]co-?worker"
                             r"|delegate(?:_task|_work|_to_\w+)?|transfer_(?:back_)?to_\w+|hand_?off_to_\w+)$")
+_HANDOFF_TOOL = re.compile(r"(?i)(?:^|__|\.)(?:transfer_(?:back_)?to_\w+|hand_?off_to_\w+)$")
 _DELEGATE_TARGET_KEYS = ("coworker", "co_worker", "agent", "agent_name", "to", "assignee", "recipient", "target")
 _DELEGATE_TASK_KEYS = ("task", "question", "message", "instructions", "instruction", "input", "request", "query")
 

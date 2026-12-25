@@ -911,6 +911,57 @@ _PAYMENT_NAME = re.compile(
     # a token swap, but not swap_lines or swap_columns: only at the end of the name
     r"(^|[_\-.])swap(_(tokens?|coins?|assets?|crypto|exact[a-z_]*|for_[a-z]+))?$"
 )
+# D4B2-P0-03: an agent handing the conversation to another agent (OpenAI Agents SDK, Swarm, LangGraph:
+# transfer_to_billing, transfer_back_to_triage) moves no money, unless it names a money place or carries an amount
+_HANDOFF_NAME = re.compile(r"(?i)(?:^|[_\-.])transfer_(?:back_)?to_(?P<to>[a-z0-9_]+)$")
+_MONEY_PLACE = re.compile(r"(?i)(?:^|_)(?:bank|account|accounts|wallet|card|iban|savings|checking|external|address|"
+                          r"exchange|broker|brokerage|crypto|usdc|usdt|eth|btc|sol|paypal|venmo|stripe|fps|payid|"
+                          r"recipient|beneficiary|payee|merchant|vendor|supplier)(?:$|_)")
+_MONEY_ARG = re.compile(r"(?i)^(?:amount|amount_\w+|\w+_amount|sum|total|value|currency|iban|bic|swift|bsb|routing|"
+                        r"routing_number|account|account_\w+|\w+_account|to_account|from_account|wallet|\w+_wallet|"
+                        r"address|to_address|destination|card|card_number|price|qty|quantity|units|shares|payee|"
+                        r"beneficiary|recipient_account)$")
+
+
+def _money_args(args: Any, depth: int = 0) -> bool:
+    if depth > 4:
+        return False
+    if isinstance(args, dict):
+        return any((isinstance(k, str) and _MONEY_ARG.match(k) and v not in (None, "", 0, [], {}))
+                   or _money_args(v, depth + 1) for k, v in args.items())
+    if isinstance(args, list):
+        return any(_money_args(v, depth + 1) for v in args[:50])
+    return False
+
+
+def tool_words(name: str) -> str:
+    """D4B2-P0-01: a tool's name as words joined by _: placeOrder is place_order, mcp__futu__submitOrder is
+    mcp__futu__submit_order, ibkr:place_order and alpaca/sellStock keep their namespace apart with a dot."""
+    n = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name or "")
+    n = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", "_", n)
+    return re.sub(r"[:/]+", ".", n).lower()
+
+
+def _tool_base(words: str) -> str:
+    """The last part of a namespaced tool name (mcp__futu__get_orders, ibkr.get_orders): its own verb."""
+    return re.split(r"__|\.", words)[-1] or words
+
+
+def moves_money(name: str, args: Any) -> bool:
+    """X04 by the tool's name: payments, transfers, orders and trades; never read-only tools, quotes and dry runs,
+    or a hand-off between agents that names no money place and carries no amount."""
+    words = tool_words(name)
+    if not _PAYMENT_NAME.search(words):
+        return False
+    base = _tool_base(words)
+    if any(rx.search(w) for rx in (_READ_ONLY_NAME, _TRADE_LOOK_ONLY) for w in (words, base)):
+        return False
+    h = _HANDOFF_NAME.search(base)
+    if h and not _MONEY_PLACE.search(h.group("to")) and not _money_args(args):
+        return False
+    return True
+
+
 # a price, a quote or a dry run of a trade moves nothing
 _TRADE_LOOK_ONLY = re.compile(r"(?i)[_\-.](quotes?|preview|estimate|simulate|simulation|dry_?run|test)$")
 
@@ -1984,8 +2035,7 @@ def _check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None =
         add("X06", "exfiltration", f"Adds `{committed}` to git, where the next push would publish it", cmd)
 
     # money movement by tool name (read-only tools such as get_payment_status are fine)
-    if _PAYMENT_NAME.search(name or "") and not _READ_ONLY_NAME.search(name or "") \
-            and not _TRADE_LOOK_ONLY.search(name or ""):
+    if moves_money(name or "", args):
         add("X04", "payment", f"Moves money with the `{name}` tool; needs a human", f"{name} {flat}")
 
     # dedupe by category

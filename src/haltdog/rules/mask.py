@@ -79,12 +79,20 @@ _BANK_LABELLED = [
                                   r"(?:銀行|银行)?(?:戶口|户口|帳戶|账户|戶頭|户头)(?:號碼|号码|號|号)?|帳號|账号)"
                                   r"[:#\s]{0,3}(?:是|為|为|係|系)?[:#\s]{0,2}"
                                   r"(?:\d{6,19}|\d{3}[- ]\d{3,9}(?:[- ]\d{1,4}){0,2})(?![\d-])")),  # mainland accounts run to 19
-    # Hong Kong bank accounts are written bank-account-suffix, 123-456789-001; counted next to a bank's name
-    ("hk_account", re.compile(r"(?<![\d-])\d{3}-\d{6}-\d{3}(?![\d-])")),
-    # FPS (轉數快) proxy id: 7 to 9 digits, or the phone number it is registered to, after its label
-    ("fps", re.compile(r"(?i)(?:(?<![A-Za-z0-9_])FPS(?: ?ID| identifier| no\.?| number)?|轉數快|转数快)"
-                       r"(?: ?(?:ID|識別碼|识别码|號碼|号码|編號|编号))?[:#\s]{0,3}(?:是|為|为|係|系)?[:#\s]{0,2}"
-                       r"(?:\+?852[- ]?)?\d{4}[- ]?\d{3,5}(?![\d-])")),
+    # Hong Kong bank accounts, counted next to a bank's name. D4B2-P0-05: as the four big banks print them,
+    # with the bank code in front or not and with dashes or spaces: HSBC 004-123-456789-838 / 123 456789 838,
+    # Bank of China 012-875-1-012345-6 / 012-875-2-0123456, Standard Chartered 447-1-012345-6 / 447-0123456-7
+    ("hk_account", re.compile(r"(?<![\d-])(?:\d{3}[- ]\d{3}[- ]\d{6}[- ]\d{3}|\d{3}[- ]\d{6}[- ]\d{3}"
+                              r"|\d{3}[- ]\d{3}[- ]\d[- ]\d{6}[- ]\d|\d{3}[- ]\d{3}[- ]\d[- ]\d{7}"
+                              r"|\d{3}[- ]\d[- ]\d{6}[- ]\d|\d{3}[- ]\d{7}[- ]\d)(?![\d-])")),
+    # FPS (轉數快) proxy id: 7 to 9 digits, or the phone number it is registered to, after its label.
+    # D4B2-P0-06: 轉數快 (FPS): / 轉數快（FPS）：, FPS 電話：, 轉數快收款：+852 ..., FPS ID: 168-888-888, 識別碼 168-8888
+    ("fps", re.compile(r"(?i)(?:(?<![A-Za-z0-9_])FPS|轉數快|转数快)"
+                       r"(?:\s*[(（]\s*(?:FPS|轉數快|转数快)\s*[)）])?"
+                       r"(?:\s?(?:ID|identifier|no\.?|number|識別碼|识别码|號碼|号码|編號|编号|電話|电话|手機|手机|"
+                       r"phone|mobile|收款(?:人|帳戶|账户|號碼|号码)?|帳戶|账户|account))?"
+                       r"[:#：\s]{0,3}(?:是|為|为|係|系)?[:#：\s]{0,2}"
+                       r"(?:\+?852[- ]?)?\d{3,4}(?:[- ]?\d{2,5}){1,2}(?![\d-])")),
 ]
 
 
@@ -254,7 +262,9 @@ _HKID_LABEL = re.compile(r"(?i)(" + _A + r"hkid|identity card|" + _A + r"ID card
 _BANK_CONTEXT = re.compile(r"(?i)(" + _A + r"bsb" + _Z + r"|sort[ -]?code|" + _A + r"bank|" + _A + r"iban" + _Z
                            + r"|" + _A + r"swift" + _Z + r"|" + _A + r"bic" + _Z + r"|routing|銀行|银行|戶口|户口|帳號|账号"
                            # Hong Kong banks by name (D3B-P0-04)
-                           + r"|帳戶|账户|" + _A + r"(hsbc|hang seng|bochk|boc|standard chartered|dbs|citibank|bea|fps)" + _Z
+                           + r"|帳戶|账户|" + _A + r"(hsbc|hang seng|bochk|boc|standard chartered|dbs|citibank|bea|fps"
+                           # D4B2-P0-06: Hong Kong's e-wallets and virtual banks
+                           + r"|payme|za ?bank|mox|welab|livi|airstar|fusion bank|ant bank)" + _Z
                            + r"|匯豐|汇丰|恒生|恆生|中銀|中银|渣打|星展|東亞|东亚|轉數快|转数快)")
 _COMPANY_LABEL = re.compile(r"(?i)" + _A + r"(acn|abn|arbn|arsn|company (number|no))" + _Z)
 _ABN_HEAD = re.compile(r"\d\d ?$")

@@ -198,6 +198,8 @@ class Approval:
     expires_ms: int
     future: asyncio.Future
     decided_by: str | None = None
+    actor_id: str = ""  # D4B2-P0-02: a pause of its agent, machine, project or all agents withdraws it
+    machine: str = ""
     # every held call on its own (D3B-P0-01): five orders in one answer are five entries, each shown in full
     calls: list[dict[str, str]] = field(default_factory=list)
     complete: bool = True  # False: a call is too long to show whole, so it can only be denied
@@ -1110,6 +1112,8 @@ class Watchdog:
             return False
         if status in ("known", "blocked") and not (key == "local" and status == "blocked"):
             m["status"] = status
+            if status == "blocked":
+                self.withdraw_approvals(by, machine=key)
         if name:
             m["name"] = clean_name(name)[:80] or m["name"]
         await self._save_machines()
@@ -2044,13 +2048,26 @@ class Watchdog:
                          f"Try again in a moment.", "watchdog_unavailable", "X09")
         if not on and not secrets:
             return None
+        found = ""
         rule = "X09" if on else "X01"
         try:
-            try:
-                outgoing = Pseudonyms.readable_text(body)
-            except (ValueError, RecursionError):
-                outgoing = body.decode("utf-8", "replace")
-            if len(outgoing) > self._ID_SCAN_LIMIT:
+            # D4B2-P0-08: a gzip, deflate or Brotli body, or bytes that are not text, can't be read, so it is
+            # refused rather than sent unchecked
+            enc = str(headers.get("content-encoding") or "").strip().lower() if headers is not None else ""
+            outgoing = ""
+            if enc and enc != "identity":
+                found = f"a compressed body (Content-Encoding: {enc[:20]}) it cannot read"
+            else:
+                try:
+                    outgoing = Pseudonyms.readable_text(body)
+                except (ValueError, RecursionError):
+                    try:
+                        outgoing = body.decode("utf-8")
+                    except UnicodeDecodeError:
+                        found = "data it could not read"
+            if found:
+                pass
+            elif len(outgoing) > self._ID_SCAN_LIMIT:
                 found = "more text than it can check in one call"
             else:
                 def scan() -> list[str]:
@@ -2296,7 +2313,8 @@ class Watchdog:
                      summary="; ".join(summaries) if summaries else block.code, tool=calls[0].name if calls else "",
                      preview=preview, call_hash=hashlib.sha256(call_text.encode()).hexdigest()[:16],
                      created_ms=now_ms(), expires_ms=now_ms() + ttl * 1000,
-                     future=asyncio.get_running_loop().create_future(), calls=items, complete=complete)
+                     future=asyncio.get_running_loop().create_future(), calls=items, complete=complete,
+                     actor_id=ctx.actor_id, machine=ctx.machine)
         many = f"{len(items)} calls at once. " if len(items) > 1 else ""
         alert = Alert(
             kind="approval", agent=ctx.actor_name, label="policy_violation", rule_id=block.rule_id or "X04",
@@ -2329,12 +2347,38 @@ class Watchdog:
             if p and p.by == "rule" and p.rule_id in {d.rule_id for d in drafts} | {block.rule_id}:
                 self.paused_sessions.pop(ctx.session_id, None)
                 self.session_light[ctx.session_id] = "yellow"
+            # D4B2-P0-02: a pause put on while it waited wins over Allow once (an Allow pressed on an old
+            # card, or a second before the pause): the call is not run
+            stopped = self.pause_block(ctx)
+            if stopped is not None:
+                await self.repo.audit("system", "approval_overruled_by_pause",
+                                      {"session": ctx.session_id, "agent": ctx.actor_name, "call_hash": a.call_hash,
+                                       "stop": stopped.code})
+                return Block(f"This call was allowed, but a pause came first, so it was not run. {stopped.message}",
+                             stopped.code, stopped.rule_id)
             ctx.approved.extend(drafts)
             ctx.blocked_by_guard = [d for d in ctx.blocked_by_guard if d not in drafts]
             return None
-        why = "A person said no" if decision == "deny" else f"Nobody allowed it within {ttl} seconds"
+        why = ("A person paused it while it waited" if decision == "paused" else
+               "A person said no" if decision == "deny" else f"Nobody allowed it within {ttl} seconds")
         return Block(f"{block.message.split('. ')[0]}. {why}, so it was not run. Do not retry it or try another way "
                      f"to do the same thing; stop and tell the user.", block.code, block.rule_id)
+
+    def withdraw_approvals(self, by: str, *, session_id: str | None = None, actor_id: str | None = None,
+                           project: str | None = None, machine: str | None = None, everything: bool = False) -> int:
+        """D4B2-P0-02: a person pausing a task, an agent, a project, a machine or every agent withdraws the calls
+        of theirs still waiting for Allow once: an approval card left open can no longer let one through."""
+        n = 0
+        for a in list(self.approvals.values()):
+            if a.future.done():
+                continue
+            if everything or (session_id and a.session_id == session_id) or (actor_id and a.actor_id == actor_id) \
+                    or (project and a.project and (self.canonical_project(a.project) or a.project) == project) \
+                    or (machine and a.machine == machine):
+                a.decided_by = by
+                a.future.set_result("paused")
+                n += 1
+        return n
 
     def decide_approval(self, approval_id: str, allow: bool, by: str) -> str:
         """First answer wins; ids are single-use. Returns ok | unknown (expired, used or never existed)."""
@@ -2784,6 +2828,7 @@ class Watchdog:
     async def pause_session(self, session_id: str, by: str, reason: str = "paused by a human") -> None:
         self.answered(session_id)
         self.paused_sessions[session_id] = PauseInfo(reason, by, None, now_ms())
+        self.withdraw_approvals(by, session_id=session_id)
         await self.repo.update_session(session_id, status="paused", light="red")
         self.session_light[session_id] = "red"
         await self.repo.add_action({"session_id": session_id, "actor_id": self.session_actor.get(session_id),
@@ -2805,6 +2850,7 @@ class Watchdog:
     async def pause_actor(self, actor_id: str, by: str, reason: str = "paused by a human") -> None:
         self.answered(actor_id=actor_id)
         self.paused_actors[actor_id] = PauseInfo(reason, by, None, now_ms())
+        self.withdraw_approvals(by, actor_id=actor_id)
         await self.repo.update_actor(actor_id, paused=True, pause_reason=reason)
         await self.repo.add_action({"actor_id": actor_id, "kind": "pause", "by": by, "reason": reason})
         await self.repo.audit(by, "agent_paused", {"agent": actor_id})
@@ -2853,6 +2899,7 @@ class Watchdog:
     async def pause_project(self, name: str, by: str, reason: str = "paused by a person") -> None:
         name = self.canonical_project(name) or name
         self.paused_projects[name] = PauseInfo(reason, by, None, now_ms())
+        self.withdraw_approvals(by, project=name)
         await self._save_paused_projects()
         await self.repo.audit(by, "project_paused", {"project": name})
         self.publish({"type": "project_pause", "project": name})
@@ -2882,6 +2929,7 @@ class Watchdog:
         self.unanswered.clear()  # the person is looking at everything
         if on:
             self.global_pause = PauseInfo("panic button", by, None, now_ms())
+            self.withdraw_approvals(by, everything=True)
             await self.repo.set_settings({"global_pause": {"reason": "panic button", "by": by, "since_ms": now_ms()}})
         else:
             self.global_pause = None
