@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Add-ons can add controls of their own.** Four lists on the Watchdog, described in `haltdog/addons.py`: keys only the
+  add-on knows, swapped for the provider's own before a call goes on; daily budgets that several agents or projects
+  spend from together, calls on their way included; word of what each call cost; and a say in whether one person's
+  Allow once is enough. None can loosen a rule or a budget of Haltdog's own, and a key check that fails refuses the call.
+- **Add-ons can open one address of their own** to other computers on the network (`add_open_path`); the add-on checks
+  who is calling.
+
+### Changed
+
+- The benchmark reports live in `docs/benchmarks`, with 0.4.0's numbers.
+
+### Fixed
+
+- Setup ends the reason a provider can't be reached with one full stop, not two.
+
 ## 0.4.0 (2026-12-25)
 
 ### Added
