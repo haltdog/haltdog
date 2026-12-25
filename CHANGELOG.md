@@ -43,6 +43,25 @@
 - **`haltdog open`** opens the dashboard unlocked for changes, with a one-time link (10 minutes, single use) that
   goes straight to your browser. Or paste the key from the `api-token` file into the dashboard's unlock box. An
   unlocked browser stays so for 30 days, also after a restart.
+- **Set up an agent before its first call** (R2-03). Agents > Add an agent gives a support bot its customer reply,
+  per-customer budget and limits before it has called once, with the header or address to give it
+  (`POST /api/v1/agents`). Until it calls it shows "Waiting for its first call"; its first call takes over the tool
+  and machine. Limits on the agent sheet, the project budget and Settings are typed in the currency shown (A$ at
+  your own rate) and kept in US$. A "For IT" fold under the customer reply says what the bot is told.
+- **Token budget, token rate and compaction loops** (R2-04). B07 stops a task past 50 million tokens (cache reads
+  included, and shown) and warns at 80%; B08 warns above 10 million tokens a minute and stops at twice that, with an
+  optional calls-a-minute stop; L03 stops a task that compacts its context twice without real progress in between
+  (a change, better tests, a new instruction or new output, not reading the same files again). All three are
+  settings and agent settings.
+- **The client project in the address** (R2-05). `/as/<agent>/project/<project>/<provider>/...` for tools that
+  send no headers; a header the tool does send wins.
+- **See what Protect would stop before you turn it on** (R2-05). Switching from Watch only to Protect first shows
+  what it would have stopped in the last 7 days, by rule and agent (the hook's records too); agents and rules set to
+  Watch only on their own are counted apart. `GET /api/v1/protect-preview?days=7`.
+- **Team invite codes** (R2-05). On a Haltdog started with `--lan`, Settings > Other computers makes a code that lets
+  a set number of computers join until a date: `npx haltdog join --invite HD-XXXX-XXXX-XXXX`. Only a hash of it is
+  kept. Withdrawing it blocks the computers that joined with it, also under the name their agents' calls carry.
+  The agent office and Settings show how many of the expected computers were active in the last hour.
 
 ### Changed
 
