@@ -511,7 +511,7 @@
   Unrestricted`. `curl ... | python3 -c '...json...'` (reading a download as data) is no longer refused.
 - `scripts/benchmark_golden.py` reports precision and p99 and writes Markdown (`--md`); new
   `scripts/bench_concurrency.py` measures 1 to 125 agents at once, Panic during streams, a paused agent and a
-  shared-budget burst. Reports are in `docs/dataroom/benchmarks/`.
+  shared-budget burst. Reports are in `docs/benchmarks/`.
 - **Windsurf** is wired by `haltdog setup` (Cascade hooks for commands, files it reads and MCP calls), checked by
   the self-check and the test signal, and taken out by `--undo`.
 
