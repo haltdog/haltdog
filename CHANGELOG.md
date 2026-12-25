@@ -16,6 +16,10 @@
   `guarded_tools` match as `mcp__<name>__<tool>`; Watch only records and lets it through; `--print-config` prints
   the `mcpServers` entry. What it and the adapters refuse shows in the dashboard as "MCP servers" and "Agent
   frameworks".
+- **`haltdog db migrate sqlite-to-postgres --to URL`** (G3) copies an existing Haltdog's database to an empty
+  Postgres (or another SQLite file), read in one snapshot, and checks the audit chain on both ends: the source must
+  verify from its first record, and the target must hold the same records ending on the same hash. Postgres's
+  record counter is moved past the copied records. The source is only read.
 
 ## 0.3.3 (2026-12-25)
 

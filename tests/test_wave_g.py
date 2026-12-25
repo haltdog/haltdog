@@ -397,3 +397,96 @@ def test_hook_source_label_reaches_the_dashboard_names():
     from haltdog.core import Watchdog
 
     assert Watchdog.HOOK_TOOLS["mcp"] == "MCP servers" and Watchdog.HOOK_TOOLS["sdk"] == "Agent frameworks"
+
+
+# ------------------------------------------------------------------------------------------------ db migrate (G3)
+from haltdog.store import migrate as dbm  # noqa: E402
+from haltdog.store.repository import SqlRepository  # noqa: E402
+
+
+def make_source(path: Path, records: int = 5) -> None:
+    async def fill():
+        repo = SqlRepository(dbm.as_url(str(path)))
+        await repo.init()
+        await repo.upsert_actor("a1", "Support bot", tool="api")
+        await repo.upsert_session("s1", "a1", started_ms=1, last_ms=2)
+        await repo.set_settings({"mode": "enforce", "daily_budget_usd": 5})
+        for i in range(records):
+            await repo.audit("dashboard", "settings_changed", {"i": i, "text": "預算 ünïcode"})
+        await repo.close()
+
+    asyncio.run(fill())
+
+
+def test_db_migrate_copies_everything_and_keeps_the_chain(tmp_path):
+    src, dst = tmp_path / "src.db", tmp_path / "dst.db"
+    make_source(src, records=2500)  # more than one batch
+    seen = []
+    report = asyncio.run(dbm.migrate(str(src), str(dst), progress=lambda t, n: seen.append((t, n))))
+    assert report["audit"]["records"] == 2500 and report["audit"]["verified"] is True
+    assert report["tables"]["audit_log"] == 2500 and report["tables"]["actors"] == 1 and report["tables"]["sessions"] == 1
+    assert ("audit_log", 2000) in seen
+
+    async def read():
+        repo = SqlRepository(dbm.as_url(str(dst)))
+        await repo.init()
+        ok = await repo.verify_audit_chain()
+        rows = await repo.audit_rows()
+        settings = await repo.get_settings()
+        await repo.audit("cli", "after_move", {})  # the next record follows on from the copied ones
+        ok_after = await repo.verify_audit_chain()
+        last = (await repo.audit_rows())[-1]
+        await repo.close()
+        return ok, rows, settings, ok_after, last
+
+    ok, rows, settings, ok_after, last = asyncio.run(read())
+    assert ok and ok_after and rows[-1]["hash"] == report["audit"]["head"]["hash"]
+    assert rows[0]["detail"] == {"i": 0, "text": "預算 ünïcode"} and settings["mode"] == "enforce"
+    assert last["seq"] == 2501 and last["prev_hash"] == rows[-1]["hash"]
+
+
+def test_db_migrate_refuses_a_target_with_data_and_a_broken_source(tmp_path):
+    src, dst = tmp_path / "src.db", tmp_path / "dst.db"
+    make_source(src)
+    make_source(dst, records=1)
+    with pytest.raises(dbm.MigrateError, match="already holds data"):
+        asyncio.run(dbm.migrate(str(src), str(dst)))
+    with pytest.raises(dbm.MigrateError, match="same database"):
+        asyncio.run(dbm.migrate(str(src), str(src)))
+    with pytest.raises(dbm.MigrateError, match="no Haltdog database"):
+        asyncio.run(dbm.migrate(str(tmp_path / "missing.db"), str(tmp_path / "x.db")))
+    import sqlite3
+
+    con = sqlite3.connect(src)
+    con.execute("UPDATE audit_log SET detail = '{\"i\": 99}' WHERE seq = 3")
+    con.commit()
+    con.close()
+    with pytest.raises(dbm.MigrateError, match="record #3 was changed"):
+        asyncio.run(dbm.migrate(str(src), str(tmp_path / "fresh.db")))
+    assert not (tmp_path / "fresh.db").exists() or sqlite3.connect(tmp_path / "fresh.db").execute(
+        "SELECT COUNT(*) FROM audit_log").fetchone()[0] == 0
+
+
+def test_db_migrate_cli(tmp_path, capsys):
+    src, dst = tmp_path / "src.db", tmp_path / "dst.db"
+    make_source(src, records=3)
+    from haltdog.__main__ import main as cli
+
+    with pytest.raises(SystemExit) as exc:
+        cli(["db", "migrate", "sqlite-to-postgres", "--from", str(src), "--to", str(dst)])
+    assert exc.value.code == 0
+    out = capsys.readouterr().out
+    assert "Audit log: 3 records, chain verified on both ends" in out and "database_url" in out
+    with pytest.raises(SystemExit) as exc:
+        cli(["db", "migrate", "--from", str(src), "--to", str(dst), "--json"])
+    assert exc.value.code == 1 and "already holds data" in capsys.readouterr().err
+    with pytest.raises(SystemExit) as exc:
+        cli(["db", "migrate", "mysql-to-mongo", "--to", str(tmp_path / "z.db")])
+    assert exc.value.code == 2
+
+
+def test_db_migrate_addresses():
+    assert dbm.redacted("postgresql+asyncpg://hd:s3cret@db.example.com:5432/haltdog") == \
+        "postgresql+asyncpg://hd:***@db.example.com:5432/haltdog"
+    assert dbm.redacted("postgres://db.example.com/haltdog") == "postgres://db.example.com/haltdog"
+    assert dbm.as_url("postgres://h/db") == "postgres://h/db" and dbm.as_url("/x/y.db") == "sqlite+aiosqlite:////x/y.db"

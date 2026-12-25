@@ -338,6 +338,11 @@ an API Gateway or Lambda URL) is not that service itself, so list yours.
 
 Storage is SQLite in `~/.haltdog/` by default. For Postgres:
 `uv sync --extra postgres` and `HALTDOG_DATABASE_URL=postgresql+asyncpg://user:pass@host/haltdog`.
+`postgres://` and `postgresql://` addresses as hosts give them (Neon, Supabase, Heroku) work too. To move an
+existing Haltdog from its SQLite file to Postgres, keeping every record and the audit chain:
+`haltdog db migrate sqlite-to-postgres --to postgres://user:pass@host/haltdog` copies every table into an empty
+database, checks the audit chain before and after (same records, same last hash), and only reads the source.
+Then set `database_url` and restart.
 
 ## Haltdog Pro
 

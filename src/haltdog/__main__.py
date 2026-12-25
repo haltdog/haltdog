@@ -516,6 +516,14 @@ def main(argv: list[str] | None = None) -> None:
                     help="exit with 1 when B loosens anything (for a pull request check)")
     op = sub.add_parser("open", help="open the dashboard in your browser, unlocked for changes")
     op.add_argument("--print", action="store_true", help="print the one-time link instead of opening it")
+    dbp = sub.add_parser("db", help="database tools: copy Haltdog's database to Postgres")
+    db_sub = dbp.add_subparsers(dest="db_cmd", required=True)
+    dm = db_sub.add_parser("migrate", help="copy every table to another database (SQLite to Postgres), checking "
+                                           "the audit chain on both ends; the target must be empty")
+    dm.add_argument("kind", nargs="?", default="sqlite-to-postgres", help="sqlite-to-postgres (the default)")
+    dm.add_argument("--to", required=True, help="the target: postgres://user:pass@host/db, or a SQLite file")
+    dm.add_argument("--from", dest="source", help="the source (default: this computer's database)")
+    dm.add_argument("--json", action="store_true", help="print the report as JSON")
     wr = sub.add_parser("wrap", help="put Haltdog's guard in front of a local MCP server: "
                                     "haltdog wrap --mcp --name NAME -- <server command>")
     wr.add_argument("--mcp", action="store_true", required=True, help="the program is an MCP server (stdio)")
@@ -537,6 +545,10 @@ def main(argv: list[str] | None = None) -> None:
     if args.cmd == "open":
         _open(args)
         return
+    if args.cmd == "db":
+        from .store.migrate import main as migrate_main
+
+        sys.exit(migrate_main(args))
     if args.cmd == "wrap":
         from .mcpwrap import main as wrap_main
 
