@@ -794,7 +794,7 @@
   now”, “don't delete anything”, “停”, “停止！”, “唔好再做”, “やめて”, “그만해”), the task is paused before that call
   reaches the model, so the stop holds even when the model would carry on, or would only read it after its current
   batch of tool calls. It reads past Claude Code's system reminders and OpenClaw's WhatsApp and Telegram envelope
-  (“[WhatsApp +61... Tue 10:02] Luke: STOP”). A message that asks for something else (“stop the dev server”,
+  (“[WhatsApp +61... Tue 10:02] Sam: STOP”). A message that asks for something else (“stop the dev server”,
   “cancel the order”) is not a stop. The same message sent again after a person resumes the task does not pause it
   again. Support bots (with a customer reply) are left alone, so a customer texting STOP is not their owner.
 - **An alert nobody answers pauses the task** (`alert_timeout_min`, 30 minutes by default, Settings or

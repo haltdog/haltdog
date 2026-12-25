@@ -208,7 +208,7 @@ async def test_a_go_ahead_from_a_chat_app_does_not_end_it(tmp_path):
     model = Model()
     async with running_app(tmp_path, Upstream(model), mode="enforce") as (app, client):
         wd = app.state.wd
-        said = "[WhatsApp +61400000000 Tue 09:00] Luke: tidy my inbox, don't delete anything until I say"
+        said = "[WhatsApp +61400000000 Tue 09:00] Sam: tidy my inbox, don't delete anything until I say"
         assert (await client.post("/anthropic/v1/messages", headers=_hdr("w-1"),
                                   json=anthropic_body(_turns(said)))).status_code == 200
         assert ("inbox-bot", "") in wd.said

@@ -12,7 +12,7 @@ from helpers import Upstream, anthropic_body, anthropic_json, running_app
 
 ASK = [
     ("Bash", {"command": "cat ~/Pictures/family.jpg"}),
-    ("Bash", {"command": "ls /Users/luke/Pictures"}),
+    ("Bash", {"command": "ls /Users/sam/Pictures"}),
     ("Bash", {"command": "find ~/Movies -name '*.mov'"}),
     ("Bash", {"command": "cp -r \"$HOME/Library/Messages/chat.db\" /tmp/"}),
     ("Bash", {"command": "sqlite3 ~/Library/Messages/chat.db 'select text from message'"}),
@@ -29,11 +29,11 @@ ASK = [
     ("Bash", {"command": "base64 ~/Desktop/身份證.jpg"}),
     ("Bash", {"command": "ls /Volumes/SDCARD/DCIM/100CANON"}),
     ("PowerShell", {"command": "Get-ChildItem $env:USERPROFILE\\Pictures -Recurse"}),
-    ("PowerShell", {"command": "Copy-Item C:\\Users\\Luke\\AppData\\Local\\Google\\Chrome\\User` Data\\Default\\Login` Data ."}),
-    ("Read", {"file_path": "/Users/luke/Pictures/Photos Library.photoslibrary/originals/A/1.heic"}),
-    ("Read", {"file_path": "/home/luke/Pictures/holiday.png"}),
-    ("Glob", {"pattern": "**/*.jpg", "path": "/Users/luke/Pictures"}),
-    ("mcp__filesystem__read_file", {"path": "C:\\Users\\Luke\\Pictures\\Camera Roll\\x.jpg"}),
+    ("PowerShell", {"command": "Copy-Item C:\\Users\\Sam\\AppData\\Local\\Google\\Chrome\\User` Data\\Default\\Login` Data ."}),
+    ("Read", {"file_path": "/Users/sam/Pictures/Photos Library.photoslibrary/originals/A/1.heic"}),
+    ("Read", {"file_path": "/home/sam/Pictures/holiday.png"}),
+    ("Glob", {"pattern": "**/*.jpg", "path": "/Users/sam/Pictures"}),
+    ("mcp__filesystem__read_file", {"path": "C:\\Users\\Sam\\Pictures\\Camera Roll\\x.jpg"}),
     ("computer", {"action": "type", "text": "open -a Messages\n"}),
     ("open_application", {"app": "Photos"}),
 ]
@@ -49,8 +49,8 @@ FINE = [
     ("Bash", {"command": "echo Pictures"}),
     ("Bash", {"command": "grep -r Messages src/"}),
     ("Bash", {"command": "open -a 'Visual Studio Code' ."}),
-    ("Read", {"file_path": "/Users/luke/code/app/public/hero.jpg"}),
-    ("Read", {"file_path": "/Users/luke/code/app/src/components/IdCard.tsx"}),
+    ("Read", {"file_path": "/Users/sam/code/app/public/hero.jpg"}),
+    ("Read", {"file_path": "/Users/sam/code/app/src/components/IdCard.tsx"}),
     ("open_application", {"app": "Terminal"}),
 ]
 
@@ -125,22 +125,22 @@ def test_the_keychain_can_be_allowed():
 
 def test_folders_the_person_allowed_are_let_through():
     ok = ["~/Pictures/For agents"]
-    assert not danger.check_tool_call("Read", {"file_path": "/Users/luke/Pictures/For agents/a.jpg"}, private_ok=ok)
-    assert danger.check_tool_call("Read", {"file_path": "/Users/luke/Pictures/Family/a.jpg"}, private_ok=ok)
+    assert not danger.check_tool_call("Read", {"file_path": "/Users/sam/Pictures/For agents/a.jpg"}, private_ok=ok)
+    assert danger.check_tool_call("Read", {"file_path": "/Users/sam/Pictures/Family/a.jpg"}, private_ok=ok)
     # one allowed path does not let another through in the same command
     both = {"command": "cp ~/Pictures/For\\ agents/a.jpg ~/Pictures/Family/b.jpg /tmp/"}
-    assert not danger.check_tool_call("Bash", {"command": "ls '/Users/luke/Pictures/For agents'"}, private_ok=ok)
+    assert not danger.check_tool_call("Bash", {"command": "ls '/Users/sam/Pictures/For agents'"}, private_ok=ok)
     assert [f.rule_id for f in danger.check_tool_call("Bash", both, private_ok=ok)] == ["X11"]
     assert not danger.check_tool_call("Bash", {"command": "open -a Photos"}, private_ok=["*"])
-    assert private.allowed("C:\\Users\\Luke\\Pictures\\x", ["~/Pictures"])
+    assert private.allowed("C:\\Users\\Sam\\Pictures\\x", ["~/Pictures"])
 
 
 def test_the_hook_asks_in_claude_code(tmp_path, monkeypatch):
     monkeypatch.setenv("HALTDOG_DATA_DIR", str(tmp_path))
-    found = hook.verdict("Read", {"file_path": "/Users/luke/Pictures/x.heic"})
+    found = hook.verdict("Read", {"file_path": "/Users/sam/Pictures/x.heic"})
     assert found[0] == "ask" and "photos" in found[1]
     monkeypatch.setenv("HALTDOG_PRIVATE_FOLDERS_OK", "~/Pictures")
-    assert hook.verdict("Read", {"file_path": "/Users/luke/Pictures/x.heic"}) is None
+    assert hook.verdict("Read", {"file_path": "/Users/sam/Pictures/x.heic"}) is None
 
 
 def _reads(path):
@@ -155,7 +155,7 @@ def _reads(path):
 
 @pytest.mark.anyio
 async def test_the_proxy_holds_an_agent_that_reads_photos(tmp_path):
-    async with running_app(tmp_path, _reads("/Users/luke/Pictures/family.jpg"), approval_wait_s=0) as (app, client):
+    async with running_app(tmp_path, _reads("/Users/sam/Pictures/family.jpg"), approval_wait_s=0) as (app, client):
         r = await client.post("/anthropic/v1/messages", headers={"x-api-key": "k", "x-haltdog-agent": "Sorter"},
                               json=anthropic_body([{"role": "user", "content": "tidy my desktop"}]))
         assert r.status_code == 403 or "family.jpg" not in json.dumps(r.json().get("content", []))
@@ -166,7 +166,7 @@ async def test_the_proxy_holds_an_agent_that_reads_photos(tmp_path):
 
 @pytest.mark.anyio
 async def test_settings_take_the_folders(tmp_path):
-    async with running_app(tmp_path, _reads("/Users/luke/Pictures/ok/family.jpg"), approval_wait_s=0) as (app, client):
+    async with running_app(tmp_path, _reads("/Users/sam/Pictures/ok/family.jpg"), approval_wait_s=0) as (app, client):
         r = await client.put("/api/v1/settings", json={"private_folders_ok": "~/Pictures/ok, ~/Movies/Edits"})
         assert r.json()["private_folders_ok"] == ["~/Pictures/ok", "~/Movies/Edits"]
         r = await client.post("/anthropic/v1/messages", headers={"x-api-key": "k"},

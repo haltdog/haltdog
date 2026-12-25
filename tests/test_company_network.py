@@ -19,7 +19,7 @@ from helpers import Upstream, anthropic_body, running_app
 from haltdog import __main__, adapters, hook, net, server, wire
 
 BASE = "http://127.0.0.1:8787"
-PROXY = "http://luke:s3cret@proxy.corp:3128"
+PROXY = "http://sam:s3cret@proxy.corp:3128"
 VARS = ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
         "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE")
 
