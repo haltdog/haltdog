@@ -70,7 +70,7 @@ SETTING_KEYS = {
     "webhook_url", "webhook_secret", "public_url", "offline", "retention_days", "global_pause", "language", "currency",
     "aud_per_usd", "approval_wait_s", "project_daily_budget_usd", "customer_daily_budget_usd", "global_daily_budget_usd", "project_budgets", "guarded_tools", "private_folders_ok",
     "allowed_domains", "personal_id_action", "personal_id_media", "allowed_agents", "allowed_projects", "alert_timeout_min",
-    "share_hide_words", "weekly_report", "timezone", "upstream_breaker", "breaker_failures", "fallback_models",
+    "share_hide_words", "weekly_report", "auto_connect", "timezone", "upstream_breaker", "breaker_failures", "fallback_models",
 }
 
 
@@ -691,6 +691,7 @@ class Watchdog:
 
     # ------------------------------------------------------------------ self-check
     SELFCHECK_S = 6 * 3600
+    DISCOVER_S = 600  # how often it looks whether an agent tool was installed meanwhile
 
     async def _selfcheck_loop(self) -> None:
         await asyncio.sleep(2)  # let start-up finish first
@@ -701,7 +702,26 @@ class Watchdog:
                 raise
             except Exception as e:  # noqa: BLE001 - a self-check must never stop the proxy
                 log.warning("self-check failed to run: %r", e)
-            await asyncio.sleep(self.SELFCHECK_S)
+            due = time.monotonic() + self.SELFCHECK_S
+            while (left := due - time.monotonic()) > 0:
+                await asyncio.sleep(min(left, self.DISCOVER_S))
+                if await self._new_agent_tool():
+                    break
+
+    async def _new_agent_tool(self) -> bool:
+        from . import discover  # noqa: PLC0415
+
+        if not self.settings.auto_connect:
+            return False
+        try:
+            return await asyncio.to_thread(discover.pending, Path(self.settings.data_dir),
+                                           self.selfcheck_home or Path.home(), self._own_address())
+        except Exception as e:  # noqa: BLE001 - looking must never stop the self-check
+            log.warning("looking for new agent tools failed: %r", e)
+            return False
+
+    def _own_address(self) -> str:
+        return f"http://127.0.0.1:{self.settings.port}"
 
     async def run_selfcheck(self, by: str = "system") -> Any:
         """Check the guard and the agents setup connected; alert once for each thing that stopped working."""
@@ -709,7 +729,8 @@ class Watchdog:
 
         data_dir = Path(self.settings.data_dir)
         report = await asyncio.to_thread(selfcheck.run, data_dir, self.selfcheck_home,
-                                         providers=dict(self.settings.providers))
+                                         providers=dict(self.settings.providers),
+                                         connect_to=self._own_address() if self.settings.auto_connect else None)
         self.selfcheck = report
         seen_file = data_dir / "selfcheck.json"
         try:
@@ -763,7 +784,7 @@ class Watchdog:
             log.debug("could not write %s", path, exc_info=True)
 
     HOOK_TOOLS = {"claude": "Claude Code", "cursor": "Cursor", "copilot": "Copilot CLI", "codex": "Codex",
-                  "windsurf": "Windsurf", "mcp": "MCP servers", "sdk": "Agent frameworks"}  # G1: wrap --mcp, adapters
+                  "windsurf": "Windsurf", "codebuddy": "CodeBuddy", "workbuddy": "WorkBuddy", "mcp": "MCP servers", "sdk": "Agent frameworks"}  # G1: wrap --mcp, adapters
 
     async def ingest_hook_shadow(self) -> int:
         """Watch only in the hook (D3-P1-09): what it would have asked about or blocked becomes a watch-only finding

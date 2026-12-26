@@ -536,8 +536,16 @@
         const calls = t.status === "connected" && t.model_calls !== undefined ? `<div class="field-row" style="margin:0 22px"><div class="t"><b>Model calls too</b><small>Budgets, loop stops and your stop need them. Turn this off to use Remote Control in every ${esc(t.tool)} session: its commands are still checked.</small></div><label class="switch"><input type="checkbox" role="switch" data-model-calls="${esc(t.tool)}" aria-label="Model calls too"${t.model_calls ? " checked" : ""}><span class="track"></span></label></div>` : "";
         return `<div class="quiet-row"><span class="grow"><b>${esc(t.tool)}</b> ${status(col, txt)}<br><span class="sub">${esc(said)}</span></span>${act}</div>${calls}`;
       }).join("")}
+      ${onConnectPage ? `<div class="field-row" style="margin:0 22px"><div class="t"><b>Connect new agent tools by itself</b><small>An agent tool you install later is found within 10 minutes and connected without asking. One you take out again stays out.</small></div><label class="switch"><input type="checkbox" role="switch" id="auto-connect" aria-label="Connect new agent tools by itself"${c.auto_connect ? " checked" : ""}><span class="track"></span></label></div>` : ""}
       <p class="sub" style="padding:0 22px 16px">${c.tools.some((t) => t.can_test) ? "A test signal never reaches your AI provider and costs nothing. " : ""}Connect changes that tool's settings file (a copy is kept; <code>haltdog setup --undo</code> puts it back).</p></div>`;
     bindConnect(slot, () => loadConnections(onConnectPage));
+    const auto = $("#auto-connect");
+    if (auto) auto.addEventListener("change", async () => {
+      auto.disabled = true;
+      try { await api("/settings", { method: "PUT", body: { auto_connect: auto.checked } }); toast(auto.checked ? "New agent tools are connected by themselves." : "New agent tools wait for you to connect them."); }
+      catch (e) { toast(String(e.message || e)); }
+      loadConnections(onConnectPage);
+    });
     slot.querySelectorAll("[data-model-calls]").forEach((b) => b.addEventListener("change", async () => {
       const tool = b.dataset.modelCalls, on = b.checked;
       b.disabled = true;
