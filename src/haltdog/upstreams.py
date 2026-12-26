@@ -6,9 +6,11 @@ so Haltdog sends the agent's calls, with the key they carry, exactly where they 
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
+import socket
 from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -20,6 +22,47 @@ if TYPE_CHECKING:
 FILE = "upstreams.json"
 LOOPBACK = {"localhost", "127.0.0.1", "::1"}
 _OWN_MODELS = {11434, 1234}  # the ports of Ollama and LM Studio: models on this computer, with no bill
+# On this computer only ports that model servers and gateways use are taken over by themselves (AUD-27): Ollama, LM
+# Studio, LiteLLM, vLLM, llama.cpp, Claude Code Router, Jan and SGLang. Any other goes under `providers` by hand.
+MODEL_PORTS = _OWN_MODELS | {4000, 8000, 8080, 3456, 1337, 30000}
+# Where clouds hand out a machine's own keys, besides the link-local addresses
+_METADATA = {"metadata", "metadata.google.internal", "metadata.azure.internal", "instance-data",
+             "instance-data.ec2.internal", "100.100.100.200", "168.63.129.16", "192.0.0.192", "fd00:ec2::254"}
+
+
+def _ip(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """The address a host name spells, also as 2852039166, 0xa9fea9fe, 127.1 or an IPv4 inside an IPv6."""
+    host = host.strip("[]").rstrip(".").split("%", 1)[0]
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        if not re.fullmatch(r"(?i)(?:0x[0-9a-f]+|\d+)(?:\.(?:0x[0-9a-f]+|\d+)){0,3}", host):
+            return None
+        try:
+            return ipaddress.IPv4Address(socket.inet_aton(host))
+        except (OSError, ValueError):
+            return None
+    if isinstance(ip, ipaddress.IPv6Address):
+        inner = ip.ipv4_mapped or ip.sixtofour
+        if inner is None and ip in ipaddress.ip_network("64:ff9b::/96"):
+            inner = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+        return inner or ip
+    return ip
+
+
+def on_this_computer(host: str) -> bool:
+    name, ip = host.lower().rstrip("."), _ip(host)
+    return name == "localhost" or name.endswith(".localhost") or bool(ip and ip.is_loopback)
+
+
+def never(host: str) -> bool:
+    """An address no model answers at, and that a proxy must not reach: a cloud's metadata service, link-local,
+    0.0.0.0, multicast (AUD-27)."""
+    ip = _ip(host)
+    if host.lower().rstrip(".") in _METADATA or (ip is not None and str(ip) in _METADATA):
+        return True
+    return ip is not None and (ip.is_link_local or ip.is_unspecified or ip.is_multicast
+                               or (ip.version == 4 and ip.is_reserved))
 
 
 def _plain(url: str) -> str:
@@ -29,11 +72,15 @@ def _plain(url: str) -> str:
 
 def keepable(url: str) -> bool:
     """A plain web address. One with a password or a query in it is not taken over: Haltdog shows its providers'
-    addresses, and could not send the query on."""
+    addresses, and could not send the query on. Nor is one where no model is (``never``), or another port of this
+    computer than a model server's."""
     try:
         parts = urlsplit(url.strip())
-        parts.port  # noqa: B018 - raises for a port that is not one
+        port = parts.port
     except ValueError:
+        return False
+    host = parts.hostname or ""
+    if never(host) or (on_this_computer(host) and port not in MODEL_PORTS):
         return False
     return (parts.scheme.lower() in ("http", "https") and bool(parts.hostname) and "@" not in parts.netloc
             and not parts.query and not parts.fragment and not re.search(r"[\s$<>{}\"']", url.strip()))
@@ -49,7 +96,9 @@ def load(data_dir: Path) -> dict[str, ProviderConfig]:
     out = {}
     for name, row in rows.items() if isinstance(rows, dict) else ():
         try:
-            out[name] = ProviderConfig.model_validate(row)
+            p = ProviderConfig.model_validate(row)
+            if not never(urlsplit(p.base_url).hostname or ""):  # kept by an older version, or written in by hand
+                out[name] = p
         except ValueError:
             continue
     return out
@@ -107,6 +156,18 @@ class Kept:
         self.settings, self.prefixes = settings, prefixes
         self.path = Path(settings.data_dir) / FILE
         self.seen = self._stamp()
+        self.only_here = self._local(load(self.path.parent))
+
+    @staticmethod
+    def _local(kept: Mapping[str, ProviderConfig]) -> set[str]:
+        """The kept addresses that are on this computer: other computers of the network can't call them through
+        Haltdog, as they can't without it (AUD-27)."""
+        return {name for name, p in kept.items() if on_this_computer(urlsplit(p.base_url).hostname or "")}
+
+    def refuses(self, path: str) -> bool:
+        """Whether this path, called from another computer, goes to an address kept for this one alone."""
+        m = re.match(r"/+(?:as/+[^/]+/+(?:project/+[^/]+/+)?)?([^/]+)", path)
+        return bool(m and m.group(1) in self.only_here)
 
     def _stamp(self) -> int:
         try:
@@ -119,6 +180,8 @@ class Kept:
         if stamp == self.seen:
             return
         self.seen = stamp
-        for name, p in load(self.path.parent).items():
+        kept = load(self.path.parent)
+        self.only_here |= self._local(kept)
+        for name, p in kept.items():
             self.settings.providers.setdefault(name, p)
             self.prefixes.add(name)

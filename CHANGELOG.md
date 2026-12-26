@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+### Security
+
+- **Send test signal runs and calls nothing but Haltdog (AUD-24).** A hook line that only mentions Haltdog, or a program
+  elsewhere that is called haltdog, was run by the Connect page's test. Now a hook counts as ours only when it runs
+  `haltdog hook` and nothing else, and the test runs it only when it is this installation. The test call goes only to
+  an address of Haltdog's own, compared by host and port and not by its first letters.
+- **Text can't hide as a picture (AUD-25).** Personal data in a string that only called itself a photo or PDF was
+  neither found nor replaced. A media part is now left alone only when its bytes decode and begin like an image, PDF,
+  sound or video, and only where a request carries files; base64 that holds readable text is checked decoded.
+- **Made-up subagent ids and user agents don't get round the limits (AUD-26).** A program that wrote a new subagent id on
+  every call began each with a clean record. Only 40 subagents per task may now appear in the middle of a conversation
+  or with words another opened with; the rest count as the main conversation, and one request sent by 25 of them within
+  10 seconds is a retry storm. A typed message starts a task's count again at most every 5 seconds, and up to ten
+  times its limits; after that a person presses Resume.
+- **Setup takes over fewer addresses (AUD-27).** A cloud's metadata service, link-local addresses and ports of this
+  computer that no model server uses are never taken over from an agent's settings, and a kept address on this computer
+  is not open to other computers on the network. List one under `providers` in haltdog.yaml to use it anyway.
+- **An agent can't change Haltdog through a route the guard doesn't know (AUD-28).** Every write to `/api/v1/` at Haltdog's
+  own address is asked about, new ones included, and more ways to send one are seen (`wget --method=`, a script).
+- **MCP: files asked for as resources are checked (AUD-29).** `resources/read` of a private photo or a key file is refused
+  as Read would be, a tool call sent without an id is checked too, and a message over 64 MB is not sent on.
+
 ### Added
 
 - **Add-ons can add controls of their own.** Four lists on the Watchdog, described in `haltdog/addons.py`: keys only the

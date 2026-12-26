@@ -102,8 +102,8 @@ async def test_the_step_limit_counts_all_subagents_together(tmp_path):
 
 async def test_only_the_latest_subagents_are_remembered(tmp_path):
     async with running_app(tmp_path, _model(lambda _t, _b: None)) as (app, client):
-        for i in range(70):
+        for i in range(134):
             assert (await _run(client, f"part {i}", f"a{i}"))[1] == ""
         await app.state.wd.drain()
         st = app.state.wd.engine.sessions["sess-1"]
-        assert st.steps == 70 and len(st.helpers) == 64 and "a69" in st.helpers and "a0" not in st.helpers
+        assert st.steps == 134 and len(st.helpers) == 128 and "a133" in st.helpers and "a0" not in st.helpers

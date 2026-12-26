@@ -265,6 +265,10 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
             return PlainTextResponse(why, status_code=403)
         if open_path:
             return None  # the add-on checks who is calling
+        if kept.only_here and kept.refuses(request.url.path) and not is_this_computer(
+                request.client.host if request.client else None):
+            return PlainTextResponse("This address is for agents on the computer that runs Haltdog only. Add it under "
+                                     "`providers` in haltdog.yaml there to share it.", status_code=403)
         if lan is not None and not is_this_computer(request.client.host if request.client else None):
             path = request.url.path
             first = path.lstrip("/").split("/", 1)[0]

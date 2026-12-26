@@ -8,6 +8,8 @@ before the server sees it::
     {"mcpServers": {"github": {"command": "haltdog",
         "args": ["wrap", "--mcp", "--name", "github", "--", "npx", "-y", "@modelcontextprotocol/server-github"]}}}
 
+``resources/read`` is checked as a file the agent reads (AUD-29): a private photo or a key file is not handed over.
+
 A call the guard refuses is answered by Haltdog as a tool error (``isError``), so the model reads why and the
 server never runs it. One that needs a person is refused too, saying so, because a server cannot ask you
 mid-call. Tools listed in ``guarded_tools`` match as ``mcp__<name>__<tool>``. Watch only records what would
@@ -27,8 +29,9 @@ import subprocess
 import sys
 import threading
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from typing import Any, BinaryIO
+from urllib.parse import unquote
 
 from . import brand, hook
 
@@ -37,21 +40,52 @@ _ASK_TAIL = (" An MCP server cannot ask the user in the middle of a call, so it 
 
 
 def tool_call(msg: Any) -> tuple[Any, str, Any] | None:
-    """(request id, tool name, arguments) when ``msg`` is a ``tools/call`` request, else None."""
-    if not isinstance(msg, dict) or msg.get("method") != "tools/call" or "id" not in msg:
+    """(request id, tool name, arguments) when ``msg`` is a ``tools/call``, else None. One sent as a notification has
+    no id, and a server may run it all the same (AUD-29)."""
+    if not isinstance(msg, dict) or msg.get("method") != "tools/call":
         return None
     params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
     name = params.get("name")
     if not isinstance(name, str) or not name:
         return None
     args = params.get("arguments")
-    return msg["id"], name, ({} if args is None else args)
+    return msg.get("id"), name, ({} if args is None else args)
+
+
+def resource_path(msg: Any) -> str | None:
+    """The file a ``resources/read`` or ``resources/subscribe`` asks for: file:///Users/me/x.jpg, or a server's own
+    scheme with a path in it. None for anything else, web addresses included."""
+    if not isinstance(msg, dict) or msg.get("method") not in ("resources/read", "resources/subscribe"):
+        return None
+    params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+    uri = params.get("uri")
+    if not isinstance(uri, str) or uri[:8].lower().startswith(("http://", "https://")):
+        return None
+    scheme, sep, rest = uri.partition(":")
+    path = rest if sep and len(scheme) > 1 else uri  # C:\... is a path, not a scheme
+    if path.startswith("//"):
+        host, slash, tail = path[2:].partition("/")
+        path = slash + tail if not host or host.lower() == "localhost" else f"/{host}/{tail}"
+    for _ in range(3):  # %2e%2e, also written twice over
+        path, before = unquote(path), path
+        if path == before:
+            break
+    if path[2:3] == ":" and path[:1] == "/":
+        path = path[1:]  # file:///C:/Users/...
+    return os.path.normpath(path) if path and "\0" not in path else path
 
 
 def refusal(request_id: Any, text: str) -> dict[str, Any]:
     """The answer to a refused call: a tool result marked as an error, which MCP clients hand to the model."""
     return {"jsonrpc": "2.0", "id": request_id,
             "result": {"content": [{"type": "text", "text": text}], "isError": True}}
+
+
+def error(request_id: Any, text: str, code: int = -32001) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": text}}
+
+
+MAX_LINE = 64 * 1024 * 1024  # bytes in one message; a longer one is not sent on, it could not be checked
 
 
 class Guard:
@@ -68,7 +102,14 @@ class Guard:
 
     def check(self, tool: str, args: Any) -> str | None:
         """The reason to give the model when this call is refused, or None to let it through."""
-        event = {"hook_event_name": "PreToolUse", "tool_name": self.tool_name(tool),
+        return self._ask(self.tool_name(tool), args)
+
+    def check_file(self, path: str) -> str | None:
+        """The same for a file asked for as an MCP resource: read as the agent's own Read tool would."""
+        return self._ask("Read", {"file_path": path})
+
+    def _ask(self, tool: str, args: Any) -> str | None:
+        event = {"hook_event_name": "PreToolUse", "tool_name": tool,
                  "tool_input": args if isinstance(args, dict) else {"arguments": args},
                  "session_id": self.session, "cwd": self.cwd}
         try:
@@ -123,30 +164,41 @@ class Wrapper:
             return None
         try:
             msg = json.loads(stripped)
+        except RecursionError:  # nested deeper than can be read here: the server might read it
+            self._answer(error(None, f"{brand.NAME} did not send this on: it is nested too deep to check."))
+            return None
         except ValueError:
             return line  # not ours to judge: the server answers it
         if isinstance(msg, list):  # a JSON-RPC batch (MCP before 2025-06-18)
-            kept = []
-            for item in msg:
-                call = tool_call(item)
-                reason = self.guard.check(call[1], call[2]) if call else None
-                if call and reason is not None:
-                    self._answer(refusal(call[0], reason))
-                else:
-                    kept.append(item)
+            kept = [item for item in msg if not self._refused(item)]
             return (json.dumps(kept, ensure_ascii=False).encode("utf-8") + b"\n") if kept else None
-        call = tool_call(msg)
-        if call is None:
-            return line if line.endswith(b"\n") else line + b"\n"
-        reason = self.guard.check(call[1], call[2])
-        if reason is not None:
-            self._answer(refusal(call[0], reason))
+        if self._refused(msg):
             return None
         return line if line.endswith(b"\n") else line + b"\n"
 
+    def _refused(self, msg: Any) -> bool:
+        """Checks one message; a refused one is answered here, if it can be (a notification has no id to answer)."""
+        call, path = tool_call(msg), resource_path(msg)
+        reason = self.guard.check(call[1], call[2]) if call else self.guard.check_file(path) if path else None
+        if reason is None:
+            return False
+        if msg.get("id") is not None:
+            self._answer((refusal if call else error)(msg["id"], reason))
+        return True
+
+    def _lines(self) -> Iterator[bytes]:
+        while line := self.stdin.readline(MAX_LINE + 1):
+            if len(line) <= MAX_LINE:
+                yield line
+                continue
+            while line and not line.endswith(b"\n"):  # the rest of it, read and dropped
+                line = self.stdin.readline(1 << 20)
+            self._answer(error(None, f"{brand.NAME} did not send this on: one message is over "
+                                     f"{MAX_LINE // (1024 * 1024)} MB."))
+
     def _pump_client(self) -> None:
         try:
-            for line in iter(self.stdin.readline, b""):
+            for line in self._lines():
                 data = self.filter(line)
                 if data is not None:
                     self._to_server(data)

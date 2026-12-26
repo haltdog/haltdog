@@ -1650,10 +1650,43 @@ def calls_model_directly(cmd: str) -> bool:
     return bool(_SDK_DIRECT.search(cmd) and _SDK_CALL.search(cmd))
 
 
-# Haltdog's own routes that change it (any host: it may run on another machine of the network)
+# Haltdog's own routes that change it (any host: it may run on another machine of the network). AUD-28: at an address
+# that is Haltdog's (its usual port, its name, or one setup wrote down) every /api/v1/ path counts, new ones too; at any
+# other only the paths another program is unlikely to have.
 _HD_API = re.compile(r"(?i)/api/v1/(?:sessions/[^/\s\"']{1,200}/(?:resume|pause)|agents/[^/\s\"']{1,200}/(?:config|pause|resume)"
                      r"|rules/|mode\b|panic\b|settings\b|projects/|approvals/|signals/[^/\s\"']{1,200}/feedback"
-                     r"|lan/password\b|pro/install\b|machines/|unlock-link\b|session/unlock\b|connections/connect\b)")
+                     r"|lan/password\b|pro/install\b|machines/|unlock-link\b|session/unlock\b"
+                     r"|connections/(?:connect|test)\b|selfcheck\b|updates/(?:check|install)\b|addons/|demo/start\b"
+                     r"|alerts/(?:test|telegram/detect)\b|reports/weekly/send\b)")
+_HD_ANY = re.compile(r"(?i)(?:https?://)?([^\s\"'/<>()=]{1,200})/+api/+v1/+(?!hello\b)")
+
+
+def _own_ports() -> set[str]:
+    """The ports of the addresses `haltdog setup` or `join` wrote down, besides the usual one."""
+    ports = {"8787"}
+    for folder in [str(Path.home() / ".haltdog"), *_KEY_DIRS]:
+        try:
+            rows = json.loads((Path(folder) / "wired.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError, RuntimeError):
+            continue
+        for row in rows if isinstance(rows, list) else []:
+            m = re.search(r":(\d{2,5})(?:/|$)", str(row.get("base") or "")) if isinstance(row, dict) else None
+            if m:
+                ports.add(m.group(1))
+    return ports
+
+
+def _names_api(text: str) -> bool:
+    """The text holds the address of one of Haltdog's own API routes."""
+    if _HD_API.search(text):
+        return True
+    hosts = [m.group(1).lower() for m in _HD_ANY.finditer(text)]
+    if any("haltdog" in h for h in hosts):
+        return True
+    ports = {h.rsplit(":", 1)[-1] for h in hosts if ":" in h}
+    return bool(ports) and bool(ports & _own_ports())
+
+
 # Reading Haltdog's whole record, or a link that unlocks its dashboard for changes (D4B1-P1-13, D4B1-P0-01): from an
 # agent's shell either is asked about, whatever the method
 _HD_EXPORT = re.compile(r"(?i)/api/v1/audit/export\b|/unlock\?code=|(?<![\w-])haltdog(?:\.exe)?\s+open\s+(?:\S+\s+)*--print\b")
@@ -1723,20 +1756,28 @@ def reaches_for_key(cmd: str, flat: str) -> bool:
 _BROWSER_TOOL = re.compile(r"(?i)navigate|goto|go_to|open_?url|open_?page|browser|playwright|puppeteer|new_?tab|"
                            r"tabs_create|visit")
 _DASHBOARD_URL = re.compile(r"(?i)https?://[^\s\"'/]*(?::8787\b|haltdog)")
-_HTTP_WRITE = re.compile(r"(?i)(?:-X\s*|--request[= ]\s*|-Method\s+)['\"]?(?:POST|PUT|PATCH|DELETE)\b"
-                         r"|(?<!\S)(?:-d|--data(?:-[a-z]+)?|--json|-F|--form|--post-data|--body-data)(?=[\s=]|$)"
-                         r"|\bhttps?\s+(?:POST|PUT|PATCH|DELETE)\b|\.(?:post|put|patch|delete)\(")
+_WRITES = r"['\"]?(?:POST|PUT|PATCH|DELETE)\b"
+_CALLS = (r"\.(?:post|put|patch|delete)\(|\.request\(\s*(?:method\s*=\s*)?" + _WRITES
+          + r"|\bmethod[\"']?\s*[:=]\s*" + _WRITES
+          + r"|\b(?:urlopen|Request)\([^\n]{0,400}?\bdata\s*=|Net::HTTP::(?:Post|Put|Patch|Delete)\b")
+_HTTP_CALL = re.compile("(?i)" + _CALLS)  # in a program
+_HTTP_WRITE = re.compile(r"(?i)(?:(?<![\w-])-[a-z]{0,8}X[\s=]*|--(?:request|method)[= ]\s*|-Method[\s:]+)" + _WRITES
+                         + r"|(?<!\S)(?:-[a-z]{0,8}d|--data(?:-[a-z]+)?|--json|-F|--form(?:-string)?"
+                         r"|--(?:post|body)-(?:data|file)|-T|--upload-file|-Body)(?=[\s='\"{@$]|$)"
+                         r"|\bhttps?\s+(?:POST|PUT|PATCH|DELETE)\b|" + _CALLS)
 _METHOD_ARG = re.compile(r"(?i)[\"']?method[\"']?\s*[:=]\s*[\"'](?:POST|PUT|PATCH|DELETE)[\"']")
 
 
 def _haltdog_api_write(name: str, cmd: str, flat: str) -> bool:
     """A request that changes Haltdog itself through its own API: resuming a task, loosening a setting,
     allowing a held call. Reading it (GET) is fine."""
-    if _HD_API.search(cmd):
+    if _HTTP_WRITE.search(cmd) and _names_api(cmd):
+        if _HTTP_CALL.search(cmd):  # a script may name the address on one line and call it on another
+            return True
         for seg in re.split(_CMD_SEG, cmd):
-            if _HD_API.search(seg) and _HTTP_WRITE.search(seg):
+            if _HTTP_WRITE.search(seg) and _names_api(seg):
                 return True
-    return bool(_NET_TOOL_NAME.search(name or "") and _HD_API.search(flat) and _METHOD_ARG.search(flat))
+    return bool(_NET_TOOL_NAME.search(name or "") and _METHOD_ARG.search(flat) and _names_api(flat))
 
 
 # Files that hold the guard itself: the hooks that run `haltdog hook`, and Haltdog's settings and records
