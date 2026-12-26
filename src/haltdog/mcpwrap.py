@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -52,24 +53,53 @@ def tool_call(msg: Any) -> tuple[Any, str, Any] | None:
     return msg.get("id"), name, ({} if args is None else args)
 
 
-def resource_path(msg: Any) -> str | None:
-    """The file a ``resources/read`` or ``resources/subscribe`` asks for: file:///Users/me/x.jpg, or a server's own
-    scheme with a path in it. None for anything else, web addresses included."""
+def resource_paths(msg: Any) -> list[str]:
+    """The files a ``resources/read`` or ``resources/subscribe`` may be asking for: file:///Users/me/x.jpg, or a server's
+    own scheme with a path in it. None for anything else, web addresses included.
+
+    Servers read one address in different ways: with what stands after ? and # or without it, decoded once or more. A
+    cut in the wrong place would hide a file (``a%3F/../.ssh/id_rsa``) as surely as no cut (``id_rsa?x=1``), so every
+    reading is given and each is checked (AUD-30). A plain address has one."""
     if not isinstance(msg, dict) or msg.get("method") not in ("resources/read", "resources/subscribe"):
-        return None
+        return []
     params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
     uri = params.get("uri")
-    if not isinstance(uri, str) or uri[:8].lower().startswith(("http://", "https://")):
-        return None
+    if not isinstance(uri, str):
+        return []
+    uri = re.sub(r"[\t\r\n]", "", uri).strip(_URL_BLANKS)  # as URL parsers do
+    if uri[:8].lower().startswith(("http://", "https://")):
+        return []
     scheme, sep, rest = uri.partition(":")
     path = rest if sep and len(scheme) > 1 else uri  # C:\... is a path, not a scheme
-    if path.startswith("//"):
-        host, slash, tail = path[2:].partition("/")
-        path = slash + tail if not host or host.lower() == "localhost" else f"/{host}/{tail}"
-    for _ in range(3):  # %2e%2e, also written twice over
+    if scheme.lower() == "file":
+        path = path.replace("\\", "/")
+    found: dict[str, None] = {}
+    for _ in range(4):  # as it is, and decoded: %2e%2e, also written twice over
+        cut = re.split(r"[?#]", path, maxsplit=1)[0]
+        for reading in (cut, path, *_named_in_query(path)):
+            file = _file(reading)
+            if file:
+                found[file] = None
         path, before = unquote(path), path
         if path == before:
             break
+    return list(found)
+
+
+_URL_BLANKS = "".join(map(chr, range(0x21)))
+
+
+def _named_in_query(path: str) -> list[str]:
+    """Paths given as parameters: files://read?path=/Users/me/x.jpg."""
+    query = path.partition("?")[2][:20_000]
+    return [value for part in re.split(r"[&#;]", query)[:50] if re.search(r"[/\\~]|%2f|%5c", part, re.I)
+            for value in (part.partition("=")[2] or part,)]
+
+
+def _file(path: str) -> str:
+    if path.startswith("//"):
+        host, slash, tail = path[2:].partition("/")
+        path = slash + tail if not host or host.lower() == "localhost" else f"/{host}/{tail}"
     if path[2:3] == ":" and path[:1] == "/":
         path = path[1:]  # file:///C:/Users/...
     return os.path.normpath(path) if path and "\0" not in path else path
@@ -178,8 +208,9 @@ class Wrapper:
 
     def _refused(self, msg: Any) -> bool:
         """Checks one message; a refused one is answered here, if it can be (a notification has no id to answer)."""
-        call, path = tool_call(msg), resource_path(msg)
-        reason = self.guard.check(call[1], call[2]) if call else self.guard.check_file(path) if path else None
+        call = tool_call(msg)
+        reason = self.guard.check(call[1], call[2]) if call else \
+            next(filter(None, map(self.guard.check_file, resource_paths(msg))), None)
         if reason is None:
             return False
         if msg.get("id") is not None:

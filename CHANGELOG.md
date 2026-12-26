@@ -9,6 +9,11 @@
   really reached is now looked at, and Haltdog hangs up before anything is sent.
 - **More ways to take Haltdog out are asked about (X10):** `npx haltdog@latest setup --undo` (with a version in the name),
   ending, disabling or deleting its task in Windows Task Scheduler, and Windsurf's hooks file.
+- **A private file asked for with more behind its address (AUD-30).** `haltdog wrap --mcp` read
+  `file:///Users/me/.ssh/id_rsa?x=1` as a file called `id_rsa?x=1` and let it through. Every way a server may read the
+  address is now checked: with and without what follows `?` and `#`, decoded, and a path given as a parameter.
+- **Settings files are written through a file nobody else can prepare or read (AUD-31).** `haltdog setup` wrote them
+  first under a fixed name, following a link left there, and readable by other users of the computer for a moment.
 
 ### Fixed
 
