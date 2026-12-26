@@ -14,6 +14,15 @@ alert to your phone with buttons to resume it.
 
 Made by LEAF GLOW PTY LTD, Sydney, Australia. Core licensed under Apache-2.0.
 
+## See it stop a loop
+
+![A simulated agent stuck in a loop: without Haltdog the bill climbs to $25, with it the loop stops after three calls](https://raw.githubusercontent.com/haltdog/haltdog/main/docs/media/haltdog-demo.gif)
+
+*The same simulated agent, twice: on the left the bill keeps climbing, on the right Haltdog stops it after three calls.
+Recorded from the real dashboard; one second stands for one minute.* Try it yourself in
+[30 seconds](https://github.com/haltdog/haltdog/blob/main/docs/quickstart-30s.md), or read
+[how the film is made](https://github.com/haltdog/haltdog/blob/main/docs/demo-60s.md).
+
 ## Quick start
 
 ```bash
