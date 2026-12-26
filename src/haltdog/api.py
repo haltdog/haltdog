@@ -344,7 +344,7 @@ async def get_connections(request: Request) -> dict[str, Any]:
     for it in items:
         it["last_test"] = wd.connection_tests.get(it["tool"])
         it["signal_at"] = wd.test_signals.get(it["tool"])
-    return {"this_computer": here, "tools": items}
+    return {"this_computer": here, "tools": items, "auto_connect": wd.settings.auto_connect}
 
 
 class ConnectionTestIn(BaseModel):

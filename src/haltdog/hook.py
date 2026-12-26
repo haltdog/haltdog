@@ -76,6 +76,15 @@ def dialect(event: Mapping[str, Any]) -> str:
     return "claude"
 
 
+def _who(kind: str, event: Mapping[str, Any]) -> str:
+    """The name the event is recorded under: CodeBuddy and WorkBuddy send Claude Code's format, and keep their
+    transcripts in a folder of their own."""
+    if kind == "claude":
+        parts = str(event.get("transcript_path") or "").replace("\\", "/").split("/")
+        return next((name for name in ("workbuddy", "codebuddy") if f".{name}" in parts), kind)
+    return kind
+
+
 def _parsed(args: Any) -> Any:
     if isinstance(args, str) and args.lstrip()[:1] in ("{", "["):
         try:
@@ -218,7 +227,7 @@ def decide(event: dict[str, Any], guarded: Iterable[str] = (),
     event is read and answered in Claude Code's format either way.
     """
     kind = dialect(event)
-    label = source or kind
+    label = source or _who(kind, event)
     call = _call(kind, event)
     if call is None:
         return answer(kind, event, None) if kind == "cursor" else None

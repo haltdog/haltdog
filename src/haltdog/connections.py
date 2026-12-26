@@ -28,8 +28,7 @@ from . import brand, selfcheck, wire
 
 TEST_HEADER = f"{brand.HEADER_PREFIX}test"
 TEST_VALUE = "signal"
-NAMES = {"claude-code": "Claude Code", "codex": "Codex CLI", "openclaw": "OpenClaw", "cursor": "Cursor",
-         "copilot": "Copilot CLI", "windsurf": "Windsurf"}
+NAMES = selfcheck.NAME_OF
 
 
 def tools(data_dir: Path, home: Path | None = None) -> list[dict[str, Any]]:
@@ -71,6 +70,10 @@ def _addresses(tool: str, path: Path) -> list[str]:
         found = [urls[active] or selfcheck._toml_value(text, "openai_base_url")]  # noqa: SLF001
     elif tool == "OpenClaw":
         found = [selfcheck._env_value(text, v) for v in ("ANTHROPIC_BASE_URL", "OPENAI_BASE_URL")]  # noqa: SLF001
+    elif tool == "Hermes Agent":
+        found = [wire.hermes_address(text)[1]]
+    elif tool in wire.BUDDY_NAMES:
+        found = list(dict.fromkeys(wire.buddy_models(path.with_name("models.json"))))
     return [u.rstrip("/") for u in found if isinstance(u, str) and u.startswith(("http://", "https://"))]
 
 
@@ -180,7 +183,10 @@ async def test(data_dir: Path, home: Path | None, tool: str) -> dict[str, Any]:
                                                                      "this computer."}
     path = Path(rec["file"])
     checks: list[dict[str, Any]] = []
-    for url in [] if rec["mode"] == wire.COMMANDS and selfcheck.commands_only(data_dir) else _addresses(tool, path):
+    urls = [] if rec["mode"] == wire.COMMANDS and selfcheck.commands_only(data_dir) else _addresses(tool, path)
+    if tool in wire.BUDDY_NAMES:  # a model of theirs that goes elsewhere is not Haltdog's to test
+        urls = [u for u in urls if wire._ours_url(u, rec["bases"])]  # noqa: SLF001
+    for url in urls:
         checks.append(await send_signal(url, tool))
     for command in _hooks(tool, path)[:1]:
         checks.append(await asyncio.to_thread(run_hook, tool, command))

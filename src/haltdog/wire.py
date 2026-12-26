@@ -13,6 +13,10 @@ tool is also told to reach Haltdog directly (NO_PROXY): the proxy can't reach th
 * Cursor: ``~/.cursor/hooks.json``: the hook for shell commands, MCP calls and files it reads.
 * GitHub Copilot CLI: ``~/.copilot/hooks/haltdog.json``: the hook.
 * Windsurf: ``~/.codeium/windsurf/hooks.json``: the hook for commands, files it reads and MCP calls (Cascade hooks).
+* CodeBuddy and WorkBuddy (Tencent): ``settings.json`` in ``~/.codebuddy`` and ``~/.workbuddy``: the hook, in Claude
+  Code's format; ``models.json`` there: the address of each model the person added with a key of their own.
+* Hermes Agent: ``~/.hermes/config.yaml``: ``model.base_url``, when it names one. Its shell hooks ask the person to
+  approve each program, so Haltdog doesn't add itself there.
 
 Cline is not wired: its hooks are executable files whose input fields are not published in a form Haltdog can
 rely on, and its provider address lives in VS Code's own storage. Point Cline's "Base URL" at Haltdog by hand.
@@ -42,6 +46,11 @@ SMALL_VAR = "ANTHROPIC_DEFAULT_HAIKU_MODEL"
 SMALL_CLAUDE = "claude-haiku-5-5"  # what Claude Code uses for it by itself (its docs, model-config, 2026-12-25)
 DIRECT_FILE = "claude-direct.json"  # settings for one Claude Code session that talks to Anthropic directly
 ANTHROPIC = "https://api.anthropic.com"
+BUDDIES = {"codebuddy": ("CodeBuddy", ".codebuddy"), "workbuddy": ("WorkBuddy", ".workbuddy")}
+BUDDY_NAMES = tuple(name for name, _ in BUDDIES.values())
+# Hermes takes no other address for these than their own (it ignores model.base_url, or signs in by itself)
+_HERMES_FIXED = {"openrouter", "nous", "openai-codex", "xai-oauth", "copilot", "bedrock", "vertex"}
+AUTO_FILE = "auto-connect.json"  # the agent tools discover.py has already tried to connect by itself
 THROUGH, COMMANDS = "through", "commands"  # Claude Code: all of it through Haltdog, or only its commands checked
 
 
@@ -80,6 +89,9 @@ def detect(home: Path) -> list[str]:
                          ("cursor", ".cursor"), ("copilot", ".copilot"), ("windsurf", ".codeium/windsurf")):
         if (home / folder).is_dir():
             found.append(tool)
+    found += [slug for slug, (_, folder) in BUDDIES.items() if (home / folder).is_dir()]
+    if (home / ".hermes" / "config.yaml").is_file():
+        found.append("hermes")
     if (home / ".ollama").is_dir() or shutil.which("ollama"):
         found.append("ollama")
     return found
@@ -117,6 +129,7 @@ class Wiring:
         self.changes: list[Change] = []
         self.notes: list[str] = []
         self.tips: list[str] = []  # good to know about what was connected; nothing is wrong
+        self.auto = False  # nobody asked for this run: what the person took out of Haltdog's way stays out
         self.mode: str | None = None  # THROUGH or COMMANDS, chosen for Claude Code now; None keeps the choice made before
 
     # ------------------------------------------------------------------ helpers
@@ -368,11 +381,95 @@ class Wiring:
         data = {"version": 1, "hooks": {"preToolUse": [{"type": "command", "command": hook_command(), "timeoutSec": 10}]}}
         self._write("Copilot CLI", path, json.dumps(data, indent=2) + "\n", "tool calls are checked")
 
+    def buddy(self, slug: str) -> None:
+        """CodeBuddy or WorkBuddy: the hook, and the models the person added with their own key. The models that come with
+        them are Tencent's, reached through its own servers."""
+        tool, folder = BUDDIES[slug]
+        path = self.home / folder / "settings.json"
+        data = self._json(path)
+        if data is None:
+            return
+        hooks = data.setdefault("hooks", {})
+        pre = hooks.setdefault("PreToolUse", []) if isinstance(hooks, dict) else None
+        if not isinstance(pre, list):
+            self.notes.append(f"{path}: 'hooks' is not in the form {tool} reads, so it was left as it is.")
+            return
+        if not _refresh_hooks(pre, hook_command()):
+            pre.append({"matcher": "*", "hooks": [{"type": "command", "command": hook_command(), "timeout": 10}]})
+        routed = self.buddy_models(slug)
+        env = data.get("env") if isinstance(data.get("env"), dict) else {}
+        also = self._no_proxy(env) if routed else {}
+        if also:
+            data["env"] = {**env, **also}
+        self._write(tool, path, json.dumps(data, indent=2, ensure_ascii=False) + "\n",
+                    "dangerous commands are checked before they run" + (
+                        f"; the models you added with your own key go through {self.base}" if routed else "")
+                    + " (from the next time you open it)", also=also)
+
+    def buddy_models(self, slug: str) -> bool:
+        """Send the models the person added through Haltdog. True when at least one goes there."""
+        tool, folder = BUDDIES[slug]
+        path = self.home / folder / "models.json"
+        data = _load_json(path)
+        handled = _wrote(self.data_dir, path)
+        also: dict[str, str] = {}
+        routed = False
+        for m in _models(data):
+            url, key = m["url"], str(m.get("id") or m["url"])
+            if self._enters_safe(url):
+                routed = True
+                continue
+            if self.auto and key in handled:
+                continue
+            address, tail = _split_call(url)
+            before = len(self.notes)
+            route = self._route(tool, address, "openai", "/openai/v1")
+            if route is None:
+                if self.notes[-1] in self.notes[:before]:
+                    self.notes.pop()  # once, not for every model at that address
+                continue
+            m["url"] = self.url(route, tool) + tail
+            also[key] = url
+            routed = True
+        if also:
+            self._write(tool, path, json.dumps(data, indent=2, ensure_ascii=False) + "\n",
+                        f"{len(also)} model{'s' if len(also) != 1 else ''} you added go through {self.base}",
+                        also=also, extra=True)
+        return routed
+
+    def _enters_safe(self, url: str) -> bool:
+        try:
+            return self._enters(url) is not None
+        except ValueError:
+            return False
+
+    def hermes(self) -> None:
+        path = self.home / ".hermes" / "config.yaml"
+        text = path.read_text(encoding="utf-8")
+        provider, url = hermes_address(text)
+        if not url or provider in _HERMES_FIXED:
+            self.notes.append(f"Hermes Agent was left as it is: its settings name no address of a model service that "
+                              f"{brand.NAME} can take over. To send it through {brand.NAME}, set `base_url` under "
+                              f"`model` in {path} to its service's address, then connect it again.")
+            return
+        protocol = "anthropic" if urlsplit(url).path.rstrip("/").endswith("/anthropic") else "openai"
+        route = self._route("Hermes Agent", url, protocol, "/anthropic" if protocol == "anthropic" else "/openai/v1")
+        if route is None:
+            return
+        new = _hermes_set(text, self.url(route, "Hermes Agent"))
+        if new is None:
+            self.notes.append(f"{path} is written in a way {brand.NAME} can't change safely, so it was left as it is.")
+            return
+        self._write("Hermes Agent", path, new, f"calls go through {self.base}"
+                    f"{self._onward(route, '/openai/v1')} from the next time you start it")
+
     # ------------------------------------------------------------------ all of them
     def run(self, tools: list[str] | None = None) -> list[Change]:
         tools = detect(self.home) if tools is None else tools
         steps = {"claude-code": self.claude_code, "codex": self.codex, "openclaw": self.openclaw,
-                 "cursor": self.cursor, "copilot": self.copilot, "windsurf": self.windsurf}
+                 "cursor": self.cursor, "copilot": self.copilot, "windsurf": self.windsurf,
+                 "codebuddy": lambda: self.buddy("codebuddy"), "workbuddy": lambda: self.buddy("workbuddy"),
+                 "hermes": self.hermes}
         for tool in tools:
             step = steps.get(tool)
             if step is None:
@@ -518,6 +615,70 @@ def codex_addresses(text: str) -> tuple[dict[str, str], str]:
     return out, active if isinstance(active, str) and active in out else ""
 
 
+def _load_json(path: Path) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _models(data: Any) -> list[dict[str, Any]]:
+    """The entries with an address in CodeBuddy's ({"models": [...]}) or WorkBuddy's ([...]) models.json."""
+    rows = data.get("models") if isinstance(data, dict) else data
+    return [m for m in rows if isinstance(m, dict) and isinstance(m.get("url"), str) and m["url"].strip()] \
+        if isinstance(rows, list) else []
+
+
+def _split_call(url: str) -> tuple[str, str]:
+    """("https://x/v1", "/chat/completions"): CodeBuddy writes a model's whole address, WorkBuddy its base."""
+    url = url.strip().rstrip("/")
+    tail = next((t for t in ("/chat/completions", "/responses") if url.endswith(t)), "")
+    return url.removesuffix(tail), tail
+
+
+def buddy_models(path: Path) -> list[str]:
+    """The base address of each model the person added to CodeBuddy or WorkBuddy (``path``: their models.json)."""
+    return [_split_call(m["url"])[0] for m in _models(_load_json(path))]
+
+
+def hermes_address(text: str) -> tuple[str, str]:
+    """(provider, address) of the model in Hermes Agent's config.yaml, "" for what it does not name."""
+    import yaml
+
+    try:
+        data = yaml.safe_load(text)
+    except (yaml.YAMLError, ValueError, RecursionError):
+        return "", ""
+    model = data.get("model") if isinstance(data, dict) else None
+    if not isinstance(model, dict):
+        return "", ""
+    return str(model.get("provider") or "").strip().lower(), str(model.get("base_url") or "").strip()
+
+
+def _hermes_set(text: str, url: str) -> str | None:
+    """config.yaml with model.base_url set to ``url``, every other line as it was; None when that can't be done."""
+    out, inside, done = [], False, False
+    for line in text.splitlines(keepends=True):
+        if re.match(r"[^\s#]", line):
+            inside = bool(re.match(r"model\s*:\s*(?:#.*)?$", line.rstrip("\r\n")))
+        elif inside and not done and (m := re.match(r"(\s+base_url\s*:\s*)\S", line)):
+            end = "\r\n" if line.endswith("\r\n") else "\n" if line.endswith("\n") else ""
+            line, done = f'{m.group(1)}"{url}"{end}', True
+        out.append(line)
+    new = "".join(out)
+    return new if done and hermes_address(new)[1] == url else None
+
+
+def _went_to(url: str, bases: set[str], data_dir: Path | None) -> str | None:
+    """Where a Haltdog address setup wrote sends its calls, None for any other address."""
+    from .config import DEFAULT_PROVIDERS
+
+    if not _ours_url(url, bases):
+        return None
+    kept = upstreams.load(data_dir) if data_dir else {}
+    return upstreams.original(re.sub(r"^/as/[^/]+", "", urlsplit(url).path), {**DEFAULT_PROVIDERS, **kept})
+
+
 def _codex_provider(text: str, name: str, url: str | None) -> str:
     """``text`` with base_url of [model_providers.<name>] set to ``url`` (left out when None)."""
     out, inside = [], False
@@ -611,9 +772,12 @@ def undo(data_dir: Path) -> list[str]:
         return []
     first: dict[str, dict[str, Any]] = {}
     last: dict[str, dict[str, Any]] = {}
+    mixed: set[str] = set()  # files the person changed between two of Haltdog's changes: the first copy is too old
     for c in changes:  # oldest first: the first copy of a file is how it was before Haltdog
         f = c.get("file") if isinstance(c, dict) else None
         if f:
+            if f in last and last[f].get("sha") and _file_sha(c.get("backup")) not in (None, last[f]["sha"]):
+                mixed.add(f)
             first.setdefault(f, c)
             last[f] = c
     done: list[str] = []
@@ -628,7 +792,7 @@ def undo(data_dir: Path) -> list[str]:
         try:
             current = target.read_text(encoding="utf-8") if target.exists() else None
             wrote = last[f].get("sha")
-            if current is not None and wrote and _sha(current) != wrote:
+            if current is not None and wrote and (_sha(current) != wrote or f in mixed):
                 before = Path(c["backup"]).read_text(encoding="utf-8") if c.get("backup") else None
                 bases = {x.get("base") for x in changes if isinstance(x, dict) and x.get("file") == f and x.get("base")}
                 kept = _take_out(str(tool), target, current, before, bases, data_dir, _also(changes, f))
@@ -653,8 +817,16 @@ def undo(data_dir: Path) -> list[str]:
         except (OSError, ValueError) as exc:
             done.append(f"{tool}: could not restore {target} ({exc})")
     path.unlink(missing_ok=True)
-    (data_dir / DIRECT_FILE).unlink(missing_ok=True)
+    for own in (DIRECT_FILE, AUTO_FILE):
+        (data_dir / own).unlink(missing_ok=True)
     return done
+
+
+def _file_sha(path: Any) -> str | None:
+    try:
+        return _sha(Path(path).read_text(encoding="utf-8")) if path else None
+    except (OSError, ValueError):
+        return None
 
 
 def _ours_url(value: Any, bases: set[str]) -> bool:
@@ -700,7 +872,18 @@ def _take_out(tool: str, target: Path, current: str, before: str | None, bases: 
     wrote = wrote or {}
     if tool == "Copilot CLI":
         return ""  # hooks/haltdog.json is Haltdog's own file
-    if tool in ("Claude Code", "Cursor", "Windsurf"):
+    if tool in BUDDY_NAMES and target.name == "models.json":
+        data = json.loads(current)
+        for m in _models(data):
+            address, tail = _split_call(m["url"])
+            was = _went_to(address, bases, data_dir)
+            if was:
+                m["url"] = was + tail
+        return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    if tool == "Hermes Agent":
+        was = _went_to(hermes_address(current)[1], bases, data_dir)
+        return _hermes_set(current, was) if was else current
+    if tool in ("Claude Code", "Cursor", "Windsurf", *BUDDY_NAMES):
         data = json.loads(current)
         old = json.loads(before) if before else {}
         if not isinstance(data, dict):
@@ -709,6 +892,9 @@ def _take_out(tool: str, target: Path, current: str, before: str | None, bases: 
         if tool == "Claude Code":
             _env_out(data, old, bases, wrote)
             events = ["PreToolUse", "SessionStart"]
+        elif tool in BUDDY_NAMES:
+            _env_out(data, old, bases, wrote)
+            events = ["PreToolUse"]
         else:
             events = list(CURSOR_EVENTS if tool == "Cursor" else WINDSURF_EVENTS)
         hooks, old_hooks = data.get("hooks"), old.get("hooks") if isinstance(old.get("hooks"), dict) else {}
@@ -733,7 +919,7 @@ def _take_out(tool: str, target: Path, current: str, before: str | None, bases: 
                     hooks.pop(event, None)
             if not hooks and "hooks" not in old:
                 data.pop("hooks", None)
-        if tool in ("Cursor", "Windsurf") and set(data) <= {"version"} and not before:
+        if tool in ("Cursor", "Windsurf", *BUDDY_NAMES) and set(data) <= {"version"} and not before:
             return ""
         indent = 2
         return json.dumps(data, indent=indent, ensure_ascii=False) + "\n"
