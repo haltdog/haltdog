@@ -3007,13 +3007,20 @@ class Watchdog:
         self.publish({"type": "block", "session_id": ctx.session_id, "agent": ctx.actor_name, "code": block.code})
 
     # ------------------------------------------------------------------ persistence
+    def _title(self, ctx: CallContext) -> str | None:
+        """A task's name: the first words the person typed, not the notes an agent puts before them."""
+        if self.settings.record_level < 1:
+            return None
+        typed = what_was_typed(ctx.request.first_user_text) or what_was_typed(ctx.request.new_user_text)
+        return mask(" ".join(typed.split()), limit=90).strip() or None
+
     async def _ensure_actor_session(self, ctx: CallContext) -> None:
         if ctx.actor_id not in self.known_actors:
             await self.repo.upsert_actor(ctx.actor_id, ctx.actor_name, tool=ctx.tool, billing=ctx.billing,
                                          machine=ctx.machine)
             self.known_actors.add(ctx.actor_id)
         if ctx.session_id not in self.known_sessions:
-            title = (mask(ctx.request.first_user_text, limit=90).strip() or None) if self.settings.record_level >= 1 else None
+            title = self._title(ctx)
             await self.repo.upsert_session(ctx.session_id, ctx.actor_id, provider=ctx.provider,
                                            model=ctx.request.model, title=title,
                                            equiv_cost=ctx.billing == "subscription",
@@ -3031,7 +3038,7 @@ class Watchdog:
                           "machine": ctx.machine}
             self.known_actors.add(ctx.actor_id)
         if ctx.session_id not in self.known_sessions:
-            title = (mask(ctx.request.first_user_text, limit=90).strip() or None) if self.settings.record_level >= 1 else None
+            title = self._title(ctx)
             item.session = {"session_id": ctx.session_id, "actor_id": ctx.actor_id, "provider": ctx.provider,
                             "model": ctx.request.model, "title": title, "equiv_cost": ctx.billing == "subscription",
                             "meta": {"project": ctx.project} if ctx.project else {}, "project": ctx.project}

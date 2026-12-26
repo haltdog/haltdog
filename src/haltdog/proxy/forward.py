@@ -46,6 +46,7 @@ from .protocols import (
 )
 from .breaker import RETRYABLE, retry_after, with_model
 from .encoding import TooLarge, decoded
+from .reach import reached
 from .reply import customer_reply
 from .restore import restore_ndjson, restore_raw, restore_sse
 from .sse import SSEFramer, Unparsed, parse_block
@@ -699,6 +700,7 @@ class Forwarder:
         client = self.extra_clients.get(provider_name, self.client)
         for attempt in (0, 1):  # a second time only on the fallback model (H2)
             upstream_req = client.build_request(request.method, url, headers=headers, content=body,
+                                                extensions={"trace": reached},
                                                 timeout=httpx.Timeout(self.wd.settings.upstream_timeout_s, connect=15.0,
                                                                       pool=POOL_WAIT_S))
             try:

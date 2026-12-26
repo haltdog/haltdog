@@ -2,8 +2,18 @@
 
 ## Unreleased
 
+### Security
+
+- **A name that leads to a cloud's metadata service (AUD-27).** A provider address was checked as it is written; one whose
+  name points at 169.254.169.254 or another service that hands out a machine's own keys got through. The address a call
+  really reached is now looked at, and Haltdog hangs up before anything is sent.
+- **More ways to take Haltdog out are asked about (X10):** `npx haltdog@latest setup --undo` (with a version in the name),
+  ending, disabling or deleting its task in Windows Task Scheduler, and Windsurf's hooks file.
+
 ### Fixed
 
+- **A task is named after what you typed.** With Claude Code the name could be the note it puts before your words
+  ("As you answer the user's questions...").
 - **Chinese dashboard: two browser tab titles and the language button.** The tabs of Rules & modes and Connect an agent
   were half translated: a line joined by " · " is now translated part by part. The button in the top bar shows both
   languages with the current one marked, where a lone "EN" looked like the language in use.

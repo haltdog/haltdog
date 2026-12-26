@@ -28,6 +28,9 @@ MODEL_PORTS = _OWN_MODELS | {4000, 8000, 8080, 3456, 1337, 30000}
 # Where clouds hand out a machine's own keys, besides the link-local addresses
 _METADATA = {"metadata", "metadata.google.internal", "metadata.azure.internal", "instance-data",
              "instance-data.ec2.internal", "100.100.100.200", "168.63.129.16", "192.0.0.192", "fd00:ec2::254"}
+# The same as addresses, for the one a call really reached (AWS, Azure, Google, Alibaba, Oracle, Tencent)
+_KEY_SERVERS = {i for i in _METADATA if i[0].isdigit() or ":" in i} | {
+    "169.254.169.254", "169.254.170.2", "169.254.170.23", "169.254.0.23", "fd00:ec2::23", "fd20:ce::254"}
 
 
 def _ip(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
@@ -63,6 +66,13 @@ def never(host: str) -> bool:
         return True
     return ip is not None and (ip.is_link_local or ip.is_unspecified or ip.is_multicast
                                or (ip.version == 4 and ip.is_reserved))
+
+
+def hands_out_keys(address: str) -> bool:
+    """Whether this address, which a provider's name led to, is a cloud's metadata service. Other link-local ones are
+    fine there: two computers joined by a cable have them."""
+    ip = _ip(address)
+    return ip is not None and str(ip) in _KEY_SERVERS
 
 
 def _plain(url: str) -> str:

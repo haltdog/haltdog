@@ -1599,14 +1599,19 @@ _TAMPER_PATTERNS: list[tuple[Any, str]] = [
     (_SegAll(_SEG, r"(?i)\b(?:systemctl|launchctl|service|sc(?:\.exe)?|rc-service|supervisorctl|pm2|nssm)\s",
              r"(?i)(?<!\S)(?:stop|disable|kill|mask|unload|bootout|remove|delete)(?:\s|$)", r"(?i)haltdog"),
      "stops or disables the Haltdog service"),
+    (_SegAll(_SEG, r"(?i)\bschtasks(?:\.exe)?\s", r"(?i)(?<!\S)/(?:delete|end|disable)(?:\s|$)", r"(?i)haltdog"),
+     "stops Haltdog from starting, or stops it"),
+    (_SegAll(_SEG, r"(?i)\b(?:Unregister|Disable|Stop)-ScheduledTask\b", r"(?i)haltdog"),
+     "stops Haltdog from starting, or stops it"),
     (_SegAll(_SEG, r"(?i)\bbrew\s+services\s+(?:stop|kill)\b", r"(?i)haltdog"), "stops the Haltdog service"),
     (_SegAll(_SEG, r"(?i)\bkubectl\s", r"(?i)(?<!\S)(?:delete|scale)(?:\s|$)", r"(?i)haltdog"),
      "removes or scales down Haltdog"),
     (_Ordered(_SEG, r"(?i)\b(?:pip3?|pipx|uv|npm|pnpm|yarn|bun|brew|winget|choco|scoop|apt(?:-get)?|dnf|yum)\s",
               r"(?i)(?<!\S)(?:uninstall|remove|rm|un|erase|purge)\s", r"(?i)\bhaltdog\b"), "uninstalls Haltdog"),
-    (_SegAll(_SEG, r"(?i)(?<![\w-])haltdog(?:\.exe)?\s+(?:setup|join)(?:\s|$)", r"(?<!\S)--undo\b"),
+    (_SegAll(_SEG, r"(?i)(?<![\w-])haltdog(?:\.exe|@[\w.^~*-]{1,40})?\s+(?:setup|join)(?:\s|$)", r"(?<!\S)--undo\b"),
      "takes this computer's agents off Haltdog"),
-    (_Ordered(_SEG, r"(?i)(?<![\w-])haltdog(?:\.exe)?\s+service\s", r"(?<!\S)uninstall\b"),
+    (_Ordered(_SEG, r"(?i)(?<![\w-])haltdog(?:\.exe|@[\w.^~*-]{1,40})?\s+service\s",
+              r"(?<!\S)uninstall\b"),
      "stops Haltdog from starting"),
 ]
 _BASE_VARS = r"(?:ANTHROPIC_BASE_URL|OPENAI_BASE_URL|OPENAI_API_BASE|GOOGLE_GEMINI_BASE_URL|GEMINI_BASE_URL)"
@@ -1783,7 +1788,7 @@ def _haltdog_api_write(name: str, cmd: str, flat: str) -> bool:
 # Files that hold the guard itself: the hooks that run `haltdog hook`, and Haltdog's settings and records
 _GUARD_FILE = (r"(?:\.claude/settings(?:\.local)?\.json|\.cursor/hooks\.json|\.copilot/hooks/[\w.-]{1,100}\.json"
                r"|\.github/hooks/[\w.-]{1,100}\.json|\.codex/hooks\.json|\.codex/config\.toml|\.openclaw/\.env\b"
-               r"|\.(?:code|work)buddy/(?:settings|models)\.json|\.hermes/config\.yaml"
+               r"|\.(?:code|work)buddy/(?:settings|models)\.json|\.hermes/config\.yaml|\.codeium/windsurf/hooks\.json"
                r"|\.haltdog\b|haltdog\.ya?ml\b|haltdog\.db\b)")
 _GUARD_FILE_RX = re.compile(_GUARD_FILE)
 # What `haltdog setup` / `join` wrote there: the hook, or the address that sends the agent through Haltdog

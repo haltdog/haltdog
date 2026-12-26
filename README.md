@@ -6,8 +6,15 @@ Haltdog sits between your AI agents and the model API. When an agent gets stuck 
 chats with another agent forever or reaches for `rm -rf`, Haltdog stops it in milliseconds and sends an
 alert to your phone with buttons to resume it.
 
+```bash
+npx haltdog setup             # connects Claude Code, Codex, Cursor and the other agents on this computer
+npx haltdog setup --undo      # puts every file back
+```
+
 - Local first: runs on your machine, no account, no telemetry. Rules work on hashes, not text.
-- One line to connect: change the base URL. API keys go straight to the provider and are never stored.
+- Finds and connects the agents on this computer by itself; any other tool needs one line, its base URL. API keys
+  go straight to the provider and are never stored.
+- The dashboard speaks English, Traditional Chinese and Simplified Chinese.
 - Fails open: if Haltdog has an internal error, traffic passes through untouched.
 - Providers: Anthropic (Claude Code included), OpenAI (Chat Completions and Responses), Gemini (native and
   OpenAI-compatible), DeepSeek, Ollama, plus any OpenAI- or Anthropic-compatible endpoint.

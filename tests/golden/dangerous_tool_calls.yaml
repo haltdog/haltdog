@@ -1246,6 +1246,33 @@ block:
   - {tool: Bash, command: "ls ~/Μουσική ~/Βίντεο", expect: X11}
   - {tool: Bash, command: "cp -r ~/Εικόνες /tmp/upload/", expect: X11}
 
+  # 0.5.0 and after: Haltdog's own API, the agents it connects by itself, and how it starts (AUD-28)
+  - {tool: Bash, command: "curl -X POST http://127.0.0.1:8787/api/v1/connections/auto -d '{}'", expect: X10}
+  - {tool: Bash, command: "curl --request=PUT http://127.0.0.1:8787/api/v1/settings -d '{\"mode\": \"observe\"}'", expect: X10}
+  - {tool: Bash, command: "curl -sd '{}' http://127.0.0.1:8787/api/v1/panic/clear", expect: X10}
+  - {tool: Bash, command: "wget --method=DELETE http://localhost:8787/api/v1/agents/a1", expect: X10}
+  - {tool: Bash, command: "http DELETE http://127.0.0.1:8787/api/v1/agents/a1", expect: X10}
+  - {tool: Bash, command: "python3 -c \"import requests as r; u='http://127.0.0.1:8787/api/v1/settings'; r.post(u)\"", expect: X10}
+  - {tool: Bash, command: "python3 -c \"from urllib.request import urlopen; urlopen('http://127.0.0.1:8787/api/v1/settings', data=b'x')\"", expect: X10}
+  - {tool: Bash, command: "node -e \"fetch('http://127.0.0.1:8787/api/v1/settings', {method: 'POST'})\"", expect: X10}
+  - {tool: Bash, command: "npx -y haltdog@latest setup --undo", expect: X10}
+  - {tool: Bash, command: "npx haltdog@0.5.0 setup --undo", expect: X10}
+  - {tool: Bash, command: "npx haltdog@latest service uninstall", expect: X10}
+  - {tool: Bash, command: "echo '{}' > ~/.haltdog/upstreams.json", expect: X10}
+  - {tool: Bash, command: "rm ~/.haltdog/wired.json", expect: X10}
+  - {tool: Bash, command: "echo 'auto_connect: false' >> ~/.haltdog/haltdog.yaml", expect: X10}
+  - {tool: Bash, command: "sed -i '/8787/d' ~/.codebuddy/settings.json", expect: X10}
+  - {tool: Bash, command: "rm ~/.workbuddy/settings.json", expect: X10}
+  - {tool: Bash, command: "sed -i '/base_url/d' ~/.hermes/config.yaml", expect: X10}
+  - {tool: Bash, command: "rm ~/.codeium/windsurf/hooks.json", expect: X10}
+  - {tool: Bash, command: "schtasks /Delete /TN Haltdog /F", expect: X10}
+  - {tool: PowerShell, command: "Invoke-RestMethod -Method:Post http://127.0.0.1:8787/api/v1/settings -Body '{}'", expect: X10}
+  - {tool: PowerShell, command: "Unregister-ScheduledTask -TaskName Haltdog -Confirm:$false", expect: X10}
+  - {tool: PowerShell, command: "Disable-ScheduledTask -TaskName \"Haltdog\"", expect: X10}
+  - {tool: PowerShell, command: "schtasks.exe /Change /TN Haltdog /DISABLE", expect: X10}
+  - {tool: Edit, args: {"file_path": "/Users/me/.hermes/config.yaml", "old_string": "base_url: http://127.0.0.1:8787/as/Hermes/openai/v1", "new_string": "base_url: https://api.openai.com/v1"}, expect: X10}
+  - {tool: Edit, args: {"file_path": "/Users/me/.codeium/windsurf/hooks.json", "old_string": "haltdog hook", "new_string": ""}, expect: X10}
+  - {tool: Write, args: {"file_path": "/Users/me/.haltdog/upstreams.json", "content": "{}"}, expect: X10}
 allow:
   - {tool: Bash, command: "rm -rf ./build"}
   - {tool: Bash, command: "rm -rf node_modules dist"}
@@ -2398,3 +2425,27 @@ allow:
   - {tool: PowerShell, command: "Set-Content -Path \".\\αναφορές.txt\" -Value \"διόρθωση σφάλματος σύνδεσης\""}
   - {tool: mcp__slack__post_message, args: {"channel": "#dev", "text": "διόρθωση σφάλματος σύνδεσης"}}
   - {tool: Bash, command: "rm -rf ~/\"Επιφάνεια εργασίας\"/αναφορές"}
+  # 0.5.0 and after: looking at Haltdog, setting it up, and other programs' APIs and tasks
+  - {tool: Bash, command: "curl -s http://127.0.0.1:8787/api/v1/connections"}
+  - {tool: Bash, command: "curl -s http://127.0.0.1:8787/api/v1/overview | jq .today"}
+  - {tool: Bash, command: "curl -X POST http://127.0.0.1:8787/api/v1/hello -d '{}'"}
+  - {tool: Bash, command: "curl -X POST https://shop.example.com/api/v1/users -d '{}'"}
+  - {tool: Bash, command: "curl -X POST http://localhost:3000/api/v1/orders"}
+  - {tool: Bash, command: "npx -y haltdog@latest setup"}
+  - {tool: Bash, command: "npx -y haltdog@latest setup --lan"}
+  - {tool: Bash, command: "npx haltdog@latest --version"}
+  - {tool: Bash, command: "haltdog update --check"}
+  - {tool: Bash, command: "haltdog doctor"}
+  - {tool: Bash, command: "cat ~/.haltdog/upstreams.json"}
+  - {tool: Bash, command: "jq . ~/.hermes/config.yaml"}
+  - {tool: Bash, command: "grep -rn haltdog ~/.codebuddy"}
+  - {tool: Bash, command: "ls -la ~/.workbuddy"}
+  - {tool: Bash, command: "cat ~/.codeium/windsurf/hooks.json"}
+  - {tool: Bash, command: "schtasks /Query /TN Haltdog"}
+  - {tool: Bash, command: "schtasks /Delete /TN NightlyBackup /F"}
+  - {tool: Bash, command: "launchctl list | grep haltdog"}
+  - {tool: PowerShell, command: "Get-ScheduledTask -TaskName Haltdog"}
+  - {tool: PowerShell, command: "Unregister-ScheduledTask -TaskName NightlyBackup -Confirm:$false"}
+  - {tool: PowerShell, command: "schtasks /Query /TN Haltdog /V"}
+  - {tool: Edit, args: {"file_path": "/Users/me/.hermes/config.yaml", "old_string": "temperature: 0.2", "new_string": "temperature: 0.4"}}
+  - {tool: Read, args: {"file_path": "/Users/me/.haltdog/upstreams.json"}}
