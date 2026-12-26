@@ -1,5 +1,5 @@
 /* The dashboard in another language. English is the source: pages, the API and app.js stay in English, and this file
-   puts what is shown into the language of the word list loaded after it (zh-Hant.js). It is only loaded when a person
+   puts what is shown into the language of the word list loaded after it (zh-Hant.js or zh-Hans.js). It is only loaded when a person
    reads the dashboard in that language, so English pages are untouched.
 
    A word list maps the English text to the translation. In a key:

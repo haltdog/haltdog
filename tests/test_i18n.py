@@ -1,4 +1,4 @@
-"""The dashboard in Traditional Chinese: who gets it, and that no text of ours is left behind in English."""
+"""The dashboard in Traditional and Simplified Chinese: who gets it, and that no text of ours is left behind in English."""
 
 import json
 import re
@@ -23,8 +23,12 @@ BROWSER = {"sec-fetch-site": "none", "sec-fetch-mode": "navigate", "sec-fetch-de
 SAME = {"OK", "URL", "Telegram", "UTC", "TypeScript", "no WebGL"}  # the same in both languages, or never shown
 
 
-def words() -> dict[str, str]:
-    text = (I18N / "zh-Hant.js").read_text(encoding="utf-8")
+LISTS = ("zh-Hant", "zh-Hans")
+both = pytest.mark.parametrize("lang", LISTS)
+
+
+def words(lang: str = "zh-Hant") -> dict[str, str]:
+    text = (I18N / f"{lang}.js").read_text(encoding="utf-8")
     lines = [ln for ln in text.splitlines() if not ln.lstrip().startswith("//")]
     pairs = json.loads("\n".join(lines).removeprefix("window.HDI18n.add(").rstrip().removesuffix(");"),
                        object_pairs_hook=list)
@@ -34,15 +38,22 @@ def words() -> dict[str, str]:
 
 @pytest.mark.parametrize(("setting", "accept", "lang"), [
     ("auto", None, "en"), ("auto", "en-AU,en;q=0.9", "en"), ("auto", "zh-HK,zh;q=0.9,en;q=0.8", "zh-Hant"),
-    ("auto", "zh-Hant-TW", "zh-Hant"), ("auto", "en-AU,zh-TW;q=0.9", "en"), ("auto", "zh-CN,zh;q=0.9,en;q=0.8", "en"),
+    ("auto", "zh-Hant-TW", "zh-Hant"), ("auto", "en-AU,zh-TW;q=0.9", "en"), ("auto", "zh-CN,zh;q=0.9,en;q=0.8", "zh-Hans"),
+    ("auto", "zh", "zh-Hans"), ("auto", "zh-SG", "zh-Hans"), ("auto", "zh-Hans-HK", "zh-Hans"),
     ("auto", "en;q=0.3,zh-TW;q=0.9", "zh-Hant"), ("auto", "fr,;q=x,zh-TW;q=oops", "en"),
-    ("zh-Hant", "en-AU", "zh-Hant"), ("en", "zh-HK", "en")])
+    ("zh-Hant", "zh-CN", "zh-Hant"), ("zh-Hans", "zh-HK", "zh-Hans"), ("en", "zh-HK", "en")])
 def test_the_setting_wins_and_auto_follows_the_browser(setting, accept, lang):
     assert page_language(setting, accept) == lang
 
 
 def test_the_switch_is_offered_to_who_reads_chinese():
-    assert reads_chinese("en-AU,zh-CN;q=0.5") and not reads_chinese("en-AU,fr") and not reads_chinese(None)
+    assert reads_chinese("en-AU,zh-CN;q=0.5") == "zh-Hans" and reads_chinese("en-AU,zh-HK,zh;q=0.5") == "zh-Hant"
+    assert not reads_chinese("en-AU,fr") and not reads_chinese(None)
+
+
+def test_both_lists_have_the_same_lines():
+    assert list(words("zh-Hans")) == list(words("zh-Hant"))
+    assert not re.search("[設檔個與務過這會說請]", "".join(words("zh-Hans").values()))
 
 
 @pytest.mark.anyio
@@ -57,7 +68,12 @@ async def test_an_english_page_loads_none_of_it_and_the_setting_changes_every_pa
         assert r.status_code == 200 and r.json()["language"] == "zh-Hant"
         page = (await client.get("/", headers={**BROWSER, "accept-language": "en-AU"})).text
         assert '<html lang="zh-Hant"' in page and 'data-lang="en"' in page
-        for name in ("i18n.js", "zh-Hant.js"):
+        assert (await client.put("/api/v1/settings", json={"language": "zh-Hans"})).status_code == 200
+        assert "i18n/zh-Hans.js" in (await client.get("/", headers=BROWSER)).text
+        assert (await client.put("/api/v1/settings", json={"language": "en"})).status_code == 200
+        page = (await client.get("/", headers={**BROWSER, "accept-language": "en-AU,zh-CN;q=0.5"})).text
+        assert '<html lang="en"' in page and 'data-lang="zh-Hans"' in page
+        for name in ("i18n.js", "zh-Hant.js", "zh-Hans.js"):
             assert (await client.get(f"/static/i18n/{name}")).status_code == 200
 
 
@@ -70,12 +86,15 @@ def test_the_sign_in_page():
     page = login_page("That is not the password, or there were too many tries. Wait a few minutes and try again.",
                       lang="zh-Hant")
     assert "登入" in page and "密碼不正確" in page and "Enter the password" not in page
+    page = login_page(lang="zh-Hans")
+    assert "登录" in page and "Enter the password" not in page
     assert "Sign in" in login_page()
 
 
-def test_every_line_keeps_what_it_was_given():
+@both
+def test_every_line_keeps_what_it_was_given(lang):
     hole = re.compile(r"\{\w+\}|<\d+>")
-    for key, to in words().items():
+    for key, to in words(lang).items():
         assert to.strip(), key
         assert set(hole.findall(to)) <= set(hole.findall(key)), key
         assert set(re.findall(r"<\d+>", key)) == set(re.findall(r"<\d+>", to)), key  # no link or command is lost

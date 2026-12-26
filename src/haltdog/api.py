@@ -1138,7 +1138,7 @@ async def put_settings(body: dict[str, Any], request: Request) -> dict[str, Any]
     if "mode" in clean and clean["mode"] not in ("shadow", "enforce"):
         raise HTTPException(400, "mode must be shadow or enforce")
     if "language" in clean and clean["language"] not in LANGUAGES:
-        raise HTTPException(400, "language must be auto, en or zh-Hant")
+        raise HTTPException(400, "language must be auto, en, zh-Hant or zh-Hans")
     if "currency" in clean and clean["currency"] not in ("USD", "AUD"):
         raise HTTPException(400, "currency must be USD or AUD")
     if clean.get("timezone"):

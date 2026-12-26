@@ -189,7 +189,7 @@
   paintThemeBtn();
 
   // The language is a setting, like the currency: every browser that opens this dashboard gets it, "auto" as it asks
-  const LANGS = [["auto", "Automatic"], ["en", "English"], ["zh-Hant", "\u7e41\u9ad4\u4e2d\u6587"]];
+  const LANGS = [["auto", "Automatic"], ["en", "English"], ["zh-Hant", "\u7e41\u9ad4\u4e2d\u6587"], ["zh-Hans", "\u7b80\u4f53\u4e2d\u6587"]];
   const langBtn = $("#lang-btn");
   if (langBtn) langBtn.addEventListener("click", async () => { await api("/settings", { method: "PUT", body: { language: langBtn.dataset.lang } }); location.reload(); });
 

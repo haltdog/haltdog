@@ -86,8 +86,9 @@ def mount_dashboard(app: FastAPI) -> None:
         nonce = secrets.token_urlsafe(16)
         accept, setting = request.headers.get("accept-language"), request.app.state.wd.settings.language
         lang = page_language(setting, accept)
+        switch = ENGLISH if lang != ENGLISH else reads_chinese(accept)  # what the top bar's language button turns to
         resp = templates.TemplateResponse(request, "base.html", headers=page_headers(nonce), context={
-            "nonce": nonce, "lang": lang, "offer_lang": lang != ENGLISH or reads_chinese(accept),
+            "nonce": nonce, "lang": lang, "switch": switch,
             "page": "sessions" if page == "session" else page, "view": page, "title": title, "nav": nav,
             "brand": brand, "version": __version__, "item_id": item_id,
             "addon_scripts": getattr(request.app.state, "addon_scripts", []),

@@ -1525,7 +1525,7 @@ window.HDI18n.add({
   "Dark": "深色",
   "Automatic": "自動",
   "Automatic follows your browser. Alerts and report cards stay in English.": "「自動」會跟隨瀏覽器的語言。提醒訊息和成績卡仍是英文。",
-  "language must be auto, en or zh-Hant": "語言必須是 auto、en 或 zh-Hant",
+  "language must be auto, en, zh-Hant or zh-Hans": "語言必須是 auto、en、zh-Hant 或 zh-Hans",
   "Show money in": "金額顯示貨幣",
   "Providers bill in US$. Limits are typed in this currency too, at your rate.": "供應商以美元收費。上限也會以這個貨幣輸入，按你設定的匯率換算。",
   "Currency": "貨幣",

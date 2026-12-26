@@ -49,7 +49,7 @@
         <button type="button" data-mode="shadow" aria-pressed="false" title="Record what would have stopped">Watch only</button>
         <button type="button" data-mode="enforce" aria-pressed="false" title="Stop critical activity and alert you">Protect</button>
       </div>
-      {% if offer_lang %}<button class="icon-btn lang-btn" id="lang-btn" type="button" translate="no" data-lang="{{ "zh-Hant" if lang == "en" else "en" }}"{% if lang == "en" %} lang="zh-Hant" title="以繁體中文顯示" aria-label="以繁體中文顯示">中{% else %} lang="en" title="Show in English" aria-label="Show in English">EN{% endif %}</button>
+      {% if switch %}{% set say, short = {"en": ("Show in English", "EN"), "zh-Hant": ("以繁體中文顯示", "中"), "zh-Hans": ("以简体中文显示", "中")}[switch] %}<button class="icon-btn lang-btn" id="lang-btn" type="button" translate="no" data-lang="{{ switch }}" lang="{{ switch }}" title="{{ say }}" aria-label="{{ say }}">{{ short }}</button>
       {% endif %}<button class="icon-btn" id="theme-btn" type="button" aria-label="Switch light or dark appearance"><svg class="ic" aria-hidden="true"><use href="#i-moon"/></svg></button>
       <button class="btn soft-red" id="panic-btn" type="button">Panic</button>
     </header>

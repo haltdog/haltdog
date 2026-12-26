@@ -5,11 +5,12 @@ from __future__ import annotations
 AUTO = "auto"  # follow the browser
 ENGLISH = "en"
 TRADITIONAL = "zh-Hant"
-LANGUAGES = (AUTO, ENGLISH, TRADITIONAL)
+SIMPLIFIED = "zh-Hans"
+LANGUAGES = (AUTO, ENGLISH, TRADITIONAL, SIMPLIFIED)
 _TRADITIONAL_TAGS = ("zh-hant", "zh-tw", "zh-hk", "zh-mo", "yue")
 
 # The two small pages that load no script: the sign-in page, and the one shown after a link from another app
-_PAGES = {
+_PAGES = {TRADITIONAL: {
     "Sign in": "登入",
     "Password": "密碼",
     "Enter the password shown in Settings on the computer Haltdog runs on.": "請輸入執行 Haltdog 的電腦上「設定」頁顯示的密碼。",
@@ -17,7 +18,15 @@ _PAGES = {
         "密碼不正確，或嘗試次數太多。請等幾分鐘再試。",
     "You followed a link from another app.": "你從另一個程式的連結來到這裡。",
     "Open the Haltdog dashboard": "開啟 Haltdog 主控台",
-}
+}, SIMPLIFIED: {
+    "Sign in": "登录",
+    "Password": "密码",
+    "Enter the password shown in Settings on the computer Haltdog runs on.": "请输入运行 Haltdog 的电脑上“设置”页显示的密码。",
+    "That is not the password, or there were too many tries. Wait a few minutes and try again.":
+        "密码不正确，或尝试次数太多。请等几分钟再试。",
+    "You followed a link from another app.": "你从另一个程序的链接来到这里。",
+    "Open the Haltdog dashboard": "打开 Haltdog 控制台",
+}}
 
 
 def _wanted(accept: str | None) -> list[str]:
@@ -41,15 +50,21 @@ def page_language(setting: str, accept: str | None = None) -> str:
     for tag in _wanted(accept):
         if tag == "en" or tag.startswith("en-"):
             return ENGLISH
-        if tag.startswith(_TRADITIONAL_TAGS):
-            return TRADITIONAL
+        if chinese := _chinese(tag):
+            return chinese
     return ENGLISH
 
 
-def reads_chinese(accept: str | None) -> bool:
-    """Whether the browser lists any Chinese: the top bar then offers the switch."""
-    return any(tag.startswith(("zh", "yue")) for tag in _wanted(accept))
+def _chinese(tag: str) -> str | None:
+    if tag.startswith(_TRADITIONAL_TAGS):
+        return TRADITIONAL
+    return SIMPLIFIED if tag == "zh" or tag.startswith("zh-") else None
+
+
+def reads_chinese(accept: str | None) -> str | None:
+    """The first Chinese the browser lists, if any: the top bar then offers the switch to it."""
+    return next(filter(None, map(_chinese, _wanted(accept))), None)
 
 
 def words(text: str, language: str) -> str:
-    return _PAGES.get(text, text) if language == TRADITIONAL else text
+    return _PAGES.get(language, {}).get(text, text)
