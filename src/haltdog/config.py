@@ -90,6 +90,8 @@ class Settings(BaseModel):
     share_hide_words: list[str] = Field(default_factory=list)
     # IANA time zone for when daily budgets start again ("Australia/Sydney"); empty = midnight UTC (D3-P1-07)
     timezone: str = ""
+    # connect an agent tool installed after `haltdog setup`, and models added to one, without being asked
+    auto_connect: bool = True
     weekly_report: bool = True  # Mondays from 09:00 local time: last week's agent health to the alert channels
     # X09 (personal IDs, opt-in): "refuse" the call, or "replace" each ID with a placeholder such as [TFN_1]
     # before it is sent and put the real value back in the answer. The table stays in memory only.

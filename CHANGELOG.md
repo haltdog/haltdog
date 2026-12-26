@@ -30,6 +30,15 @@
   add-on knows, swapped for the provider's own before a call goes on; daily budgets that several agents or projects
   spend from together, calls on their way included; word of what each call cost; and a say in whether one person's
   Allow once is enough. None can loosen a rule or a budget of Haltdog's own, and a key check that fails refuses the call.
+- **New agent tools are connected by themselves.** Haltdog looks every 10 minutes for an agent tool installed after
+  `haltdog setup` and connects it as setup does, copy of its settings included; so are models you add to CodeBuddy or
+  WorkBuddy later. Each is tried once: one you take out stays out. A switch on the Connect page (`auto_connect`) turns
+  it off. Nothing is connected where setup connected nothing.
+- **CodeBuddy, WorkBuddy and Hermes Agent.** The first two get the command hook, and the models you added with your own
+  key go through Haltdog; the models that come with them run on Tencent's servers and can't. Hermes Agent goes through
+  Haltdog when its `config.yaml` names an address.
+- **The coverage map names AI apps Haltdog can't watch** (the Claude and ChatGPT apps, Grok Bot, Gemini CLI and others)
+  instead of saying that every agent tool here is covered.
 - **Add-ons can open one address of their own** to other computers on the network (`add_open_path`); the add-on checks
   who is calling.
 
@@ -39,6 +48,8 @@
 
 ### Fixed
 
+- `haltdog setup --undo` keeps what you changed in an agent's settings between two runs of setup; it went back to the
+  copy from before the first.
 - Setup ends the reason a provider can't be reached with one full stop, not two.
 
 ## 0.4.0 (2026-12-25)

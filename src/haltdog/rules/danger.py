@@ -1783,6 +1783,7 @@ def _haltdog_api_write(name: str, cmd: str, flat: str) -> bool:
 # Files that hold the guard itself: the hooks that run `haltdog hook`, and Haltdog's settings and records
 _GUARD_FILE = (r"(?:\.claude/settings(?:\.local)?\.json|\.cursor/hooks\.json|\.copilot/hooks/[\w.-]{1,100}\.json"
                r"|\.github/hooks/[\w.-]{1,100}\.json|\.codex/hooks\.json|\.codex/config\.toml|\.openclaw/\.env\b"
+               r"|\.(?:code|work)buddy/(?:settings|models)\.json|\.hermes/config\.yaml"
                r"|\.haltdog\b|haltdog\.ya?ml\b|haltdog\.db\b)")
 _GUARD_FILE_RX = re.compile(_GUARD_FILE)
 # What `haltdog setup` / `join` wrote there: the hook, or the address that sends the agent through Haltdog
