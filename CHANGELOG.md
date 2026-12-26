@@ -26,6 +26,11 @@
 
 ### Added
 
+- **The dashboard in Traditional Chinese.** Every page, rule, stop reason and message, the office's signs and the sign-in
+  page. A browser set to Traditional Chinese gets it by itself; Settings > Appearance > Language (or
+  `HALTDOG_LANGUAGE=zh-Hant`) sets it for every browser, and the top bar has a switch for people who read Chinese.
+  Names, commands and what agents wrote stay as they are. Alerts, report cards and the API stay in English. An
+  English dashboard loads nothing new.
 - **Add-ons can add controls of their own.** Four lists on the Watchdog, described in `haltdog/addons.py`: keys only the
   add-on knows, swapped for the provider's own before a call goes on; daily budgets that several agents or projects
   spend from together, calls on their way included; word of what each call cost; and a say in whether one person's

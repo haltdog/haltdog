@@ -121,6 +121,7 @@ class Settings(BaseModel):
     # Delete finished tasks (their steps, signals and alert records) older than this many days, once at start
     # and every 6 hours. 0 = keep everything. Paused tasks, daily totals and the audit log are always kept.
     retention_days: int = 0
+    language: Literal["auto", "en", "zh-Hant"] = "auto"  # of the dashboard; auto = as the browser asks
     currency: Literal["USD", "AUD"] = "USD"  # how the dashboard shows money; limits and prices stay in US$
     aud_per_usd: float = 1.54  # set by the user (no network lookups); 1.54 was the rate on 2026-12-22
     rule_timeout_ms: int = 50  # rule evaluation budget; on timeout we fail open
@@ -211,6 +212,7 @@ _ENV_CASTS: dict[str, Any] = {
     "project_daily_budget_usd": float,
     "customer_daily_budget_usd": float,
     "global_daily_budget_usd": float,
+    "language": lambda v: {"en": "en", "zh-hant": "zh-Hant"}.get(v.strip().lower(), "auto"),
     "currency": lambda v: "AUD" if v.strip().upper() == "AUD" else "USD",
     "burst_cost_usd": float,
     "burst_tokens": int,

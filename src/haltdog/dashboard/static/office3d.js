@@ -38,6 +38,7 @@
   const screenOf = (a) => a.status === "working" ? SCREEN[a.doing && a.doing.kind] || "code"
     : { waiting: "ask", paused: "paused", looping: "loop", stuck: "graph", check: "done" }[a.status] || "off";
   const since = (t) => { const s = (Date.now() - t) / 1000; return !t || s < 45 ? "" : s < 3600 ? round(s / 60) + " min" : s < 86400 ? round(s / 3600) + " h" : round(s / 86400) + " d"; };
+  const tr = (s) => (window.HDI18n ? window.HDI18n.t(s) : s); // the screens and signs are drawn, not page text
   const briefOf = (a) => a.status === "working" ? (a.doing && a.doing.text) || "Working"
     : a.status === "idle" ? ["Idle", since(a.last_ms)].filter(Boolean).join(" · ") : SHORT[a.status] || "";
 
@@ -501,7 +502,7 @@
       };
       Object.assign(r, {
         set(a2) {
-          r.a = a2; const look = lookOf(a2), scrKind = screenOf(a2), text = briefOf(a2);
+          r.a = a2; const look = lookOf(a2), scrKind = screenOf(a2), text = tr(briefOf(a2));
           if (look !== r.look) {
             const first = !r.look; r.look = look; const L = LOOK[look]; r.p = POSES[L.pose]; r.start = first || still ? null : r.now; r.want = flat(r.p); r.t = first || still ? 1 : 0;
             if (r.start) { const d = r.want[2] - r.start[2]; r.start[2] += round(d / TAU) * TAU; }
@@ -625,9 +626,9 @@
     function update(d) {
       data = d;
       const shown = d.desks.slice(0, MAX_DESKS);  // the most urgent first, as the server sorts them
-      const rooms = d.machines.map((m) => ({ key: m.key, m, name: m.local ? "This computer" : m.name || m.ip || m.key, agents: shown.filter((a) => a.machine === m.key).sort((p, q) => (p.agent_id < q.agent_id ? -1 : 1)) }))
+      const rooms = d.machines.map((m) => ({ key: m.key, m, name: m.local ? tr("This computer") : m.name || m.ip || m.key, agents: shown.filter((a) => a.machine === m.key).sort((p, q) => (p.agent_id < q.agent_id ? -1 : 1)) }))
         .filter((r) => r.agents.length || r.m.status === "blocked" || r.m.status === "new");
-      if (!rooms.length) rooms.push({ key: "local", m: { local: true, status: "known" }, name: "This computer", agents: [], empty: 4 });
+      if (!rooms.length) rooms.push({ key: "local", m: { local: true, status: "known" }, name: tr("This computer"), agents: [], empty: 4 });
       const k2 = JSON.stringify(rooms.map((r) => [r.key, r.name, r.agents.map((a) => a.agent_id)])) + (W < 710) + round(max(.5, W / max(1, H)) * 3);
       if (!W) return;
       if (k2 !== key) {
