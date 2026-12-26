@@ -1653,5 +1653,22 @@ window.HDI18n.add({
   "{n} h": "{n} 小時",
   "{n} d": "{n} 天",
   "Stopped {T}, {n} of them loops": "停止{T}，其中 {n} 次是循環",
-  "Roles: admin, member, read-only": "角色：管理員、成員、唯讀"
+  "Roles: admin, member, read-only": "角色：管理員、成員、唯讀",
+  // ---- agent tools found by themselves
+  "Connect new agent tools by itself": "自動連接新的代理工具",
+  "An agent tool you install later is found within 10 minutes and connected without asking. One you take out again stays out.": "之後安裝的代理工具，會在 10 分鐘內被找到並自動連接，不用再問你。你自行移除的不會再被加回。",
+  "New agent tools are connected by themselves.": "新的代理工具會自動連接。",
+  "New agent tools wait for you to connect them.": "新的代理工具會等你連接。",
+  "It talks to its maker's servers in a way that cannot be routed on this computer.": "它直接連到開發商自己的伺服器，在這部電腦上無法改道經過 Haltdog。",
+  "It can use another address: set its Base URL to Haltdog's, from the Connect page.": "它可以改用其他位址：到「連接代理」頁複製 Haltdog 的位址，填入它的 Base URL。",
+  "Haltdog found it on this computer and connected it by itself. Start a new session of it to use it.": "Haltdog 在這部電腦上找到它，並已自動連接。重新開一個工作階段就會生效。",
+  "The models you added to it since now go through Haltdog too.": "你之後加入的模型，現在也會經過 Haltdog。",
+  "the models that come with {x}": "{x} 內建的模型",
+  "They run on Tencent's servers, so they cannot be routed here.": "它們在騰訊的伺服器上運行，無法改道經過這裡。",
+  "In {x}, use a model you added with your own key for long jobs: those go through Haltdog.": "長時間的工作，請在 {x} 使用你以自己金鑰加入的模型：那些會經過 Haltdog。",
+  "{n} of the {n2} models you added with your own key": "你以自己金鑰加入的 {n2} 個模型中的 {n} 個",
+  "Their calls get budgets, loop stops and your own stop.": "這些呼叫受預算、循環停止和你的手動停止管控。",
+  "Hermes Agent was left as it is: its settings name no address of a model service that Haltdog can take over. To send it through Haltdog, set `base_url` under `model` in {x} to its service's address, then connect it again.": "Hermes Agent 維持原樣：它的設定沒有寫明 Haltdog 可以接手的模型服務位址。如要讓它經過 Haltdog，請在 {x} 把 `model` 下的 `base_url` 設為該服務的位址，再重新連接。",
+  "{x} is written in a way Haltdog can't change safely, so it was left as it is.": "{x} 的寫法令 Haltdog 無法安全地修改，所以維持原樣。",
+  "{x}: 'hooks' is not in the form {x2} reads, so it was left as it is.": "{x} 的 'hooks' 不是 {x2} 能讀取的格式，所以維持原樣。"
 });

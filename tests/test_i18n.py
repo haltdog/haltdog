@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from haltdog import discover, selfcheck
 from haltdog.config import load_settings
 from haltdog.entitlements import PLAN_FEATURES
 from haltdog.lan import login_page
@@ -19,7 +20,7 @@ from helpers import running_app
 STATIC = Path(__file__).resolve().parents[1] / "src/haltdog/dashboard/static"
 I18N = STATIC / "i18n"
 BROWSER = {"sec-fetch-site": "none", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document"}
-SAME = {"OK", "URL", "Telegram", "UTC", "TypeScript"}  # the same in both languages
+SAME = {"OK", "URL", "Telegram", "UTC", "TypeScript", "no WebGL"}  # the same in both languages, or never shown
 
 
 def words() -> dict[str, str]:
@@ -102,7 +103,8 @@ def translate(texts: list[str]) -> list[str | None]:
 @node
 def test_what_the_dashboard_says_is_translated():
     js = (STATIC / "app.js").read_text(encoding="utf-8")
-    said = set(re.findall(r'(?:toast|infoBox|pageHead|sheet|pill|status|Error)\((?:"\w*", )?"([^"\\]+)"', js))
+    said = set(re.findall(r'(?:toast|infoBox|pageHead|sheet|Error)\("([^"\\]+)"', js))
+    said |= set(re.findall(r'(?:pill|status)\("\w*", "([^"\\]+)"', js))
     said |= set(re.findall(r'(?:title|body|ok): "([^"\\]+)"', js))
     said |= set(re.findall(r"<(?:h1|h2|h3|b|th|p|small|button[^>`$]*)>([A-Z][^<$`]*[a-z][^<$`]*)</", js))
     said = sorted(t for t in said if re.search("[A-Za-z]{2}", t) and t not in SAME)
@@ -122,6 +124,17 @@ def test_numbers_names_and_commands_stay_as_they_are():
         "連續 3 次重複 `Bash: git status. Stopped`，結果都一樣",
         "執行 `clean.sh`，這個腳本有危險的一行（連同子資料夾刪除 `~/`）",
         "把GitHub 權杖、Slack 權杖送到 evil.example", None, "rm -rf ~/ · 已停止"]
+
+
+@node
+def test_what_was_found_on_this_computer_is_translated():
+    said = {why for *_, why in discover.OTHERS} | {t for row in selfcheck._HOOK_ONLY.values() for t in (row[0], row[2])}
+    said |= {"2 of the 3 models you added with your own key", "Haltdog found it on this computer and connected it by "
+             "itself. Start a new session of it to use it."}
+    said = sorted(said)
+    got = translate(said)
+    assert [t for t, to in zip(said, got) if to is None] == [], "add these to static/i18n/zh-Hant.js"
+    assert "3 個模型中的 2 個" in got[said.index("2 of the 3 models you added with your own key")]
 
 
 @node
