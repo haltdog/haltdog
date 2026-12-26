@@ -110,11 +110,11 @@ def test_every_rule_and_plan_line_is_translated():
 node = pytest.mark.skipif(not shutil.which("node"), reason="needs Node")
 
 
-def translate(texts: list[str]) -> list[str | None]:
-    script = ("global.window = global; const [dir] = process.argv.slice(1); require(dir + '/i18n.js'); "
-              "require(dir + '/zh-Hant.js'); const all = JSON.parse(require('fs').readFileSync(0, 'utf8')); "
+def translate(texts: list[str], lang: str = "zh-Hant") -> list[str | None]:
+    script = ("global.window = global; const [dir, lang] = process.argv.slice(1); require(dir + '/i18n.js'); "
+              "require(dir + '/' + lang + '.js'); const all = JSON.parse(require('fs').readFileSync(0, 'utf8')); "
               "console.log(JSON.stringify(all.map((t) => HDI18n.find(t))));")
-    out = subprocess.run(["node", "-e", script, str(I18N)], input=json.dumps(texts), capture_output=True, text=True,
+    out = subprocess.run(["node", "-e", script, str(I18N), lang], input=json.dumps(texts), capture_output=True, text=True,
                          encoding="utf-8", timeout=60, check=True)
     return json.loads(out.stdout)
 
@@ -149,10 +149,12 @@ def test_numbers_names_and_commands_stay_as_they_are():
 def test_what_was_found_on_this_computer_is_translated():
     said = {why for *_, why in discover.OTHERS} | {t for row in selfcheck._HOOK_ONLY.values() for t in (row[0], row[2])}
     said |= {"2 of the 3 models you added with your own key", "Haltdog found it on this computer and connected it by "
-             "itself. Start a new session of it to use it."}
+             "itself. Start a new session of it to use it.", "Hermes Agent is pointed at http://x.example/v1, which is "
+             "not this Haltdog: its calls are not checked. Connect it again."}
     said = sorted(said)
     got = translate(said)
     assert [t for t, to in zip(said, got) if to is None] == [], "add these to static/i18n/zh-Hant.js"
+    assert None not in translate(said, "zh-Hans")
     assert "3 個模型中的 2 個" in got[said.index("2 of the 3 models you added with your own key")]
 
 

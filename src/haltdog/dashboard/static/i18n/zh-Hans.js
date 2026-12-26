@@ -1670,5 +1670,7 @@ window.HDI18n.add({
   "Their calls get budgets, loop stops and your own stop.": "这些调用受预算、循环停止和你的手动停止管控。",
   "Hermes Agent was left as it is: its settings name no address of a model service that Haltdog can take over. To send it through Haltdog, set `base_url` under `model` in {x} to its service's address, then connect it again.": "Hermes Agent 维持原样：它的设置没有写明 Haltdog 可以接手的模型服务地址。如要让它经过 Haltdog，请在 {x} 把 `model` 下的 `base_url` 设为该服务的地址，再重新连接。",
   "{x} is written in a way Haltdog can't change safely, so it was left as it is.": "{x} 的写法令 Haltdog 无法安全地修改，所以维持原样。",
-  "{x}: 'hooks' is not in the form {x2} reads, so it was left as it is.": "{x} 的 'hooks' 不是 {x2} 能读取的格式，所以维持原样。"
+  "{x}: 'hooks' is not in the form {x2} reads, so it was left as it is.": "{x} 的 'hooks' 不是 {x2} 能读取的格式，所以维持原样。",
+  "{x} is pointed at {x2}, which is not this Haltdog: its calls are not checked. Connect it again.": "{x} 指向 {x2}，但那不是这个 Haltdog：它的调用未经检查。请重新连接。",
+  "The hook names another copy of Haltdog than this one, so it was not run. Connect the tool again to point it here.": "挂钩指向另一份 Haltdog 而不是这一个，所以没有运行。请重新连接这个工具，让它指向这里。"
 });
