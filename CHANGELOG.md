@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Chinese dashboard: two browser tab titles and the language button.** The tabs of Rules & modes and Connect an agent
+  were half translated: a line joined by " · " is now translated part by part. The button in the top bar shows both
+  languages with the current one marked, where a lone "EN" looked like the language in use.
+
 ## 0.5.0 (2026-12-26)
 
 ### Security

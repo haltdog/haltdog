@@ -27,7 +27,7 @@
       names.push(p.slice(1, -1));
       return `(${PART[p[1]]})`;
     }).join("");
-    return { rx: new RegExp(`^${rx}$`, "i"), names, to, weight: key.replace(/\{\w+\}/g, "").length };
+    return { rx: new RegExp(`^${rx}$`, "i"), names, to, dot: key.includes(" · "), weight: key.replace(/\{\w+\}/g, "").length };
   }
   function add(words) {
     for (const [key, to] of Object.entries(words)) {
@@ -46,12 +46,13 @@
     if (kind === "l") return list(s, depth);
     return find(s, depth) ?? (kind === "T" ? null : s);
   }
-  function match(s, depth) {
+  function match(s, depth, joined = false) {
     if (exact.has(s)) return exact.get(s);
     const low = s.toLowerCase();
     if (lower.has(low)) return lower.get(low);
     if (s.length > MAX || depth > 4) return null;
     for (const p of [...(patterns.get(low[0]) || []), ...(patterns.get("") || [])]) {
+      if (joined && !p.dot) continue;
       const m = p.rx.exec(s);
       if (!m) continue;
       const got = {};
@@ -61,7 +62,9 @@
   }
   // The translation of one text, or null. Facts joined with " · " and several sentences are looked up one by one.
   function find(s, depth = 0) {
-    const hit = match(s, depth);
+    // "Rules & modes · Haltdog" is two texts, not one that begins with "rules": lines without a " · " wait for the parts
+    const joined = depth <= 3 && s.includes(" · ") && !s.includes("`");
+    const hit = match(s, depth, joined);
     if (hit != null || s.length > MAX || depth > 3) return hit;
     for (const [cut, join] of [[" · ", " · "], [/(?<=[.!?:]) (?=[A-Z])/, " "]]) {
       if (join === " " && s.includes("`")) break; // a command may hold a full stop
@@ -70,7 +73,7 @@
       const out = parts.map((p) => find(p, depth + 1));
       if (out.some((p) => p != null)) return out.map((p, i) => p ?? parts[i]).join(join).replace(/([。？！：]) /g, "$1");
     }
-    return null;
+    return joined ? match(s, depth) : null;
   }
   function tr(text) {
     const raw = String(text ?? "");

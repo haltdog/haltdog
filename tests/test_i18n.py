@@ -10,6 +10,7 @@ import pytest
 
 from haltdog import discover, selfcheck
 from haltdog.config import load_settings
+from haltdog.dashboard.routes import PAGES
 from haltdog.entitlements import PLAN_FEATURES
 from haltdog.lan import login_page
 from haltdog.lang import page_language, reads_chinese
@@ -68,11 +69,13 @@ async def test_an_english_page_loads_none_of_it_and_the_setting_changes_every_pa
         assert r.status_code == 200 and r.json()["language"] == "zh-Hant"
         page = (await client.get("/", headers={**BROWSER, "accept-language": "en-AU"})).text
         assert '<html lang="zh-Hant"' in page and 'data-lang="en"' in page
+        assert '<span class="on">中</span><span>EN</span>' in page  # the language in use is the marked one
         assert (await client.put("/api/v1/settings", json={"language": "zh-Hans"})).status_code == 200
         assert "i18n/zh-Hans.js" in (await client.get("/", headers=BROWSER)).text
         assert (await client.put("/api/v1/settings", json={"language": "en"})).status_code == 200
         page = (await client.get("/", headers={**BROWSER, "accept-language": "en-AU,zh-CN;q=0.5"})).text
         assert '<html lang="en"' in page and 'data-lang="zh-Hans"' in page
+        assert '<span>中</span><span class="on">EN</span>' in page
         for name in ("i18n.js", "zh-Hant.js", "zh-Hans.js"):
             assert (await client.get(f"/static/i18n/{name}")).status_code == 200
 
@@ -129,6 +132,15 @@ def test_what_the_dashboard_says_is_translated():
     said = sorted(t for t in said if re.search("[A-Za-z]{2}", t) and t not in SAME)
     assert len(said) > 180
     assert [t for t, to in zip(said, translate(said)) if to is None] == [], "add these to static/i18n/zh-Hant.js"
+
+
+@node
+@both
+def test_the_browser_tab_says_what_the_sidebar_says(lang):
+    pages = list(PAGES.values())
+    names = translate(pages, lang)
+    assert None not in names
+    assert translate([f"{p} · Haltdog" for p in pages], lang) == [f"{n} · Haltdog" for n in names]
 
 
 @node
