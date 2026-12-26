@@ -23,6 +23,7 @@ from .alerts.channels import Alert, TelegramChannel
 from .config import LIMITS, check_limit
 from .core import SETTING_KEYS, Watchdog, clean_name, slug
 from .lan import is_this_computer, lan_addresses
+from .lang import LANGUAGES
 from .office import office, this_computer
 from .money import fmt as money_fmt
 from .report.card import SIZES as CARD_SIZES
@@ -1136,6 +1137,8 @@ async def put_settings(body: dict[str, Any], request: Request) -> dict[str, Any]
         clean[k] = v
     if "mode" in clean and clean["mode"] not in ("shadow", "enforce"):
         raise HTTPException(400, "mode must be shadow or enforce")
+    if "language" in clean and clean["language"] not in LANGUAGES:
+        raise HTTPException(400, "language must be auto, en or zh-Hant")
     if "currency" in clean and clean["currency"] not in ("USD", "AUD"):
         raise HTTPException(400, "currency must be USD or AUD")
     if clean.get("timezone"):

@@ -108,6 +108,7 @@ html[data-side="rail"] .side-foot .live { justify-content: center; padding: 8px 
 .icon-btn { width: 44px; height: 44px; border: 0; border-radius: 12px; background: transparent; color: var(--text-2); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; flex: none; }
 .icon-btn:hover { background: var(--grey-tint); color: var(--text); }
 .icon-btn svg.ic { width: 22px; height: 22px; }
+.lang-btn { font-size: 15px; font-weight: 600; }
 .content { padding: 30px 36px 56px; width: 100%; max-width: 1240px; }
 #global-banner:empty { display: none; }
 #global-banner { margin-bottom: 20px; }

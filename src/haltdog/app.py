@@ -27,6 +27,7 @@ from .addons import TAKEN, AddonContext
 from .addons import load as load_addons
 from .invites import Invites
 from .lan import COOKIE, COOKIE_DAYS, OPEN_PATHS, LanAccess, is_this_computer, login_page
+from .lang import page_language
 from .eventsink import EventSink, mark_hook_events, plan_from_addons
 from .otel import OtlpExporter
 from .upstreams import Kept
@@ -307,11 +308,14 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
     def _next(value: str) -> str:
         return value if value.startswith("/") and not value.startswith("//") and "\\" not in value else "/"
 
+    def _language(request: Request) -> str:
+        return page_language(request.app.state.wd.settings.language, request.headers.get("accept-language"))
+
     @app.get("/login", include_in_schema=False)
     async def login_form(request: Request, next: str = "/"):  # noqa: A002 - the query parameter's name
         if lan is None or is_this_computer(request.client.host if request.client else None):
             return RedirectResponse(_next(next), status_code=303)
-        return HTMLResponse(login_page(nxt=_next(next)), headers=page_headers())
+        return HTMLResponse(login_page(nxt=_next(next), lang=_language(request)), headers=page_headers())
 
     @app.post("/login", include_in_schema=False)
     async def login(request: Request):
@@ -322,7 +326,7 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
         client = request.client.host if request.client else ""
         if not lan.check((form.get("password") or [""])[0], client):
             return HTMLResponse(login_page("That is not the password, or there were too many tries. "
-                                           "Wait a few minutes and try again.", nxt), status_code=401,
+                                           "Wait a few minutes and try again.", nxt, _language(request)), status_code=401,
                                 headers=page_headers())
         resp = RedirectResponse(nxt, status_code=303)
         resp.set_cookie(COOKIE, lan.cookie_value(), max_age=COOKIE_DAYS * 86_400, httponly=True, samesite="strict",

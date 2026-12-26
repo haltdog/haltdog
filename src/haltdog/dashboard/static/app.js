@@ -188,6 +188,11 @@
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if (themePref() === "system") setTheme("system"); });
   paintThemeBtn();
 
+  // The language is a setting, like the currency: every browser that opens this dashboard gets it, "auto" as it asks
+  const LANGS = [["auto", "Automatic"], ["en", "English"], ["zh-Hant", "\u7e41\u9ad4\u4e2d\u6587"]];
+  const langBtn = $("#lang-btn");
+  if (langBtn) langBtn.addEventListener("click", async () => { await api("/settings", { method: "PUT", body: { language: langBtn.dataset.lang } }); location.reload(); });
+
   const sideBtn = $("#side-btn");
   function setSide(mode) {
     document.documentElement.dataset.side = mode;
@@ -579,7 +584,7 @@
       : (n.stopped || n.status !== "active") ? "" : `<button class="btn" type="button" data-pause="${esc(n.session_id)}">Pause</button>`;
     const id = "need-" + i;
     return `<div class="need">${avatar(n.agent, 0)}
-      <div><div class="who"><b>${esc(n.agent || "Agent")}</b>${tag}<span class="meta">${ago(n.last_ms)} · ${money(n.cost_usd)} spent</span></div>
+      <div><div class="who"><b translate="no">${esc(n.agent || "Agent")}</b>${tag}<span class="meta">${ago(n.last_ms)} · ${money(n.cost_usd)} spent</span></div>
         <p class="why">${esc(lead.summary || "")}</p></div>
       <div class="act">${act}</div>
       <div class="more"><button class="link-btn" type="button" data-expand="${id}" aria-expanded="false">${cnt > 1 ? `${cnt} alerts for one task` : "Details"} ${icon("chevron")}</button></div>
@@ -589,7 +594,7 @@
   }
   function agentMini(list) {
     if (!list.length) return `<div class="quiet-row muted">No agents yet.</div>`;
-    return `<table><tbody>${list.slice(0, 8).map((a) => `<tr><td><div class="t1">${esc(a.name)}</div><div class="t2">${money(a.cost_usd)} · ${plural(a.sessions, "task")}</div></td><td class="num">${a.paused ? pill("red", "Paused") : a.light === "red" ? pill("red", "Stopped") : pill("green", "Running")}</td></tr>`).join("")}</tbody></table>`;
+    return `<table><tbody>${list.slice(0, 8).map((a) => `<tr><td><div class="t1" translate="no">${esc(a.name)}</div><div class="t2">${money(a.cost_usd)} · ${plural(a.sessions, "task")}</div></td><td class="num">${a.paused ? pill("red", "Paused") : a.light === "red" ? pill("red", "Stopped") : pill("green", "Running")}</td></tr>`).join("")}</tbody></table>`;
   }
   function providerMini(list) {
     if (!list.length) return `<div class="quiet-row muted">No provider traffic in the last 15 minutes.</div>`;
@@ -624,8 +629,8 @@
     if (!rows.length) { el.innerHTML = `<div class="empty">${icon("tasks", "ic-big")}<h2>${sessRows.length ? "No tasks match" : "No tasks yet"}</h2><p>${sessRows.length ? "Try another search or filter." : "Tasks appear after your agent's first request."}</p></div>`; return; }
     el.innerHTML = `<table class="rows-76"><thead><tr><th>Task</th><th>Agent</th><th>Status</th><th class="num">Steps</th><th class="num">Tokens</th><th class="num">Spend</th><th class="num">Saved (est.)</th><th>Last activity</th></tr></thead><tbody>
       ${rows.map((s) => { const L = LIGHT[s.light] || LIGHT.green; const tokens = (s.input_tokens || 0) + (s.output_tokens || 0) + (s.cache_read_tokens || 0) + (s.cache_write_tokens || 0);
-        return `<tr class="click${s.light === "red" ? " hot" : ""}" data-href="/sessions/${encodeURIComponent(s.id)}"><td><a class="t1" href="/sessions/${encodeURIComponent(s.id)}" style="color:inherit">${esc(String(s.title || "").trim() || s.id)}</a><div class="t2 reveal mono">${esc(s.id)}${s.model ? " · " + esc(s.model) : ""}</div></td>
-        <td><div>${esc(s.agent)}</div><div class="t2">${L[1]}</div></td><td>${sessionPill(s)}</td><td class="num">${num(s.steps)}</td><td class="num">${tok(tokens)}</td>
+        return `<tr class="click${s.light === "red" ? " hot" : ""}" data-href="/sessions/${encodeURIComponent(s.id)}"><td><a class="t1" translate="no" href="/sessions/${encodeURIComponent(s.id)}" style="color:inherit">${esc(String(s.title || "").trim() || s.id)}</a><div class="t2 reveal mono">${esc(s.id)}${s.model ? " · " + esc(s.model) : ""}</div></td>
+        <td><div translate="no">${esc(s.agent)}</div><div class="t2">${L[1]}</div></td><td>${sessionPill(s)}</td><td class="num">${num(s.steps)}</td><td class="num">${tok(tokens)}</td>
         <td class="num">${money(s.cost_usd)}${s.equiv_cost ? `<div class="t2">equiv.</div>` : ""}</td><td class="num">${s.saved_usd ? money(s.saved_usd) : "—"}</td><td>${ago(s.last_ms)}</td></tr>`; }).join("")}
       </tbody></table>`;
     $$("tr[data-href]", el).forEach((tr) => tr.addEventListener("click", (e) => { if (!e.target.closest("a")) location.href = tr.dataset.href; }));
@@ -671,7 +676,7 @@
         <div class="wf-track"><i class="wf-bar${bad ? " bad" : ""}" style="left:${(100 * (start - t0) / total).toFixed(2)}%;width:${Math.max(0.4, 100 * (end - start) / total).toFixed(2)}%">${ttft != null ? `<b style="left:${ttft.toFixed(1)}%"></b>` : ""}</i></div><div class="wf-ms">${ms(st.latency_ms)}</div></div>`;
     }).join("");
     root.innerHTML = `<div class="crumbs">${sessionPill(s)}<a href="/sessions">Tasks</a></div>
-      ${pageHead(String(s.title || "").trim() || "Untitled task", [s.agent, s.id, PROVIDERS[s.provider] || s.provider, s.model].filter(Boolean).join(" · "), stopSig ? `<a class="btn" href="/reports?card=${encodeURIComponent(stopSig.id)}">Share report card</a>` : "")}
+      ${(String(s.title || "").trim() ? (h) => h.replace("<h1>", `<h1 translate="no">`) : (h) => h)(pageHead(String(s.title || "").trim() || "Untitled task", [s.agent, s.id, PROVIDERS[s.provider] || s.provider, s.model].filter(Boolean).join(" · "), stopSig ? `<a class="btn" href="/reports?card=${encodeURIComponent(stopSig.id)}">Share report card</a>` : ""))}
       <div class="card story">
         <div class="item"><span class="tile">${icon("activity")}</span><div><b>What happened</b><p>${esc(happened)}</p></div></div>
         <div class="item"><span class="tile">${icon("shield")}</span><div><b>What ${esc(window.HD.brand)} did</b><p>${esc(did)}</p></div></div>
@@ -718,7 +723,7 @@
         const used = +a.today.cost_usd || 0, b = a.effective.daily_budget_usd || 0, pct = b ? Math.min(100, 100 * used / b) : 0;
         const fresh = a.last_seen_ms && Date.now() - a.last_seen_ms < 3600e3;
         const tool = [TOOLS[a.tool] || cap(String(a.tool || "API")), a.billing === "subscription" ? "Subscription" : ""].filter(Boolean).join(" · ");
-        return `<div class="card agent" data-find="${esc((a.name + " " + a.id).toLowerCase())}"><div class="head">${avatar(a.name, i)}<div><b>${esc(a.name)}</b><small>${esc(tool)}</small></div></div>
+        return `<div class="card agent" data-find="${esc((a.name + " " + a.id).toLowerCase())}"><div class="head">${avatar(a.name, i)}<div><b translate="no">${esc(a.name)}</b><small>${esc(tool)}</small></div></div>
           <div class="line">${a.paused ? status("red", "Paused") : a.tool === "preset" ? status("blue", "Waiting for its first call") : fresh ? status("green", "Connected") : status("grey", "Idle")}${a.effective.mode === "enforce" ? pill("", "Protect") : pill("orange", "Watch only")}</div>
           <div class="line"><span class="spend">${money(used)} today</span><span class="muted">${b ? "of " + money(b) : "no budget"}</span></div>
           <div class="meter" role="progressbar" aria-label="Daily budget used" aria-valuenow="${pct.toFixed(0)}" aria-valuemin="0" aria-valuemax="100"><i class="${pct >= 100 ? "red" : pct >= 80 ? "orange" : ""}" style="width:${pct.toFixed(1)}%"></i></div>
@@ -728,7 +733,7 @@
       }).join("")}</div>` + (projects.length ? `<div class="section-head" style="margin-top:28px"><h2>Projects</h2><span class="muted">One project running away stops only that project.</span></div>
       <div class="card"><div class="table-wrap narrow cards"><table><thead><tr><th>Project</th><th class="num">Today</th><th class="num">Daily budget</th><th>Status</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>${projects.map((p) => {
         const b = +p.daily_budget_usd || 0, used = +p.cost_today_usd || 0;
-        return `<tr><td><b>${esc(p.name)}</b>${p.paused ? `<div class="t2 muted">${esc(p.pause_reason || "")}</div>` : ""}</td><td class="num" data-l="Today">${money(used)}</td><td class="num" data-l="Daily budget">${b ? money(b) : `<span class="muted">none</span>`}</td>
+        return `<tr><td><b translate="no">${esc(p.name)}</b>${p.paused ? `<div class="t2 muted">${esc(p.pause_reason || "")}</div>` : ""}</td><td class="num" data-l="Today">${money(used)}</td><td class="num" data-l="Daily budget">${b ? money(b) : `<span class="muted">none</span>`}</td>
           <td>${p.paused ? status("red", "Paused") : b && used >= b ? status("red", "Budget reached") : status("green", "Running")}</td>
           <td class="num"><button class="link-btn" type="button" data-pbudget="${esc(p.name)}" data-pcur="${b}">Budget</button> ${p.paused ? `<button class="btn primary" type="button" data-presume="${esc(p.name)}">Resume</button>` : `<button class="btn" type="button" data-ppause="${esc(p.name)}">Pause</button>`}</td></tr>`;
       }).join("")}</tbody></table></div><p class="hint" style="margin-top:10px">Name projects with the <code>x-haltdog-project</code> header, or let <code>haltdog env</code> do it.</p></div>` : "");
@@ -885,7 +890,7 @@
       const btn = a.agent_paused ? `<button class="btn primary" type="button" data-aresume="${esc(a.agent_id)}">Resume</button>`
         : a.status === "paused" && a.task ? `<button class="btn primary" type="button" data-resume="${esc(a.task.id)}">Resume</button>`
           : `<button class="btn" type="button" data-apause="${esc(a.agent_id)}">Pause</button>`;
-      return `<div class="card agent desk ${cls}"><div class="head">${avatar(a.agent, i)}<div><b>${esc(a.agent)}</b><small>${esc(TOOLS[a.tool] || cap(String(a.tool || "API")))}</small></div></div>
+      return `<div class="card agent desk ${cls}"><div class="head">${avatar(a.agent, i)}<div><b translate="no">${esc(a.agent)}</b><small>${esc(TOOLS[a.tool] || cap(String(a.tool || "API")))}</small></div></div>
         <div class="line">${status(cls, label)}<span class="muted">${ago(a.last_ms)}</span></div>
         <p class="doing"${a.status === "working" && a.task ? ` data-doing="${esc(a.task.id)}"` : ""}>${esc(deskText(a))}</p>
         <div class="facts">${plural(a.calls_10m, "call")} in the last 10 min · ${money(a.cost_today_usd)} today${a.task && a.task.steps ? `<br>This task: ${plural(a.task.steps, "call")}, ${money(a.task.cost_usd)}` : ""}${more ? `<br>Other tasks: ${esc(more)}` : ""}</div>
@@ -1127,7 +1132,7 @@ ${rulePackCard(pk)}
       : (r.saved_usd > 0 ? `Savings so far: ${money(r.saved_usd)} of the ${money(r.price_usd, 0)} Pro costs a month.` : "No stops have saved money this month yet.");
     const peak = Math.max(0.01, ...r.days.map((x) => Math.max(x.spend_usd, x.saved_usd)));
     const bars = r.days.map((x) => `<div class="mbar" title="${esc(d(x.day))}: ${money(x.spend_usd)} spent, ${money(x.saved_usd)} saved"><i style="height:${Math.round(100 * x.spend_usd / peak)}%"></i><b style="height:${Math.round(100 * x.saved_usd / peak)}%"></b></div>`).join("");
-    const rows = r.agents.length ? `<table><thead><tr><th>Agent</th><th class="num">Calls</th><th class="num">Spend</th><th class="num">Saved (est.)</th></tr></thead><tbody>${r.agents.map((a) => `<tr><td>${esc(a.agent)}</td><td class="num">${a.calls.toLocaleString("en-US")}</td><td class="num">${money(a.spend_usd)}</td><td class="num">${money(a.saved_usd)}</td></tr>`).join("")}</tbody></table>` : "";
+    const rows = r.agents.length ? `<table><thead><tr><th>Agent</th><th class="num">Calls</th><th class="num">Spend</th><th class="num">Saved (est.)</th></tr></thead><tbody>${r.agents.map((a) => `<tr><td translate="no">${esc(a.agent)}</td><td class="num">${a.calls.toLocaleString("en-US")}</td><td class="num">${money(a.spend_usd)}</td><td class="num">${money(a.saved_usd)}</td></tr>`).join("")}</tbody></table>` : "";
     const now = new Date(), months = [0, 1, 2].map((i) => { const x = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1)); return x.toISOString().slice(0, 7); });
     return `<div class="card"><div class="card-head"><h2>Month statement · ${esc(new Date(r.month + "-01T00:00:00Z").toLocaleDateString("en-AU", { month: "long", year: "numeric", timeZone: "UTC" }))}</h2>
         <div class="row nowrap"><select id="stmt-month" aria-label="Month">${months.map((m) => `<option value="${m}"${m === r.month ? " selected" : ""}>${esc(m)}</option>`).join("")}</select><a class="btn" href="/api/v1/reports/month?month=${encodeURIComponent(r.month)}&format=csv" download>CSV</a></div></div>
@@ -1139,7 +1144,7 @@ ${rulePackCard(pk)}
     const r = await api("/reports/weekly"), t = r.totals;
     const light = { red: pill("red", "Needs a look"), yellow: pill("orange", "Worth a look"), green: pill("green", "Healthy") };
     const chg = (v) => v === null || v === undefined ? `<span class="muted">New</span>` : `${v > 0 ? "+" : ""}${v}%`;
-    const rows = r.agents.length ? `<table><thead><tr><th>Agent</th><th>Health</th><th class="num">Calls</th><th class="num">Spend</th><th class="num">On the week before</th><th class="num">Saved (est.)</th><th class="num">Stops</th></tr></thead><tbody>${r.agents.map((a) => `<tr><td><div class="t1">${esc(a.agent)}</div><div class="t2">${esc(a.why)}</div></td><td>${light[a.light]}</td><td class="num">${a.calls.toLocaleString("en-US")}</td><td class="num">${money(a.spend_usd)}</td><td class="num">${chg(a.spend_change_pct)}</td><td class="num">${money(a.saved_usd)}</td><td class="num">${a.stops}${a.held ? ` <span class="muted">+${a.held} held</span>` : ""}</td></tr>`).join("")}</tbody></table>`
+    const rows = r.agents.length ? `<table><thead><tr><th>Agent</th><th>Health</th><th class="num">Calls</th><th class="num">Spend</th><th class="num">On the week before</th><th class="num">Saved (est.)</th><th class="num">Stops</th></tr></thead><tbody>${r.agents.map((a) => `<tr><td><div class="t1" translate="no">${esc(a.agent)}</div><div class="t2">${esc(a.why)}</div></td><td>${light[a.light]}</td><td class="num">${a.calls.toLocaleString("en-US")}</td><td class="num">${money(a.spend_usd)}</td><td class="num">${chg(a.spend_change_pct)}</td><td class="num">${money(a.saved_usd)}</td><td class="num">${a.stops}${a.held ? ` <span class="muted">+${a.held} held</span>` : ""}</td></tr>`).join("")}</tbody></table>`
       : `<div class="empty">${icon("chart", "ic-big")}<h2>No agent activity in the last 7 days</h2></div>`;
     const when = r.weekly_report ? (r.channels ? "Sent to your alert channels every Monday from 9 am." : "Connect Telegram or a webhook on the Alerts page to get it every Monday.") : "The Monday report is off (Settings > Privacy).";
     return `<div class="card"><div class="card-head"><h2>Agent health · ${esc(r.first_day)} to ${esc(r.last_day)}</h2>${r.channels ? `<button class="btn" type="button" id="weekly-send">Send it now</button>` : ""}</div>
@@ -1414,6 +1419,8 @@ ${rulePackCard(pk)}
             <label class="f" for="s-share_hide_words" style="margin-top:8px">Words to hide on shared cards</label><input id="s-share_hide_words" type="text" name="share_hide_words" value="${esc((s.share_hide_words || []).join(", "))}" placeholder="Client names, brands">
             <p class="hint">Project names and ids (client_42, cus_…, emails, web addresses) are always taken out of an agent name on a card.</p></div>
           <div class="card"><h2 style="margin-bottom:16px">Appearance</h2><div class="seg fill" role="group" aria-label="Appearance">${["system", "light", "dark"].map((k) => `<button type="button" data-theme-set="${k}" aria-pressed="${pref === k}">${cap(k)}</button>`).join("")}</div>
+            <div class="field-row stack" style="border:0;margin-top:8px;padding-bottom:0"><div class="t"><b>Language</b><small>Automatic follows your browser. Alerts and report cards stay in English.</small></div><div class="seg" role="group" aria-label="Language">${LANGS.map(([k, t]) => `<button type="button" data-lang-set="${k}" aria-pressed="${(s.language || "auto") === k}"${k === "auto" ? "" : ` lang="${k}" translate="no"`}>${t}</button>`).join("")}</div></div>
+            <input type="hidden" name="language" value="${esc(s.language || "auto")}">
             <div class="field-row" style="border:0;margin-top:8px;padding-bottom:0"><div class="t"><b>Show money in</b><small>Providers bill in US$. Limits are typed in this currency too, at your rate.</small></div><div class="seg" role="group" aria-label="Currency">${[["USD", "US$"], ["AUD", "A$"]].map(([k, t]) => `<button type="button" data-cur="${k}" aria-pressed="${(s.currency || "USD") === k}">${t}</button>`).join("")}</div></div>
             <input type="hidden" name="currency" value="${esc(s.currency || "USD")}">
             <div class="field-row" id="aud-rate"${s.currency === "AUD" ? "" : " hidden"}><label class="t" for="s-aud_per_usd"><b>A$ per US$1</b><small>Your rate. Nothing is looked up online.</small></label><input id="s-aud_per_usd" type="number" min="0.1" max="10" step="0.0001" name="aud_per_usd" value="${esc(s.aud_per_usd)}"></div>
@@ -1507,6 +1514,10 @@ ${rulePackCard(pk)}
       $("#set-form").currency.value = b.dataset.cur; $("#aud-rate").hidden = b.dataset.cur !== "AUD";
       $$("[data-cur]").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
     });
+    $$("[data-lang-set]").forEach((b) => b.onclick = () => {
+      $("#set-form").language.value = b.dataset.langSet;
+      $$("[data-lang-set]").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+    });
     $("#retention-btn").onclick = () => sheet("Keep task history", `<label class="f" for="f-ret">Keep finished tasks for</label><select id="f-ret" name="days">${[[0, "Forever"], [7, "7 days"], [30, "30 days"], [90, "90 days"], [365, "1 year"]].concat([0, 7, 30, 90, 365].includes(keepDays) ? [] : [[keepDays, plural(keepDays, "day")]]).map(([v, t]) => `<option value="${v}"${keepDays === v ? " selected" : ""}>${t}</option>`).join("")}</select>
       <p class="hint" style="margin-top:12px">Older finished tasks, their steps and alert records are deleted for good, now and every 6 hours. Daily totals, paused tasks and the audit log stay.</p>`, async (f) => {
       const days = +f.days.value;
@@ -1531,8 +1542,9 @@ ${rulePackCard(pk)}
       body.fail_open = f.fail_open.checked; body.offline = f.offline.checked; body.weekly_report = f.weekly_report.checked;
       body.share_hide_words = f.share_hide_words.value;
       body.record_level = (f.querySelector("[name=record_level]:checked") || {}).value || 1;
-      body.currency = f.currency.value; body.aud_per_usd = f.aud_per_usd.value; body.timezone = f.timezone.value.trim();
-      setCur(await api("/settings", { method: "PUT", body })); toast("Settings saved."); render(true);
+      body.language = f.language.value; body.currency = f.currency.value; body.aud_per_usd = f.aud_per_usd.value; body.timezone = f.timezone.value.trim();
+      setCur(await api("/settings", { method: "PUT", body })); toast("Settings saved.");
+      if (body.language !== (s.language || "auto")) location.reload(); else render(true);
     };
   };
   function summarizeDetail(d) {

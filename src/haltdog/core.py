@@ -67,7 +67,7 @@ SETTING_KEYS = {
     "mode", "fail_open", "record_level", "daily_budget_usd", "burst_cost_usd", "burst_tokens", "drift_steps",
     "loop_repeat", "spend_per_minute_usd", "max_steps_per_session", "max_tokens_per_session", "tokens_per_minute",
     "requests_per_minute", "telegram_bot_token", "telegram_chat_id",
-    "webhook_url", "webhook_secret", "public_url", "offline", "retention_days", "global_pause", "currency",
+    "webhook_url", "webhook_secret", "public_url", "offline", "retention_days", "global_pause", "language", "currency",
     "aud_per_usd", "approval_wait_s", "project_daily_budget_usd", "customer_daily_budget_usd", "global_daily_budget_usd", "project_budgets", "guarded_tools", "private_folders_ok",
     "allowed_domains", "personal_id_action", "personal_id_media", "allowed_agents", "allowed_projects", "alert_timeout_min",
     "share_hide_words", "weekly_report", "timezone", "upstream_breaker", "breaker_failures", "fallback_models",
