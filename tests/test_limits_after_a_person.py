@@ -43,7 +43,8 @@ async def test_resume_also_lets_go_of_tokens_and_a_burst_of_spending(tmp_path):
         assert (await _run(client, "", turns=8, first=talk)) == (8, "")
 
 
-async def test_typing_to_a_coding_agent_starts_the_count_again(tmp_path):
+async def test_typing_to_a_coding_agent_starts_the_count_again(tmp_path, monkeypatch):
+    monkeypatch.setattr("haltdog.rules.engine._TYPING_GAP_S", 0.0)  # the messages here follow each other at once
     async with running_app(tmp_path, _model(lambda t, _b: ("Read", {"file_path": f"/w/{t}.py"}) if t % 9 != 8 else None),
                            max_steps_per_session=12) as (app, client):
         talk = [_typed("Look at the first part")]

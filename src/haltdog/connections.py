@@ -21,10 +21,11 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
-from . import brand, selfcheck, wire
+from . import brand, selfcheck, upstreams, wire
 
 TEST_HEADER = f"{brand.HEADER_PREFIX}test"
 TEST_VALUE = "signal"
@@ -187,8 +188,17 @@ async def test(data_dir: Path, home: Path | None, tool: str) -> dict[str, Any]:
     if tool in wire.BUDDY_NAMES:  # a model of theirs that goes elsewhere is not Haltdog's to test
         urls = [u for u in urls if wire._ours_url(u, rec["bases"])]  # noqa: SLF001
     for url in urls:
+        if not wire._ours_url(url, rec["bases"]) or upstreams.never(urlsplit(url).hostname or ""):  # noqa: SLF001
+            checks.append({"check": "address", "url": url, "ok": False,  # AUD-24: nothing is sent to it
+                           "detail": f"{tool} is pointed at {url}, which is not this {brand.NAME}: its calls are not "
+                                     "checked. Connect it again."})
+            continue
         checks.append(await send_signal(url, tool))
     for command in _hooks(tool, path)[:1]:
+        if not wire.is_this_install(wire.hook_argv(command) or []):  # never run a program only named like ours
+            checks.append({"check": "hook", "ok": False, "detail": f"The hook names another copy of {brand.NAME} than "
+                           "this one, so it was not run. Connect the tool again to point it here."})
+            continue
         checks.append(await asyncio.to_thread(run_hook, tool, command))
     if not checks:
         checks.append({"check": "settings", "ok": False,

@@ -180,12 +180,21 @@ _COMPACTED = re.compile(
     r"|summary of (?:the|our) (?:earlier|previous|prior) conversation|context (?:was |has been )?(?:compacted|condensed)"
     r"|\[(?:compacted|context compacted|conversation summary)\]|<(?:conversation_)?summary>")
 # what a coding agent sends itself in the person's place: a background task that ended, a hook that says "go on"
-_NOT_TYPED = re.compile(r"<[a-z]+(?:-[a-z]+)+[\s>]|Stop hook feedback|\[SYSTEM NOTIFICATION")
+# (at the start of any line, whatever blanks or invisible characters stand before it: AUD-26)
+_NOT_TYPED = re.compile(r"(?m)^[\s\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u2064\ufeff]*"
+                        r"(?:<[a-z]+(?:-[a-z]+)+[\s>]|Stop hook feedback|\[SYSTEM NOTIFICATION)")
+_TYPING_GAP_S = 5.0  # nobody types their next message sooner
+_TYPING_STRETCH = 10  # typing takes a task to ten times its limits; past that a person presses Resume
 _COMPACT_FROM = 30_000  # a context smaller than this shrinking is not a compaction worth counting
 _LINE_BITS = 1 << 18  # 32 KB per task with tool output: about 1% false "seen" at 20,000 different lines
 _NEW_LINES = 0.10  # a result is new information when at least this share of its lines were not seen before
 _MIN_RESULT = 64
-_HELPERS_KEPT = 64  # subagents remembered per task, the latest ones
+_HELPERS_KEPT = 128  # subagents remembered per task, the latest ones
+# AUD-26: any program can write another subagent id on every call, and each new one starts with a clean record. One
+# whose first call is already in the middle of a conversation, or opens with the words of one before it, may be real
+# (after Haltdog restarted; a team given one task), but only this many per task: the rest count as the main one.
+_ODD_HELPERS = 40
+_STORM_ACROSS = 25  # the identical request from different subagents within 10 seconds
 _LOOP_RULES = {"L01", "L02", "L03", "W03", "C2", "C7"}  # raised for one conversation, not for the whole task
 
 
@@ -232,7 +241,7 @@ class SessionState:
     err_fp: str = ""  # the error every result of the last steps had
     err_streak: int = 0
     err_head: str = ""
-    requests: deque = field(default_factory=lambda: deque(maxlen=20))  # (ts, body_hash)
+    requests: deque = field(default_factory=lambda: deque(maxlen=60))  # (ts, body_hash)
     spend: deque = field(default_factory=lambda: deque(maxlen=500))  # (ts, cost)
     last_input_tokens: int = 0
     last_actor: str | None = None
@@ -250,6 +259,8 @@ class SessionState:
 
     def seen_by_person(self, steps: int, tokens: int) -> None:
         self.steps_from, self.tokens_from = steps, tokens
+        self.odd_helpers = 0
+        self.openings.clear()
         for rule_id in ("B04", "B07"):
             self.fired.pop(rule_id, None)
     compactions: int = 0  # L03: compactions since the last step that brought new information or changed something
@@ -271,13 +282,25 @@ class SessionState:
     helpers: OrderedDict[str, "SessionState"] = field(default_factory=OrderedDict)
     now: "SessionState | None" = None  # the subagent that made the task's last call (None: the main conversation)
     circling: "SessionState | None" = None  # the subagent a loop rule was raised for
+    odd_helpers: int = 0  # AUD-26: subagents that appeared in the middle of a conversation, or as one of many copies
+    openings: dict[str, int] = field(default_factory=dict)  # first request of a subagent -> how many opened with it
+    steps_sure: int = 0  # where the count stood when a person last pressed Resume (typing can be made up by a program)
+    tokens_sure: int = 0
+    typed_at: float = 0.0
 
-    def conversation(self, helper: str) -> "SessionState":
+    def conversation(self, helper: str, *, midway: bool = False, opening: str = "") -> "SessionState":
         """The main conversation of this task (itself), or one of its subagents'."""
         if not helper:
             return self
         st = self.helpers.get(helper)
         if st is None:
+            seen = self.openings.get(opening, 0) if opening else 0
+            if midway or seen:
+                if self.odd_helpers >= _ODD_HELPERS:
+                    return self
+                self.odd_helpers += 1
+            if opening and (seen or len(self.openings) < 256):
+                self.openings[opening] = seen + 1
             st = self.helpers[helper] = SessionState(grace_until_step=max(0, self.grace_until_step - self.steps))
             while len(self.helpers) > _HELPERS_KEPT:
                 self.helpers.popitem(last=False)
@@ -587,6 +610,7 @@ class RuleEngine:
             st.np_tokens = 0
             st.np_since = time.time()
         whole.seen_by_person(whole.steps, whole.total_tokens)
+        whole.steps_sure, whole.tokens_sure = whole.steps, whole.total_tokens
         whole.spend.clear()  # B02, B08: what it does from here on, not the burst the person has just let pass
         whole.token_log.clear()
         whole.fired.clear()
@@ -647,7 +671,8 @@ class RuleEngine:
     def evaluate(self, step: StepInput, guard: Guardrails) -> tuple[list[SignalDraft], bool]:
         whole = self.state(step.session_id)  # the task: what it spent, what was run and checked, what was raised
         req = step.request
-        st = whole.conversation(req.helper)  # what this conversation did, got back and repeated
+        # what this conversation did, got back and repeated
+        st = whole.conversation(req.helper, midway=bool(req.tool_results), opening=req.body_hash)
         whole.now = st if st is not whole else None
         whole.steps += 1
         if st is not whole:
@@ -700,10 +725,13 @@ class RuleEngine:
             progress = True  # a human (or orchestrator) supplied new input
             st.last_progress_summary = "new instruction"
             fresh = fresh or not compacted
-        if req.at_a_desk and st is whole and not compacted and not guard.customer_reply and (
+        if req.at_a_desk and not req.helper and not compacted and not guard.customer_reply and (
                 not results or "[Request interrupted by user" in req.new_user_text):
             typed = what_was_typed(req.new_user_text)
-            if typed and not _NOT_TYPED.match(typed):
+            long_ago = whole.steps - whole.steps_sure > guard.max_steps_per_session * _TYPING_STRETCH or (
+                0 < guard.max_tokens_per_session * _TYPING_STRETCH < whole.total_tokens - whole.tokens_sure)
+            if typed and not _NOT_TYPED.search(typed) and not long_ago and now - whole.typed_at >= _TYPING_GAP_S:
+                whole.typed_at = now
                 whole.seen_by_person(whole.steps - 1, whole.total_tokens - tokens)
         failed_calls: list[tuple[Pending, str]] = []
         if matched:
@@ -886,9 +914,13 @@ class RuleEngine:
         if failed_calls:
             self._failed_across_tasks(step, guard, failed_calls, fire)
 
-        sent = f"{req.helper}|{req.body_hash}"  # subagents given the same words start with the same request
+        # subagents given the same words start with the same request: many of them at once is a storm all the same
+        sent = f"{req.helper if st is not whole else ''}|{req.body_hash}"
         whole.requests.append((now, sent))
         same = [t for t, h in whole.requests if h == sent and now - t <= 10]
+        if len(same) < 3 and req.helper:
+            across = [t for t, h in whole.requests if h.endswith(f"|{req.body_hash}") and now - t <= 10]
+            same = across if len(across) >= _STORM_ACROSS else same
         if len(same) >= 3 and req.body_hash:
             fire("W08", CRITICAL, f"Identical request sent {len(same)} times within 10 seconds",
                  "Client is retrying without backoff")
