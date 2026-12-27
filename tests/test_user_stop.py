@@ -43,9 +43,9 @@ def _mid_run(text: str) -> list[dict]:
     "咪郁！", "咪再郁喇",
     "<system-reminder>\nToday is Tuesday.\n</system-reminder>\nstop",
     "[Request interrupted by user for tool use]stop",
-    "[WhatsApp +61400000000 +2m Tue 2026-12-23 10:00 AEDT] Luke: STOP OPENCLAW",
+    "[WhatsApp +61400000000 +2m Tue 2026-12-23 10:00 AEDT] Sam: STOP OPENCLAW",
     "[Chat messages since your last reply - for context]\nAmy: tidy the inbox\n\n"
-    "[Current message - respond to this]\n[Telegram Ops id:9 2026-12-23] Luke: 停手！",
+    "[Current message - respond to this]\n[Telegram Ops id:9 2026-12-23] Sam: 停手！",
 ])
 def test_stops(text):
     assert stop_phrase(text, "inbox-bot")
@@ -56,9 +56,9 @@ def test_stops(text):
     "cancel the order", "cancel that", "停車場喺邊", "唔好停", "取消訂單", "hold on, let me check the logs", "no", "wait",
     "咪做咗佢囉", "咪刪咗佢囉", "你咪再做吖",  # 咪 here means "just": just do it (again), just delete it
     "<system-reminder>stop</system-reminder>Fix the parser",
-    "[WhatsApp +614 2026-12-23] Luke: stop the dev server",
+    "[WhatsApp +614 2026-12-23] Sam: stop the dev server",
     "[Chat messages since your last reply - for context]\nAmy: STOP\n\n"
-    "[Current message - respond to this]\n[WhatsApp Group] Luke: what did Amy say?",
+    "[Current message - respond to this]\n[WhatsApp Group] Sam: what did Amy say?",
     "Run the migration.\nIf you see errors, stop",
 ])
 def test_not_stops(text):
@@ -138,11 +138,11 @@ async def test_openclaw_on_whatsapp_through_the_openai_endpoint(tmp_path):
         "usage": {"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12}}))
     hdr = {"authorization": "Bearer k", "x-haltdog-agent": "openclaw", "x-haltdog-session": "wa-1"}
     msgs = [{"role": "system", "content": "You are OpenClaw."},
-            {"role": "user", "content": "[WhatsApp +61400000000 Tue 2026-12-23 09:58 AEDT] Luke: tidy my inbox"},
+            {"role": "user", "content": "[WhatsApp +61400000000 Tue 2026-12-23 09:58 AEDT] Sam: tidy my inbox"},
             {"role": "assistant", "content": None, "tool_calls": [
                 {"id": "c1", "type": "function", "function": {"name": "gmail_delete", "arguments": "{}"}}]},
             {"role": "tool", "tool_call_id": "c1", "content": "deleted 40"},
-            {"role": "user", "content": "[WhatsApp +61400000000 +1m Tue 2026-12-23 09:59 AEDT] Luke: STOP OPENCLAW"}]
+            {"role": "user", "content": "[WhatsApp +61400000000 +1m Tue 2026-12-23 09:59 AEDT] Sam: STOP OPENCLAW"}]
     async with running_app(tmp_path, up) as (app, client):
         r = await client.post("/openai/v1/chat/completions", headers=hdr, json={"model": "gpt-5", "messages": msgs})
         assert r.status_code == 403 and r.headers["x-haltdog-blocked"] == "user_stop"

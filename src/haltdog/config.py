@@ -39,6 +39,10 @@ class ProviderConfig(BaseModel):
 DEFAULT_PROVIDERS: dict[str, ProviderConfig] = {
     "anthropic": ProviderConfig(base_url="https://api.anthropic.com", protocol="anthropic", label="Anthropic Claude"),
     "openai": ProviderConfig(base_url="https://api.openai.com", protocol="openai", label="OpenAI"),
+    # Codex signed in with a ChatGPT plan: OpenAI takes those calls here, and refuses that sign-in at api.openai.com.
+    # A call to "openai" that carries it is sent here by itself (proxy/forward.py).
+    "chatgpt": ProviderConfig(base_url="https://chatgpt.com/backend-api/codex", protocol="openai",
+                              label="ChatGPT plan (Codex)"),
     "gemini": ProviderConfig(
         base_url="https://generativelanguage.googleapis.com", protocol="gemini", label="Google Gemini"
     ),
@@ -63,7 +67,10 @@ class Settings(BaseModel):
     # Other computers on the network: agents on them call through this Haltdog (`haltdog run --lan` listens on
     # every interface), and its dashboard asks them for the password in Settings. This computer needs none.
     lan: bool = False
-    data_dir: Path = Path.home() / ".haltdog"
+    data_dir: Path = Field(default_factory=lambda: Path.home() / ".haltdog")
+    # Set only when haltdog.yaml could not be read at start and the service ran on the last file that worked (or the
+    # defaults) instead of stopping: what was wrong, for the Overview banner. Never written to a file.
+    config_problem: str = ""
     database_url: str = ""  # empty -> sqlite file inside data_dir
 
     # Kill switch behaviour
@@ -83,6 +90,8 @@ class Settings(BaseModel):
     share_hide_words: list[str] = Field(default_factory=list)
     # IANA time zone for when daily budgets start again ("Australia/Sydney"); empty = midnight UTC (D3-P1-07)
     timezone: str = ""
+    # connect an agent tool installed after `haltdog setup`, and models added to one, without being asked
+    auto_connect: bool = True
     weekly_report: bool = True  # Mondays from 09:00 local time: last week's agent health to the alert channels
     # X09 (personal IDs, opt-in): "refuse" the call, or "replace" each ID with a placeholder such as [TFN_1]
     # before it is sent and put the real value back in the answer. The table stays in memory only.
@@ -112,10 +121,18 @@ class Settings(BaseModel):
     # Delete finished tasks (their steps, signals and alert records) older than this many days, once at start
     # and every 6 hours. 0 = keep everything. Paused tasks, daily totals and the audit log are always kept.
     retention_days: int = 0
+    language: Literal["auto", "en", "zh-Hant", "zh-Hans"] = "auto"  # of the dashboard; auto = as the browser asks
     currency: Literal["USD", "AUD"] = "USD"  # how the dashboard shows money; limits and prices stay in US$
     aud_per_usd: float = 1.54  # set by the user (no network lookups); 1.54 was the rate on 2026-12-22
     rule_timeout_ms: int = 50  # rule evaluation budget; on timeout we fail open
     upstream_timeout_s: float = 600.0
+    # H2: when a provider fails one model this many times in a row (429, 529, a 5xx, or not reached), Haltdog answers
+    # that model's calls at once with Retry-After for a short pause (5 s, doubling to a minute) instead of sending
+    # them, then lets one call through to try. False = always send.
+    upstream_breaker: bool = True
+    breaker_failures: int = 5
+    # H2: a failing model's calls go to another model instead: {"claude-opus-5-6": "claude-sonnet-5-6"}. Empty = never.
+    fallback_models: dict[str, str] = Field(default_factory=dict)
     # OpenAI-style streams only report token usage when the request asks for it. For these providers
     # Haltdog asks on the client's behalf (stream_options.include_usage) and hides the extra usage chunk
     # from clients that did not ask, so costs are exact instead of estimated. Empty list = never touch.
@@ -185,6 +202,8 @@ _ENV_CASTS: dict[str, Any] = {
     "record_level": int,
     "rule_timeout_ms": int,
     "upstream_timeout_s": float,
+    "upstream_breaker": lambda v: v.lower() in {"1", "true", "yes", "on"},
+    "breaker_failures": int,
     "daily_budget_usd": float,
     "aud_per_usd": float,
     "approval_wait_s": int,
@@ -193,6 +212,7 @@ _ENV_CASTS: dict[str, Any] = {
     "project_daily_budget_usd": float,
     "customer_daily_budget_usd": float,
     "global_daily_budget_usd": float,
+    "language": lambda v: {"en": "en", "zh-hant": "zh-Hant", "zh-hans": "zh-Hans"}.get(v.strip().lower(), "auto"),
     "currency": lambda v: "AUD" if v.strip().upper() == "AUD" else "USD",
     "burst_cost_usd": float,
     "burst_tokens": int,
@@ -309,12 +329,84 @@ def database_url(url: str) -> str:
     return url
 
 
+LAST_GOOD = ".last-good"
+
+
+def config_path(env: dict[str, str] | None = None) -> Path:
+    env = dict(os.environ if env is None else env)
+    data_dir = Path(env.get(f"{brand.ENV_PREFIX}DATA_DIR", str(Settings().data_dir))).expanduser()
+    return Path(env.get(f"{brand.ENV_PREFIX}CONFIG", str(data_dir / "haltdog.yaml"))).expanduser()
+
+
+def _say_problem(exc: Exception) -> str:
+    """Where and what, without the text of the line: it may hold a key."""
+    mark = getattr(exc, "problem_mark", None)
+    if isinstance(exc, yaml.YAMLError) and mark is not None:
+        text = f"{getattr(exc, 'problem', None) or 'not valid YAML'} at line {mark.line + 1}, column {mark.column + 1}"
+    elif hasattr(exc, "errors") and callable(exc.errors):  # pydantic: the field and the rule, not the value
+        try:
+            text = "; ".join(f"{'.'.join(str(p) for p in e.get('loc', ()))}: {e.get('msg', '')}" for e in exc.errors())
+        except Exception:  # noqa: BLE001 - a message is all this is for
+            text = type(exc).__name__
+    else:
+        text = str(exc)
+    text = " ".join(text.split())
+    return text[:300] + ("…" if len(text) > 300 else "")
+
+
+def own_data_dir(path: Path) -> None:
+    """The data folder holds snippets of prompts and the audit log: only its owner may read it. Earlier versions'
+    setup could leave ~/.haltdog readable by the computer's other users. A folder chosen with HALTDOG_DATA_DIR keeps
+    the permissions it was given (doctor mentions them)."""
+    try:
+        path.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if os.name == "posix" and path == Path.home() / f".{brand.SLUG}":
+            st = path.stat()
+            if st.st_uid == os.getuid() and st.st_mode & 0o077:
+                os.chmod(path, 0o700)
+    except (OSError, RuntimeError):
+        pass  # the writable check says what is wrong
+
+
+def load_settings_for_service(env: dict[str, str] | None = None, **overrides: Any) -> Settings:
+    """Settings for Haltdog running as a service. A typo in haltdog.yaml must not stop it: launchd or systemd would
+    start it again and again, and every agent `setup` connected would lose its models meanwhile. So it runs on the
+    last haltdog.yaml that worked (kept as haltdog.yaml.last-good), else on the defaults, and says what was wrong.
+    A file that works is kept as the new last-good one."""
+    env = dict(os.environ if env is None else env)
+    cfg = config_path(env)
+    good = cfg.with_name(cfg.name + LAST_GOOD)
+    try:
+        settings = load_settings(env, **overrides)
+    except (ValueError, yaml.YAMLError) as exc:
+        problem = _say_problem(exc)
+        key = f"{brand.ENV_PREFIX}CONFIG"
+        tries = ([(good, "the last settings that worked")] if good.is_file() else []) + [
+            (cfg.with_name(cfg.name + ".absent"), "the default settings")]
+        for path, what in tries:
+            try:
+                settings = load_settings({**env, key: str(path)}, **overrides)
+            except (ValueError, yaml.YAMLError):
+                continue
+            return settings.model_copy(update={"config_problem": f"{cfg} could not be read ({problem}), so "
+                                                                 f"{brand.NAME} runs on {what}. Fix the file and "
+                                                                 f"restart {brand.NAME}."})
+        raise
+    try:
+        if cfg.is_file() and (not good.is_file() or good.read_bytes() != cfg.read_bytes()):
+            good.write_bytes(cfg.read_bytes())
+            os.chmod(good, cfg.stat().st_mode & 0o777)
+    except OSError:
+        pass  # a read-only folder: nothing to keep, nothing lost
+    return settings
+
+
 def load_settings(env: dict[str, str] | None = None, **overrides: Any) -> Settings:
     env = dict(os.environ if env is None else env)
     data: dict[str, Any] = {}
 
     data_dir = Path(env.get(f"{brand.ENV_PREFIX}DATA_DIR", str(Settings().data_dir))).expanduser()
-    cfg_path = Path(env.get(f"{brand.ENV_PREFIX}CONFIG", str(data_dir / "haltdog.yaml"))).expanduser()
+    cfg_path = config_path(env)
     if cfg_path.is_file():
         loaded = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
         if not isinstance(loaded, dict):
@@ -334,9 +426,12 @@ def load_settings(env: dict[str, str] | None = None, **overrides: Any) -> Settin
         data["database_url"] = env["DATABASE_URL"].strip()
 
     own = set(data.get("providers") or {})
-    if "providers" in data:
-        merged = dict(DEFAULT_PROVIDERS)
-        for name, value in (data["providers"] or {}).items():
+    from .upstreams import load as kept_upstreams
+
+    kept = kept_upstreams(Path(overrides.get("data_dir") or data.get("data_dir") or data_dir).expanduser())
+    if "providers" in data or kept:
+        merged = {**DEFAULT_PROVIDERS, **kept}
+        for name, value in (data.get("providers") or {}).items():
             merged[name] = ProviderConfig.model_validate(value)
         data["providers"] = merged
     # Ollama's own variable says where Ollama is (in Docker: http://host.docker.internal:11434); a providers

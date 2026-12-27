@@ -1,10 +1,11 @@
 """Transparent forwarding.
 
 * Request bytes go upstream unchanged (only hop-by-hop headers and our own ``x-haltdog-*``
-  headers are dropped; ``accept-encoding`` is set to ``identity`` so usage can be read). One
-  exception: OpenAI-style streams for providers in ``stream_usage_providers`` get
-  ``stream_options.include_usage`` so token counts are exact; the extra usage chunk is then
-  hidden from a client that did not ask for it.
+  headers are dropped; ``accept-encoding`` is set to ``identity`` so usage can be read). Two
+  exceptions: OpenAI-style streams for providers in ``stream_usage_providers`` get
+  ``stream_options.include_usage`` so token counts are exact (the extra usage chunk is then
+  hidden from a client that did not ask for it), and a compressed body goes on uncompressed.
+* A call to ``openai`` signed in with a ChatGPT plan goes to ``chatgpt``, where OpenAI takes it.
 * Response bytes come back unchanged and unbuffered. SSE is passed through event by event
   (Ollama's NDJSON line by line);
   the only thing ever held back is a tool-call block, for the few milliseconds it takes to
@@ -15,17 +16,19 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
+import math
 import time
 from typing import Any, AsyncIterator
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 import httpx
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from .. import brand
+from .. import brand, net
 from ..config import ProviderConfig
 from ..core import Block, CallContext, Watchdog
 from ..rules import danger
@@ -41,6 +44,8 @@ from .protocols import (
     parse_request,
     sse_error_event,
 )
+from .breaker import RETRYABLE, retry_after, with_model
+from .encoding import TooLarge, decoded
 from .reply import customer_reply
 from .restore import restore_ndjson, restore_raw, restore_sse
 from .sse import SSEFramer, Unparsed, parse_block
@@ -53,9 +58,10 @@ HOP_BY_HOP = {
 }
 RESPONSE_DROP = {"connection", "keep-alive", "transfer-encoding", "content-length", "proxy-connection"}
 OVERHEAD_HEADER = brand.HEADER_PREFIX + "overhead-ms"  # time Haltdog itself added to this call
+FALLBACK_HEADER = brand.HEADER_PREFIX + "fallback-model"  # H2: the model that answered instead
 POOL_WAIT_S = 5.0  # D3-P1-10: the longest a call waits for a free connection to the provider
 STOP_POLL_S = 0.2  # while an answer streams in, a pause a person makes cuts it within this many seconds
-KEEPALIVE_S = 5.0  # while a held call waits for a person, keep the stream open with a ping this often
+KEEPALIVE_S = 5.0  # while a tool call is held (still being written, or waiting for a person), send a sign of life this often
 
 
 def _request_headers(request: Request) -> dict[str, str]:
@@ -67,6 +73,56 @@ def _request_headers(request: Request) -> dict[str, str]:
         out[k] = v
     out["accept-encoding"] = "identity"
     return out
+
+
+def chatgpt_sign_in(headers: Any) -> bool:
+    """The call is signed in with a ChatGPT plan (Codex's "Sign in with ChatGPT"), not an OpenAI API key."""
+    if headers.get("chatgpt-account-id"):
+        return True
+    token = str(headers.get("authorization") or "").partition(" ")[2].strip()
+    if not token.startswith("eyJ") or token.count(".") != 2:
+        return False  # an API key starts with sk-
+    part = token.split(".")[1]
+    try:
+        claims = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+    except ValueError:
+        return False
+    return isinstance(claims, dict) and any(k.startswith("https://api.openai.com/") for k in claims)
+
+
+CREDENTIAL_HEADERS = ("x-api-key", "authorization", "x-goog-api-key", "api-key")
+
+
+def _credentials(request: Request) -> list[str]:
+    """Every key the client sent, in a header or (Gemini) in the address."""
+    out = []
+    for name in CREDENTIAL_HEADERS:
+        for value in request.headers.getlist(name):
+            scheme, _, rest = value.strip().partition(" ")
+            out.append(rest.strip() if name == "authorization" and rest and scheme.isalpha() else value.strip())
+    out += [unquote(p[4:]) for p in request.url.query.split("&") if p.startswith("key=")]
+    return [c for c in out if c]
+
+
+def _take_over(request: Request, use: Any, protocol: str) -> None:
+    """Put the add-on's provider key, project and agent in the place of what the client sent."""
+    drop: set[bytes] = set()
+    add: list[tuple[bytes, bytes]] = []
+    if use.provider_key:
+        key = use.provider_key.encode()
+        drop |= {n.encode() for n in CREDENTIAL_HEADERS}
+        add.append({"anthropic": (b"x-api-key", key), "gemini": (b"x-goog-api-key", key)}.get(
+            protocol, (b"authorization", b"Bearer " + key)))
+        query = "&".join(p for p in request.url.query.split("&") if p and not p.startswith("key="))
+        request.scope["query_string"] = query.encode()
+    for name, value in (("project", use.project), ("agent", use.agent)):
+        if value:
+            header = f"{brand.HEADER_PREFIX}{name}".encode()
+            drop.add(header)
+            add.append((header, value[:100].encode("utf-8", "replace")))
+    request.scope["headers"] = [(k, v) for k, v in request.scope["headers"] if k.lower() not in drop] + add
+    for kept in ("_headers", "_url"):  # Starlette keeps what it already read
+        request.__dict__.pop(kept, None)
 
 
 def _move_query_key(query: str, headers: dict[str, str]) -> str:
@@ -164,6 +220,46 @@ class _Watched:
     async def close(self) -> None:
         """Nothing runs on its own between reads any more; kept so callers need not change."""
         return None
+
+
+class _SignOfLife:
+    """Agents give up on an answer that sends nothing for a while and ask for all of it again (Claude Code and Codex:
+    after 5 minutes). A tool call is held until it is whole, and a long file takes a model longer than that to write,
+    so meanwhile the client gets something that is not part of the answer."""
+
+    def __init__(self, ctx: CallContext) -> None:
+        self.gemini = ctx.protocol == "gemini"
+        self.anthropic = ctx.protocol == "anthropic"
+        self.responses = ctx.protocol == "openai" and ctx.request.kind == "responses"
+        self.at = time.monotonic()  # when the client was last sent anything
+        self._state: dict[str, Any] | None = None  # Responses: the provider's own event that says it is at work
+        self._number: Any = None
+
+    def passed(self, data: Any) -> None:
+        """An event of the answer went to the client."""
+        self.at = time.monotonic()
+        if self.responses and isinstance(data, dict):
+            if data.get("type") in ("response.created", "response.in_progress"):
+                self._state = data
+            self._number = data.get("sequence_number", self._number)
+
+    def due(self) -> bytes:
+        """What to send now; empty when the client heard from us less than KEEPALIVE_S ago."""
+        return self.now() if time.monotonic() - self.at >= KEEPALIVE_S else b""
+
+    def now(self) -> bytes:
+        self.at = time.monotonic()
+        if self.anthropic:
+            return b'event: ping\ndata: {"type": "ping"}\n\n'
+        if self.gemini:
+            return b""  # Google's Python SDK takes a comment line for an answer it cannot read
+        if self._state is None:
+            return b": waiting\n\n"
+        # Codex only counts events, not comment lines: OpenAI's "in progress" again, with the number the client is at
+        event = {**self._state, "type": "response.in_progress"}
+        if self._number is not None:
+            event["sequence_number"] = self._number
+        return b"event: response.in_progress\ndata: " + json.dumps(event).encode() + b"\n\n"
 
 
 def _response_headers(resp: httpx.Response) -> dict[str, str]:
@@ -456,9 +552,48 @@ class Forwarder:
         await self.wd.slow_repeat(ctx)
         return stopped_response(ctx, block, body, query)
 
+    def _check_key(self, request: Request, provider_name: str, protocol: str) -> Block | None:
+        """An add-on's own keys (``wd.key_checks``). Not part of failing open: a key only the add-on knows is worth
+        nothing to the provider, and must not be sent there."""
+        sent = _credentials(request)
+        for check in self.wd.key_checks:
+            try:
+                use = check(provider_name, sent)
+                if use is None:
+                    continue
+                if not use.refuse:
+                    _take_over(request, use, protocol)
+                    return None
+            except Exception:  # noqa: BLE001
+                log.exception("a key check failed; the call is not sent")
+                return Block(f"{brand.NAME} could not check this call's key, so it was not sent.", "key_not_checked")
+            return Block(use.refuse, "key_refused")
+        return None
+
     async def handle(self, request: Request, provider_name: str, provider: ProviderConfig, path: str) -> Response:
         t_start = time.perf_counter()
         body = await request.body()
+        if self.wd.key_checks:
+            speaks = effective_protocol(provider.protocol, path)
+            refused = self._check_key(request, provider_name, speaks)
+            if refused is not None:
+                return block_response(speaks, "chat", refused)
+        if (provider_name == "openai" and "chatgpt" in self.wd.settings.providers
+                and urlsplit(provider.base_url).hostname == "api.openai.com" and chatgpt_sign_in(request.headers)):
+            provider_name, provider = "chatgpt", self.wd.settings.providers["chatgpt"]
+            path = path.removeprefix("v1/")
+        encoding = request.headers.get("content-encoding", "")
+        plain: bytes | None = None
+        if encoding and body:
+            try:
+                plain = (decoded(body, encoding) if len(body) < 256_000
+                         else await asyncio.to_thread(decoded, body, encoding))
+            except TooLarge:
+                return JSONResponse(block_payload(effective_protocol(provider.protocol, path), "chat",
+                                                  f"{brand.NAME} did not send this call: unpacked it is too large to "
+                                                  f"check.", "request_too_large"), status_code=413)
+            if plain is not None:
+                body = plain
         open_pseudo = None  # X09 replace when the rest of the gate failed open: answers are still restored
         query = request.url.query
         protocol = effective_protocol(provider.protocol, path)
@@ -520,7 +655,8 @@ class Forwarder:
             if ctx is not None:
                 strict = await self.wd.personal_data_check(ctx)
             else:
-                strict = await self.wd.personal_data_check_raw(request.headers, body)
+                strict = await self.wd.personal_data_check_raw(
+                    {k: v for k, v in request.headers.items() if plain is None or k != "content-encoding"}, body)
             if strict is None and ctx is not None and ctx.pseudo is not None:
                 body, strict = await self.wd.pseudonymise(ctx, body)
                 open_pseudo = ctx.pseudo
@@ -537,8 +673,23 @@ class Forwarder:
                                     headers={"x-should-retry": "true"})
             ctx = None
 
+        # H2: a provider failing this model again and again gets a short pause; calls are answered at once
+        bkey: tuple[str, str] | None = None
+        fell_back: str | None = None
+        if ctx is not None and kind != "other" and self.wd.settings.upstream_breaker is True:
+            bkey = (provider_name, ctx.request.model or "")
+            wait = self.wd.breaker.wait(bkey)
+            if wait:
+                swapped = self._fallback(provider_name, protocol, body, bkey[1])
+                if swapped is None:
+                    return self._paused(ctx, protocol, kind, wait, bkey)
+                body, bkey, fell_back = swapped
+                ctx.request.model = fell_back
+
         url = provider.base_url.rstrip("/") + "/" + path.lstrip("/")
         headers = _request_headers(request)
+        if plain is not None:  # sent on as it was read
+            headers = {k: v for k, v in headers.items() if k.lower() != "content-encoding"}
         if query and provider.protocol == "gemini":
             # A Gemini key in the query string would sit in every URL logged along the way; send it as the
             # x-goog-api-key header instead, which Google accepts the same.
@@ -546,26 +697,55 @@ class Forwarder:
         if query:
             url += "?" + query
         client = self.extra_clients.get(provider_name, self.client)
-        upstream_req = client.build_request(request.method, url, headers=headers, content=body,
-                                            timeout=httpx.Timeout(self.wd.settings.upstream_timeout_s, connect=15.0,
-                                                                  pool=POOL_WAIT_S))
-        try:
-            if ctx is None:
-                resp = await client.send(upstream_req, stream=True)
-            else:
-                resp = await self._send_watched(client, upstream_req, ctx)
-        except _Stopped as stop:  # paused while the provider had not answered yet (D4B1-P1-01)
-            latency = (time.perf_counter() - t_start) * 1000
-            self.wd.evaluate(ctx, ResponseAccumulator(protocol, kind), status=200, latency_ms=latency, ttft_ms=None,
-                             stream=False, blocked_stream=True)
-            return stopped_response(ctx, stop.block, body, query)
-        except httpx.PoolTimeout as exc:  # D3-P1-10: every connection is in use; say so soon instead of hanging
-            return self._upstream_error(ctx, protocol, kind, t_start, 503, "busy", exc)
-        except httpx.TimeoutException as exc:
-            return self._upstream_error(ctx, protocol, kind, t_start, 504, "timeout", exc)
-        except httpx.HTTPError as exc:
-            return self._upstream_error(ctx, protocol, kind, t_start, 502, "connect", exc)
+        for attempt in (0, 1):  # a second time only on the fallback model (H2)
+            upstream_req = client.build_request(request.method, url, headers=headers, content=body,
+                                                timeout=httpx.Timeout(self.wd.settings.upstream_timeout_s, connect=15.0,
+                                                                      pool=POOL_WAIT_S))
+            try:
+                if ctx is None:
+                    resp = await client.send(upstream_req, stream=True)
+                else:
+                    self.wd.call_sent(ctx)
+                    resp = await self._send_watched(client, upstream_req, ctx)
+            except _Stopped as stop:  # paused while the provider had not answered yet (D4B1-P1-01)
+                latency = (time.perf_counter() - t_start) * 1000
+                self.wd.evaluate(ctx, ResponseAccumulator(protocol, kind), status=200, latency_ms=latency,
+                                 ttft_ms=None, stream=False, blocked_stream=True)
+                return stopped_response(ctx, stop.block, body, query)
+            except httpx.PoolTimeout as exc:  # D3-P1-10: every connection is in use; say so soon instead of hanging
+                return self._upstream_error(ctx, protocol, kind, t_start, 503, "busy", exc)
+            except httpx.TimeoutException as exc:
+                self._breaker_record(bkey, 0, None)
+                return self._upstream_error(ctx, protocol, kind, t_start, 504, "timeout", exc, url)
+            except httpx.HTTPError as exc:
+                self._breaker_record(bkey, 0, None)
+                return self._upstream_error(ctx, protocol, kind, t_start, 502, "connect", exc, url)
+            except BaseException:  # the agent hung up while the model was thinking
+                if ctx is not None:
+                    self.wd.call_over(ctx)
+                raise
+            if bkey is None:
+                break
+            self._breaker_record(bkey, resp.status_code, resp.headers.get("retry-after"))
+            if attempt == 0 and fell_back is None and resp.status_code in RETRYABLE:
+                swapped = self._fallback(provider_name, protocol, body, bkey[1])
+                if swapped is not None:  # nothing was sent back yet: ask the fallback model instead
+                    await resp.aclose()
+                    self.wd.health.record(provider_name, bkey[1] or None, resp.status_code)
+                    log.info("%s answered %s with %d; sending the call to %s instead", provider_name,
+                             bkey[1] or "the model", resp.status_code, swapped[2])
+                    body, bkey, fell_back = swapped
+                    ctx.request.model = fell_back
+                    continue
+            break
+        out = await self._answer(ctx, resp, t_start, open_pseudo, protocol)
+        if fell_back:
+            out.headers[FALLBACK_HEADER] = fell_back
+        return out
 
+    async def _answer(self, ctx: CallContext | None, resp: httpx.Response, t_start: float, open_pseudo: Any,
+                      protocol: str) -> Response:
+        """The provider's answer, passed on as it comes (streams) or read whole and checked."""
         ctype = resp.headers.get("content-type", "")
         encoding = resp.headers.get("content-encoding", "identity").lower()
         if ctx is None:
@@ -590,6 +770,47 @@ class Forwarder:
         return await self._buffered(ctx, resp, t_start, encoding)
 
     # ------------------------------------------------------------------ helpers
+    def _breaker_record(self, key: tuple[str, str] | None, status: int, after: str | None) -> None:
+        if key is None:
+            return
+        failures = self.wd.settings.breaker_failures
+        opened = self.wd.breaker.record(key, status, after=retry_after(after),
+                                        failures=failures if isinstance(failures, int) and failures > 0 else 5)
+        if opened:
+            log.warning("%s failed %s %s time(s) in a row (last %d): holding its calls for a moment", key[0],
+                        key[1] or "a model", self.wd.breaker._circuits[key].fails, status)
+
+    def _fallback(self, provider_name: str, protocol: str, body: bytes,
+                  model: str) -> tuple[bytes, tuple[str, str], str] | None:
+        """(body, breaker key, model) for the fallback model set for ``model``, when it may be asked now."""
+        table = self.wd.settings.fallback_models
+        to = table.get(model) if model and isinstance(table, dict) else None
+        if not isinstance(to, str) or not to or to == model or protocol not in ("anthropic", "openai"):
+            return None
+        key = (provider_name, to)
+        if self.wd.breaker.wait(key):
+            return None
+        new = with_model(body, to)
+        if new is None:
+            return None
+        self.wd.breaker.fallbacks += 1
+        return new, key, to
+
+    def _paused(self, ctx: CallContext, protocol: str, kind: str, wait: float, key: tuple[str, str]) -> Response:
+        """A call to a provider that is paused (H2): answered at once, as the provider answers when overloaded.
+        Nothing was sent, so nothing is spent and the agent is not counted as stopped."""
+        self.wd.release_hold(ctx)
+        self.wd.breaker.fast_failed += 1
+        secs = max(1, math.ceil(wait))
+        msg = (f"{brand.NAME} is holding calls to {key[1] or key[0]} for {secs} s because the provider failed "
+               f"several times in a row. Nothing was sent; try again after {secs} s.")
+        payload = block_payload(protocol, kind, msg, "provider_paused")
+        status = 503
+        if protocol == "anthropic" and isinstance(payload.get("error"), dict):
+            payload["error"]["type"] = "overloaded_error"
+            status = 529
+        return JSONResponse(payload, status_code=status, headers={"retry-after": str(secs), "x-should-retry": "true"})
+
     async def _send_watched(self, client: httpx.AsyncClient, req: httpx.Request, ctx: CallContext) -> httpx.Response:
         """Send, and look for a person's stop every STOP_POLL_S until the provider answers (D4B1-P1-01): a model
         that thinks for a minute before its first byte, or a whole answer sent at once, is cut within moments."""
@@ -624,7 +845,7 @@ class Forwarder:
             await resp.aclose()
 
     def _upstream_error(self, ctx: CallContext | None, protocol: str, kind: str, t_start: float, status: int,
-                        error_kind: str, exc: Exception) -> Response:
+                        error_kind: str, exc: Exception, url: str = "") -> Response:
         latency = (time.perf_counter() - t_start) * 1000
         if ctx is not None:
             self.wd.mark_evaluating(ctx.session_id)
@@ -637,7 +858,9 @@ class Forwarder:
             if protocol == "anthropic":
                 payload["error"]["type"] = "overloaded_error"
             return JSONResponse(payload, status_code=status, headers={"retry-after": "1", "x-should-retry": "true"})
-        msg = f"{brand.NAME} could not reach the upstream provider ({type(exc).__name__})."
+        why = net.explain(exc, url)
+        log.warning("could not reach the provider: %s (%s)", why, type(exc).__name__)
+        msg = f"{brand.NAME} could not reach the AI provider: {why}{'' if why.endswith('?') else '.'}"
         payload = block_payload(protocol, kind, msg, "upstream_unreachable")
         if protocol == "anthropic":
             payload["error"]["type"] = "api_error"
@@ -659,9 +882,11 @@ class Forwarder:
             cut = stop.block
         except asyncio.CancelledError:
             self.wd.count_unread(ctx)  # the client hung up: the provider still writes the answer and charges for it
+            self.wd.call_over(ctx)
             raise
         except BaseException:
             self.wd.release_hold(ctx)  # the provider failed: nothing to count
+            self.wd.call_over(ctx)
             raise
         finally:
             await watched.close()
@@ -718,6 +943,7 @@ class Forwarder:
         guard_on = True
         status = resp.status_code
         held_bytes = 0
+        life = _SignOfLife(ctx)
         watched = _Watched(_iter_raw(resp), self.wd, ctx)
         try:
             ended = False
@@ -756,6 +982,10 @@ class Forwarder:
                             self.wd.mark_evaluating(ctx.session_id)
                         if ctx.hide_usage_chunk and _is_usage_only_chunk(data):
                             continue  # metered above; the client never asked for this chunk
+                        if hold.active and isinstance(data, dict) and data.get("type") == "ping":
+                            life.passed(data)
+                            yield raw  # the provider's own sign of life, not a part of the call
+                            continue
                         if guard_on and status < 400 and (hold.active or hold.wants_hold(event, data)):
                             if not hold.held:
                                 hold.start = before
@@ -767,12 +997,15 @@ class Forwarder:
                                 yield sse_error_event(ctx.protocol, ctx.request.kind, _TOO_BIG, "stream_too_big")
                                 return
                             if not hold.releases(event, data):
+                                beat = life.due()
+                                if beat:
+                                    yield beat
                                 continue
                             calls = self._completed_calls(acc, hold.start, data)
                             block = self.wd.guard_tool_calls(ctx, calls) if calls else None
                             if self._wants_person(block):
                                 answer: list[Block | None] = []
-                                async for ping in self._hold_for_person(ctx, calls, block, answer):
+                                async for ping in self._hold_for_person(ctx, calls, block, answer, life):
                                     yield ping
                                 block = answer[0]
                             if block is not None:
@@ -785,6 +1018,7 @@ class Forwarder:
                                 yield held
                             hold.held.clear()
                             hold.active = False
+                            life.passed(data)
                             continue
                         if isinstance(data, dict) and guard_on and status < 400:
                             # a call completed by an event no hold expected: Gemini sends each call whole; some
@@ -795,7 +1029,7 @@ class Forwarder:
                                 block = self.wd.guard_tool_calls(ctx, calls)
                                 if self._wants_person(block):
                                     answer = []
-                                    async for ping in self._hold_for_person(ctx, calls, block, answer):
+                                    async for ping in self._hold_for_person(ctx, calls, block, answer, life):
                                         yield ping
                                     block = answer[0]
                                 if block is not None:
@@ -831,7 +1065,9 @@ class Forwarder:
                             hold.held.clear()
                             hold.active = False
                             continue
+                        data = None
                     sent = True
+                    life.passed(data)
                     yield raw
             if hold.held and guard_on and status < 400:
                 # the stream ended inside a tool call (no closing event): check what arrived before passing it on
@@ -972,7 +1208,7 @@ class Forwarder:
             return block
 
     async def _hold_for_person(self, ctx: CallContext, calls: list[ToolCall], block: Block,
-                               answer: list[Block | None]) -> AsyncIterator[bytes]:
+                               answer: list[Block | None], life: _SignOfLife) -> AsyncIterator[bytes]:
         """Wait for Allow once / Deny while keeping the stream alive; puts the outcome in ``answer``."""
         task = asyncio.ensure_future(self._ask_person(ctx, calls, block))
         try:
@@ -980,7 +1216,9 @@ class Forwarder:
                 done, _ = await asyncio.wait({task}, timeout=KEEPALIVE_S)
                 if done:
                     break
-                yield b'event: ping\ndata: {"type": "ping"}\n\n' if ctx.protocol == "anthropic" else b": waiting\n\n"
+                beat = life.now()
+                if beat:
+                    yield beat
             answer.append(task.result())
         finally:
             if not task.done():

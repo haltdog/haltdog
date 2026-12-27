@@ -23,7 +23,7 @@ from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import __version__, brand, ed25519
+from . import __version__, brand, ed25519, net
 
 KEY_FILE = "pro-license.txt"
 URL = "https://haltdog.com/api/pro/download"
@@ -106,7 +106,8 @@ def _fetch(url: str, body: bytes) -> tuple[int, dict[str, str], bytes]:
     req = urllib.request.Request(url, data=body, method="POST", headers={
         "content-type": "application/json", "user-agent": f"{brand.SLUG}/{__version__} pro-install"})
     try:
-        with urllib.request.build_opener(_HttpsOnlyRedirects()).open(req, timeout=60) as r:
+        https = urllib.request.HTTPSHandler(context=net.ssl_context())
+        with urllib.request.build_opener(_HttpsOnlyRedirects(), https).open(req, timeout=60) as r:
             return r.status, {k.lower(): v for k, v in r.headers.items()}, r.read(50_000_000)
     except urllib.error.HTTPError as exc:
         return exc.code, {k.lower(): v for k, v in (exc.headers or {}).items()}, exc.read(4096)

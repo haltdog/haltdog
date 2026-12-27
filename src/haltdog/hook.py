@@ -76,6 +76,15 @@ def dialect(event: Mapping[str, Any]) -> str:
     return "claude"
 
 
+def _who(kind: str, event: Mapping[str, Any]) -> str:
+    """The name the event is recorded under: CodeBuddy and WorkBuddy send Claude Code's format, and keep their
+    transcripts in a folder of their own."""
+    if kind == "claude":
+        parts = str(event.get("transcript_path") or "").replace("\\", "/").split("/")
+        return next((name for name in ("workbuddy", "codebuddy") if f".{name}" in parts), kind)
+    return kind
+
+
 def _parsed(args: Any) -> Any:
     if isinstance(args, str) and args.lstrip()[:1] in ("{", "["):
         try:
@@ -209,13 +218,16 @@ def answer(kind: str, event: Mapping[str, Any], found: tuple[str, str, str] | No
 
 
 def decide(event: dict[str, Any], guarded: Iterable[str] = (),
-           domains: set[str] | None = None) -> dict[str, Any] | None:
+           domains: set[str] | None = None, *, source: str | None = None) -> dict[str, Any] | None:
     """The hook's JSON answer for one event, or None to stay out of the way.
 
     ``guarded`` holds lower-case tool-name patterns that always need a person (see ``guarded_patterns``);
-    ``domains`` the hosts that may receive keys (see ``allowed_domains``).
+    ``domains`` the hosts that may receive keys (see ``allowed_domains``). ``source`` names what asked in
+    what the server is told ("mcp" for ``haltdog wrap --mcp``, "sdk" for the framework adapters, G1); the
+    event is read and answered in Claude Code's format either way.
     """
     kind = dialect(event)
+    label = source or _who(kind, event)
     call = _call(kind, event)
     if call is None:
         return answer(kind, event, None) if kind == "cursor" else None
@@ -231,7 +243,7 @@ def decide(event: dict[str, Any], guarded: Iterable[str] = (),
     if found is None and _QUIET_FOUND[0] is not None and not test:
         rule_id, short = _QUIET_FOUND[0]
         # D4B1-P2-04: a rule set to alert only is recorded as an alert, and the server sends it
-        _record_shadow(kind, session, name, short, rule_id, alert=rule_id in _ALERTING[0])
+        _record_shadow(label, session, name, short, rule_id, alert=rule_id in _ALERTING[0])
     if found is None:
         found = _flood(name, args, session)
         if found is not None:
@@ -242,12 +254,12 @@ def decide(event: dict[str, Any], guarded: Iterable[str] = (),
             _LAST_RULE[0] = "U02"
     if found is not None and watch_only():
         if not test:
-            _record_shadow(kind, session, name, found[1], _LAST_RULE[0])  # D3-P1-09: shown as "would have stopped"
+            _record_shadow(label, session, name, found[1], _LAST_RULE[0])  # D3-P1-09: shown as "would have stopped"
         found = None  # Watch only: Haltdog records and stops nothing, the hook included
     out = answer(kind, event, found)
     if found is not None and not test and _denied(out) and _security_events_on():
         # R3-03: a denial becomes a security event; the server reads the line and sends it to the SIEM
-        _record_shadow(kind, session, name, found[1], _LAST_RULE[0] or "X04", denied=True)
+        _record_shadow(label, session, name, found[1], _LAST_RULE[0] or "X04", denied=True)
     return out
 
 
@@ -595,6 +607,53 @@ def _unreadable(raw: str) -> tuple[str, str, str] | None:
     return _deny_found("it could not be fully checked and looks destructive") if danger.looks_destructive(raw) else None
 
 
+def _say(out: dict[str, Any] | None, stdout: TextIO) -> int:
+    if out:
+        stdout.write(json.dumps(out))
+        stdout.flush()
+    return 0
+
+
+def _wired_bases() -> set[str]:
+    from .wire import _bases
+
+    data_dir = os.environ.get(f"{brand.ENV_PREFIX}DATA_DIR") or Path.home() / f".{brand.SLUG}"
+    return _bases(Path(data_dir).expanduser())
+
+
+def session_start(event: dict[str, Any], env: Any = None, check: Any = None) -> dict[str, Any] | None:
+    """Claude Code, start of a session: when its model calls go to a Haltdog that isn't answering, or can't get to it
+    past a proxy, say so to the person (they would only see connection errors) and what to do. Silent otherwise; never
+    blocks."""
+    from urllib.parse import urlsplit
+
+    from . import net
+    from .failopen import healthy
+
+    env = os.environ if env is None else env
+    base = str(env.get("ANTHROPIC_BASE_URL") or "")
+    parts = urlsplit(base)
+    where = f"{parts.scheme}://{parts.netloc}"
+    if not parts.hostname or not (parts.path.rstrip("/").endswith("/anthropic") or where in _wired_bases()):
+        return None  # not sent through Haltdog
+    local = parts.hostname in ("127.0.0.1", "localhost", "::1")
+    if (check or healthy)(base):
+        # Claude Code uses the first of these for every call, http ones too
+        via = net.proxied({"HTTPS_PROXY": next((env[v] for v in ("https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY")
+                                                if env.get(v)), "")})
+        if via and not any(net.bypassed(parts.hostname, env.get(v) or "") for v in ("NO_PROXY", "no_proxy")):
+            return {"systemMessage": f"This terminal sends its web traffic to the proxy {via}, which can't reach "
+                                     f"{brand.NAME} at {where}, so Claude Code's model calls will fail. To fix: run "
+                                     f"`{brand.command('setup' if local else 'join')}` in this terminal, then start "
+                                     f"Claude Code again."}
+        return None
+    start = (f"start it with `{brand.command('service install')}`" if local
+             else f"start it on the computer at {parts.hostname}")
+    return {"systemMessage": f"{brand.NAME} isn't answering at {where}, and Claude Code sends its model calls there, "
+                             f"so they will fail. To fix: {start}. To go direct instead: "
+                             f"`{brand.command('setup --undo' if local else 'join --undo')}`."}
+
+
 def main(stdin: TextIO | None = None, stdout: TextIO | None = None, stderr: TextIO | None = None) -> int:
     stdin = stdin or sys.stdin
     stdout = stdout or sys.stdout
@@ -603,6 +662,8 @@ def main(stdin: TextIO | None = None, stdout: TextIO | None = None, stderr: Text
     try:
         raw = stdin.read()
         event = json.loads(raw or "{}")
+        if isinstance(event, dict) and event.get("hook_event_name") == "SessionStart":
+            return _say(session_start(event), stdout)
         out = decide(event, guarded_patterns(), allowed_domains()) if isinstance(event, dict) else None
     except Exception:  # fail open, unless the call plainly looks dangerous
         try:

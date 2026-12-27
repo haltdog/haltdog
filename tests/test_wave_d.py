@@ -189,7 +189,7 @@ async def test_p008_a_gzip_body_cannot_slip_a_tfn_past_the_guard(tmp_path, monke
         monkeypatch.setattr(app.state.wd, "prepare", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("x")))
         r = await client.post("/anthropic/v1/messages", headers=gz, content=packed)
         assert r.status_code == 403 and r.headers["x-haltdog-blocked"] == "personal_data" and up.requests == []
-        assert "compressed" in r.text
+        assert "tax file number" in r.text  # it unpacks the body, so it can say what it found
         bare = {**_hdr("g-2"), "content-type": "application/json"}
         r = await client.post("/anthropic/v1/messages", headers=bare, content=packed)
         assert r.status_code == 403 and up.requests == []

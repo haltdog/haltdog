@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>API · {{ brand.NAME }}</title>
+<link rel="stylesheet" href="/static/app.css?v={{ version }}">
+<script nonce="{{ nonce }}">
+(function () {
+  var t = "system";
+  try { t = localStorage.getItem("hd-theme") || "system"; } catch (e) {}
+  if (t !== "light" && t !== "dark") t = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  document.documentElement.dataset.theme = t;
+})();
+</script>
+</head>
+<body>
+<main class="content api stack">
+  <div class="page-head"><div><h1>{{ brand.NAME }} API</h1>
+    <p>Everything the dashboard does, for your own scripts. Version {{ version }}. <a href="/">Back to the dashboard</a></p></div></div>
+  <div class="card">
+    <h2>Send the key</h2>
+    <p class="muted" style="margin:8px 0 14px">A script sends the key {{ brand.NAME }} made on this computer. It is in the <code>api-token</code> file in the data folder (<code>~/.haltdog</code>, or <code>HALTDOG_DATA_DIR</code>). Keep it from your agents: it can also approve their calls.</p>
+    <div class="code"><pre>curl -H "x-haltdog-token: $(cat ~/.haltdog/api-token)" {{ base }}/api/v1/overview</pre></div>
+    <p class="hint" style="margin-top:12px">For tools that read an API description: <a href="/api/openapi.json">/api/openapi.json</a> (OpenAPI 3.1).</p>
+  </div>
+  <nav class="row api-nav" aria-label="Sections">{% for group in groups %}<a class="btn sm" href="#g-{{ loop.index }}">{{ group.title }}</a>{% endfor %}</nav>
+  {% for group in groups %}
+  <section aria-labelledby="g-{{ loop.index }}">
+    <div class="section-head"><h2 id="g-{{ loop.index }}">{{ group.title }}</h2></div>
+    <div class="acc">
+      {% for op in group.ops %}
+      <details>
+        <summary><span class="pill {{ op.color }}">{{ op.method }}</span><span class="t"><b class="mono">{{ op.path }}</b><small>{{ op.line }}</small></span></summary>
+        <div class="acc-body">
+          {% if op.more %}<p class="muted">{{ op.more }}</p>{% endif %}
+          {% if op.fields %}
+          <table class="kv"><tbody>
+            {% for f in op.fields %}<tr><td class="mono">{{ f.name }}</td><td>{{ f.type }}{% if f.required %}, needed{% endif %}{% if f.default is not none %}, {{ f.default }} if left out{% endif %} <span class="muted">({{ f.where }})</span></td></tr>
+            {% endfor %}
+          </tbody></table>
+          {% elif not op.more %}<p class="muted">Takes nothing.</p>{% endif %}
+        </div>
+      </details>
+      {% endfor %}
+    </div>
+  </section>
+  {% endfor %}
+</main>
+</body>
+</html>

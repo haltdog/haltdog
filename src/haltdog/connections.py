@@ -21,15 +21,15 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
-from . import brand, selfcheck, wire
+from . import brand, selfcheck, upstreams, wire
 
 TEST_HEADER = f"{brand.HEADER_PREFIX}test"
 TEST_VALUE = "signal"
-NAMES = {"claude-code": "Claude Code", "codex": "Codex CLI", "openclaw": "OpenClaw", "cursor": "Cursor",
-         "copilot": "Copilot CLI", "windsurf": "Windsurf"}
+NAMES = selfcheck.NAME_OF
 
 
 def tools(data_dir: Path, home: Path | None = None) -> list[dict[str, Any]]:
@@ -48,6 +48,8 @@ def tools(data_dir: Path, home: Path | None = None) -> list[dict[str, Any]]:
         else:
             out.append({"tool": name, "status": "connected" if item.ok else "problem", "detail": item.detail,
                         "can_test": True, "fix": item.fix})
+            if name == "Claude Code":  # its model calls can go direct while its commands stay checked
+                out[-1]["model_calls"] = not selfcheck.commands_only(data_dir)
     return out
 
 
@@ -65,10 +67,21 @@ def _addresses(tool: str, path: Path) -> list[str]:
             env = {}
         found = [env.get("ANTHROPIC_BASE_URL") or ""] if isinstance(env, dict) else []
     elif tool == "Codex CLI":
-        found = [selfcheck._toml_value(text, "openai_base_url")]  # noqa: SLF001
+        urls, active = wire.codex_addresses(text)
+        found = [urls[active] or selfcheck._toml_value(text, "openai_base_url")]  # noqa: SLF001
     elif tool == "OpenClaw":
         found = [selfcheck._env_value(text, v) for v in ("ANTHROPIC_BASE_URL", "OPENAI_BASE_URL")]  # noqa: SLF001
+    elif tool == "Hermes Agent":
+        found = [wire.hermes_address(text)[1]]
+    elif tool in wire.BUDDY_NAMES:
+        found = list(dict.fromkeys(wire.buddy_models(path.with_name("models.json"))))
     return [u.rstrip("/") for u in found if isinstance(u, str) and u.startswith(("http://", "https://"))]
+
+
+def wired_addresses(data_dir: Path) -> list[tuple[str, str]]:
+    """(tool, Haltdog address) for each tool setup connected here, as its own settings file has it now."""
+    return [(tool, url) for tool, rec in selfcheck._manifest(data_dir).items()  # noqa: SLF001
+            for url in _addresses(tool, Path(rec["file"])) if wire._ours_url(url, rec["bases"])]  # noqa: SLF001
 
 
 def _hooks(tool: str, path: Path) -> list[str]:
@@ -147,7 +160,7 @@ async def send_signal(url: str, tool: str, timeout: float = 5.0) -> dict[str, An
     """Send a test signal to the address the tool calls; a Haltdog there answers it without calling the provider."""
     started = time.monotonic()
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:  # never by way of a proxy
             r = await client.post(f"{url}/haltdog-test-signal", json={"tool": tool},
                                   headers={TEST_HEADER: TEST_VALUE, f"{brand.HEADER_PREFIX}agent": tool})
     except httpx.HTTPError as e:
@@ -171,9 +184,21 @@ async def test(data_dir: Path, home: Path | None, tool: str) -> dict[str, Any]:
                                                                      "this computer."}
     path = Path(rec["file"])
     checks: list[dict[str, Any]] = []
-    for url in _addresses(tool, path):
+    urls = [] if rec["mode"] == wire.COMMANDS and selfcheck.commands_only(data_dir) else _addresses(tool, path)
+    if tool in wire.BUDDY_NAMES:  # a model of theirs that goes elsewhere is not Haltdog's to test
+        urls = [u for u in urls if wire._ours_url(u, rec["bases"])]  # noqa: SLF001
+    for url in urls:
+        if not wire._ours_url(url, rec["bases"]) or upstreams.never(urlsplit(url).hostname or ""):  # noqa: SLF001
+            checks.append({"check": "address", "url": url, "ok": False,  # AUD-24: nothing is sent to it
+                           "detail": f"{tool} is pointed at {url}, which is not this {brand.NAME}: its calls are not "
+                                     "checked. Connect it again."})
+            continue
         checks.append(await send_signal(url, tool))
     for command in _hooks(tool, path)[:1]:
+        if not wire.is_this_install(wire.hook_argv(command) or []):  # never run a program only named like ours
+            checks.append({"check": "hook", "ok": False, "detail": f"The hook names another copy of {brand.NAME} than "
+                           "this one, so it was not run. Connect the tool again to point it here."})
+            continue
         checks.append(await asyncio.to_thread(run_hook, tool, command))
     if not checks:
         checks.append({"check": "settings", "ok": False,

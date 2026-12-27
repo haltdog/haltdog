@@ -21,6 +21,8 @@ from typing import Any, Iterable
 from sqlalchemy import (BigInteger, Float, Integer, String, and_, bindparam, case, desc, event, func, inspect, select,
                         text, update)
 from sqlalchemy.dialects import postgresql, sqlite
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import DatabaseError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from ..auditlog import GENESIS, chain_hash, verify_rows
@@ -257,20 +259,30 @@ class Repository(ABC):
         """Size of the database on disk, or None when it can't be told (Postgres without rights)."""
 
 
+# What SQLite says about a file it cannot read at all (not "database is locked", which is another Haltdog)
+_DAMAGED = ("file is not a database", "database disk image is malformed")
+
+
 class SqlRepository(Repository):
     def __init__(self, url: str) -> None:
         from ..config import database_url
 
         url = database_url(url)
         self.url = url
+        self.engine: AsyncEngine = self._make_engine()
+        self._write_lock = asyncio.Lock()  # SQLite allows one writer; serialising avoids "database is locked"
+        self._is_pg = url.startswith("postgresql")
+        self.recovered_from: Path | None = None  # a damaged SQLite file set aside at start (kept, never deleted)
+
+    def _make_engine(self) -> AsyncEngine:
         kwargs: dict[str, Any] = {}
-        if url.startswith("sqlite"):
+        if self.url.startswith("sqlite"):
             kwargs["connect_args"] = {"timeout": 30}
-        self.engine: AsyncEngine = create_async_engine(url, **kwargs)
-        if url.startswith("sqlite"):
+        engine = create_async_engine(self.url, **kwargs)
+        if self.url.startswith("sqlite"):
             # synchronous is kept per connection: every new one gets NORMAL (safe with WAL, far fewer fsyncs),
             # not only the first (D3B-P1-03)
-            @event.listens_for(self.engine.sync_engine, "connect")
+            @event.listens_for(engine.sync_engine, "connect")
             def _pragmas(dbapi_conn: Any, _record: Any) -> None:
                 cur = dbapi_conn.cursor()
                 try:
@@ -278,11 +290,41 @@ class SqlRepository(Repository):
                     cur.execute("PRAGMA busy_timeout=30000")
                 finally:
                     cur.close()
-        self._write_lock = asyncio.Lock()  # SQLite allows one writer; serialising avoids "database is locked"
-        self._is_pg = url.startswith("postgresql")
+        return engine
+
+    def _sqlite_file(self) -> Path | None:
+        if not self.url.startswith("sqlite"):
+            return None
+        name = make_url(self.url).database or ""
+        return Path(name) if name and name != ":memory:" and not name.startswith("file:") else None
 
     # ---------- lifecycle ----------
     async def init(self) -> None:
+        """Create or update the tables. A SQLite file damaged beyond reading (power cut, full disk) would stop
+        Haltdog for good, and with it every agent that calls through it: it is set aside, renamed, never deleted,
+        with its audit head, and a new one is started; recovered_from says where the old one is."""
+        try:
+            await self._init()
+        except DatabaseError as exc:
+            path = self._sqlite_file()
+            if path is None or not path.is_file() or not any(m in str(exc).lower() for m in _DAMAGED):
+                raise
+            await self.engine.dispose()
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+            kept = path.with_name(f"{path.name}.damaged-{stamp}")
+            path.replace(kept)
+            for side in ("-wal", "-shm", "-journal"):
+                extra = path.with_name(path.name + side)
+                if extra.exists():
+                    extra.replace(kept.with_name(kept.name + side))
+            if self.audit_head is not None and self.audit_head.is_file():
+                # the head names the old chain's newest record; kept beside the old file, to check it with
+                self.audit_head.replace(self.audit_head.with_name(f"{self.audit_head.name}.damaged-{stamp}"))
+            self.engine = self._make_engine()
+            await self._init()
+            self.recovered_from = kept
+
+    async def _init(self) -> None:
         async with self.engine.begin() as conn:
             if not self._is_pg:
                 await conn.exec_driver_sql("PRAGMA journal_mode=WAL")

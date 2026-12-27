@@ -52,17 +52,18 @@ def task_status(wd: Any, sid: str, actor_id: str, now: float) -> tuple[str, str]
     waiting = wd.unanswered.get(sid)
     if waiting is not None:
         return "waiting", f"Needs a look: {waiting.summary}"
-    last = wd.session_last.get(sid, 0.0)
+    last = now if wd.activity.with_model(sid) else wd.session_last.get(sid, 0.0)  # a long answer is not idleness
     if now - last > IDLE_S:
         return "idle", f"Last call {_ago(now - last)}"
     st = wd.engine.sessions.get(sid)
     if st is None:
         return "working", f"Last call {_ago(now - last)}"
     if any(rid in _LOOP for rid in st.fired):
-        return "looping", f"Going round in circles: {wd.engine._loop_evidence(st)}"
+        return "looping", f"Going round in circles: {wd.engine._loop_evidence(st.circling or st)}"
     if any(rid in _DOUBT for rid in st.fired):
         return "check", "Says it is done; check its work"
     guard = wd.guardrails_for(actor_id)
+    st = st.now or st  # what the subagent (or the main conversation) of the last call is at
     if st.np_steps >= max(3, guard.drift_steps // 2):
         return "stuck", f"No progress for {st.np_steps} calls (${st.np_cost:,.2f})"
     done = st.last_progress_summary or "working"
@@ -91,6 +92,9 @@ async def office(wd: Any) -> dict[str, Any]:
     for sid, last in list(wd.session_last.items()):
         actor = wd.session_actor.get(sid)
         if actor and now - last <= RECENT_S:
+            tasks.setdefault(actor, []).append(sid)
+    for sid, actor in list(wd.activity.actor.items()):  # its first call is still with the model
+        if sid not in wd.session_last and wd.activity.with_model(sid):
             tasks.setdefault(actor, []).append(sid)
     agents = {a["id"]: a for a in await wd.repo.list_actors()}
     for actor_id in tasks:  # seen a moment ago, not written yet
@@ -122,6 +126,7 @@ async def office(wd: Any) -> dict[str, Any]:
                      "cost_usd": round(st.total_cost, 4) if st else None,
                      "last_ms": int(wd.session_last.get(best_sid, 0.0) * 1000)} if best_sid else None,
             "tasks": {k: v for k, v in counts.items() if v},
+            "doing": wd.activity.view(best_sid) if best_sid else None,
             "calls_10m": _calls_since(wd, sids, now - 600),
             "cost_today_usd": round(wd.cost_today.get(actor_id, 0.0), 4),
             "agent_paused": actor_id in wd.paused_actors,

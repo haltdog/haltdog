@@ -21,9 +21,9 @@ import urllib.request
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
-from . import __version__, brand
+from . import __version__, brand, net, upstreams
 
 OK, WARN, FAIL, INFO = "ok", "warn", "fail", "info"
 _LOOPBACK = {"127.0.0.1", "localhost", "::1"}
@@ -164,7 +164,10 @@ def _database(settings) -> Check:
         finally:
             con.close()
     except sqlite3.Error as exc:
-        return Check("Database", FAIL, f"{path}: {exc}", "Stop Haltdog and move the file aside; a new one is made on start.")
+        damaged = any(m in str(exc).lower() for m in ("not a database", "malformed"))
+        return Check("Database", FAIL, f"{path}: {exc}",
+                     f"Restart {brand.NAME}: a file it can't read is kept as {path.name}.damaged-<time> and a new one "
+                     f"is made." if damaged else _fix_hint(path, exc if isinstance(exc, OSError) else None))
     if quick != "ok":
         return Check("Database", FAIL, f"{path} failed its integrity check: {quick}",
                      "Stop Haltdog, back the file up and move it aside.")
@@ -180,7 +183,7 @@ def _probe(host: str, port: int) -> dict | None | str:
     except OSError:
         return None
     try:
-        with urllib.request.urlopen(f"http://{host}:{port}/healthz", timeout=2) as r:  # noqa: S310 (local)
+        with net.direct.open(f"http://{host}:{port}/healthz", timeout=2) as r:
             data = json.loads(r.read() or b"{}")
             if data.get("name") == brand.NAME:
                 return data
@@ -204,13 +207,29 @@ def port_state(host: str, port: int) -> dict | None | str:
 
 
 def start_command(env: Mapping[str, str] | None = None) -> str:
-    """How to start Haltdog from here (D4B2-P2-01): `npx haltdog run` for someone who has npx but no haltdog
-    command (or ran doctor through npx), else `haltdog run`."""
-    env = os.environ if env is None else env
-    through_npx = "npm/" in (env.get("npm_config_user_agent") or "") or bool(env.get("npm_execpath"))
-    if through_npx or (shutil.which("npx") and not shutil.which(brand.SLUG)):
-        return f"npx {brand.SLUG} run"
-    return f"{brand.SLUG} run"
+    """How to start Haltdog from here."""
+    return brand.command("run", env)
+
+
+def _wired_tools(data_dir: Path) -> list[str]:
+    """Agent tools `setup` or `join` connected here (from its record), oldest first, each once."""
+    from .wire import MANIFEST
+
+    try:
+        changes = json.loads((data_dir / MANIFEST).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    tools = [c.get("tool") for c in changes if isinstance(c, dict)] if isinstance(changes, list) else []
+    return list(dict.fromkeys(t for t in tools if isinstance(t, str) and t))
+
+
+def _service_installed() -> bool:
+    from . import service
+
+    try:
+        return service.installed(Path.home())
+    except Exception:  # noqa: BLE001 - a check must never stop doctor
+        return False
 
 
 def _server(settings, env: Mapping[str, str] | None = None) -> list[Check]:
@@ -223,9 +242,18 @@ def _server(settings, env: Mapping[str, str] | None = None) -> list[Check]:
         out.append(Check("Server", FAIL, f"another program is using port {settings.port}, so {brand.NAME} can't "
                                          f"start there", port_taken_hint(settings.port)))
     else:
-        out.append(Check("Server", WARN, f"{brand.NAME} is not running on {host}:{settings.port}: agents pointed "
-                                         f"at it can't reach their AI provider until it is",
-                         f"Start it: {start_command(env)}   (to start it at every login: npx {brand.SLUG} setup)"))
+        wired = _wired_tools(Path(settings.data_dir))
+        if _service_installed():
+            # set to start at login, yet not running: on a Mac, setup run again could leave it so before 0.3.3
+            fix = (f"Start it again: {brand.command('service install', env)}   (to go direct instead: "
+                   f"{brand.command('setup --undo', env)})")
+        else:
+            fix = f"Start it: {start_command(env)}   (to start it at every login: npx {brand.SLUG} setup)"
+        who = (f"{', '.join(wired)} {'is' if len(wired) == 1 else 'are'} connected to it and can't reach "
+               f"{'its' if len(wired) == 1 else 'their'} AI provider until it runs" if wired
+               else "agents pointed at it can't reach their AI provider until it is")
+        out.append(Check("Server", FAIL if wired else WARN,
+                         f"{brand.NAME} is not running on {host}:{settings.port}: {who}", fix))
     if settings.host not in _LOOPBACK:
         out.append(Check("Network exposure", WARN,
                          f"listening on {settings.host}: other machines can open the dashboard and proxy",
@@ -289,19 +317,37 @@ def _security_events(settings, env: dict[str, str]) -> Check | None:
 
 def _proxied(host: str, scheme: str, env: dict[str, str]) -> str | None:
     proxy = env.get(f"{scheme}_proxy") or env.get(f"{scheme.upper()}_PROXY")
-    if not proxy or host in _LOOPBACK:
+    if not proxy or host in _LOOPBACK or net.bypassed(host, env.get("no_proxy") or env.get("NO_PROXY") or ""):
         return None
-    no_proxy = (env.get("no_proxy") or env.get("NO_PROXY") or "").split(",")
-    if any(n.strip() and (host == n.strip().lstrip("*.") or host.endswith("." + n.strip().lstrip("*."))) for n in no_proxy):
-        return None
-    return urlparse(proxy).hostname or proxy
+    return net.proxied({"HTTPS_PROXY": proxy})
 
 
-def _reach(name: str, base_url: str, env: dict[str, str]) -> Check:
+def _ask(settings, path: str) -> dict:
+    """An answer of the Haltdog that is running here, {} when it gives none."""
+    from . import apikey
+
+    try:
+        key = (Path(settings.data_dir) / apikey.FILE).read_text(encoding="utf-8").strip()
+        req = urllib.request.Request(f"http://127.0.0.1:{settings.port}{path}", headers={apikey.HEADER: key})
+        with net.direct.open(req, timeout=10) as r:
+            data = json.loads(r.read())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _reach(name: str, base_url: str, env: dict[str, str], running=None) -> Check:
     u = urlparse(base_url)
     host = u.hostname or ""
     port = u.port or (443 if u.scheme == "https" else 80)
     via = _proxied(host, u.scheme or "https", env)
+    if running is not None and host not in _LOOPBACK:  # what counts is what the Haltdog that runs can reach
+        said = _ask(running, f"/api/v1/providers/{quote(name)}/reach")
+        if said.get("ok"):
+            return Check(f"Upstream {name}", OK, f"{host} answered {brand.NAME}" + (f" (proxy {via})" if via else ""))
+        if said.get("ok") is False:
+            return Check(f"Upstream {name}", WARN, f"{brand.NAME} can't reach {host}: {said.get('why')}",
+                         "Only matters if your agents use it.")
     if via:
         return Check(f"Upstream {name}", INFO, f"{host} goes through proxy {via} (not tested)")
     try:
@@ -328,6 +374,7 @@ def _reach(name: str, base_url: str, env: dict[str, str]) -> Check:
 def _agent_env(settings, env: dict[str, str]) -> list[Check]:
     base = f"http://{'127.0.0.1' if settings.host in ('0.0.0.0', '::') else settings.host}:{settings.port}"
     out: list[Check] = []
+    wired = _wired_tools(Path(settings.data_dir))
     for var, label, path in (("ANTHROPIC_BASE_URL", "Claude Code / Anthropic SDK", "/anthropic"),
                              ("OPENAI_BASE_URL", "OpenAI SDK", "/openai/v1"),
                              ("OPENAI_API_BASE", "Aider", "/openai/v1")):
@@ -335,8 +382,13 @@ def _agent_env(settings, env: dict[str, str]) -> list[Check]:
         if not val:
             continue
         through = val.rstrip("/").startswith(base) or f":{settings.port}" in val
+        path = upstreams.find(val, "anthropic" if path == "/anthropic" else "openai", settings.providers) or path
         if through:
             out.append(Check(label, OK, f"{var} goes through {brand.NAME}"))
+        elif var == "ANTHROPIC_BASE_URL" and "Claude Code" in wired:
+            out.append(Check("Anthropic SDK", INFO, f"{var}={val} in this shell: apps started here go straight there. "
+                                                    f"Claude Code follows its own settings, which are checked below",
+                             f"to send those apps through {brand.NAME} too: export {var}={base}{path}"))
         else:
             hint = f"export {var}={base}{path}" + ("   (or: eval \"$(haltdog env)\")" if var != "OPENAI_API_BASE" else "")
             out.append(Check(label, WARN, f"{var}={val} bypasses {brand.NAME}", hint))
@@ -363,7 +415,7 @@ def _selfcheck(settings, env: dict[str, str]) -> list[Check]:
         return out + [Check("Connected agents", WARN, f"could not be checked ({exc.__class__.__name__})")]
     for item in items:
         out.append(Check(f"Connected: {item.name}", OK if item.ok else WARN, item.detail, "" if item.ok else
-                         "Open Settings > Self-check and press Connect again, or run: haltdog setup"))
+                         f"Open Settings > Self-check and press Connect again, or run: {brand.command('setup')}"))
     return out
 
 
@@ -504,8 +556,15 @@ def run_checks(env: dict[str, str] | None = None, *, online: bool = True) -> lis
     if events:
         checks.append(events)
     if online:
+        up = isinstance(port_state(settings.host, settings.port), dict)
+        whys: set[str] = set()
         for name, p in settings.providers.items():
-            checks.append(_reach(name, p.base_url, env))
+            c = _reach(name, p.base_url, env, settings if up else None)
+            head, _, why = c.detail.partition(": ")
+            if c.status == WARN and why and why in whys:  # one proxy in the way: say so once
+                c.detail, c.fix = f"{head}, for the same reason", ""
+            whys.add(why)
+            checks.append(c)
     checks += _selfcheck(settings, env)
     checks += _agent_env(settings, env)
     hook = _claude_hook(env)

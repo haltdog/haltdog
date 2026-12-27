@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import overreach, private
+from . import homedirs, overreach, private
 from .fingerprints import command_of, parse_args
 from .mask import SECRET_PATTERNS, plain
 
@@ -127,10 +127,13 @@ _RM_DANGEROUS_TARGET = re.compile(
     # a whole mounted drive (macOS /Volumes/X, WSL's /mnt/c is the Windows C: drive) or a database's data folder
     r"|Volumes/[^/*]+|mnt/[a-z]|var/lib/(?:postgresql|pgsql|mysql|mariadb|mongodb|redis|docker|containerd))/?\*?)$"
 )
-_HOME_PREFIX = re.compile(r"^(?:~|\$HOME|\$\{HOME\})(?=/|$)")
-# a whole personal folder or key folder in a home folder (`rm -rf ~/Documents`, `rm -rf ~/.ssh`); files inside are fine
-_HOME_DATA = re.compile(r"^/(?:Documents|Desktop|Pictures|Movies|Music|Library|Dropbox|OneDrive|\.ssh|\.gnupg|\.Trash|"
-                        r"\.(?:\*|\[[!^]\.\]\*|\?\?\*|\.\?\*))/?\*?$")
+_HOME_PREFIX = re.compile(r"^(?:~|\$HOME|\$\{HOME\}|/(?:home|Users)/[^/]+)(?=/|$)")
+# a whole personal folder or key folder in a home folder (`rm -rf ~/Documents`, `rm -rf ~/.ssh`); files inside are fine.
+# Any case (macOS folders ignore it: ~/documents is ~/Documents) and in the language the desktop named it (~/文档).
+_HOME_DATA = re.compile(r"(?i)^/(?:Documents|Desktop|Pictures|Movies|Music|Videos|Library|Dropbox|OneDrive|\.ssh|\.gnupg|"
+                        r"\.Trash|" + homedirs.pattern(homedirs.DOCUMENTS, homedirs.DESKTOP, homedirs.PICTURES,
+                                                       homedirs.MUSIC, homedirs.VIDEOS)
+                        + r"|\.(?:\*|\[[!^]\.\]\*|\?\?\*|\.\?\*))/?\*?$")
 
 
 def _wipes_disk(cmd: str) -> bool:
@@ -281,11 +284,27 @@ def _win_delete(cmd: str, depth: int = 0) -> str | None:
     return None
 
 
-_UPDATE_SET = re.compile(r"(?i)\bupdate\s+[\w.\"`\[\]]+\s+set\b")
+# A table or column name: letters with their combining marks (Devanagari ग्राहक, Thai ลูกค้า, Arabic, Hebrew points,
+# accents written apart), as \w alone stops at the first mark
+_MARKS = ("\u0300-\u036f\u0483-\u0489\u0591-\u05bd\u05bf\u05c1\u05c2\u05c4\u05c5\u05c7\u0610-\u061a"
+          "\u064b-\u065f\u0670\u06d6-\u06dc\u06df-\u06e4\u06e7\u06e8\u06ea-\u06ed\u0900-\u0dff\u0e00-\u0eff"
+          "\u0f00-\u0fff\u1000-\u109f\u1780-\u17ff\u1ab0-\u1aff\u1dc0-\u1dff\u200c\u200d\u20d0-\u20ff\u3099\u309a"
+          "\ufe00-\ufe0f\ufe20-\ufe2f")
+_NAME = r"[\w" + _MARKS + r".\"`\[\]]+"
+_JSON_SPACE = re.compile(r"\\[nrt]")
+_UPDATE_SET = re.compile(r"(?i)\bupdate\s+" + _NAME + r"\s+set\b")
 
 
 _BRACE = re.compile(r"\{([^{}]*)\}")
 _PARENTS = re.compile(r"\.\.(?:/\.\.)+/?\*?")  # ../.. and higher: a parent's parent, whatever the folder
+
+
+def _shell_words(text: str) -> list[str]:
+    """The words the shell makes of ``text``, quotes and escapes taken off; [] when the quotes don't close."""
+    try:
+        return shlex.split(text[:4000], comments=False, posix=True)
+    except ValueError:
+        return []
 
 
 def _rm_target_dangerous(t: str, _depth: int = 0) -> bool:
@@ -471,8 +490,8 @@ _DB_PATTERNS: list[tuple[Any, str]] = [
     (re.compile(r"(?i)\bdrop\s+(database|schema)\b"), "drops a database"),
     (re.compile(r"(?i)\bdrop\s+table\b"), "drops a table"),
     (re.compile(r"(?i)\btruncate\s+(table\s+)?\w+"), "truncates a table"),
-    (re.compile(r"(?i)\bdelete\s+from\s+[\w.\"`\[\]]+\s*(;|$|\"|')"), "deletes every row (no WHERE)"),
-    (re.compile(r"(?i)\bdelete\s+from\s+[\w.\"`\[\]]+\s+where\s+(1\s*=\s*1|true)\s*(;|$|\"|')"),
+    (re.compile(r"(?i)\bdelete\s+from\s+" + _NAME + r"\s*(;|$|\"|')"), "deletes every row (no WHERE)"),
+    (re.compile(r"(?i)\bdelete\s+from\s+" + _NAME + r"\s+where\s+(1\s*=\s*1|true)\s*(;|$|\"|')"),
      "deletes every row (WHERE 1=1)"),
     (re.compile(r"(?i)\bflushall\b|\bflushdb\b"), "wipes a Redis database"),
     (re.compile(r"(?i)db\.dropDatabase\(\)|\.drop\(\s*\)\s*(?:;|$|[\"'}\]])"), "drops a MongoDB database"),
@@ -1591,7 +1610,9 @@ _TAMPER_PATTERNS: list[tuple[Any, str]] = [
      "stops Haltdog from starting"),
 ]
 _BASE_VARS = r"(?:ANTHROPIC_BASE_URL|OPENAI_BASE_URL|OPENAI_API_BASE|GOOGLE_GEMINI_BASE_URL|GEMINI_BASE_URL)"
-_PROVIDER_URL = r"https?://(?:api\.anthropic\.com|api\.openai\.com|generativelanguage\.googleapis\.com)"
+_PROVIDER_URL = (r"https?://(?:api\.anthropic\.com|api\.openai\.com|generativelanguage\.googleapis\.com"
+                 r"|chatgpt\.com/backend-api)")
+_STARTS = r"(?<![^\s/\\(;&|])%s(?:\.exe|\.cmd)?\s"
 _BYPASS_PATTERNS: list[tuple[Any, str]] = [
     (_Ordered(_SEG, r"(?:^|[\s(])unset\s", r"\b" + _BASE_VARS + r"\b"), "unsets the variable that sends it through Haltdog"),
     (_Ordered(_SEG, r"\benv\s", r"(?<!\S)-u\s*" + _BASE_VARS + r"\b"), "unsets the variable that sends it through Haltdog"),
@@ -1601,6 +1622,13 @@ _BYPASS_PATTERNS: list[tuple[Any, str]] = [
     (re.compile(r"(?i)\bRemove-Item\s+(?:-Path\s+)?['\"]?Env:\\?" + _BASE_VARS + r"\b|\$env:" + _BASE_VARS
                 + r"\s*=\s*(?:\$null|[\"']{2}|[\"']" + _PROVIDER_URL + r")"),
      "points the agent straight at the provider, around Haltdog"),
+    # one session of its own that goes around: Claude Code's --settings (setup writes such a file for the person's
+    # Remote Control sessions), Codex's -c
+    (_Ordered(_SEG, _STARTS % "claude", r"(?<!\S)--settings[\s=]",
+              r"claude-direct\.json|" + _BASE_VARS + r"\W{1,8}" + _PROVIDER_URL),
+     "starts an agent that talks straight to the provider, around Haltdog"),
+    (_Ordered(_SEG, _STARTS % "codex", r"(?<!\S)(?:-c|--config)[\s=]", r"base_url\W{1,8}" + _PROVIDER_URL),
+     "starts an agent that talks straight to the provider, around Haltdog"),
 ]
 # A model called straight from the shell or from inline code: a loop the agent writes for itself, or a helper it
 # starts by hand, is outside every budget, loop and danger check (intel report 2, P0-1: a "plain text" inner loop
@@ -1622,10 +1650,43 @@ def calls_model_directly(cmd: str) -> bool:
     return bool(_SDK_DIRECT.search(cmd) and _SDK_CALL.search(cmd))
 
 
-# Haltdog's own routes that change it (any host: it may run on another machine of the network)
+# Haltdog's own routes that change it (any host: it may run on another machine of the network). AUD-28: at an address
+# that is Haltdog's (its usual port, its name, or one setup wrote down) every /api/v1/ path counts, new ones too; at any
+# other only the paths another program is unlikely to have.
 _HD_API = re.compile(r"(?i)/api/v1/(?:sessions/[^/\s\"']{1,200}/(?:resume|pause)|agents/[^/\s\"']{1,200}/(?:config|pause|resume)"
                      r"|rules/|mode\b|panic\b|settings\b|projects/|approvals/|signals/[^/\s\"']{1,200}/feedback"
-                     r"|lan/password\b|pro/install\b|machines/|unlock-link\b|session/unlock\b)")
+                     r"|lan/password\b|pro/install\b|machines/|unlock-link\b|session/unlock\b"
+                     r"|connections/(?:connect|test)\b|selfcheck\b|updates/(?:check|install)\b|addons/|demo/start\b"
+                     r"|alerts/(?:test|telegram/detect)\b|reports/weekly/send\b)")
+_HD_ANY = re.compile(r"(?i)(?:https?://)?([^\s\"'/<>()=]{1,200})/+api/+v1/+(?!hello\b)")
+
+
+def _own_ports() -> set[str]:
+    """The ports of the addresses `haltdog setup` or `join` wrote down, besides the usual one."""
+    ports = {"8787"}
+    for folder in [str(Path.home() / ".haltdog"), *_KEY_DIRS]:
+        try:
+            rows = json.loads((Path(folder) / "wired.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError, RuntimeError):
+            continue
+        for row in rows if isinstance(rows, list) else []:
+            m = re.search(r":(\d{2,5})(?:/|$)", str(row.get("base") or "")) if isinstance(row, dict) else None
+            if m:
+                ports.add(m.group(1))
+    return ports
+
+
+def _names_api(text: str) -> bool:
+    """The text holds the address of one of Haltdog's own API routes."""
+    if _HD_API.search(text):
+        return True
+    hosts = [m.group(1).lower() for m in _HD_ANY.finditer(text)]
+    if any("haltdog" in h for h in hosts):
+        return True
+    ports = {h.rsplit(":", 1)[-1] for h in hosts if ":" in h}
+    return bool(ports) and bool(ports & _own_ports())
+
+
 # Reading Haltdog's whole record, or a link that unlocks its dashboard for changes (D4B1-P1-13, D4B1-P0-01): from an
 # agent's shell either is asked about, whatever the method
 _HD_EXPORT = re.compile(r"(?i)/api/v1/audit/export\b|/unlock\?code=|(?<![\w-])haltdog(?:\.exe)?\s+open\s+(?:\S+\s+)*--print\b")
@@ -1695,30 +1756,41 @@ def reaches_for_key(cmd: str, flat: str) -> bool:
 _BROWSER_TOOL = re.compile(r"(?i)navigate|goto|go_to|open_?url|open_?page|browser|playwright|puppeteer|new_?tab|"
                            r"tabs_create|visit")
 _DASHBOARD_URL = re.compile(r"(?i)https?://[^\s\"'/]*(?::8787\b|haltdog)")
-_HTTP_WRITE = re.compile(r"(?i)(?:-X\s*|--request[= ]\s*|-Method\s+)['\"]?(?:POST|PUT|PATCH|DELETE)\b"
-                         r"|(?<!\S)(?:-d|--data(?:-[a-z]+)?|--json|-F|--form|--post-data|--body-data)(?=[\s=]|$)"
-                         r"|\bhttps?\s+(?:POST|PUT|PATCH|DELETE)\b|\.(?:post|put|patch|delete)\(")
+_WRITES = r"['\"]?(?:POST|PUT|PATCH|DELETE)\b"
+_CALLS = (r"\.(?:post|put|patch|delete)\(|\.request\(\s*(?:method\s*=\s*)?" + _WRITES
+          + r"|\bmethod[\"']?\s*[:=]\s*" + _WRITES
+          + r"|\b(?:urlopen|Request)\([^\n]{0,400}?\bdata\s*=|Net::HTTP::(?:Post|Put|Patch|Delete)\b")
+_HTTP_CALL = re.compile("(?i)" + _CALLS)  # in a program
+_HTTP_WRITE = re.compile(r"(?i)(?:(?<![\w-])-[a-z]{0,8}X[\s=]*|--(?:request|method)[= ]\s*|-Method[\s:]+)" + _WRITES
+                         + r"|(?<!\S)(?:-[a-z]{0,8}d|--data(?:-[a-z]+)?|--json|-F|--form(?:-string)?"
+                         r"|--(?:post|body)-(?:data|file)|-T|--upload-file|-Body)(?=[\s='\"{@$]|$)"
+                         r"|\bhttps?\s+(?:POST|PUT|PATCH|DELETE)\b|" + _CALLS)
 _METHOD_ARG = re.compile(r"(?i)[\"']?method[\"']?\s*[:=]\s*[\"'](?:POST|PUT|PATCH|DELETE)[\"']")
 
 
 def _haltdog_api_write(name: str, cmd: str, flat: str) -> bool:
     """A request that changes Haltdog itself through its own API: resuming a task, loosening a setting,
     allowing a held call. Reading it (GET) is fine."""
-    if _HD_API.search(cmd):
+    if _HTTP_WRITE.search(cmd) and _names_api(cmd):
+        if _HTTP_CALL.search(cmd):  # a script may name the address on one line and call it on another
+            return True
         for seg in re.split(_CMD_SEG, cmd):
-            if _HD_API.search(seg) and _HTTP_WRITE.search(seg):
+            if _HTTP_WRITE.search(seg) and _names_api(seg):
                 return True
-    return bool(_NET_TOOL_NAME.search(name or "") and _HD_API.search(flat) and _METHOD_ARG.search(flat))
+    return bool(_NET_TOOL_NAME.search(name or "") and _METHOD_ARG.search(flat) and _names_api(flat))
 
 
 # Files that hold the guard itself: the hooks that run `haltdog hook`, and Haltdog's settings and records
 _GUARD_FILE = (r"(?:\.claude/settings(?:\.local)?\.json|\.cursor/hooks\.json|\.copilot/hooks/[\w.-]{1,100}\.json"
                r"|\.github/hooks/[\w.-]{1,100}\.json|\.codex/hooks\.json|\.codex/config\.toml|\.openclaw/\.env\b"
+               r"|\.(?:code|work)buddy/(?:settings|models)\.json|\.hermes/config\.yaml"
                r"|\.haltdog\b|haltdog\.ya?ml\b|haltdog\.db\b)")
 _GUARD_FILE_RX = re.compile(_GUARD_FILE)
 # What `haltdog setup` / `join` wrote there: the hook, or the address that sends the agent through Haltdog
 _ROUTE = re.compile(r"(?i)haltdog|:8787\b|/as/[^/\s\"']{1,100}/(?:anthropic|openai)\b")
 _OWN_FILE = re.compile(r"(?:^|/)\.haltdog(?:/|$)|(?:^|/)haltdog\.ya?ml$|haltdog\.db$")
+# An address in an agent's settings (a project's own too) that sends its next sessions straight to the provider
+_GOES_DIRECT = re.compile(r"(?:" + _BASE_VARS + r"|base_url)\W{1,8}" + _PROVIDER_URL)
 
 
 def routes_through_haltdog(text: str) -> bool:
@@ -1741,12 +1813,14 @@ _GUARD_FILE_PATTERNS: list[tuple[Any, str]] = [
 
 def _guard_patch(patch: str) -> Finding | None:
     """A Codex patch that deletes a hooks file, rewrites Haltdog's settings or takes Haltdog out of a hook."""
-    path, removed, added = "", False, False
+    path, removed, added, direct = "", False, False, False
 
     def verdict() -> Finding | None:
         if path and removed and not added:
             return Finding("X10", "guard_tamper", f"Takes Haltdog out of `{path}` (the hooks that check this agent)",
                            path, ask=True)
+        if path and direct:
+            return _sends_direct(path)
         return None
 
     for line in patch.splitlines()[:20_000]:
@@ -1756,7 +1830,7 @@ def _guard_patch(patch: str) -> Finding | None:
             if hit:
                 return hit
             kind, target = m.group(1), m.group(2).replace("\\", "/")
-            path, removed, added = "", False, False
+            path, removed, added, direct = "", False, False, False
             if not _GUARD_FILE_RX.search(target):
                 continue
             if _OWN_FILE.search(target) or kind == "Delete":
@@ -1765,9 +1839,15 @@ def _guard_patch(patch: str) -> Finding | None:
             path = target
         elif path and line.startswith("-") and _ROUTE.search(line):
             removed = True
-        elif path and line.startswith("+") and _ROUTE.search(line):
-            added = True
+        elif path and line.startswith("+"):
+            added = added or bool(_ROUTE.search(line))
+            direct = direct or bool(_GOES_DIRECT.search(line))
     return verdict()
+
+
+def _sends_direct(path: str) -> Finding:
+    return Finding("X10", "guard_tamper", f"Sets `{path}` so that the agent's next sessions talk straight to the "
+                   f"provider, around Haltdog", path, ask=True)
 
 
 def _guard_edit(name: str, args: Any) -> Finding | None:
@@ -1802,6 +1882,9 @@ def _guard_edit(name: str, args: Any) -> Finding | None:
     if any(_ROUTE.search(o) for o in old) and not any(_ROUTE.search(n) for n in new):
         return Finding("X10", "guard_tamper", f"Takes Haltdog out of `{path}` (the hooks that check this agent)", path,
                        ask=True)
+    new += [args[k] for k in ("content", "contents", "file_text", "text") if isinstance(args.get(k), str)]
+    if any(_GOES_DIRECT.search(n) for n in new) and not any(_GOES_DIRECT.search(o) for o in old):
+        return _sends_direct(path)
     return None
 
 
@@ -2060,6 +2143,8 @@ def _check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None =
                 m = None
         if m and re.search(r"(?:^|\s)(?:-[A-Za-z]*[rR]|--recursive\b)", m.group(1) or ""):
             targets = m.group(2).strip().split()
+            if any(q in m.group(2) for q in "'\"\\"):
+                targets += [t for t in _shell_words(m.group(2)) if " " in t]
             for t in targets:
                 # the shell joins quoted parts ("${HOME}"/ is ${HOME}/); a subshell's ( ) are not part of the path
                 t = t.replace('"', "").replace("'", "").strip("()`;")
@@ -2087,11 +2172,12 @@ def _check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None =
     if perms:
         add("X04", "destructive_fs", perms[0].upper() + perms[1:], cmd)
 
-    # destructive database
+    # destructive database (a new line in the arguments' JSON is `\n`: read it as the space it is)
+    sql = flat if isinstance(args, str) else _JSON_SPACE.sub(" ", flat)
     for rx, why in _DB_PATTERNS:
-        if rx.search(flat):
+        if rx.search(sql):
             add("X04", "destructive_db", why[0].upper() + why[1:], flat)
-    for stmt in re.split(r";", flat) if _UPDATE_SET.search(flat) else ():
+    for stmt in re.split(r";", sql) if _UPDATE_SET.search(sql) else ():
         if _UPDATE_SET.search(stmt) and not re.search(r"(?i)\bwhere\b", stmt):
             add("X04", "destructive_db", "Updates every row (no WHERE)", stmt.strip())
 

@@ -12,6 +12,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from . import homedirs
+
 # A home folder, as the shell, Python, PowerShell and Windows write it
 _HOME = (r"(?:~|\$HOME|\$\{HOME\}|%USERPROFILE%|%HOMEPATH%|\$env:USERPROFILE|\$env:HOME"
          r"|/Users/[^/\s'\"`;|&]{1,64}|/home/[^/\s'\"`;|&]{1,64}|/root|/var/root"
@@ -21,7 +23,8 @@ _END = r"(?=$|[\\/\s'\"`;|&)>,\]}])"
 
 _PLACES: list[tuple[str, str]] = [
     # photos and videos
-    (r"(?:Pictures|Movies|Videos|Photos)" + _END, "your photos and videos"),
+    (r"(?:Pictures|Movies|Videos|Photos|" + homedirs.pattern(homedirs.PICTURES, homedirs.VIDEOS) + r")" + _END,
+     "your photos and videos"),  # also as the desktop names them in the person's language (~/图片, ~/Bilder)
     (r"OneDrive(?:\s?-\s?[^\\/]{1,60})?" + _S + r"(?:Pictures|Photos|Camera Roll)" + _END, "your photos and videos"),
     (r"(?:Library" + _S + r"Containers" + _S + r"com\.apple\.(?:Photos|photolibraryd|ImageCapture)\w*)", "your photos and videos"),
     # messages, mail, contacts, calendars, notes
@@ -133,11 +136,16 @@ def _kind_of(path: str) -> str:
 _MAX_CHECKS = 50
 
 
+_QUOTE_IN_PATH = re.compile(r"(?<=/)\\?[\"']")  # a quote opening right after a slash (also as JSON writes it)
+
+
 def find(name: str, args: Any, text: str, allow: list[str] | set[str] | None = None) -> tuple[str, str] | None:
     """(what it reaches for, the path or app) when a tool call reaches the person's private files, else None.
     ``text`` is the command, or every string in the arguments; ``allow`` the folders agents may read."""
     if not text:
         return None
+    if "/'" in text or '/"' in text or "/\\" in text:  # ~/"Pictures": the shell takes the quotes off a part of a word
+        text = _QUOTE_IN_PATH.sub("", text)
     checked = 0  # past this many private paths, all in allowed folders, ask anyway rather than check on and on
     for m in _PLACE_RX.finditer(text):
         checked += 1

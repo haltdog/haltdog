@@ -8,6 +8,7 @@ import ipaddress
 import json
 import logging
 import re
+import secrets
 import time
 from contextlib import asynccontextmanager
 from typing import Any
@@ -17,8 +18,8 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 
-from . import __version__, apikey, brand, redact
-from .config import ProviderConfig, Settings, load_settings
+from . import __version__, apikey, brand, net, redact
+from .config import ProviderConfig, Settings, load_settings, own_data_dir
 from .core import Watchdog
 from .demo.fake_upstream import create_fake_app
 from .demo.runner import DemoController
@@ -26,13 +27,18 @@ from .addons import TAKEN, AddonContext
 from .addons import load as load_addons
 from .invites import Invites
 from .lan import COOKIE, COOKIE_DAYS, OPEN_PATHS, LanAccess, is_this_computer, login_page
+from .lang import page_language
 from .eventsink import EventSink, mark_hook_events, plan_from_addons
 from .otel import OtlpExporter
+from .upstreams import Kept
 from .proxy.forward import Forwarder
 from .store import SqlRepository
 
 log = logging.getLogger("haltdog")
 UPSTREAM_CONNECTIONS = 500  # open connections to providers at once
+
+# Tells this run apart from the one before it: `setup` restarts Haltdog and waits for the new one to answer.
+BOOT = secrets.token_hex(6)
 
 RESERVED = {"api", "static", "healthz", "sessions", "agents", "rules", "providers", "alerts", "reports", "demo",
             "connect", "plan", "settings", "audit", "favicon.ico", "docs", "openapi.json", "redoc", "office", "login",
@@ -72,6 +78,7 @@ def _redact_logs(settings: Settings | None = None) -> None:
 
 
 _LOCAL_SUFFIXES = (".local", ".localhost", ".internal", ".lan", ".home.arpa")
+_EXTENSIONS = ("chrome-extension://", "moz-extension://", "safari-web-extension://")
 
 
 class LocalGuard:
@@ -107,7 +114,8 @@ class LocalGuard:
         except ValueError:
             return name.endswith(_LOCAL_SUFFIXES)
 
-    def refuse(self, request: Request) -> str | None:
+    def refuse(self, request: Request, open_path: bool = False) -> str | None:
+        """Why this request is refused, or None. ``open_path``: an add-on's address that a browser extension may use."""
         first = request.url.path.lstrip("/").split("/", 1)[0]
         if first in self.proxy_prefixes or first in ("healthz", "as"):
             return None  # agents, often in containers, reach the proxy under many names (/as/<agent>/ too, D4B1-P1-12)
@@ -117,6 +125,8 @@ class LocalGuard:
                     f"or set HALTDOG_PUBLIC_URL to the address you use.")
         if request.method not in ("GET", "HEAD", "OPTIONS"):
             origin = request.headers.get("origin")
+            if open_path and (origin or "").startswith(_EXTENSIONS):
+                return None
             netloc = urlsplit(origin).netloc.lower() if origin else ""
             if origin is not None and (origin == "null" or netloc not in {host.lower(), self.public_origin} - {""}):
                 return f"{brand.NAME} refused a request from another site ({origin})."
@@ -127,7 +137,7 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
                alert_transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
     settings = settings or load_settings()
     _redact_logs(settings)
-    settings.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)  # holds prompts and audit data: owner only
+    own_data_dir(settings.data_dir)
     for name in settings.providers:
         if name in RESERVED:
             raise ValueError(f"provider name '{name}' is reserved")
@@ -166,7 +176,7 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
         # POOL_WAIT_S (5 s) and is then told the provider is busy (D3-P1-10)
         limits = httpx.Limits(max_connections=UPSTREAM_CONNECTIONS, max_keepalive_connections=100)
         upstream = httpx.AsyncClient(transport=upstream_transport, limits=limits, http2=False) \
-            if upstream_transport else httpx.AsyncClient(limits=limits)
+            if upstream_transport else net.client(limits=limits)
         extra: dict[str, httpx.AsyncClient] = {}
         demo_upstream_client = None
         if fake_app is not None:
@@ -218,15 +228,16 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
                     log.warning("an add-on failed to stop", exc_info=True)
             await wd.stop()
 
-    app = FastAPI(title=f"{brand.NAME}", version=__version__, lifespan=lifespan, docs_url="/api/docs",
+    app = FastAPI(title=f"{brand.NAME}", version=__version__, lifespan=lifespan, docs_url=None,
                   redoc_url=None, openapi_url="/api/openapi.json")
 
     @app.get("/healthz")
     async def healthz() -> dict[str, Any]:
-        return {"ok": True, "name": brand.NAME, "version": __version__}
+        """Whether Haltdog answers, its version, and an id that changes each time it starts. Needs no key."""
+        return {"ok": True, "name": brand.NAME, "version": __version__, "boot": BOOT}
 
     from .api import router as api_router
-    from .dashboard.routes import add_pages, mount_dashboard
+    from .dashboard.routes import add_pages, mount_dashboard, page_headers
 
     app.include_router(api_router)
     mount_dashboard(app)
@@ -236,6 +247,7 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
     add_pages(app, addon_ctx.pages, addon_ctx.scripts)
 
     guard = LocalGuard(settings, set(settings.providers) | (set(DEMO_PROVIDERS) if settings.demo else set()))
+    kept = Kept(settings, guard.proxy_prefixes)
     lan = LanAccess(settings.data_dir) if settings.lan else None
     app.state.lan = lan
     app.state.invites = Invites(settings.data_dir)  # R2-05: team invite codes, an alternative to the LAN password
@@ -246,9 +258,18 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
 
     def local_only(request: Request) -> Response | None:
         """The answer for a request Haltdog does not take, or None to go on."""
-        why = guard.refuse(request)
+        if request.url.path.lstrip("/").split("/", 1)[0] not in guard.proxy_prefixes:
+            kept.refresh()
+        open_path = request.method == "POST" and request.url.path in addon_ctx.open_paths
+        why = guard.refuse(request, open_path)
         if why:
             return PlainTextResponse(why, status_code=403)
+        if open_path:
+            return None  # the add-on checks who is calling
+        if kept.only_here and kept.refuses(request.url.path) and not is_this_computer(
+                request.client.host if request.client else None):
+            return PlainTextResponse("This address is for agents on the computer that runs Haltdog only. Add it under "
+                                     "`providers` in haltdog.yaml there to share it.", status_code=403)
         if lan is not None and not is_this_computer(request.client.host if request.client else None):
             path = request.url.path
             first = path.lstrip("/").split("/", 1)[0]
@@ -291,11 +312,14 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
     def _next(value: str) -> str:
         return value if value.startswith("/") and not value.startswith("//") and "\\" not in value else "/"
 
+    def _language(request: Request) -> str:
+        return page_language(request.app.state.wd.settings.language, request.headers.get("accept-language"))
+
     @app.get("/login", include_in_schema=False)
     async def login_form(request: Request, next: str = "/"):  # noqa: A002 - the query parameter's name
         if lan is None or is_this_computer(request.client.host if request.client else None):
             return RedirectResponse(_next(next), status_code=303)
-        return HTMLResponse(login_page(nxt=_next(next)))
+        return HTMLResponse(login_page(nxt=_next(next), lang=_language(request)), headers=page_headers())
 
     @app.post("/login", include_in_schema=False)
     async def login(request: Request):
@@ -306,7 +330,8 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
         client = request.client.host if request.client else ""
         if not lan.check((form.get("password") or [""])[0], client):
             return HTMLResponse(login_page("That is not the password, or there were too many tries. "
-                                           "Wait a few minutes and try again.", nxt), status_code=401)
+                                           "Wait a few minutes and try again.", nxt, _language(request)), status_code=401,
+                                headers=page_headers())
         resp = RedirectResponse(nxt, status_code=303)
         resp.set_cookie(COOKIE, lan.cookie_value(), max_age=COOKIE_DAYS * 86_400, httponly=True, samesite="strict",
                         secure=apikey.https(request))
@@ -324,7 +349,8 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
         if not here or not sessions.redeem(code):
             return HTMLResponse(f"<!doctype html><meta charset=utf-8><title>{brand.NAME}</title><p>This link has been "
                                 f"used or is too old. Run <code>{brand.SLUG} open</code> again on the computer "
-                                f"{brand.NAME} runs on.</p><p><a href=\"/\">Open the dashboard</a></p>", status_code=403)
+                                f"{brand.NAME} runs on.</p><p><a href=\"/\">Open the dashboard</a></p>", status_code=403,
+                                headers=page_headers())
         resp = RedirectResponse(_next(next), status_code=303)
         _session_cookie(resp, sessions.unlock(request.cookies.get(apikey.SESSION_COOKIE)), request)
         await request.app.state.wd.repo.audit("dashboard", "browser_unlocked", {"by": "link"})
@@ -392,9 +418,18 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
         cfg = settings.providers.get(provider)
         if cfg is None and settings.demo:
             cfg = DEMO_PROVIDERS.get(provider)
+        if cfg is None and provider in RESERVED:  # /api/v1/<typo>: not a provider, so don't answer as if it were
+            return JSONResponse({"error": {"type": "not_found", "message": f"{brand.NAME} has no address "
+                                           f"/{provider}/{path[:200]}. The API is listed at /api/docs."}},
+                                status_code=404)
         if cfg is None:
             return JSONResponse({"error": {"message": f"Unknown provider '{provider}'. "
                                            f"Use one of: {', '.join(settings.providers)}"}}, status_code=404)
+        if request.headers.get("upgrade", "").lower() == "websocket":
+            # Codex tries a WebSocket first; told 426 it uses HTTP at once, which Haltdog checks. Any other answer
+            # makes it try the WebSocket again and again before each session
+            return JSONResponse({"error": {"type": "upgrade_required", "message": f"{brand.NAME} takes calls over "
+                                           f"HTTP, not WebSocket."}}, status_code=426)
         if request.headers.get(f"{brand.HEADER_PREFIX}test") == "signal":
             # R1-04: the dashboard's test signal, sent to the address an agent tool calls. Answered here: nothing
             # goes to the provider and nothing is spent.

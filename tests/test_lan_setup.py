@@ -3,6 +3,8 @@ the network with nothing typed by hand, the dashboard asks other computers for a
 an agent's settings can be put back."""
 
 import json
+import os
+from pathlib import Path
 
 import httpx
 import pytest
@@ -145,12 +147,17 @@ def test_a_settings_file_that_is_not_plain_json_is_left_alone(tmp_path):
 @pytest.mark.parametrize("platform", ["macos", "linux", "windows"])
 def test_start_at_login(tmp_path, platform):
     calls = []
+    loaded = []
 
     def run(cmd):
         calls.append(cmd)
+        if cmd[:2] == ["launchctl", "bootstrap"]:
+            loaded.append(1)
+        if cmd[:2] == ["launchctl", "print"]:
+            return (0, "") if loaded else (113, "Could not find service")
         return 0, ""
 
-    said = service.install(tmp_path, tmp_path / "data", ["--lan"], run=run, platform=platform)
+    said = service.install(tmp_path, tmp_path / "data", ["--lan"], run=run, platform=platform, sleep=lambda s: None)
     assert "Starts" in said
     if platform == "macos":
         plist = (tmp_path / "Library" / "LaunchAgents" / f"{service.LABEL}.plist").read_text()
@@ -159,7 +166,7 @@ def test_start_at_login(tmp_path, platform):
     elif platform == "linux":
         unit = (tmp_path / ".config" / "systemd" / "user" / "haltdog.service").read_text()
         assert "-m haltdog run --lan" in unit and "Restart=always" in unit
-        assert ["systemctl", "--user", "enable", "--now", "haltdog.service"] in calls
+        assert ["systemctl", "--user", "enable", "haltdog.service"] in calls
     else:
         assert calls[0][:2] == ["schtasks", "/Create"] and "ONLOGON" in calls[0]
     assert service.installed(tmp_path, run=run, platform=platform)
@@ -186,13 +193,17 @@ def _setup(monkeypatch, tmp_path, answers):
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("HALTDOG_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setattr(service, "install", lambda *a, **k: "Starts when you log in.")
-    monkeypatch.setattr(cli, "_answers", lambda base, wait_s=20.0: answers)
+    monkeypatch.setattr(cli, "_answers", lambda base, wait_s=20.0, not_boot=None: answers)
+    monkeypatch.setattr(cli, "_boot", lambda base: None)
     cli.main(["setup"])
     return home
 
 
 def test_setup_leaves_agents_alone_when_haltdog_did_not_start(monkeypatch, tmp_path, capsys):
-    home = _setup(monkeypatch, tmp_path, answers=False)
+    with pytest.raises(SystemExit) as stop:
+        _setup(monkeypatch, tmp_path, answers=False)
+    home = Path(os.environ["HOME"])
+    assert stop.value.code == 1  # a script that runs setup sees that it did not work
     assert "ANTHROPIC_BASE_URL" not in (home / ".claude" / "settings.json").read_text()
     assert "no agent was changed" in capsys.readouterr().out
 

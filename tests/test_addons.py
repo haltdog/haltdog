@@ -232,3 +232,51 @@ async def test_an_add_on_cannot_loosen_limits(tmp_path):
         assert wd.guardrails_for("cron").daily_budget_usd == 10.0 and wd.alert_timeout_min() == 30
         want.update(budget=4.0, timeout=5)
         assert wd.guardrails_for("cron").daily_budget_usd == 4.0 and wd.alert_timeout_min() == 5
+
+
+async def test_an_add_on_can_open_one_address_of_its_own_to_other_computers(tmp_path, monkeypatch):
+    """The browser extension's heartbeat: it has neither the API key nor a sign-in, and the add-on checks its code."""
+    def setup(ctx):
+        r = APIRouter()
+
+        @r.post("/api/v1/addons/pro/browser/heartbeat")
+        async def beat():
+            return {"beat": True}
+
+        @r.get("/api/v1/addons/pro/browser/heartbeat")
+        @r.post("/api/v1/addons/pro/other")
+        async def closed():
+            return {"closed": False}
+
+        ctx.app.include_router(r)
+        ctx.add_open_path("/api/v1/addons/pro/browser/heartbeat")
+
+    monkeypatch.setattr(addons, "_entry_points",
+                        lambda: [_EP("pro", types.SimpleNamespace(name="P", version="1", setup=setup))])
+    async with running_app(tmp_path, _ok(), lan=True) as (app, _):
+        for ip in ("192.168.0.50", "127.0.0.1"):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=(ip, 5000)),
+                                         base_url="http://192.168.0.33:8787") as c:
+                beat = "/api/v1/addons/pro/browser/heartbeat"
+                assert (await c.post(beat)).json() == {"beat": True}
+                assert (await c.post(beat, headers={"origin": "chrome-extension://abcdefgh"})).status_code == 200
+                assert (await c.post(beat, headers={"origin": "https://evil.example"})).status_code == 403
+                assert (await c.post(beat, headers={"host": "evil.example"})).status_code == 403  # DNS rebinding
+                assert (await c.get(beat)).status_code == 401
+                assert (await c.post("/api/v1/addons/pro/other")).status_code == 401
+                other = await c.post("/api/v1/pause-all", headers={"origin": "chrome-extension://abcdefgh"})
+                assert other.status_code == 403
+
+
+@pytest.mark.parametrize("path", ["/api/v1/settings", "/api/v1/addons", "/api/v1/addons/pro", "/pro/x/y",
+                                  "/api/v1/addons/../settings", "/api/v1/addons/pro/../../settings"])
+def test_an_add_on_opens_nothing_of_haltdogs_own(path, monkeypatch):
+    def setup(ctx):
+        ctx.open_paths.append("/api/v1/addons/pro/ok/first")
+        ctx.add_open_path(path)
+
+    monkeypatch.setattr(addons, "_entry_points",
+                        lambda: [_EP("pro", types.SimpleNamespace(name="P", version="1", setup=setup))])
+    ctx = addons.AddonContext(None, None)
+    (item,) = addons.load(ctx, env={})
+    assert "only its own addresses" in item.error and ctx.open_paths == []

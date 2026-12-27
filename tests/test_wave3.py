@@ -69,7 +69,7 @@ def test_aud17_undo_copies_of_two_files_with_one_name_both_kept(tmp_path, monkey
     data.mkdir()
     (data / wire.MANIFEST).write_text(json.dumps([
         {"tool": "x", "file": str(f), "what": "", "backup": None, "sha": "not-what-is-there-now", "base": ""} for f in (a, b)]))
-    monkeypatch.setattr(wire, "_take_out", lambda tool, target, current, before, bases: '{"mine": 1}')
+    monkeypatch.setattr(wire, "_take_out", lambda *a: '{"mine": 1}')
     done = wire.undo(data)
     assert all("later changes kept" in d for d in done), done
     copies = sorted(p.relative_to(data / "backups").as_posix().split("/", 1)[1] for p in (data / "backups").rglob("settings.json"))
@@ -625,7 +625,7 @@ async def test_d3bp103_every_sqlite_connection_writes_with_synchronous_normal(tm
 
 
 # ---------------------------------------------------------------------------------------------- D3B-P2-01/02
-def test_d3bp201_a_taken_port_is_said_plainly(monkeypatch, capsys):
+def test_d3bp201_a_taken_port_is_said_plainly(monkeypatch, capsys, tmp_path):
     import socket
 
     from haltdog.__main__ import main as cli
@@ -634,6 +634,7 @@ def test_d3bp201_a_taken_port_is_said_plainly(monkeypatch, capsys):
     s.bind(("127.0.0.1", 0))
     s.listen()
     port = s.getsockname()[1]
+    monkeypatch.setenv("HALTDOG_DATA_DIR", str(tmp_path))  # not the real one of whoever runs the tests
     monkeypatch.setenv("HALTDOG_PORT", str(port))
     try:
         with pytest.raises(SystemExit) as e:

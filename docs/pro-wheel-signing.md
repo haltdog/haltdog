@@ -27,14 +27,14 @@ key that never sits on a server.
 - The Worker (`functions/api/pro.js`) serves a stored signature when KV holds `pro-wheel-sig` (`w1.<signature>`),
   and signs with the online key only while none is stored. Built into `_worker.js`, not deployed.
 
-## Steps, in order (each needs Luke; Claude never sees a private key)
+## Steps, in order (each is the owner's; an AI agent never sees a private key)
 
-1. **Make the offline key** on Luke's own computer, not on a server and not in a browser tab of haltdog.com: a new
+1. **Make the offline key** on the owner's own computer, not on a server and not in a browser tab of haltdog.com: a new
    Ed25519 key `w1`. The private half goes to the password manager and one offline backup. Only the public half
    (43 base64url characters) is shared.
 2. **Put the public half in the code**: `WHEEL_PUBLIC_KEYS = {"w1": "<public half>"}` in `proinstall.py`, with a
    test pinning it, in a release of Haltdog (0.3.3 or 0.4.0).
-3. **Sign each Pro package when it is built**, on Luke's computer: the signature over
+3. **Sign each Pro package when it is built**, on the owner's computer: the signature over
    `haltdog-pro-wheel:v1\n<file name>\n<sha256 hex>`, written as `w1.<base64url signature>`. A small script can
    do it reading the private half from the password manager's CLI, never printing it.
 4. **Upload the package and its signature** to KV: `pro-wheel`, `pro-wheel-name`, `pro-wheel-sig` (the way the

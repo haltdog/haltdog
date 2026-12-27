@@ -13,7 +13,7 @@ stand-in provider, and measures:
 
 Nothing leaves this computer. Writes JSON (``--json FILE``) and a Markdown page (``--md FILE``).
 
-    python scripts/bench_concurrency.py --md docs/dataroom/benchmarks/concurrency-v0.3.2.md
+    python scripts/bench_concurrency.py --md docs/benchmarks/concurrency-v0.4.0.md
 """
 
 from __future__ import annotations

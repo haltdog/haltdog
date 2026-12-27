@@ -8,7 +8,7 @@ When the model ignores the message, or the agent only reads it after its current
 still pauses the task before the next call goes out: the stop no longer depends on the model listening.
 
 Agents put their own text around what the person typed: Claude Code's <system-reminder> blocks and
-"[Request interrupted by user]", OpenClaw's chat envelope ("[WhatsApp +61... Tue 10:02] Luke: STOP") with its
+"[Request interrupted by user]", OpenClaw's chat envelope ("[WhatsApp +61... Tue 10:02] Sam: STOP") with its
 context blocks and "[Current message - respond to this]" marker. Those are taken off first.
 """
 

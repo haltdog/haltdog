@@ -37,21 +37,99 @@ MAX_VALUES = 5_000  # identifiers in one task's table; a call that would add mor
 
 class TableFull(ValueError):
     """More identifiers in one task than a table holds: the call is refused rather than sent half-replaced."""
+
+
 # Media is never rewritten, it would corrupt it: but only bytes a request declares as an image, audio, video or PDF
 # (AUD-20). Anthropic {"type": "base64", "media_type": "image/png", "data": ...}, Gemini and MCP {"mime_type" or
 # "mimeType": "image/png", "data": ...}, OpenAI input_audio {"data": ..., "format": "wav"}, Ollama "images", or a
 # data: URL of one of those types. Any other string, however long and whatever its letters, is text; base64 that
 # declares itself text (data:text/plain;base64,..., a text/* document) is decoded, checked and encoded again.
+# AUD-25: what is declared has to be so. The bytes must decode as base64 and begin like an image, PDF, sound or video;
+# a data: URL counts only where a request carries a file (image_url, file_data ...), never in a message's text. All
+# else is text, and base64 that decodes to readable text is checked decoded too, whatever type it claims.
 _MEDIA_TYPE = re.compile(r"(?:image|audio|video)/[\w.+-]{1,100}|application/pdf", re.I)
-_MEDIA_URL = re.compile(r"data:(?:(?:image|audio|video)/[\w.+-]{1,100}|application/pdf)(?:;[\w.=-]{1,100}){0,5};"
-                        r"base64,[A-Za-z0-9+/=_\s-]*", re.I)
+_MEDIA_URL = re.compile(r"(data:(?:(?:image|audio|video)/[\w.+-]{1,100}|application/pdf)(?:;[\w.=-]{1,100}){0,5};"
+                        r"base64,)([A-Za-z0-9+/_\r\n-]*={0,2}[\r\n]*)", re.I)
 _TEXT_TYPE = re.compile(r"text/[\w.+-]{1,100}|application/(?:json|xml|x-ndjson|csv|yaml|x-yaml)", re.I)
 _TEXT_URL = re.compile(r"(data:(?:text/[\w.+-]{1,100}|application/(?:json|xml|x-ndjson|csv|yaml|x-yaml))"
                        r"(?:;[\w.=-]{1,100}){0,5};base64,)([A-Za-z0-9+/=\s]*)", re.I)
-_B64 = re.compile(r"[A-Za-z0-9+/=_\s-]*")
+_B64 = re.compile(r"[A-Za-z0-9+/_\r\n-]*={0,2}[\r\n]*")  # line breaks as MIME writes them, no spaces
+# The parts of a request that carry a file by its address, and where in them it is
+_FILE_PARTS = frozenset({"image_url", "input_image", "output_image", "file", "input_file", "video_url", "input_video",
+                         "audio_url", "input_audio", "document_url", "image"})
+_FILE_KEYS = frozenset({"image_url", "file_data", "video_url", "audio_url", "document_url", "url", "data", "image"})
 _AUDIO_FORMATS = frozenset({"wav", "mp3", "flac", "opus", "pcm16", "aac", "ogg", "m4a", "webm", "mp4", "mpeg", "mpga",
                             "aiff"})
-_MEDIA, _TEXT64 = "media", "text64"
+_MEDIA, _TEXT64, _FILE_URL = "media", "text64", "fileurl"
+_RAW_SOUND = frozenset({"pcm16", "opus"})  # formats with no mark at their start
+_RAW_TYPE = re.compile(r"audio/(?:l16|pcm|opus|basic)", re.I)
+
+
+def _is_media_bytes(data: bytes) -> bool:
+    """Begins like an image, PDF, sound or video a model provider takes."""
+    if data.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a", b"%PDF-", b"II*\x00", b"MM\x00*",
+                        b"OggS", b"fLaC", b"ID3", b"\x1aE\xdf\xa3", b"\x00\x00\x01\xba", b"\x00\x00\x01\xb3",
+                        b"FLV\x01")):
+        return True
+    if data[:4] in (b"RIFF", b"FORM") and data[8:12] in (b"WEBP", b"WAVE", b"AVI ", b"AIFF", b"AIFC"):
+        return True
+    if data[4:8] == b"ftyp":  # MP4, M4A, MOV, HEIC, AVIF
+        return True
+    return len(data) > 3 and data[0] == 0xFF and data[1] & 0xE0 == 0xE0 and data[1] & 0x18 != 0x08  # MP3, AAC frames
+
+
+def _b64_bytes(value: str, head: int = 0) -> bytes | None:
+    """The bytes of strict base64 (URL-safe letters and a missing "=" allowed), or None. ``head``: only the first."""
+    if not _B64.fullmatch(value):
+        return None
+    text = value.replace("\r", "").replace("\n", "").rstrip("=")
+    if len(text) % 4 == 1 or (("-" in text or "_" in text) and ("+" in text or "/" in text)):
+        return None
+    if head:
+        text = text[:head * 4]
+    text = text.replace("-", "+").replace("_", "/")
+    try:
+        return base64.b64decode(text + "=" * (-len(text) % 4), validate=True)
+    except ValueError:
+        return None
+
+
+def _readable(data: bytes | None) -> str | None:
+    """These bytes as text a person can read, or None."""
+    try:
+        text = data.decode("utf-8") if data else None
+    except UnicodeDecodeError:
+        return None
+    if not text or sum(c.isprintable() or c in "\r\n\t" for c in text) < len(text) * 0.95:
+        return None
+    return text
+
+
+def _media(value: str, kind: str) -> bool:
+    """Is this string, in a place of ``kind``, really the media it is declared to be?"""
+    if kind == _FILE_URL:
+        m = _MEDIA_URL.fullmatch(value)
+        if m is None:
+            return False
+        value = m.group(2)
+    elif kind != _MEDIA and kind != _MEDIA + "raw":
+        return False
+    head = _b64_bytes(value, 16)
+    if head is None:
+        return False
+    if _is_media_bytes(head):
+        return True
+    return kind == _MEDIA + "raw" and bool(head) and _readable(_b64_bytes(value)) is None
+
+
+def _hidden_text(value: str, kind: str) -> tuple[str, str] | None:
+    """(what stands before the base64, the text in it) for base64 that holds text: declared so, or declared media."""
+    m = _TEXT_URL.fullmatch(value) or _MEDIA_URL.fullmatch(value)
+    if m is None and not kind.startswith((_TEXT64, _MEDIA)):
+        return None
+    head, b64 = (m.group(1), m.group(2)) if m else ("", value)
+    text = _decode_text64(b64) if kind == _TEXT64 or (m and _TEXT_URL.fullmatch(value)) else _readable(_b64_bytes(b64))
+    return None if text is None else (head, text)
 
 
 def _value_kinds(d: dict[str, Any]) -> dict[str, str]:
@@ -65,9 +143,23 @@ def _value_kinds(d: dict[str, Any]) -> dict[str, str]:
             kinds["data"] = _TEXT64
     fmt = d.get("format")
     if "data" not in kinds and isinstance(fmt, str) and fmt.lower() in _AUDIO_FORMATS and isinstance(d.get("data"), str):
-        kinds["data"] = _MEDIA
+        kinds["data"] = _MEDIA + "raw" if fmt.lower() in _RAW_SOUND else _MEDIA
+    if isinstance(mt, str) and kinds.get("data") == _MEDIA and _RAW_TYPE.match(mt.strip()):
+        kinds["data"] = _MEDIA + "raw"
     if isinstance(d.get("images"), list):
         kinds["images"] = _MEDIA
+    if d.get("type") in _FILE_PARTS:
+        for k in _FILE_KEYS & d.keys():
+            kinds.setdefault(k, _FILE_URL)
+    return kinds
+
+
+def _inner_kinds(d: dict[str, Any], kind: str) -> dict[str, str]:
+    """``_value_kinds`` of an object inside a file part ({"type": "image_url", "image_url": {"url": ...}})."""
+    kinds = _value_kinds(d)
+    if kind == _FILE_URL:
+        for k in _FILE_KEYS & d.keys():
+            kinds.setdefault(k, _FILE_URL)
     return kinds
 
 
@@ -209,21 +301,21 @@ class Pseudonyms:
         if isinstance(value, list):
             return [self.replace_json(v, kind) for v in value]
         if isinstance(value, dict):
-            kinds = _value_kinds(value)
+            kinds = _inner_kinds(value, kind)
             return {k: self.replace_json(v, kinds.get(k, "")) for k, v in value.items()}
         return value
 
     def _replace_string(self, value: str, kind: str) -> str:
-        if (kind == _MEDIA and _B64.fullmatch(value)) or _MEDIA_URL.fullmatch(value):
+        if _media(value, kind):
             return value
-        m = _TEXT_URL.fullmatch(value)
-        head, b64 = (m.group(1), m.group(2)) if m else ("", value if kind == _TEXT64 else "")
-        if m or kind == _TEXT64:
-            plain_text = _decode_text64(b64)
-            if plain_text is None:
-                return self.replace_text(value)
+        found = _hidden_text(value, kind)
+        if found is not None:
+            head, plain_text = found
             new = self.replace_text(plain_text)
-            return value if new == plain_text else head + base64.b64encode(new.encode("utf-8")).decode("ascii")
+            if new != plain_text:
+                return head + base64.b64encode(new.encode("utf-8")).decode("ascii")
+            if kind == _TEXT64 or _TEXT_URL.fullmatch(value):
+                return value
         return self.replace_text(value)
 
     def rewrite_request(self, body: bytes) -> bytes:
@@ -241,20 +333,19 @@ class Pseudonyms:
 
         def walk(value: Any, kind: str = "") -> None:
             if isinstance(value, str):
-                if (kind == _MEDIA and _B64.fullmatch(value)) or _MEDIA_URL.fullmatch(value):
+                if _media(value, kind):
                     return
-                m = _TEXT_URL.fullmatch(value)
-                if m or kind == _TEXT64:
-                    decoded = _decode_text64(m.group(2) if m else value)
-                    if decoded is not None:
-                        parts.append(decoded)
+                found = _hidden_text(value, kind)
+                if found is not None:
+                    parts.append(found[1])
+                    if kind == _TEXT64 or _TEXT_URL.fullmatch(value):
                         return
                 parts.append(value)
             elif isinstance(value, list):
                 for v in value:
                     walk(v, kind)
             elif isinstance(value, dict):
-                kinds = _value_kinds(value)
+                kinds = _inner_kinds(value, kind)
                 for k, v in value.items():
                     parts.append(k)
                     walk(v, kinds.get(k, ""))
@@ -278,13 +369,13 @@ class Pseudonyms:
             if depth > 64:
                 return
             if isinstance(value, str):
-                if (kind == _MEDIA and _B64.fullmatch(value)) or _MEDIA_URL.fullmatch(value):
+                if _media(value, kind):
                     n += 1
             elif isinstance(value, list):
                 for v in value:
                     walk(v, kind, depth + 1)
             elif isinstance(value, dict):
-                kinds = _value_kinds(value)
+                kinds = _inner_kinds(value, kind)
                 for k, v in value.items():
                     walk(v, kinds.get(k, ""), depth + 1)
 

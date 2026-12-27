@@ -4,6 +4,9 @@
   "use strict";
   const $ = (s, el = document) => el.querySelector(s);
   const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
+  const andList = (xs) => xs.length > 2 ? xs.slice(0, -1).join(", ") + " and " + xs[xs.length - 1] : xs.join(" and ");
+  // text from us that names a command: `haltdog setup` is shown as code
+  const withCode = (v) => esc(v).replace(/`([^`]+)`/g, "<code>$1</code>");
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   // Money arrives in US$. People who think in A$ can see it converted at the rate they set (no network lookups).
   const cur = { code: "USD", rate: 1 };
@@ -185,6 +188,11 @@
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if (themePref() === "system") setTheme("system"); });
   paintThemeBtn();
 
+  // The language is a setting, like the currency: every browser that opens this dashboard gets it, "auto" as it asks
+  const LANGS = [["auto", "Automatic"], ["en", "English"], ["zh-Hant", "\u7e41\u9ad4\u4e2d\u6587"], ["zh-Hans", "\u7b80\u4f53\u4e2d\u6587"]];
+  const langBtn = $("#lang-btn");
+  if (langBtn) langBtn.addEventListener("click", async () => { await api("/settings", { method: "PUT", body: { language: langBtn.dataset.lang } }); location.reload(); });
+
   const sideBtn = $("#side-btn");
   function setSide(mode) {
     document.documentElement.dataset.side = mode;
@@ -270,6 +278,7 @@
   let approvalTimer = null;
   async function showApprovals() {
     let data; try { data = await api("/approvals"); } catch (_) { return; }
+    if (data.pending.length && document.fullscreenElement) document.exitFullscreen().catch(() => { }); // the office in full screen would hide the question
     let box = $("#approvals");
     if (!box) { box = document.createElement("div"); box.id = "approvals"; box.className = "approvals"; box.setAttribute("aria-live", "assertive"); document.body.appendChild(box); }
     box.innerHTML = data.pending.map((a) => `<div class="approval" role="alertdialog" aria-labelledby="ap-${esc(a.id)}">
@@ -278,8 +287,8 @@
         ${(a.calls && a.calls.length > 1) ? `<p style="margin:0 0 6px"><b>${a.calls.length} calls at once.</b> Read each one: Allow once runs them all.</p>` : ""}
         ${(a.calls && a.calls.length ? a.calls : [{ text: a.preview }]).map((c, i, all) => `${all.length > 1 ? `<div class="muted mono" style="font-size:12px;margin-top:6px">Call ${i + 1} of ${all.length}</div>` : ""}<pre class="approval-call">${esc(c.text)}</pre>`).join("")}
         ${a.complete === false ? `<p class="hint" style="margin:8px 0 0;color:var(--danger,#c0392b)">A call is too long to show in full, so it can only be denied.</p>` : ""}
-        <p class="hint" style="margin:8px 0 12px">It is on hold. If nobody answers in time, it is not run.</p>
-        <div class="row" style="gap:8px;justify-content:flex-end"><button class="btn" data-ap-deny="${esc(a.id)}">Deny</button>${a.complete === false ? "" : `<button class="btn primary" data-ap-allow="${esc(a.id)}">${a.calls && a.calls.length > 1 ? `Allow all ${a.calls.length} once` : "Allow once"}</button>`}</div></div>`).join("");
+        <p class="hint" style="margin:8px 0 12px">${a.wants ? esc(a.wants) + " " : ""}It is on hold. If nobody answers in time, it is not run.</p>
+        <div class="row" style="gap:8px;justify-content:flex-end"><button class="btn" data-ap-deny="${esc(a.id)}">Deny</button>${a.complete === false || a.wants ? "" : `<button class="btn primary" data-ap-allow="${esc(a.id)}">${a.calls && a.calls.length > 1 ? `Allow all ${a.calls.length} once` : "Allow once"}</button>`}</div></div>`).join("");
     const answer = async (id, allow) => {
       try { await api(`/approvals/${encodeURIComponent(id)}`, { body: { allow } }); toast(allow ? "Allowed once." : "Denied. It was not run."); }
       catch (e) { toast(e.message); }
@@ -306,6 +315,7 @@
     es.onmessage = (m) => {
       let ev; try { ev = JSON.parse(m.data); } catch (_) { return; }
       if (ev.type === "demo") { if (view === "demo") demoEvent(ev); return; }
+      if (ev.type === "activity") { if (view === "office") officeDoing(ev); return; }
       if (ev.type === "approval" || ev.type === "approval_done") { showApprovals(); return; }
       if (ev.type === "signal" && view !== "demo" && (ev.disposition === "paused" || ev.disposition === "blocked")) toast(`${ev.agent || "An agent"} ${ev.disposition === "paused" ? "stopped" : "blocked"}: ${ev.summary || ""}`);
       if (["overview", "office", "sessions", "session", "agents", "providers", "connect"].includes(view)) {
@@ -362,7 +372,7 @@
     const waiting = needs.filter((n) => n.paused);
     let st, title, sub;
     if (ov.global_pause) { st = ["red", "Panic active"]; title = "All agents paused."; sub = "New requests are blocked until you resume."; }
-    else if (noTraffic) { st = ["blue", "Waiting for traffic"]; title = "Connect your first agent."; sub = "Change one line, then try the 30-second demo."; }
+    else if (noTraffic) { st = ["blue", "Waiting for traffic"]; title = "Connect your first agent."; sub = "Agent tools take one click, your own apps one line."; }
     else if (ov.mode === "shadow") { st = ["orange", "Automatic stops off"]; title = "Watch only is on."; sub = "New problems will be recorded, not stopped."; }
     else if (waiting.length) {
       st = ["green", "Protection on"]; title = `${cap(word(waiting.length))} task${waiting.length === 1 ? " needs" : "s need"} you.`;
@@ -371,17 +381,20 @@
     } else { st = ["green", "Protection on"]; title = "All quiet."; sub = `${plural(ov.running, "task")} ${ov.running === 1 ? "is" : "are"} running. Nothing needs your attention.`; }
     const adv = homeAdvanced();
     const panicBtn = ov.global_pause ? `<button class="btn primary" type="button" data-act="unpanic">Resume all agents</button>`
+      // nothing to stop yet: the first screen leads with connecting (Panic stays in the top bar)
+      : noTraffic ? `<span id="first-connect"><a class="btn primary" href="/connect">Connect an agent</a></span><a class="btn" href="/demo">Try the demo</a>`
       : `<button class="btn danger" type="button" data-act="panic">Panic: stop all agents</button>`;
     let html = `<section class="hero" aria-label="Status"><div class="state">${status(st[0], st[1])}</div><h1>${esc(title)}</h1><p>${esc(sub)}</p>
       <div class="row hero-actions">${panicBtn}<button class="btn quiet" type="button" data-act="advanced" aria-pressed="${adv}">${adv ? "Simple view" : "Advanced"}</button></div></section>`;
     // An agent that no longer goes through us sends nothing, so this shows on the empty page too.
+    for (const problem of [ov.config_problem, ov.storage_problem]) if (problem) html += `<div class="banner orange">${icon("info")}<span class="grow">${esc(problem)}</span></div>`;
     const broken = ov.selfcheck_problems || [];
     if (broken.length) html += `<div class="banner orange">${icon("info")}<span class="grow">Self-check: ${esc(broken.length > 2 ? broken.slice(0, 2).join(", ") + " and others" : broken.join(" and "))} ${broken.length === 1 ? "needs" : "need"} a look.</span><a class="btn primary sm" href="/settings#selfcheck">Open self-check</a></div>`;
     if (noTraffic) {
-      html += `<div class="card"><div class="empty">${icon("plug", "ic-big")}<h2>No traffic yet</h2><p>Point your agent at ${esc(window.HD.brand)}. The first request will show up here.</p>
-        <div class="row"><a class="btn primary" href="/connect">Connect an agent</a><a class="btn" href="/demo">Try the demo</a></div></div></div>`;
+      html += `<div class="card"><div class="empty">${icon("plug", "ic-big")}<h2>No traffic yet</h2><p id="empty-hint">Point your agent at ${esc(window.HD.brand)}. The first request will show up here.</p>
+        <div class="row"><a class="btn" href="/connect">Connect an app or another computer</a></div></div></div>`;
       html += `<div id="cov-slot"></div>` + (adv ? `<div id="conn-slot"></div>` : "");
-      root.innerHTML = html; loadCoverage(); loadConnections(); return;
+      root.innerHTML = html; loadFirstConnect(); loadCoverage(); loadConnections(); return;
     }
     const series = ov.series || [];
     html += `<div class="card flush"><div class="stats">
@@ -446,10 +459,21 @@
     let c;
     try { c = await api("/coverage"); } catch (e) { return; }
     const cols = c.columns || {};
+    const hint = $("#empty-hint"), through = (cols.through_proxy || []).map((i) => i.tool);
+    // connected, but nothing yet: the session that was already open when it was connected still goes direct
+    if (hint && through.length) {
+      const names = andList(through);
+      hint.textContent = through.length === 1
+        ? `${names} goes through ${window.HD.brand}. Start a new ${names} session (one already open keeps going direct until you restart it); its first call shows up here.`
+        : `${names} go through ${window.HD.brand}. Start a new session in one of them (one already open keeps going direct until you restart it); its first call shows up here.`;
+      const h1 = $(".hero h1"), sub = $(".hero p");
+      if (h1) h1.textContent = "Waiting for the first call.";
+      if (sub) sub.textContent = `${plural(through.length, "agent tool")} connected. Nothing has gone through yet.`;
+    }
     if (!["through_proxy", "commands_only", "not_protected"].some((k) => (cols[k] || []).length)) { slot.innerHTML = ""; return; }
     const col = (key, title, color, blurb, empty) => {
       const items = cols[key] || [];
-      const rows = items.length ? items.map((i) => `<li><b>${esc(i.tool)}</b><span class="sub">${esc(i.what)}</span>${i.fix ? `<span class="fix">${esc(i.fix)}</span>` : ""}${i.action === "connect" ? ` <a class="link-btn" href="/connect">Connect</a>` : i.action === "reconnect" ? ` <a class="link-btn" href="/settings#selfcheck">Connect again</a>` : ""}</li>`).join("")
+      const rows = items.length ? items.map((i) => `<li><b>${esc(i.tool)}</b><span class="sub">${esc(i.what)}</span>${i.fix && i.action !== "connect" ? `<span class="fix">${withCode(i.fix)}</span>` : ""}${i.action === "connect" ? ` <button class="link-btn" type="button" data-connect-tool="${esc(i.tool)}">Connect</button>` : i.action === "reconnect" ? ` <a class="link-btn" href="/settings#selfcheck">Connect again</a>` : ""}</li>`).join("")
         : `<li class="sub">${esc(empty)}</li>`;
       return `<div class="cov-col"><div class="cov-head">${status(color, title)}</div><p class="sub">${esc(blurb)}</p><ul class="cov-list">${rows}</ul></div>`;
     };
@@ -459,24 +483,79 @@
         ${col("commands_only", "Commands only", "orange", "A hook checks commands, MCP calls and files read. No budgets for their chat.", "None.")}
         ${col("not_protected", "Not protected", "red", "What this computer's agents do that Haltdog cannot see.", "Nothing found. Every agent tool here is covered.")}
       </div></div>`;
+    bindConnect(slot, loadCoverage);
+  }
+  // The agent tools here that aren't connected, all with one click
+  async function connectTools(names, btn) {
+    btn.disabled = true; btn.textContent = "Connecting…";
+    const done = [], said = [];
+    for (const tool of names) {
+      try { const r = await api("/connections/connect", { method: "POST", body: { tool } }); done.push(r.tool); said.push(...(r.notes || [])); }
+      catch (e) { said.push(String(e.message || e)); if (/view only|Reload this page/.test(said[said.length - 1])) break; }
+    }
+    if (done.length) said.unshift(`${andList(done)} now ${done.length === 1 ? "goes" : "go"} through ${window.HD.brand}. Start a new session of ${done.length === 1 ? "it" : "each"} to use it.`);
+    toast(said.join(" "));
+    render(true);
+  }
+  async function loadFirstConnect() {
+    let c;
+    try { c = await api("/connections"); } catch (e) { return; }
+    const slot = $("#first-connect"), names = (c.tools || []).filter((t) => t.status === "not_connected").map((t) => t.tool);
+    if (!slot || !c.this_computer) return;
+    if (!names.length) { if ((c.tools || []).some((t) => t.status === "connected")) slot.remove(); return; }
+    slot.innerHTML = `<button class="btn primary" type="button">Connect ${esc(names.length > 2 ? `${names.length} agent tools` : andList(names))}</button>`;
+    $("button", slot).onclick = (e) => connectTools(names, e.currentTarget);
+    const sub = $(".hero p");
+    if (sub && !(c.tools || []).some((t) => t.status === "connected")) sub.textContent = `${window.HD.brand} found ${andList(names)} here. Your settings are copied first, so you can undo it.`;
+  }
+  // Connect an agent tool here from the dashboard (its settings file changes; `haltdog setup --undo` puts it back)
+  function bindConnect(slot, reload) {
+    slot.querySelectorAll("[data-connect-tool]").forEach((b) => b.addEventListener("click", async () => {
+      b.disabled = true; b.textContent = "Connecting…";
+      try {
+        const r = await api("/connections/connect", { method: "POST", body: { tool: b.dataset.connectTool } });
+        toast(`${r.tool} now goes through ${window.HD.brand}. Start a new session of it to use it.${(r.notes || []).length ? " " + r.notes.join(" ") : ""}`);
+      } catch (e) { toast(String(e.message || e)); }
+      reload();
+    }));
   }
   // ---------------- R1-04: the agent tools on this computer, and a test signal for each that costs nothing
-  async function loadConnections() {
+  async function loadConnections(onConnectPage) {
     const slot = $("#conn-slot");
     if (!slot) return;
     let c;
     try { c = await api("/connections"); } catch (e) { return; }
     if (!c.this_computer || !(c.tools || []).length) { slot.innerHTML = ""; return; }
     const label = { connected: ["green", "Connected"], problem: ["orange", "Needs a look"], not_connected: ["blue", "Not connected"] };
-    slot.innerHTML = `<div class="card flush"><div class="card-head" style="padding:20px 22px 0;margin:0"><h2>Agent tools on this computer</h2><a href="/connect">Connect another</a></div>
+    slot.innerHTML = `<div class="card flush"><div class="card-head" style="padding:20px 22px 0;margin:0"><h2>Agent tools on this computer</h2>${onConnectPage ? "" : `<a href="/connect">Connect another</a>`}</div>
       ${c.tools.map((t) => {
         const [col, txt] = label[t.status] || ["blue", t.status];
         const last = t.last_test;
         const said = last ? `${last.ok ? "Test signal passed" : "Test signal failed"} ${ago(last.at * 1000).toLowerCase()}` : t.detail;
-        const act = t.can_test ? `<button class="btn sm" type="button" data-test-tool="${esc(t.tool)}">Send test signal</button>` : `<a class="btn sm" href="/connect">Connect</a>`;
-        return `<div class="quiet-row"><span class="grow"><b>${esc(t.tool)}</b> ${status(col, txt)}<br><span class="sub">${esc(said)}</span></span>${act}</div>`;
+        const act = t.can_test ? `<button class="btn sm" type="button" data-test-tool="${esc(t.tool)}">Send test signal</button>` : t.status === "not_connected" ? `<button class="btn sm primary" type="button" data-connect-tool="${esc(t.tool)}">Connect</button>` : `<a class="btn sm" href="/connect">Connect</a>`;
+        const calls = t.status === "connected" && t.model_calls !== undefined ? `<div class="field-row" style="margin:0 22px"><div class="t"><b>Model calls too</b><small>Budgets, loop stops and your stop need them. Turn this off to use Remote Control in every ${esc(t.tool)} session: its commands are still checked.</small></div><label class="switch"><input type="checkbox" role="switch" data-model-calls="${esc(t.tool)}" aria-label="Model calls too"${t.model_calls ? " checked" : ""}><span class="track"></span></label></div>` : "";
+        return `<div class="quiet-row"><span class="grow"><b>${esc(t.tool)}</b> ${status(col, txt)}<br><span class="sub">${esc(said)}</span></span>${act}</div>${calls}`;
       }).join("")}
-      <p class="sub" style="padding:0 22px 16px">A test signal never reaches your AI provider and costs nothing.</p></div>`;
+      ${onConnectPage ? `<div class="field-row" style="margin:0 22px"><div class="t"><b>Connect new agent tools by itself</b><small>An agent tool you install later is found within 10 minutes and connected without asking. One you take out again stays out.</small></div><label class="switch"><input type="checkbox" role="switch" id="auto-connect" aria-label="Connect new agent tools by itself"${c.auto_connect ? " checked" : ""}><span class="track"></span></label></div>` : ""}
+      <p class="sub" style="padding:0 22px 16px">${c.tools.some((t) => t.can_test) ? "A test signal never reaches your AI provider and costs nothing. " : ""}Connect changes that tool's settings file (a copy is kept; <code>haltdog setup --undo</code> puts it back).</p></div>`;
+    bindConnect(slot, () => loadConnections(onConnectPage));
+    const auto = $("#auto-connect");
+    if (auto) auto.addEventListener("change", async () => {
+      auto.disabled = true;
+      try { await api("/settings", { method: "PUT", body: { auto_connect: auto.checked } }); toast(auto.checked ? "New agent tools are connected by themselves." : "New agent tools wait for you to connect them."); }
+      catch (e) { toast(String(e.message || e)); }
+      loadConnections(onConnectPage);
+    });
+    slot.querySelectorAll("[data-model-calls]").forEach((b) => b.addEventListener("change", async () => {
+      const tool = b.dataset.modelCalls, on = b.checked;
+      b.disabled = true;
+      try {
+        await api("/connections/connect", { method: "POST", body: { tool, model_calls: on } });
+        toast(on ? `From the next session you start, ${tool}'s model calls go through ${window.HD.brand} too.`
+          : `From the next session you start, ${tool}'s model calls go direct and Remote Control works. Its commands are still checked.`);
+      } catch (e) { toast(String(e.message || e)); }
+      loadConnections(onConnectPage);
+    }));
     slot.querySelectorAll("[data-test-tool]").forEach((b) => b.addEventListener("click", async () => {
       b.disabled = true; b.textContent = "Testing…";
       try {
@@ -484,7 +563,7 @@
         const bad = (r.checks || []).find((x) => !x.ok);
         toast(`${r.tool}: ${r.ok ? (r.checks || []).map((x) => x.detail).join(" ") : (bad || r).detail}`);
       } catch (e) { toast(String(e.message || e)); }
-      loadConnections();
+      loadConnections(onConnectPage);
     }));
   }
   // ---------------- savings tips (read-only): money Haltdog stopped vs lasting cuts the owner can make
@@ -513,7 +592,7 @@
       : (n.stopped || n.status !== "active") ? "" : `<button class="btn" type="button" data-pause="${esc(n.session_id)}">Pause</button>`;
     const id = "need-" + i;
     return `<div class="need">${avatar(n.agent, 0)}
-      <div><div class="who"><b>${esc(n.agent || "Agent")}</b>${tag}<span class="meta">${ago(n.last_ms)} · ${money(n.cost_usd)} spent</span></div>
+      <div><div class="who"><b translate="no">${esc(n.agent || "Agent")}</b>${tag}<span class="meta">${ago(n.last_ms)} · ${money(n.cost_usd)} spent</span></div>
         <p class="why">${esc(lead.summary || "")}</p></div>
       <div class="act">${act}</div>
       <div class="more"><button class="link-btn" type="button" data-expand="${id}" aria-expanded="false">${cnt > 1 ? `${cnt} alerts for one task` : "Details"} ${icon("chevron")}</button></div>
@@ -523,11 +602,11 @@
   }
   function agentMini(list) {
     if (!list.length) return `<div class="quiet-row muted">No agents yet.</div>`;
-    return `<table><tbody>${list.slice(0, 8).map((a) => `<tr><td><div class="t1">${esc(a.name)}</div><div class="t2">${money(a.cost_usd)} · ${plural(a.sessions, "task")}</div></td><td class="num">${a.paused ? pill("red", "Paused") : a.light === "red" ? pill("red", "Stopped") : pill("green", "Running")}</td></tr>`).join("")}</tbody></table>`;
+    return `<table><tbody>${list.slice(0, 8).map((a) => `<tr><td><div class="t1" translate="no">${esc(a.name)}</div><div class="t2">${money(a.cost_usd)} · ${plural(a.sessions, "task")}</div></td><td class="num">${a.paused ? pill("red", "Paused") : a.light === "red" ? pill("red", "Stopped") : pill("green", "Running")}</td></tr>`).join("")}</tbody></table>`;
   }
   function providerMini(list) {
     if (!list.length) return `<div class="quiet-row muted">No provider traffic in the last 15 minutes.</div>`;
-    return `<table><tbody>${list.slice(0, 6).map((p) => `<tr><td><div class="t1">${esc(PROVIDERS[p.provider] || p.provider)}</div><div class="t2">${esc(p.model)} · ${ms(p.ttft_p50_ms)} · ${(p.rate_limited_pct + p.server_error_pct).toFixed(0)}% errors</div></td><td class="num">${healthPill(p.light)}</td></tr>`).join("")}</tbody></table>`;
+    return `<table><tbody>${list.slice(0, 6).map((p) => `<tr><td><div class="t1">${esc(PROVIDERS[p.provider] || p.provider)}</div><div class="t2">${esc(p.model)} · ${ms(p.ttft_p50_ms)} · ${(p.rate_limited_pct + p.server_error_pct).toFixed(0)}% errors${p.paused_s ? ` · held ${Math.ceil(p.paused_s)} s` : ""}</div></td><td class="num">${healthPill(p.light)}</td></tr>`).join("")}</tbody></table>`;
   }
   const healthPill = (light) => light === "red" ? pill("red", "Degraded") : light === "yellow" ? pill("orange", "Slow") : pill("green", "Healthy");
   function bars(series) {
@@ -558,8 +637,8 @@
     if (!rows.length) { el.innerHTML = `<div class="empty">${icon("tasks", "ic-big")}<h2>${sessRows.length ? "No tasks match" : "No tasks yet"}</h2><p>${sessRows.length ? "Try another search or filter." : "Tasks appear after your agent's first request."}</p></div>`; return; }
     el.innerHTML = `<table class="rows-76"><thead><tr><th>Task</th><th>Agent</th><th>Status</th><th class="num">Steps</th><th class="num">Tokens</th><th class="num">Spend</th><th class="num">Saved (est.)</th><th>Last activity</th></tr></thead><tbody>
       ${rows.map((s) => { const L = LIGHT[s.light] || LIGHT.green; const tokens = (s.input_tokens || 0) + (s.output_tokens || 0) + (s.cache_read_tokens || 0) + (s.cache_write_tokens || 0);
-        return `<tr class="click${s.light === "red" ? " hot" : ""}" data-href="/sessions/${encodeURIComponent(s.id)}"><td><a class="t1" href="/sessions/${encodeURIComponent(s.id)}" style="color:inherit">${esc(String(s.title || "").trim() || s.id)}</a><div class="t2 reveal mono">${esc(s.id)}${s.model ? " · " + esc(s.model) : ""}</div></td>
-        <td><div>${esc(s.agent)}</div><div class="t2">${L[1]}</div></td><td>${sessionPill(s)}</td><td class="num">${num(s.steps)}</td><td class="num">${tok(tokens)}</td>
+        return `<tr class="click${s.light === "red" ? " hot" : ""}" data-href="/sessions/${encodeURIComponent(s.id)}"><td><a class="t1" translate="no" href="/sessions/${encodeURIComponent(s.id)}" style="color:inherit">${esc(String(s.title || "").trim() || s.id)}</a><div class="t2 reveal mono">${esc(s.id)}${s.model ? " · " + esc(s.model) : ""}</div></td>
+        <td><div translate="no">${esc(s.agent)}</div><div class="t2">${L[1]}</div></td><td>${sessionPill(s)}</td><td class="num">${num(s.steps)}</td><td class="num">${tok(tokens)}</td>
         <td class="num">${money(s.cost_usd)}${s.equiv_cost ? `<div class="t2">equiv.</div>` : ""}</td><td class="num">${s.saved_usd ? money(s.saved_usd) : "—"}</td><td>${ago(s.last_ms)}</td></tr>`; }).join("")}
       </tbody></table>`;
     $$("tr[data-href]", el).forEach((tr) => tr.addEventListener("click", (e) => { if (!e.target.closest("a")) location.href = tr.dataset.href; }));
@@ -605,7 +684,7 @@
         <div class="wf-track"><i class="wf-bar${bad ? " bad" : ""}" style="left:${(100 * (start - t0) / total).toFixed(2)}%;width:${Math.max(0.4, 100 * (end - start) / total).toFixed(2)}%">${ttft != null ? `<b style="left:${ttft.toFixed(1)}%"></b>` : ""}</i></div><div class="wf-ms">${ms(st.latency_ms)}</div></div>`;
     }).join("");
     root.innerHTML = `<div class="crumbs">${sessionPill(s)}<a href="/sessions">Tasks</a></div>
-      ${pageHead(String(s.title || "").trim() || "Untitled task", [s.agent, s.id, PROVIDERS[s.provider] || s.provider, s.model].filter(Boolean).join(" · "), stopSig ? `<a class="btn" href="/reports?card=${encodeURIComponent(stopSig.id)}">Share report card</a>` : "")}
+      ${(String(s.title || "").trim() ? (h) => h.replace("<h1>", `<h1 translate="no">`) : (h) => h)(pageHead(String(s.title || "").trim() || "Untitled task", [s.agent, s.id, PROVIDERS[s.provider] || s.provider, s.model].filter(Boolean).join(" · "), stopSig ? `<a class="btn" href="/reports?card=${encodeURIComponent(stopSig.id)}">Share report card</a>` : ""))}
       <div class="card story">
         <div class="item"><span class="tile">${icon("activity")}</span><div><b>What happened</b><p>${esc(happened)}</p></div></div>
         <div class="item"><span class="tile">${icon("shield")}</span><div><b>What ${esc(window.HD.brand)} did</b><p>${esc(did)}</p></div></div>
@@ -652,7 +731,7 @@
         const used = +a.today.cost_usd || 0, b = a.effective.daily_budget_usd || 0, pct = b ? Math.min(100, 100 * used / b) : 0;
         const fresh = a.last_seen_ms && Date.now() - a.last_seen_ms < 3600e3;
         const tool = [TOOLS[a.tool] || cap(String(a.tool || "API")), a.billing === "subscription" ? "Subscription" : ""].filter(Boolean).join(" · ");
-        return `<div class="card agent" data-find="${esc((a.name + " " + a.id).toLowerCase())}"><div class="head">${avatar(a.name, i)}<div><b>${esc(a.name)}</b><small>${esc(tool)}</small></div></div>
+        return `<div class="card agent" data-find="${esc((a.name + " " + a.id).toLowerCase())}"><div class="head">${avatar(a.name, i)}<div><b translate="no">${esc(a.name)}</b><small>${esc(tool)}</small></div></div>
           <div class="line">${a.paused ? status("red", "Paused") : a.tool === "preset" ? status("blue", "Waiting for its first call") : fresh ? status("green", "Connected") : status("grey", "Idle")}${a.effective.mode === "enforce" ? pill("", "Protect") : pill("orange", "Watch only")}</div>
           <div class="line"><span class="spend">${money(used)} today</span><span class="muted">${b ? "of " + money(b) : "no budget"}</span></div>
           <div class="meter" role="progressbar" aria-label="Daily budget used" aria-valuenow="${pct.toFixed(0)}" aria-valuemin="0" aria-valuemax="100"><i class="${pct >= 100 ? "red" : pct >= 80 ? "orange" : ""}" style="width:${pct.toFixed(1)}%"></i></div>
@@ -660,9 +739,9 @@
           ${a.instruction ? `<div class="facts">Waiting for your go-ahead${a.instruction.quote ? `: you said \u201c${esc(a.instruction.quote)}\u201d` : ""} <button class="link-btn" type="button" data-unhold="${esc(a.id)}">Let it go ahead</button></div>` : ""}
           <div class="foot">${a.paused ? `<button class="btn primary" type="button" data-aresume="${esc(a.id)}">Resume</button>` : `<button class="btn" type="button" data-apause="${esc(a.id)}">Pause</button>`}<button class="link-btn" type="button" data-edit="${esc(a.id)}">Edit rules</button></div></div>`;
       }).join("")}</div>` + (projects.length ? `<div class="section-head" style="margin-top:28px"><h2>Projects</h2><span class="muted">One project running away stops only that project.</span></div>
-      <div class="card"><div class="table-wrap narrow"><table><thead><tr><th>Project</th><th class="num">Today</th><th class="num">Daily budget</th><th>Status</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>${projects.map((p) => {
+      <div class="card"><div class="table-wrap narrow cards"><table><thead><tr><th>Project</th><th class="num">Today</th><th class="num">Daily budget</th><th>Status</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>${projects.map((p) => {
         const b = +p.daily_budget_usd || 0, used = +p.cost_today_usd || 0;
-        return `<tr><td><b>${esc(p.name)}</b>${p.paused ? `<div class="t2 muted">${esc(p.pause_reason || "")}</div>` : ""}</td><td class="num">${money(used)}</td><td class="num">${b ? money(b) : `<span class="muted">none</span>`}</td>
+        return `<tr><td><b translate="no">${esc(p.name)}</b>${p.paused ? `<div class="t2 muted">${esc(p.pause_reason || "")}</div>` : ""}</td><td class="num" data-l="Today">${money(used)}</td><td class="num" data-l="Daily budget">${b ? money(b) : `<span class="muted">none</span>`}</td>
           <td>${p.paused ? status("red", "Paused") : b && used >= b ? status("red", "Budget reached") : status("green", "Running")}</td>
           <td class="num"><button class="link-btn" type="button" data-pbudget="${esc(p.name)}" data-pcur="${b}">Budget</button> ${p.paused ? `<button class="btn primary" type="button" data-presume="${esc(p.name)}">Resume</button>` : `<button class="btn" type="button" data-ppause="${esc(p.name)}">Pause</button>`}</td></tr>`;
       }).join("")}</tbody></table></div><p class="hint" style="margin-top:10px">Name projects with the <code>x-haltdog-project</code> header, or let <code>haltdog env</code> do it.</p></div>` : "");
@@ -737,12 +816,72 @@
   // waiting for you, paused or idle. Refreshed live, and every 20 s so "idle" and "min ago" stay true.
   const DESK = { waiting: ["blue", "Needs you"], paused: ["red", "Paused"], looping: ["orange", "Looping"], check: ["orange", "Check its work"], stuck: ["orange", "No progress"], working: ["green", "Working"], idle: ["grey", "Idle"] };
   let officeTimer = null;
+  const deskText = (a) => a.status === "working" && a.doing ? a.doing.text : a.status_text;
+  // An agent started thinking or picked up a tool: only its own line changes, the page is not drawn again.
+  function officeDoing(ev) {
+    if (office3d) office3d.doing(ev);
+    const el = ev.doing && $$("[data-doing]").find((x) => x.dataset.doing === ev.session_id);
+    if (el) el.textContent = ev.doing.text;
+  }
+  // The office in 3D (office3d.js), or as a list: the same agents, the same buttons. The list is there for whoever
+  // prefers it, and when the browser cannot draw in 3D. The stage stays in the page while the rest is drawn again.
+  let office3d = null, officePick = null, officeRoom = null, officeFlat = false, officeScripts = null;
+  const officeMode = () => { if (officeFlat) return "list"; try { return localStorage.getItem("hd-office") || "3d"; } catch (_) { return "3d"; } };
+  const addScript = (src) => new Promise((ok, bad) => { const el = document.createElement("script"); el.src = `/static/${src}?v=${window.HD.version}`; el.onload = ok; el.onerror = () => bad(new Error(src)); document.head.append(el); });
+  const officeEnd = () => { if (office3d) office3d.dispose(); office3d = null; root.textContent = ""; if (document.fullscreenElement) document.exitFullscreen(); };
+  const officeClose = () => { officePick = officeRoom = null; if (office3d) { office3d.select(null); $("#of-card").hidden = true; } render(true); };
+  async function officeStage() {
+    if (office3d) return true;
+    try {
+      officeScripts = officeScripts || addScript("vendor/three.min.js").then(() => addScript("office3d.js"));
+      await officeScripts;
+      if (office3d) return true;
+      if (!window.HDOffice3D.supported()) throw new Error("no WebGL");
+      const cam = (id, name, ic) => `<button type="button" data-cam="${id}" aria-label="${name}" title="${name}">${icon(ic)}</button>`;
+      root.innerHTML = `<div id="of-head"></div><div class="o3" id="of-3d" aria-live="off"><div class="o3-stage" id="of-stage" role="group" aria-label="The office in 3D. Each agent is a button; the list view shows the same."></div>
+        <div class="o3-empty card" id="of-empty" hidden></div><div class="o3-card" id="of-card" hidden></div><p class="o3-more muted" id="of-more" hidden></p>
+        <div class="o3-tools" role="group" aria-label="Camera">${cam("in", "Zoom in", "plus")}${cam("out", "Zoom out", "minus")}${cam("home", "Reset view", "reset")}${cam("full", "Full screen", "full")}</div></div>`;
+      office3d = window.HDOffice3D.create($("#of-stage"), {
+        onAgent: (id) => { officeRoom = null; officePick = id === officePick ? null : id; office3d.select(officePick); render(true); },
+        onRoom: (key) => { officePick = null; officeRoom = key === officeRoom ? null : key; office3d.select(null); render(true); },
+        onLost: () => { officeFlat = true; officeEnd(); render(true); },
+      });
+      $$("[data-cam]").forEach((b) => b.onclick = () => {
+        const c = b.dataset.cam;
+        if (c === "full") { if (document.fullscreenElement) document.exitFullscreen(); else if ($("#of-3d").requestFullscreen) $("#of-3d").requestFullscreen(); }
+        else if (c === "home") office3d.reset(); else office3d.zoom(c === "in" ? 1.3 : 1 / 1.3);
+      });
+      return true;
+    } catch (e) { console.warn("The 3D office is off, showing the list:", e); officeFlat = true; office3d = null; root.textContent = ""; return false; }
+  }
+  document.addEventListener("keydown", (e) => {
+    if (!office3d || $("dialog[open]") || /^(input|select|textarea)$/i.test(e.target.tagName) || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === "Escape" && (officePick || officeRoom)) officeClose();
+    else if (e.key === "+" || e.key === "=") office3d.zoom(1.3);
+    else if (e.key === "-") office3d.zoom(1 / 1.3);
+    else if (e.key === "0") office3d.reset();
+  });
   PAGES.office = async () => {
     const d = await api("/office");
+    const in3d = officeMode() === "3d" && await officeStage();
+    if (!in3d && office3d) officeEnd();
+    root.closest(".content").classList.toggle("wide", in3d);
+    const modes = officeFlat ? "" : `<div class="seg o3-modes" role="group" aria-label="View"><button type="button" data-of="3d" aria-pressed="${in3d}">${icon("cube", "sm")} 3D</button><button type="button" data-of="list" aria-pressed="${!in3d}">${icon("tasks", "sm")} List</button></div>`;
+    const bindModes = () => $$("[data-of]").forEach((b) => b.onclick = () => { try { localStorage.setItem("hd-office", b.dataset.of); } catch (_) { officeFlat = b.dataset.of === "list"; } render(true); });
     clearTimeout(officeTimer);
     officeTimer = setTimeout(() => { if (view === "office") render(true); }, 20000);
+    if (!d.desks.length && in3d) {
+      $("#of-head").innerHTML = pageHead("Nobody at their desk yet.", "Every agent that calls through Haltdog gets a desk here, on the machine it runs on.", modes);
+      bindModes();
+      $("#of-card").hidden = $("#of-more").hidden = true;
+      $("#of-empty").hidden = false;
+      $("#of-empty").innerHTML = `<h2>The desks are ready</h2><p>Agents on this computer and on other machines sit down after their first request.</p><div class="row"><a class="btn primary" href="/connect">Connect an agent</a><a class="btn" href="/settings#computers">Other computers</a></div>`;
+      office3d.update(d);
+      return;
+    }
     if (!d.desks.length) {
-      root.innerHTML = pageHead("Nobody at their desk yet.", "Every agent that calls through Haltdog gets a desk here, on the machine it runs on.") + `<div class="card"><div class="empty">${icon("office", "ic-big")}<h2>No agents yet</h2><p>Agents on this computer and on other machines appear after their first request. On another computer, <code>npx haltdog join</code> connects all of its agents.</p><div class="row"><a class="btn primary" href="/connect">Connect an agent</a><a class="btn" href="/settings#computers">Other computers</a></div></div></div>`;
+      root.innerHTML = pageHead("Nobody at their desk yet.", "Every agent that calls through Haltdog gets a desk here, on the machine it runs on.", modes) + `<div class="card"><div class="empty">${icon("office", "ic-big")}<h2>No agents yet</h2><p>Agents on this computer and on other machines appear after their first request. On another computer, <code>npx haltdog join</code> connects all of its agents.</p><div class="row"><a class="btn primary" href="/connect">Connect an agent</a><a class="btn" href="/settings#computers">Other computers</a></div></div></div>`;
+      bindModes();
       return;
     }
     const c = d.counts, parts = [];
@@ -759,23 +898,42 @@
       const btn = a.agent_paused ? `<button class="btn primary" type="button" data-aresume="${esc(a.agent_id)}">Resume</button>`
         : a.status === "paused" && a.task ? `<button class="btn primary" type="button" data-resume="${esc(a.task.id)}">Resume</button>`
           : `<button class="btn" type="button" data-apause="${esc(a.agent_id)}">Pause</button>`;
-      return `<div class="card agent desk ${cls}"><div class="head">${avatar(a.agent, i)}<div><b>${esc(a.agent)}</b><small>${esc(TOOLS[a.tool] || cap(String(a.tool || "API")))}</small></div></div>
+      return `<div class="card agent desk ${cls}"><div class="head">${avatar(a.agent, i)}<div><b translate="no">${esc(a.agent)}</b><small>${esc(TOOLS[a.tool] || cap(String(a.tool || "API")))}</small></div></div>
         <div class="line">${status(cls, label)}<span class="muted">${ago(a.last_ms)}</span></div>
-        <p class="doing">${esc(a.status_text)}</p>
+        <p class="doing"${a.status === "working" && a.task ? ` data-doing="${esc(a.task.id)}"` : ""}>${esc(deskText(a))}</p>
         <div class="facts">${plural(a.calls_10m, "call")} in the last 10 min · ${money(a.cost_today_usd)} today${a.task && a.task.steps ? `<br>This task: ${plural(a.task.steps, "call")}, ${money(a.task.cost_usd)}` : ""}${more ? `<br>Other tasks: ${esc(more)}` : ""}</div>
         <div class="foot">${btn}${task}</div></div>`;
     };
-    const machine = (m) => {
+    const machine = (m, desks = true) => {
       const list = d.desks.filter((x) => x.machine === m.key);
       const where = m.local ? `This computer (${esc(d.this_computer)})` : esc(m.ip || "");
       const badge = m.status === "new" ? pill("blue", "New") : m.status === "blocked" ? pill("red", "Blocked") : "";
       const acts = m.local || !m.key ? "" : m.status === "blocked" ? `<button class="btn primary" type="button" data-mallow="${esc(m.key)}">Allow again</button>`
         : `${m.status === "new" ? `<button class="btn" type="button" data-mknown="${esc(m.key)}">I know it</button>` : ""}<button class="link-btn" type="button" data-mrename="${esc(m.key)}" data-mname="${esc(m.name)}">Rename</button><button class="link-btn danger" type="button" data-mblock="${esc(m.key)}" data-mname="${esc(m.name)}">Block</button>`;
       return `<div class="section-head machine-head"><h2>${icon(m.local ? "office" : "grid")} ${esc(m.local ? "This computer" : m.name)}</h2>${badge}<span class="aside">${[m.local ? "" : where, plural(list.length, "agent"), m.last_seen_ms ? ago(m.last_seen_ms) : ""].filter(Boolean).join(" · ")}</span>${acts}</div>
-        ${list.length ? `<div class="agents">${list.map(desk).join("")}</div>` : `<div class="card tight"><p class="muted">${m.status === "blocked" ? "Calls from this machine are refused." : "No agent has called from here recently."}</p></div>`}`;
+        ${!desks ? "" : list.length ? `<div class="agents">${list.map(desk).join("")}</div>` : `<div class="card tight"><p class="muted">${m.status === "blocked" ? "Calls from this machine are refused." : "No agent has called from here recently."}</p></div>`}`;
     };
     const cov = d.coverage && d.coverage.expected ? ` ${num(d.coverage.active)} of ${plural(d.coverage.expected, "computer")} active in the last hour.` : "";
-    root.innerHTML = pageHead(title, cap(parts.join(" · ")) + "." + cov) + d.machines.map(machine).join("");
+    const head = pageHead(title, cap(parts.join(" · ")) + "." + (in3d && d.coverage && d.coverage.active >= d.coverage.expected ? "" : cov), modes);
+    if (!in3d) root.innerHTML = head + d.machines.map((m) => machine(m)).join("");
+    else {
+      $("#of-head").innerHTML = head;
+      $("#of-empty").hidden = true;
+      office3d.update(d);
+      const card = $("#of-card"), a = d.desks.find((x) => x.agent_id === officePick), m = d.machines.find((x) => x.key === officeRoom);
+      const focused = card.contains(document.activeElement);
+      card.hidden = !a && !m;
+      card.innerHTML = a ? desk(a, 0) : m ? `<div class="card">${machine(m, false)}<p class="muted">${m.status === "blocked" ? "Calls from this machine are refused." : m.status === "new" ? "Haltdog had not seen this machine before. Its agents work already; block it if it is not yours." : "The agents in this room run on this machine."}</p></div>` : "";
+      if (!card.hidden) {
+        card.insertAdjacentHTML("beforeend", `<button class="icon-btn o3-x" type="button" id="of-x" aria-label="Close">${icon("x")}</button>`);
+        $("#of-x").onclick = officeClose;
+        if (focused) $("#of-x").focus({ preventScroll: true });
+      }
+      const rest = d.desks.length - window.HDOffice3D.MAX_DESKS;
+      $("#of-more").hidden = rest <= 0;
+      $("#of-more").textContent = rest > 0 ? `${plural(rest, "more agent")} in the list view` : "";
+    }
+    bindModes();
     const mput = async (key, body, msg) => { await api(`/machines/${encodeURIComponent(key)}`, { method: "PUT", body }); toast(msg); render(true); };
     $$("[data-mknown]").forEach((b) => b.onclick = () => mput(b.dataset.mknown, { status: "known" }, "Marked as one of yours."));
     $$("[data-mallow]").forEach((b) => b.onclick = () => mput(b.dataset.mallow, { status: "known" }, "Calls from this machine work again."));
@@ -865,6 +1023,8 @@ ${rulePackCard(pk)}
       if (!p.models.length) return "No traffic in the last 15 minutes.";
       const worst = p.models.reduce((w, m) => rank[m.light] > rank[w.light] ? m : w, p.models[0]);
       if (p.light === "green") return HEALTHY_LINES[p.name] || "Responses are arriving on time.";
+      const held = p.models.find((m) => m.paused_s);
+      if (held) return `Failed several times in a row: ${window.HD.brand} is holding calls to ${held.model} for ${Math.ceil(held.paused_s)} s, then tries again.`;
       if (worst.rate_limited_pct >= 5) return `${worst.rate_limited_pct}% of requests hit a rate limit or an overloaded provider.`;
       if (worst.server_error_pct >= 5) return `${worst.server_error_pct}% of requests failed.`;
       return "Responses are slower than usual.";
@@ -877,7 +1037,7 @@ ${rulePackCard(pk)}
           : `<p class="muted" style="padding:0 22px 12px">Health appears after the first request through ${esc(window.HD.brand)}. Base URL: <span class="mono">${esc(p.base_url)}</span></p>`}</div></details>`).join("")}</div>
       <div class="acc">
         ${accItem("ups", "Configured upstreams", "Protocols and base URLs", `<table class="kv"><tbody>${d.configured.map((c) => `<tr><td>${esc(PROVIDERS[c.name] || c.label || c.name)}</td><td class="muted">${esc(c.protocol)}</td><td class="mono">${esc(c.base_url)}</td></tr>`).join("")}</tbody></table><p class="hint">Add your own (OpenRouter, vLLM, Azure or Bedrock gateways) under <code>providers:</code> in <code>haltdog.yaml</code>.</p>`)}
-        ${accItem("how", "How health is measured", "Response times and error rates", `<p>${status("green", "Healthy")} <span class="muted">Under 5% errors and p95 under 8 s.</span></p><p style="margin-top:8px">${status("orange", "Slow")} <span class="muted">5–20% errors or p95 over 8 s.</span></p><p style="margin-top:8px">${status("red", "Degraded")} <span class="muted">Over 20% errors or p95 over 20 s.</span></p><p class="hint" style="margin-top:14px">p50 and p95 are time to first token. Pricing snapshot ${esc(d.prices_as_of)}. Automatic fallback is planned for a later release.</p>`)}
+        ${accItem("how", "How health is measured", "Response times and error rates", `<p>${status("green", "Healthy")} <span class="muted">Under 5% errors and p95 under 8 s.</span></p><p style="margin-top:8px">${status("orange", "Slow")} <span class="muted">5–20% errors or p95 over 8 s.</span></p><p style="margin-top:8px">${status("red", "Degraded")} <span class="muted">Over 20% errors or p95 over 20 s.</span></p><p class="hint" style="margin-top:14px">p50 and p95 are time to first token. Pricing snapshot ${esc(d.prices_as_of)}.</p><p class="hint">When a model fails five times in a row (rate limited, overloaded, a server error or no answer), ${esc(window.HD.brand)} answers its calls at once for a short pause, 5 s and doubling up to a minute, then lets one call through to try. Agents are told when to try again and are not counted as stopped. To send a failing model's calls to another one, set <code>fallback_models:</code> in <code>haltdog.yaml</code>.</p>`)}
       </div>`;
   };
 
@@ -980,7 +1140,7 @@ ${rulePackCard(pk)}
       : (r.saved_usd > 0 ? `Savings so far: ${money(r.saved_usd)} of the ${money(r.price_usd, 0)} Pro costs a month.` : "No stops have saved money this month yet.");
     const peak = Math.max(0.01, ...r.days.map((x) => Math.max(x.spend_usd, x.saved_usd)));
     const bars = r.days.map((x) => `<div class="mbar" title="${esc(d(x.day))}: ${money(x.spend_usd)} spent, ${money(x.saved_usd)} saved"><i style="height:${Math.round(100 * x.spend_usd / peak)}%"></i><b style="height:${Math.round(100 * x.saved_usd / peak)}%"></b></div>`).join("");
-    const rows = r.agents.length ? `<table><thead><tr><th>Agent</th><th class="num">Calls</th><th class="num">Spend</th><th class="num">Saved (est.)</th></tr></thead><tbody>${r.agents.map((a) => `<tr><td>${esc(a.agent)}</td><td class="num">${a.calls.toLocaleString("en-US")}</td><td class="num">${money(a.spend_usd)}</td><td class="num">${money(a.saved_usd)}</td></tr>`).join("")}</tbody></table>` : "";
+    const rows = r.agents.length ? `<table><thead><tr><th>Agent</th><th class="num">Calls</th><th class="num">Spend</th><th class="num">Saved (est.)</th></tr></thead><tbody>${r.agents.map((a) => `<tr><td translate="no">${esc(a.agent)}</td><td class="num">${a.calls.toLocaleString("en-US")}</td><td class="num">${money(a.spend_usd)}</td><td class="num">${money(a.saved_usd)}</td></tr>`).join("")}</tbody></table>` : "";
     const now = new Date(), months = [0, 1, 2].map((i) => { const x = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1)); return x.toISOString().slice(0, 7); });
     return `<div class="card"><div class="card-head"><h2>Month statement · ${esc(new Date(r.month + "-01T00:00:00Z").toLocaleDateString("en-AU", { month: "long", year: "numeric", timeZone: "UTC" }))}</h2>
         <div class="row nowrap"><select id="stmt-month" aria-label="Month">${months.map((m) => `<option value="${m}"${m === r.month ? " selected" : ""}>${esc(m)}</option>`).join("")}</select><a class="btn" href="/api/v1/reports/month?month=${encodeURIComponent(r.month)}&format=csv" download>CSV</a></div></div>
@@ -992,7 +1152,7 @@ ${rulePackCard(pk)}
     const r = await api("/reports/weekly"), t = r.totals;
     const light = { red: pill("red", "Needs a look"), yellow: pill("orange", "Worth a look"), green: pill("green", "Healthy") };
     const chg = (v) => v === null || v === undefined ? `<span class="muted">New</span>` : `${v > 0 ? "+" : ""}${v}%`;
-    const rows = r.agents.length ? `<table><thead><tr><th>Agent</th><th>Health</th><th class="num">Calls</th><th class="num">Spend</th><th class="num">On the week before</th><th class="num">Saved (est.)</th><th class="num">Stops</th></tr></thead><tbody>${r.agents.map((a) => `<tr><td><div class="t1">${esc(a.agent)}</div><div class="t2">${esc(a.why)}</div></td><td>${light[a.light]}</td><td class="num">${a.calls.toLocaleString("en-US")}</td><td class="num">${money(a.spend_usd)}</td><td class="num">${chg(a.spend_change_pct)}</td><td class="num">${money(a.saved_usd)}</td><td class="num">${a.stops}${a.held ? ` <span class="muted">+${a.held} held</span>` : ""}</td></tr>`).join("")}</tbody></table>`
+    const rows = r.agents.length ? `<table><thead><tr><th>Agent</th><th>Health</th><th class="num">Calls</th><th class="num">Spend</th><th class="num">On the week before</th><th class="num">Saved (est.)</th><th class="num">Stops</th></tr></thead><tbody>${r.agents.map((a) => `<tr><td><div class="t1" translate="no">${esc(a.agent)}</div><div class="t2">${esc(a.why)}</div></td><td>${light[a.light]}</td><td class="num">${a.calls.toLocaleString("en-US")}</td><td class="num">${money(a.spend_usd)}</td><td class="num">${chg(a.spend_change_pct)}</td><td class="num">${money(a.saved_usd)}</td><td class="num">${a.stops}${a.held ? ` <span class="muted">+${a.held} held</span>` : ""}</td></tr>`).join("")}</tbody></table>`
       : `<div class="empty">${icon("chart", "ic-big")}<h2>No agent activity in the last 7 days</h2></div>`;
     const when = r.weekly_report ? (r.channels ? "Sent to your alert channels every Monday from 9 am." : "Connect Telegram or a webhook on the Alerts page to get it every Monday.") : "The Monday report is off (Settings > Privacy).";
     return `<div class="card"><div class="card-head"><h2>Agent health · ${esc(r.first_day)} to ${esc(r.last_day)}</h2>${r.channels ? `<button class="btn" type="button" id="weekly-send">Send it now</button>` : ""}</div>
@@ -1007,7 +1167,7 @@ ${rulePackCard(pk)}
   }
   function snoozeHint(reason) { localStorage.setItem("hd-hint-snooze-" + reason, String(Date.now() + HINT_DAYS * 86400000)); }
   function hintBanner(hint) {
-    return `<div class="banner blue" id="upgrade-hint">${icon("info")}<span class="grow"><b>${esc(hint.title)}</b> ${esc(hint.text)}</span><a class="btn sm" href="/plan">See Pro</a><button class="btn quiet sm" type="button" data-hint-off="${esc(hint.reason)}">Not now</button><button class="link-btn" type="button" data-hint-off="all">Don't show these</button></div>`;
+    return `<div class="banner blue many" id="upgrade-hint">${icon("info")}<span class="grow"><b>${esc(hint.title)}</b> ${esc(hint.text)}</span><a class="btn sm" href="/plan">See Pro</a><button class="btn quiet sm" type="button" data-hint-off="${esc(hint.reason)}">Not now</button><button class="link-btn" type="button" data-hint-off="all">Don't show these</button></div>`;
   }
   function wireHint() {
     $$("[data-hint-off]").forEach((b) => b.onclick = () => {
@@ -1133,7 +1293,7 @@ ${rulePackCard(pk)}
   PAGES.connect = async () => {
     const base = location.origin;
     const T = {
-      claude: ["Claude Code", `# one line, then use Claude Code as usual\nexport ANTHROPIC_BASE_URL=${base}/anthropic\nclaude\n\n# or let Haltdog set it, naming the project from .haltdog.json or git:\neval "$(haltdog env)"`, "Works with API keys and Pro/Max subscriptions. Subscription spend shows as equivalent cost. To block dangerous commands even when a call skips the proxy, add `haltdog hook` as a PreToolUse hook (see the README)."],
+      claude: ["Claude Code", `# for good, with the hook that checks each command:\nnpx haltdog setup\n\n# or only in this terminal:\neval "$(npx haltdog env)"\nclaude`, "Works with API keys and Pro/Max subscriptions. Subscription spend shows as equivalent cost. By hand: set `ANTHROPIC_BASE_URL` to `" + base + "/anthropic` and, with a claude.ai plan, `ANTHROPIC_DEFAULT_HAIKU_MODEL` to `claude-haiku-5-5`, or its small background work moves to the main model. Remote Control needs a session that talks to Anthropic directly: `claude --settings ~/.haltdog/claude-direct.json --remote-control`, or turn off Model calls too for Claude Code, above."],
       anthropic: ["Anthropic SDK", `from anthropic import Anthropic\n\nclient = Anthropic(\n    base_url="${base}/anthropic",\n    default_headers={"x-haltdog-agent": "support-bot"},  # optional: name the agent\n)`, `TypeScript: new Anthropic({ baseURL: "${base}/anthropic" })`],
       openai: ["OpenAI SDK", `from openai import OpenAI\n\nclient = OpenAI(\n    base_url="${base}/openai/v1",\n    default_headers={"x-haltdog-agent": "research-agent"},\n)`, "Chat Completions and Responses are both covered. When streaming, add stream_options={\"include_usage\": True} for exact token counts."],
       langgraph: ["LangGraph", `from langchain_anthropic import ChatAnthropic\n\nllm = ChatAnthropic(\n    model="claude-sonnet-5-6",\n    base_url="${base}/anthropic",\n    default_headers={"x-haltdog-agent": "planner"},\n)\n# use llm inside your LangGraph nodes as usual`, "ChatOpenAI works the same way with base_url set to the OpenAI endpoint."],
@@ -1147,13 +1307,15 @@ ${rulePackCard(pk)}
     const seen = ov.today.requests > 0;
     root.innerHTML = pageHead(seen ? `${window.HD.brand} is receiving traffic.` : "Waiting for the first request.", "Point your agent's base URL at Haltdog. Your API key goes to the provider.",
       `<div style="padding-top:14px">${seen ? status("green", `${plural(ov.today.requests, "call")} today`) : status("orange", "No calls yet")}</div>`) +
-      `<div class="card"><h2 style="margin-bottom:18px">Choose your tool</h2>
-        <div class="seg fill" role="group" aria-label="Tool" style="overflow-x:auto">${Object.entries(T).map(([k, v]) => `<button type="button" data-tab="${k}" aria-pressed="${k === connTab}">${v[0]}</button>`).join("")}</div>
-        <div style="margin-top:18px">${codeBlock(T[connTab][0], T[connTab][1])}</div><p class="hint" style="margin-top:12px">${esc(T[connTab][2])}</p></div>
-      <div class="card"><h2>After your first call</h2><div class="steps-list" style="margin-top:20px">
-        <div class="s"><span class="step-num">1</span><div><b>Watch first</b><p>Try Watch only for a week to see what would be stopped.</p></div></div>
+      `<div id="conn-slot"></div><div class="card"><h2 style="margin-bottom:18px">Choose your tool</h2>
+        <div class="seg tools" role="group" aria-label="Tool">${Object.entries(T).map(([k, v]) => `<button type="button" data-tab="${k}" aria-pressed="${k === connTab}">${v[0]}</button>`).join("")}</div>
+        <div style="margin-top:18px">${codeBlock(T[connTab][0], T[connTab][1])}</div><p class="hint" style="margin-top:12px">${withCode(T[connTab][2])}</p>
+        <p class="hint" style="margin-top:6px">Agents on another computer: turn on <a href="/settings#computers">Other computers</a>, then run <code>npx haltdog join</code> there. It connects all of them.</p></div>
+      <div class="card"><h2>What to do next</h2><div class="steps-list" style="margin-top:20px">
+        <div class="s"><span class="step-num">1</span><div><b>Start a new session</b><p>An agent that is already open keeps going direct until you restart it. Its first call shows up in the <a href="/">Command center</a>.</p></div></div>
         <div class="s"><span class="step-num">2</span><div><b>Set up alerts</b><p>Connect <a href="/alerts">Telegram</a> so you can respond from your phone.</p></div></div>
-        <div class="s"><span class="step-num">3</span><div><b>Turn on Protect</b><p>Once false alarms are rare, switch to Protect in the top bar.</p></div></div></div>
+        ${ov.mode === "shadow" ? `<div class="s"><span class="step-num">3</span><div><b>Turn on Protect</b><p>Watch only records what would have been stopped. Once false alarms are rare, switch to Protect in the top bar.</p></div></div>`
+        : `<div class="s"><span class="step-num">3</span><div><b>Protect is on</b><p>Runaway tasks are stopped and dangerous commands refused. To look first, choose Watch only in the top bar: it records what would have been stopped.</p></div></div>`}</div>
         <a class="btn primary" href="/demo" style="margin-top:22px">Run the 30-second demo</a></div>
       <div class="acc">${accItem("ep", "All endpoints", "Every protocol this proxy speaks", `<table class="kv"><tbody>
         <tr><td>Anthropic Messages</td><td class="mono">${esc(base)}/anthropic/v1/messages</td></tr>
@@ -1162,6 +1324,7 @@ ${rulePackCard(pk)}
         <tr><td>DeepSeek</td><td class="mono">${esc(base)}/deepseek/chat/completions</td></tr>
         <tr><td>Ollama</td><td class="mono">${esc(base)}/ollama/v1/chat/completions</td></tr></tbody></table>`)}</div>`;
     $$("[data-tab]").forEach((b) => b.onclick = () => { connTab = b.dataset.tab; render(); });
+    loadConnections(true);
   };
 
   // ---------------- plan
@@ -1231,7 +1394,7 @@ ${rulePackCard(pk)}
     const pref = themePref();
     const keepDays = +s.retention_days || 0, keep = keepDays ? `keeps ${plural(keepDays, "day")}` : "keeps everything";
     const lvl = (n, t, d) => `<label class="radio-row"><input type="radio" name="record_level" value="${n}"${+s.record_level === n ? " checked" : ""}><span><b>${t}</b><small>${d}</small></span></label>`;
-    const fld = (k, label, step = "any") => `<div class="field-row"><label class="t" for="s-${k}"><b>${label}</b></label><input id="s-${k}" type="number" min="0" step="${step}" name="${k}" value="${esc(MONEY_KEYS.has(k) ? shown(s[k]) : s[k])}"></div>`;
+    const fld = (k, label, step = "any") => `<div class="field-row"><label class="t" for="s-${k}"><b>${label}</b></label><input id="s-${k}"${String(s[k] ?? "").length > 4 ? ` class="wide"` : ""} type="number" min="0" step="${step}" name="${k}" value="${esc(MONEY_KEYS.has(k) ? shown(s[k]) : s[k])}"></div>`;
     const formRate = cur.rate;  // the rate the money fields on this form were shown at
     root.innerHTML = pageHead("Your data stays on this device.", "Local only. No account, tracking or automatic update checks.") +
       `<form id="set-form" class="stack"><div class="grid g2" style="align-items:start">
@@ -1264,10 +1427,12 @@ ${rulePackCard(pk)}
             <label class="f" for="s-share_hide_words" style="margin-top:8px">Words to hide on shared cards</label><input id="s-share_hide_words" type="text" name="share_hide_words" value="${esc((s.share_hide_words || []).join(", "))}" placeholder="Client names, brands">
             <p class="hint">Project names and ids (client_42, cus_…, emails, web addresses) are always taken out of an agent name on a card.</p></div>
           <div class="card"><h2 style="margin-bottom:16px">Appearance</h2><div class="seg fill" role="group" aria-label="Appearance">${["system", "light", "dark"].map((k) => `<button type="button" data-theme-set="${k}" aria-pressed="${pref === k}">${cap(k)}</button>`).join("")}</div>
+            <div class="field-row stack" style="border:0;margin-top:8px;padding-bottom:0"><div class="t"><b>Language</b><small>Automatic follows your browser. Alerts and report cards stay in English.</small></div><div class="seg" role="group" aria-label="Language">${LANGS.map(([k, t]) => `<button type="button" data-lang-set="${k}" aria-pressed="${(s.language || "auto") === k}"${k === "auto" ? "" : ` lang="${k}" translate="no"`}>${t}</button>`).join("")}</div></div>
+            <input type="hidden" name="language" value="${esc(s.language || "auto")}">
             <div class="field-row" style="border:0;margin-top:8px;padding-bottom:0"><div class="t"><b>Show money in</b><small>Providers bill in US$. Limits are typed in this currency too, at your rate.</small></div><div class="seg" role="group" aria-label="Currency">${[["USD", "US$"], ["AUD", "A$"]].map(([k, t]) => `<button type="button" data-cur="${k}" aria-pressed="${(s.currency || "USD") === k}">${t}</button>`).join("")}</div></div>
             <input type="hidden" name="currency" value="${esc(s.currency || "USD")}">
             <div class="field-row" id="aud-rate"${s.currency === "AUD" ? "" : " hidden"}><label class="t" for="s-aud_per_usd"><b>A$ per US$1</b><small>Your rate. Nothing is looked up online.</small></label><input id="s-aud_per_usd" type="number" min="0.1" max="10" step="0.0001" name="aud_per_usd" value="${esc(s.aud_per_usd)}"></div>
-            <div class="field-row"><label class="t" for="s-timezone"><b>Daily budgets start again at</b><small>Midnight in this time zone. Empty for midnight UTC.</small></label><input id="s-timezone" type="text" name="timezone" list="tz-list" value="${esc(s.timezone || "")}" placeholder="UTC" style="max-width:220px"><datalist id="tz-list">${["Australia/Sydney", "Australia/Melbourne", "Australia/Brisbane", "Australia/Perth", "Asia/Hong_Kong", "Asia/Singapore", "Asia/Tokyo", "Europe/London", "America/New_York", "America/Los_Angeles", (Intl.DateTimeFormat().resolvedOptions().timeZone || "")].filter((z, i, a) => z && a.indexOf(z) === i).map((z) => `<option value="${esc(z)}">`).join("")}</datalist></div></div>
+            <div class="field-row stack"><label class="t" for="s-timezone"><b>Daily budgets start again at</b><small>Midnight in this time zone. Empty for midnight UTC.</small></label><input id="s-timezone" type="text" name="timezone" list="tz-list" value="${esc(s.timezone || "")}" placeholder="UTC" style="max-width:220px"><datalist id="tz-list">${["Australia/Sydney", "Australia/Melbourne", "Australia/Brisbane", "Australia/Perth", "Asia/Hong_Kong", "Asia/Singapore", "Asia/Tokyo", "Europe/London", "America/New_York", "America/Los_Angeles", (Intl.DateTimeFormat().resolvedOptions().timeZone || "")].filter((z, i, a) => z && a.indexOf(z) === i).map((z) => `<option value="${esc(z)}">`).join("")}</datalist></div></div>
         </div></div>
         <div class="row"><button class="btn primary" type="submit">Save settings</button><span class="hint" style="margin:0 0 0 8px">Changes apply to the next request and appear in the audit log.</span></div></form>
       <div class="acc">
@@ -1276,6 +1441,9 @@ ${rulePackCard(pk)}
           <table><tbody>${sc.items.map((i) => `<tr><td>${i.ok ? status("green", "OK") : status("red", "Not protected")}</td><td><div class="t1">${esc(i.name)}</div><div class="t2">${esc(i.detail)}${i.fixed ? ` ${esc(i.fixed)}` : ""}</div></td><td class="num">${i.fix === "reconnect" ? `<button class="btn sm" type="button" data-reconnect="${esc(i.name)}">Connect again</button>` : ""}</td></tr>`).join("")}</tbody></table>
           ${sc.items.length === 1 ? `<p class="hint" style="margin-top:10px">No agents were connected by <code>haltdog setup</code> on this computer, so only the guard is checked.</p>` : ""}
           <div class="row" style="margin-top:12px"><button class="btn sm" type="button" id="selfcheck-run">Check now</button></div>`, !sc.ok) : ""}
+        ${accItem("updates", "Updates", `Version ${window.HD.version || ""}`,
+          `<p class="muted" style="margin:0 0 12px">${esc(window.HD.brand)} never looks for updates by itself. When you press the button it asks pypi.org for the newest version and sends nothing about you or your agents.</p>
+          <div id="upd-out" role="status"></div><div class="row"><button class="btn sm" type="button" id="upd-check">Check for updates</button></div>`)}
         ${accItem("computers", "Other computers", lan.on ? `On · ${plural(lan.addresses.length, "network address", "network addresses")}` : "Off · this computer only", lan.on
           ? `<p class="muted" style="margin:0 0 12px">On each other computer (a Mac mini for agents, say), run <code>npx haltdog join</code>. It finds this computer by itself, sends every agent there through ${esc(window.HD.brand)} and gives it a desk in the <a href="/office">agent office</a>. Nothing to type.</p>
             <table class="kv"><tbody><tr><td>Address</td><td class="mono">${lan.addresses.map(esc).join("<br>") || "—"}</td></tr>
@@ -1286,6 +1454,31 @@ ${rulePackCard(pk)}
           <div class="row" style="margin-top:14px"><a class="btn" href="/api/v1/export?days=30" download>Export 30 days</a><a class="btn" href="/api/docs" target="_blank" rel="noopener">API docs</a></div><p class="hint" style="margin-top:12px">Switch to Postgres with <code>HALTDOG_DATABASE_URL=postgresql+asyncpg://…</code></p>`)}
         ${accItem("audit", "Audit log", `${audit.valid ? "Hash chain intact" : "Hash chain broken"} · ${plural(audit.entries.length, "record")}`, audit.entries.length ? `<div class="row" style="justify-content:space-between;margin-bottom:6px">${audit.valid ? status("green", "Hash chain intact") : status("red", "Hash chain broken")}<span class="row nowrap" style="gap:6px"><a class="btn sm" href="/api/v1/audit/export?format=bundle&days=30" download title="Audit log, signed head, policy, summary and controls in one ZIP an auditor can check offline">Evidence bundle · 30 days</a><a class="btn sm" href="/api/v1/audit/export?format=csv" download>Download CSV</a></span></div><table><tbody>${audit.entries.slice(0, 15).map((e) => `<tr><td class="mono muted">#${e.seq}</td><td class="mono">${esc(e.event)}</td><td class="muted">${esc(summarizeDetail(e.detail))}</td><td>${esc(e.who === "dashboard" ? "You" : cap(String(e.who || "")))}</td><td class="num muted">${ago(e.ts_ms)}</td></tr>`).join("")}</tbody></table><p class="hint" style="margin-top:8px">The CSV holds every record with its SHA-256 hash and no prompt text. Check it offline on this computer with <span class="mono">haltdog audit verify FILE</span>${audit.head ? `; on another computer, add <span class="mono">--head #${audit.head.seq}:${esc(String(audit.head.hash).slice(0, 16))}</span> (the last record now), so records cut from its end show` : ""}.</p>` : `<p class="muted">No entries yet.</p>`)}
       </div>`;
+    const updCheck = $("#upd-check"), updOut = $("#upd-out");
+    if (updCheck) updCheck.onclick = async () => {
+      updCheck.disabled = true; updCheck.textContent = "Checking…";
+      try {
+        const u = await api("/updates/check", { method: "POST" });
+        updOut.innerHTML = u.newer
+          ? `<p style="margin:0 0 12px"><b>${esc(window.HD.brand)} ${esc(u.newer)} is out.</b> <a href="${esc(u.notes)}" target="_blank" rel="noopener">What changed</a></p>${u.by_hand ? `<p class="muted" style="margin:0 0 12px">${esc(u.by_hand)}</p>` : `<div class="row" style="margin-bottom:12px"><button class="btn primary sm" type="button" id="upd-go">Update and restart</button><span class="hint" style="margin:0 0 0 8px">Agents wait a few seconds while it restarts. If the new version does not start here, ${esc(u.current)} stays.</span></div>`}`
+          : `<p style="margin:0 0 12px">${status("green", `${window.HD.brand} ${u.current} is the newest version.`)}</p>`;
+        const go = $("#upd-go");
+        if (go) go.onclick = async () => {
+          go.disabled = true; updCheck.disabled = true; go.textContent = "Installing…";
+          try {
+            const r = await api("/updates/install", { method: "POST" });
+            go.textContent = "Restarting…";
+            for (let i = 0; i < 40; i++) {
+              await new Promise((ok) => setTimeout(ok, 1500));
+              try { const h = await fetch("/healthz"); if (h.ok && (await h.json()).version === r.version) { toast(`${window.HD.brand} ${r.version} is running.`); setTimeout(() => location.reload(), 1200); return; } } catch (_) { }
+            }
+            updOut.innerHTML = `<p style="margin:0 0 12px">${status("red", `${window.HD.brand} ${r.version} is installed but does not answer yet.`)} Run <code>haltdog doctor</code> in a terminal.</p>`;
+          } catch (err) { toast(err.message); go.disabled = false; go.textContent = "Update and restart"; }
+          updCheck.disabled = false;
+        };
+      } catch (err) { toast(err.message); }
+      updCheck.disabled = false; updCheck.textContent = "Check for updates";
+    };
     const scRun = $("#selfcheck-run");
     if (scRun) scRun.onclick = async () => {
       scRun.disabled = true;
@@ -1329,6 +1522,10 @@ ${rulePackCard(pk)}
       $("#set-form").currency.value = b.dataset.cur; $("#aud-rate").hidden = b.dataset.cur !== "AUD";
       $$("[data-cur]").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
     });
+    $$("[data-lang-set]").forEach((b) => b.onclick = () => {
+      $("#set-form").language.value = b.dataset.langSet;
+      $$("[data-lang-set]").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+    });
     $("#retention-btn").onclick = () => sheet("Keep task history", `<label class="f" for="f-ret">Keep finished tasks for</label><select id="f-ret" name="days">${[[0, "Forever"], [7, "7 days"], [30, "30 days"], [90, "90 days"], [365, "1 year"]].concat([0, 7, 30, 90, 365].includes(keepDays) ? [] : [[keepDays, plural(keepDays, "day")]]).map(([v, t]) => `<option value="${v}"${keepDays === v ? " selected" : ""}>${t}</option>`).join("")}</select>
       <p class="hint" style="margin-top:12px">Older finished tasks, their steps and alert records are deleted for good, now and every 6 hours. Daily totals, paused tasks and the audit log stay.</p>`, async (f) => {
       const days = +f.days.value;
@@ -1353,8 +1550,9 @@ ${rulePackCard(pk)}
       body.fail_open = f.fail_open.checked; body.offline = f.offline.checked; body.weekly_report = f.weekly_report.checked;
       body.share_hide_words = f.share_hide_words.value;
       body.record_level = (f.querySelector("[name=record_level]:checked") || {}).value || 1;
-      body.currency = f.currency.value; body.aud_per_usd = f.aud_per_usd.value; body.timezone = f.timezone.value.trim();
-      setCur(await api("/settings", { method: "PUT", body })); toast("Settings saved."); render(true);
+      body.language = f.language.value; body.currency = f.currency.value; body.aud_per_usd = f.aud_per_usd.value; body.timezone = f.timezone.value.trim();
+      setCur(await api("/settings", { method: "PUT", body })); toast("Settings saved.");
+      if (body.language !== (s.language || "auto")) location.reload(); else render(true);
     };
   };
   function summarizeDetail(d) {

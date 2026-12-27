@@ -11,7 +11,7 @@ import sys
 
 import pytest
 
-from haltdog import connections, hook, selfcheck, wire
+from haltdog import connections, hook, selfcheck, wire, upstreams
 
 BASE = "http://127.0.0.1:8787"
 ALL = ["claude-code", "codex", "openclaw", "cursor", "copilot", "windsurf"]
@@ -80,7 +80,9 @@ def test_the_persons_own_fields_and_hooks_are_kept_and_survive_undo(tmp_path):
     assert claude["hooks"]["PreToolUse"][0]["hooks"][0]["command"] == "~/bin/fmt.sh"
     assert 'approval_policy = "on-request"' in s["codex"] and "[mcp_servers.docs]" in s["codex"]
     assert s["codex"].index("openai_base_url") < s["codex"].index("[mcp_servers.docs]")  # top level, not in a table
-    assert "TELEGRAM_TOKEN=abc" in s["openclaw"] and "openrouter" not in s["openclaw"]
+    assert "TELEGRAM_TOKEN=abc" in s["openclaw"] and "https://openrouter.ai" not in s["openclaw"]
+    assert f"OPENAI_BASE_URL={BASE}/as/OpenClaw/openrouter-ai/v1\n" in s["openclaw"]  # and on to OpenRouter, as before
+    assert upstreams.load(data)["openrouter-ai"].base_url == "https://openrouter.ai/api"
     cursor = json.loads(s["cursor"])["hooks"]
     assert cursor["afterFileEdit"] == [{"command": "./fmt.sh"}] and cursor["beforeShellExecution"][0] == {"command": "./audit.sh"}
     ws = json.loads(s["windsurf"])["hooks"]

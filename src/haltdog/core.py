@@ -24,10 +24,12 @@ from typing import Any
 
 import httpx
 
-from . import brand, pricing
+from . import brand, net, pricing
 from .redact import redact, remember as remember_secret
+from .activity import Activities, describe
 from .alerts.channels import Alert, TelegramChannel, WebhookChannel
 from .config import LIMITS, Settings, check_limit
+from .proxy.breaker import CircuitBreaker
 from .proxy.health import ProviderHealth
 from .proxy.protocols import RequestInfo, ResponseAccumulator, ToolCall, sha
 from .rules import constraints, danger
@@ -65,10 +67,10 @@ SETTING_KEYS = {
     "mode", "fail_open", "record_level", "daily_budget_usd", "burst_cost_usd", "burst_tokens", "drift_steps",
     "loop_repeat", "spend_per_minute_usd", "max_steps_per_session", "max_tokens_per_session", "tokens_per_minute",
     "requests_per_minute", "telegram_bot_token", "telegram_chat_id",
-    "webhook_url", "webhook_secret", "public_url", "offline", "retention_days", "global_pause", "currency",
+    "webhook_url", "webhook_secret", "public_url", "offline", "retention_days", "global_pause", "language", "currency",
     "aud_per_usd", "approval_wait_s", "project_daily_budget_usd", "customer_daily_budget_usd", "global_daily_budget_usd", "project_budgets", "guarded_tools", "private_folders_ok",
     "allowed_domains", "personal_id_action", "personal_id_media", "allowed_agents", "allowed_projects", "alert_timeout_min",
-    "share_hide_words", "weekly_report", "timezone",
+    "share_hide_words", "weekly_report", "auto_connect", "timezone", "upstream_breaker", "breaker_failures", "fallback_models",
 }
 
 
@@ -206,11 +208,13 @@ class Approval:
     calls: list[dict[str, str]] = field(default_factory=list)
     complete: bool = True  # False: a call is too long to show whole, so it can only be denied
     telegram_ok: bool = True  # the Telegram card shows every call in full, so Allow once may be pressed there
+    wants: str = ""  # why one person's Allow once is not enough (an add-on's approval check)
+    rules: tuple[str, ...] = ()  # every rule that held it, the first one included
 
     def view(self) -> dict[str, Any]:
         return {"id": self.id, "session_id": self.session_id, "agent": self.agent, "project": self.project,
                 "rule_id": self.rule_id, "summary": self.summary, "tool": self.tool, "preview": self.preview,
-                "calls": self.calls, "count": len(self.calls) or 1, "complete": self.complete,
+                "calls": self.calls, "count": len(self.calls) or 1, "complete": self.complete, "wants": self.wants,
                 "call_hash": self.call_hash, "created_ms": self.created_ms, "expires_ms": self.expires_ms}
 
 
@@ -256,6 +260,7 @@ class Watchdog:
         self.repo = repo
         self.engine = RuleEngine()
         self.health = ProviderHealth()
+        self.breaker = CircuitBreaker()  # H2: providers that keep failing get a short pause
         danger.set_data_dir(settings.data_dir)  # its key file is asked about wherever the folder is (AUD-14)
         self.paused_sessions: dict[str, PauseInfo] = {}
         self.paused_actors: dict[str, PauseInfo] = {}
@@ -280,12 +285,14 @@ class Watchdog:
         self.known_actors: set[str] = set()
         self.recent_pauses: dict[str, deque] = {}
         self.pending_eval: dict[str, asyncio.Event] = {}
+        self.activity = Activities()  # what each task is doing now, for the agent office (memory only)
         self._tasks: set[asyncio.Task] = set()
         self.selfcheck: Any = None  # selfcheck.Report of the last run
         self.cost_today_customer: dict[tuple[str, str], float] = {}  # (agent, hashed end user) -> US$ today
         self.selfcheck_home: Path | None = None  # whose agent settings to check (tests set it)
         self._checker: asyncio.Task | None = None
         self._subscribers: set[asyncio.Queue] = set()
+        self.stopping = False  # Haltdog is shutting down: live streams end
         self._alert_times: deque = deque(maxlen=60)
         self._refused_alerted: dict[str, float] = {}  # task -> when its last X09 refusal was alerted
         self.pseudonyms = Tables()  # X09 replace: placeholder tables per task, in memory only
@@ -297,7 +304,7 @@ class Watchdog:
         self.refusals: OrderedDict[str, list[float]] = OrderedDict()
         self._retry_lines: dict[str, tuple[asyncio.TimerHandle | None, list[float], CallContext, Block]] = {}
         self._held_back = 0
-        self._alert_client = alert_client or httpx.AsyncClient()
+        self._alert_client = alert_client or net.client()
         self._owns_alert_client = alert_client is None
         self._poller: asyncio.Task | None = None
         self._janitor: asyncio.Task | None = None
@@ -323,6 +330,12 @@ class Watchdog:
         # change them in place; each timeout adjuster maps the configured alert timeout (minutes) to the one in force
         self.guard_adjusters: list[Any] = []
         self.timeout_adjusters: list[Any] = []
+        # and add controls of their own (addons.py says how): keys only they know, budgets over several agents or
+        # projects, and a second person before a held call runs
+        self.key_checks: list[Any] = []
+        self.shared_budgets: list[Any] = []
+        self.spend_listeners: list[Any] = []
+        self.approval_checks: list[Any] = []
         # The agent office: machines agents call from (key -> name, address, new | known | blocked), the machine
         # each agent last called from, and each task's project.
         self.machines: dict[str, dict[str, Any]] = {"local": self._machine_row("local", "", "", True)}
@@ -334,7 +347,8 @@ class Watchdog:
         # Budget set aside for calls on their way (AUD-03): twenty calls at once on the last dollar of a budget
         # each saw the dollar free. id -> (agent, project, likely US$, most US$, until)
         # (agent, project, likely US$, most US$, expires, (agent, hashed customer) or None)
-        self.holds: OrderedDict[int, tuple[str, str | None, float, float, float, tuple[str, str] | None]] = \
+        self.holds: OrderedDict[int, tuple[str, str | None, float, float, float, tuple[str, str] | None,
+                                           frozenset[str]]] = \
             OrderedDict()
         # input tokens of each task's last counted call: a conversation sent again is mostly read from the
         # provider's cache, new input is not (AUD-21)
@@ -353,6 +367,10 @@ class Watchdog:
     # ------------------------------------------------------------------ lifecycle
     async def start(self) -> None:
         await self.repo.init()
+        kept = getattr(self.repo, "recovered_from", None)
+        if kept is not None:
+            log.warning("the database could not be read; it was kept as %s and a new one was started", kept)
+            await self.repo.audit("haltdog", "database_recovered", {"kept": kept.name})
         self._writer = asyncio.create_task(self._writer_loop())
         await self._apply_saved_settings()
         self.rule_configs = await self.repo.get_rule_configs()
@@ -599,6 +617,12 @@ class Watchdog:
 
     async def update_settings(self, values: dict[str, Any], who: str = "dashboard") -> None:
         clean = {k: v for k, v in values.items() if k in SETTING_KEYS and k != "global_pause"}
+        if "fallback_models" in clean and not (isinstance(clean["fallback_models"], dict) and all(
+                isinstance(a, str) and isinstance(b, str) and a and b for a, b in clean["fallback_models"].items())):
+            raise ValueError("fallback_models must map model names to model names")
+        if "breaker_failures" in clean and not (isinstance(clean["breaker_failures"], int)
+                                                and 1 <= clean["breaker_failures"] <= 100):
+            raise ValueError("breaker_failures must be a whole number from 1 to 100")
         for k, v in clean.items():
             setattr(self.settings, k, v)
         await self.repo.set_settings(clean)
@@ -641,6 +665,7 @@ class Watchdog:
             ev = self.pending_eval.get(sid)
             if ev is None or ev.is_set():
                 self.pending_eval.pop(sid, None)
+            self.activity.forget(sid)
             self.engine.forget(sid)
 
     def forget_idle(self, max_idle_s: float = IDLE_FORGET_S) -> int:
@@ -666,6 +691,7 @@ class Watchdog:
 
     # ------------------------------------------------------------------ self-check
     SELFCHECK_S = 6 * 3600
+    DISCOVER_S = 600  # how often it looks whether an agent tool was installed meanwhile
 
     async def _selfcheck_loop(self) -> None:
         await asyncio.sleep(2)  # let start-up finish first
@@ -676,14 +702,35 @@ class Watchdog:
                 raise
             except Exception as e:  # noqa: BLE001 - a self-check must never stop the proxy
                 log.warning("self-check failed to run: %r", e)
-            await asyncio.sleep(self.SELFCHECK_S)
+            due = time.monotonic() + self.SELFCHECK_S
+            while (left := due - time.monotonic()) > 0:
+                await asyncio.sleep(min(left, self.DISCOVER_S))
+                if await self._new_agent_tool():
+                    break
+
+    async def _new_agent_tool(self) -> bool:
+        from . import discover  # noqa: PLC0415
+
+        if not self.settings.auto_connect:
+            return False
+        try:
+            return await asyncio.to_thread(discover.pending, Path(self.settings.data_dir),
+                                           self.selfcheck_home or Path.home(), self._own_address())
+        except Exception as e:  # noqa: BLE001 - looking must never stop the self-check
+            log.warning("looking for new agent tools failed: %r", e)
+            return False
+
+    def _own_address(self) -> str:
+        return f"http://127.0.0.1:{self.settings.port}"
 
     async def run_selfcheck(self, by: str = "system") -> Any:
         """Check the guard and the agents setup connected; alert once for each thing that stopped working."""
         from . import selfcheck  # noqa: PLC0415
 
         data_dir = Path(self.settings.data_dir)
-        report = await asyncio.to_thread(selfcheck.run, data_dir, self.selfcheck_home)
+        report = await asyncio.to_thread(selfcheck.run, data_dir, self.selfcheck_home,
+                                         providers=dict(self.settings.providers),
+                                         connect_to=self._own_address() if self.settings.auto_connect else None)
         self.selfcheck = report
         seen_file = data_dir / "selfcheck.json"
         try:
@@ -737,7 +784,7 @@ class Watchdog:
             log.debug("could not write %s", path, exc_info=True)
 
     HOOK_TOOLS = {"claude": "Claude Code", "cursor": "Cursor", "copilot": "Copilot CLI", "codex": "Codex",
-                  "windsurf": "Windsurf"}
+                  "windsurf": "Windsurf", "codebuddy": "CodeBuddy", "workbuddy": "WorkBuddy", "mcp": "MCP servers", "sdk": "Agent frameworks"}  # G1: wrap --mcp, adapters
 
     async def ingest_hook_shadow(self) -> int:
         """Watch only in the hook (D3-P1-09): what it would have asked about or blocked becomes a watch-only finding
@@ -943,6 +990,17 @@ class Watchdog:
             except asyncio.QueueFull:
                 pass
 
+    def end_streams(self) -> None:
+        """Haltdog is stopping: an open dashboard must not keep it running. The page connects again by itself."""
+        self.stopping = True
+        for q in list(self._subscribers):
+            while True:
+                try:
+                    q.put_nowait(None)
+                    break
+                except asyncio.QueueFull:
+                    q.get_nowait()
+
     # ------------------------------------------------------------------ identification
     def identify(self, headers: Any, info: RequestInfo, provider: str) -> tuple[str, str, str, str, str]:
         _warn_old_headers(headers)
@@ -977,6 +1035,10 @@ class Watchdog:
                or headers.get(f"{brand.HEADER_PREFIX}run")
                or headers.get("x-claude-code-session-id") or headers.get("x-session-id")
                or headers.get("x-conversation-id"))
+        info.helper = _SAFE_ID.sub("_", headers.get("x-claude-code-agent-id") or "")[:80]
+        # "claude -p", "codex exec" and the agent SDKs get their messages from a program, not from someone typing
+        info.at_a_desk = tool in ("claude-code", "codex") and not any(
+            w in low or w in headers.get("originator", "").lower() for w in ("sdk", "exec"))
         if sid:
             sid = _SAFE_ID.sub("_", sid)[:80]
         else:
@@ -984,7 +1046,8 @@ class Watchdog:
         auth = headers.get("authorization", "")
         cfg = self.settings.providers.get(provider)
         is_local = bool(cfg and cfg.local) or provider == "ollama"
-        billing = "subscription" if "sk-ant-oat" in auth else ("local" if is_local else "metered")
+        billing = ("subscription" if "sk-ant-oat" in auth or provider == "chatgpt" else
+                   "local" if is_local else "metered")
         return actor_id, name, sid, tool, billing
 
     _LEAST_BUDGET = 0.0001  # what an add-on's budget of 0 becomes (0 means no budget)
@@ -1363,7 +1426,7 @@ class Watchdog:
         await self._first_calls_wait(ctx)
         spent = self._budget_block(ctx.actor_id, ctx.actor_name, ctx.project, ctx.guard, url, tg)
         if spent is None:
-            spent = await self._hold_budget_or_wait(ctx, url, tg)
+            spent = self._shared_block(ctx, url, tg) or await self._hold_budget_or_wait(ctx, url, tg)
         if spent is None and ctx.renamed_from is not None:
             o_actor, o_name, o_project, _ = ctx.renamed_from
             spent = self._budget_block(o_actor, o_name, o_project, self.guardrails_for(o_actor), url, tg)
@@ -1390,7 +1453,7 @@ class Watchdog:
             spent = self._budget_block(ctx.actor_id, ctx.actor_name, ctx.project, ctx.guard, url, tg)
             if spent is not None:
                 return spent
-            spent = self._customer_block(ctx, url, tg)
+            spent = self._shared_block(ctx, url, tg) or self._customer_block(ctx, url, tg)
             if spent is not None:
                 return spent
         return await self.personal_data_check(ctx)
@@ -1808,6 +1871,9 @@ class Watchdog:
         gb = self._global_budget()
         if gb > 0 and self._global_spent() + sum(v[2] for v in self.holds.values()) + est > gb:
             return True
+        if any(b.spent_usd + sum(v[2] for v in self.holds.values() if b.key in v[6]) + est > b.budget_usd
+               for b in self._shared(ctx)):
+            return True
         return project_budget > 0 and self.cost_today_project.get(ctx.project or "", 0.0) + held_p + est > project_budget
 
     async def _first_calls_wait(self, ctx: CallContext) -> None:
@@ -1864,9 +1930,10 @@ class Watchdog:
         info = ctx.request
         out = min(info.max_output or self._UNSAID_OUTPUT, 128_000)
         tokens = max(info.input_tokens_guess or info.total_chars // 4, 1)
-        raw, _ = pricing.cost_usd(info.model, input_tokens=tokens, output_tokens=out, extra=self.price_extra)
-        raw_in, _ = pricing.cost_usd(info.model, input_tokens=tokens, extra=self.price_extra)
-        per_out, _ = pricing.cost_usd(info.model, output_tokens=1_000_000, extra=self.price_extra)
+        times = pricing.rate(info.model, info.tier, info.geo)
+        raw, _ = pricing.cost_usd(info.model, input_tokens=tokens, output_tokens=out, times=times, extra=self.price_extra)
+        raw_in, _ = pricing.cost_usd(info.model, input_tokens=tokens, times=times, extra=self.price_extra)
+        per_out, _ = pricing.cost_usd(info.model, output_tokens=1_000_000, times=times, extra=self.price_extra)
         per_out /= 1_000_000
         avg = self.call_cost.get(ctx.actor_id)
         typical = max(avg, min(raw, max(avg * 2, 0.0005))) if avg else raw
@@ -1876,7 +1943,7 @@ class Watchdog:
         seen = min(self.seen_input.get(ctx.session_id, 0), tokens)
         if seen:
             fresh, _ = pricing.cost_usd(info.model, input_tokens=tokens - seen, cache_read_tokens=seen,
-                                        extra=self.price_extra)
+                                        times=times, extra=self.price_extra)
             worst_in = min(raw_in, fresh)
         else:
             worst_in = raw_in
@@ -1913,6 +1980,7 @@ class Watchdog:
         customer_budget, customer = self._customer_budget(ctx)
         if customer is not None:
             pairs.append((self.cost_today_customer.get(customer, 0.0), customer_budget))
+        pairs += [(b.spent_usd, b.budget_usd) for b in self._shared(ctx)]
         return all(spent < budget * self._FAR_BELOW for spent, budget in pairs if budget > 0)
 
     async def _hold_budget_or_wait(self, ctx: CallContext, url: str, tg: str) -> Block | None:
@@ -1946,7 +2014,8 @@ class Watchdog:
         agent_budget, project_budget = self._budgeted(ctx)
         global_budget = self._global_budget()
         customer_budget, customer = self._customer_budget(ctx)
-        if agent_budget <= 0 and project_budget <= 0 and global_budget <= 0 and customer_budget <= 0:
+        shared = self._shared(ctx)
+        if agent_budget <= 0 and project_budget <= 0 and global_budget <= 0 and customer_budget <= 0 and not shared:
             return None
         try:
             est, worst, worst_in, per_out = self._costs(ctx)
@@ -1984,6 +2053,12 @@ class Watchdog:
                                f"{self.money(customer_budget)} with agent '{ctx.actor_name}' with the calls they "
                                f"already have running. The agent keeps answering other customers. A person can "
                                f"raise it at {url}/agents{tg}. Do not retry.", "customer_budget_exhausted", "B03")))
+        for b in shared:
+            on_way = [v for v in self.holds.values() if b.key in v[6]]
+            checks.append((b.spent_usd, sum(v[2] for v in on_way), sum(v[3] for v in on_way), b.budget_usd, Block(
+                f"{_BUDGET_LEAD}{b.label} would pass today's budget of {self.money(b.budget_usd)} with the calls "
+                f"already running. Wait for them to finish; a person can raise it at {url}{tg}.",
+                "shared_budget_exhausted", "B05", retry_after=1)))
         for spent, held, _most, budget, block in checks:
             if spent + held >= budget:
                 return block  # the calls on their way already reach the budget
@@ -2004,7 +2079,8 @@ class Watchdog:
                 est = min(est, worst)
         self._hold_seq += 1
         ttl = float(self.settings.upstream_timeout_s or 600) + 30
-        self.holds[self._hold_seq] = (ctx.actor_id, ctx.project, est, worst, time.monotonic() + ttl, customer)
+        self.holds[self._hold_seq] = (ctx.actor_id, ctx.project, est, worst, time.monotonic() + ttl, customer,
+                                      frozenset(b.key for b in shared))
         ctx.held = (self._hold_seq, est)
         while len(self.holds) > 10_000:
             self.holds.popitem(last=False)
@@ -2019,6 +2095,7 @@ class Watchdog:
             if ctx.project:
                 self.cost_today_project[ctx.project] = self.cost_today_project.get(ctx.project, 0.0) + cost
             self._count_customer(ctx, cost)  # AUD-22: a customer hanging up early is no way round theirs either
+            self._tell_spend(ctx, cost)
         self.release_hold(ctx)
 
     def release_hold(self, ctx: CallContext | None) -> None:
@@ -2066,6 +2143,36 @@ class Watchdog:
                      f"'{ctx.actor_name}'. The agent keeps answering other customers. It starts again at midnight "
                      f"UTC, or a person can raise it at {url}/agents{tg}. Do not retry.",
                      "customer_budget_exhausted", "B03")
+
+    def _shared(self, ctx: CallContext) -> list[Any]:
+        """The add-ons' budgets this call counts toward (none in Watch only, or when B05 only alerts)."""
+        if not self.shared_budgets or ctx.billing == "local":
+            return []
+        g = self.guardrails_for("")  # an agent's own sheet cannot take itself out of one
+        if "B05" in g.disabled_rules or self._mode(g, "B05") != "enforce":
+            return []
+        out: list[Any] = []
+        for ask in self.shared_budgets:
+            try:
+                out += ask(ctx)
+            except Exception:  # noqa: BLE001 - an add-on's bug leaves Haltdog's own budgets
+                log.exception("a shared budget could not be read")
+        return out
+
+    def _shared_block(self, ctx: CallContext, url: str, tg: str) -> Block | None:
+        for b in self._shared(ctx):
+            if b.spent_usd >= b.budget_usd:
+                return Block(f"{_BUDGET_LEAD}{b.label} reached today's budget of {self.money(b.budget_usd)}. Others "
+                             f"keep running. It starts again at {self.midnight_words()}, or when a person raises it at "
+                             f"{url}{tg}. Do not retry.", "shared_budget_exhausted", "B05")
+        return None
+
+    def _tell_spend(self, ctx: CallContext, cost: float) -> None:
+        for listener in self.spend_listeners:
+            try:
+                listener(ctx, cost)
+            except Exception:  # noqa: BLE001 - an add-on's bookkeeping must never stop a call
+                log.exception("an add-on could not count a call's cost")
 
     def _budget_block(self, actor_id: str, actor_name: str, project: str | None, g: Guardrails, url: str,
                       tg: str) -> Block | None:
@@ -2319,6 +2426,37 @@ class Watchdog:
     def _mode(g: Guardrails, rule_id: str) -> str:
         return g.rule_modes.get(rule_id) or g.mode
 
+    # ------------------------------------------------------------------ what each task is doing (the agent office)
+    def call_sent(self, ctx: CallContext) -> None:
+        self.activity.sent(ctx.session_id, ctx.actor_id, id(ctx))
+        self._publish_activity(ctx)
+
+    def call_over(self, ctx: CallContext) -> None:
+        """The call ended without an answer to read: the agent hung up, or the connection broke."""
+        if self.activity.over(ctx.session_id, id(ctx)):
+            self._publish_activity(ctx)
+
+    def _note_activity(self, ctx: CallContext, acc: ResponseAccumulator, *, failed: bool, stopped: bool) -> None:
+        try:
+            self.activity.over(ctx.session_id, id(ctx))
+            if stopped:
+                self.activity.did(ctx.session_id, "stopped")
+            elif failed:
+                self.activity.did(ctx.session_id, "failed")
+            elif acc.tool_calls:
+                call = acc.tool_calls[-1]
+                self.activity.did(ctx.session_id, *describe(call.name, call.args_obj(),
+                                                            detail=self.settings.record_level >= 1))
+            else:
+                self.activity.did(ctx.session_id, "answered")
+            self._publish_activity(ctx)
+        except Exception:  # noqa: BLE001 - a picture of the work must never touch the work
+            log.exception("activity bookkeeping failed")
+
+    def _publish_activity(self, ctx: CallContext) -> None:
+        self.publish({"type": "activity", "session_id": ctx.session_id, "actor_id": ctx.actor_id,
+                      "doing": self.activity.view(ctx.session_id)})
+
     def mark_evaluating(self, session_id: str) -> None:
         ev = self.pending_eval.get(session_id)
         if ev is None or ev.is_set():
@@ -2415,14 +2553,17 @@ class Watchdog:
                      preview=preview, call_hash=hashlib.sha256(call_text.encode()).hexdigest()[:16],
                      created_ms=now_ms(), expires_ms=now_ms() + ttl * 1000,
                      future=asyncio.get_running_loop().create_future(), calls=items, complete=complete,
-                     actor_id=ctx.actor_id, machine=ctx.machine)
+                     actor_id=ctx.actor_id, machine=ctx.machine,
+                     rules=tuple(dict.fromkeys([block.rule_id or "", *(d.rule_id for d in drafts)])))
+        a.wants = self.approval_wants(a)
         many = f"{len(items)} calls at once. " if len(items) > 1 else ""
         alert = Alert(
             kind="approval", agent=ctx.actor_name, label="policy_violation", rule_id=block.rule_id or "X04",
             rule_name=RULES.get(block.rule_id or "X04", {}).get("name", "Dangerous tool call"),
             summary=f"{a.summary}: {many}{a.preview}", session_id=ctx.session_id, signal_id=None, spent_usd=0.0,
             saved_usd=0.0, kill_ms=None, dashboard_url=f"{self.dashboard_link()}/approvals",
-            project=ctx.project, approval_id=a.id, expires_s=ttl, approval_whole=complete)
+            project=ctx.project, approval_id=a.id, expires_s=ttl, approval_whole=complete,
+            approval_wants=a.wants)
         a.telegram_ok = TelegramChannel.approval_fits(alert)
         self.approvals[a.id] = a
         decision = "expired"
@@ -2481,13 +2622,30 @@ class Watchdog:
                 n += 1
         return n
 
+    def approval_wants(self, a: Approval) -> str:
+        """What an add-on still wants before this held call may run ("" = one person's Allow once is enough)."""
+        for check in self.approval_checks:
+            try:
+                why = check(a)
+            except Exception:  # noqa: BLE001 - not knowing whether it is allowed means it is not
+                log.exception("an approval check failed; the call stays on hold")
+                why = "It could not be checked who has to agree, so it can only be denied."
+            if why:
+                return str(why)
+        return ""
+
     def decide_approval(self, approval_id: str, allow: bool, by: str) -> str:
-        """First answer wins; ids are single-use. Returns ok | unknown (expired, used or never existed)."""
+        """First answer wins; ids are single-use. Returns ok | unknown (expired, used or never existed) | unseen |
+        wants (an add-on wants more than one person's Allow once: ``Approval.wants`` says what)."""
         a = self.approvals.get(approval_id)
         if a is None or a.future.done():
             return "unknown"
         if allow and (not a.complete or (by == "telegram" and not a.telegram_ok)):
             return "unseen"  # not every held call could be shown there in full: it can only be denied (D3B-P0-01)
+        if allow:
+            a.wants = self.approval_wants(a)
+            if a.wants:
+                return "wants"
         a.decided_by = by
         a.future.set_result("allow" if allow else "deny")
         self.answered(a.session_id)
@@ -2508,6 +2666,7 @@ class Watchdog:
         finally:
             self.release_hold(ctx)
             self.done_evaluating(ctx.session_id)
+            self._note_activity(ctx, acc, failed=status >= 400 or bool(error_kind or acc.error), stopped=blocked_stream)
 
     def _evaluate(self, ctx: CallContext, acc: ResponseAccumulator, *, status: int, latency_ms: float,
                   ttft_ms: float | None, stream: bool, error_kind: str | None, t0: float,
@@ -2518,7 +2677,9 @@ class Watchdog:
         cost, estimated = pricing.cost_usd(model, input_tokens=u.input_tokens, output_tokens=u.output_tokens,
                                            cache_read_tokens=u.cache_read_tokens,
                                            cache_write_tokens=u.cache_write_tokens,
-                                           cache_write_1h_tokens=u.cache_write_1h_tokens, extra=self.price_extra)
+                                           cache_write_1h_tokens=u.cache_write_1h_tokens, searches=u.searches,
+                                           times=pricing.rate(model, u.tier or ctx.request.tier, u.geo or ctx.request.geo),
+                                           extra=self.price_extra)
         estimated = estimated or not u.reported
         if status >= 400 and not u.reported:
             cost = 0.0
@@ -2540,6 +2701,8 @@ class Watchdog:
                                       f"{self.money(gb)}; every agent is stopped until {self.midnight_words()}", scope="global")
         if status < 400 and not error_kind:
             self.counted.add(ctx.actor_id)
+        if cost > 0:
+            self._tell_spend(ctx, cost)
         self.release_hold(ctx)
         if cost > 0:
             prev = self.call_cost.get(ctx.actor_id)
@@ -3213,6 +3376,7 @@ class Watchdog:
                 res = self.decide_approval(parts[2], parts[1] == "al", "telegram")
                 reply = ("Allowed once." if parts[1] == "al" else "Denied. It was not run.") if res == "ok" \
                     else "Open the dashboard to read every call before allowing it." if res == "unseen" \
+                    else self.approvals[parts[2]].wants if res == "wants" \
                     else "Too late: this request has expired or was already answered."
             elif len(parts) == 3 and parts[0] == "hd" and parts[1] == "done":
                 reply = "Already done."

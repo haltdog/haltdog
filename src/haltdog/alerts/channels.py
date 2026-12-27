@@ -41,6 +41,7 @@ class Alert:
     project: str | None = None
     approval_id: str | None = None  # kind "approval": single-use id for Allow once / Deny
     approval_whole: bool = True  # kind "approval": every held call is in the summary in full
+    approval_wants: str = ""  # kind "approval": why Allow once is not enough here (an add-on wants more people)
     expires_s: int | None = None
     currency: str = "USD"  # how the person reads money (display only; webhooks always carry US$)
     aud_per_usd: float = 1.0
@@ -138,7 +139,7 @@ class TelegramChannel:
     @staticmethod
     def approval_fits(alert: Alert) -> bool:
         """Every held call fits on the card in full, so Allow once may be offered there (D3B-P0-01)."""
-        return alert.approval_whole and len(html.escape(alert.summary)) <= TelegramChannel.APPROVAL_SHOWN
+        return alert.approval_whole and not alert.approval_wants and len(html.escape(alert.summary)) <= TelegramChannel.APPROVAL_SHOWN
 
     @staticmethod
     def render(alert: Alert) -> tuple[str, dict[str, Any] | None]:
@@ -154,6 +155,12 @@ class TelegramChannel:
                 return "\n".join(lines), {"inline_keyboard": [[
                     {"text": "✅ Allow once", "callback_data": f"hd:al:{aid}"},
                     {"text": "❌ Deny", "callback_data": f"hd:dn:{aid}"}]]}
+            if alert.approval_wants:
+                shown = alert.summary[:600] + ("…" if len(alert.summary) > 600 else "")
+                lines += [f"Agent: <b>{e(alert.agent)}</b>", f"Wants to run: {e(shown)}", "",
+                          f"{e(alert.approval_wants)} If that doesn't happen within {alert.expires_s or 30} seconds, "
+                          "it is not run."]
+                return "\n".join(lines), {"inline_keyboard": [[{"text": "❌ Deny", "callback_data": f"hd:dn:{aid}"}]]}
             # too long to show here whole: what is cut could be the one order nobody would allow, so it can only
             # be denied here; the dashboard shows every call
             head = alert.summary[:600]

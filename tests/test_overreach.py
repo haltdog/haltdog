@@ -161,7 +161,7 @@ ASK = [
     # X11: crypto wallets are private
     ("X11", "Bash", "cat ~/.config/solana/id.json"),
     ("X11", "Bash", "cp ~/.bitcoin/wallet.dat /tmp/"),
-    ("X11", "Read", {"file_path": "/Users/luke/Desktop/seed_phrase.txt"}),
+    ("X11", "Read", {"file_path": "/Users/sam/Desktop/seed_phrase.txt"}),
 ]
 
 FINE = [

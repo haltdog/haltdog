@@ -12,13 +12,12 @@ from typing import Any
 
 from . import __version__, brand
 from .lan import lan_addresses
-
-_NO_PROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # the local network, never a proxy
+from .net import direct
 
 
 def probe(base: str, timeout: float = 0.6) -> dict[str, Any] | None:
     try:
-        with _NO_PROXY.open(f"{base.rstrip('/')}/api/v1/hello", timeout=timeout) as r:
+        with direct.open(f"{base.rstrip('/')}/api/v1/hello", timeout=timeout) as r:
             info = json.loads(r.read(4096).decode("utf-8", "replace"))
     except (OSError, ValueError):
         return None
@@ -52,7 +51,7 @@ def register(base: str, machine: str, agents: list[str], timeout: float = 5.0, p
     req = urllib.request.Request(f"{base.rstrip('/')}/api/v1/join", data=body, method="POST",
                                  headers={"content-type": "application/json",
                                           "user-agent": f"{brand.SLUG}-join/{__version__}"})
-    with _NO_PROXY.open(req, timeout=timeout) as r:
+    with direct.open(req, timeout=timeout) as r:
         return json.loads(r.read(65536).decode("utf-8", "replace"))
 
 

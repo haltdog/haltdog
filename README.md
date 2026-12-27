@@ -43,10 +43,40 @@ npx haltdog setup --lan       # the same, and lets the other computers on your n
 
 `setup` starts Haltdog at login (launchd on macOS, a systemd user service on Linux, a logon task on Windows),
 waits until it answers, then points every agent it finds at it: Claude Code (its address, and the hook that
-checks commands before they run), Codex CLI, OpenClaw, Cursor and Copilot CLI. Your own settings in those files
-are kept, a copy of each file is saved first, and running it again changes nothing. `haltdog setup --undo` puts
+checks commands before they run), Codex CLI, OpenClaw, Cursor, Copilot CLI, Windsurf, CodeBuddy, WorkBuddy and
+Hermes Agent. One you install later is found within 10 minutes and connected the same way (`auto_connect: false` in
+`haltdog.yaml`, or the switch on the Connect page, turns that off). Your own settings in those files
+are kept, a copy of each file is saved first, and running it again changes nothing. The first time, it opens the
+dashboard at the end (`--no-open` leaves that out). `haltdog setup --undo` puts
 every file back and stops the start at login. Through npx it installs Haltdog for good (`uv tool install`, else
 `pipx install`, else its own environment in `~/.haltdog/runtime`), because the hooks keep calling it.
+
+- **An agent that already uses another address** (a company's gateway, GLM, Kimi, OpenRouter, a custom Codex
+  provider) keeps it: Haltdog sits in between, and its calls go on to that address with the key they carry. The
+  addresses are kept in `~/.haltdog/upstreams.json`.
+- **Codex signed in with a ChatGPT plan** works as it does with an API key: those calls go on to the address OpenAI
+  names for them. They count as subscription use, not as money spent.
+- **Claude Code's Remote Control** (steering a session from your phone or claude.ai) works only in a session that
+  talks to Anthropic directly. Start one with `claude --settings ~/.haltdog/claude-direct.json --remote-control`: the
+  hook still checks its commands, but budgets and loop stops don't cover it. To have it in every session, turn off
+  **Model calls too** for Claude Code on the dashboard's Connect page. With a claude.ai plan, Claude Code also
+  moves its small background work (titles, reading web pages) to the main model behind any other address; `setup`
+  names the Haiku model for it (`ANTHROPIC_DEFAULT_HAIKU_MODEL`), unless you named one.
+- **On a company network** run `setup` in a terminal where the proxy is set (`HTTPS_PROXY`, `NO_PROXY`). The Haltdog
+  that starts at login goes out the same way, and agents are told to reach Haltdog itself directly (`NO_PROXY` in
+  their own settings). Certificates this computer trusts are trusted; `NODE_EXTRA_CA_CERTS` adds one and
+  `SSL_CERT_FILE` names the only ones to trust. On another network later, run `setup` again.
+
+### Updating
+
+```bash
+haltdog update                # or npx haltdog@latest update; --check only looks
+```
+
+The same as Settings > Updates > Check for updates. It installs the newest release into the copy that runs at login,
+starts it once to see that it loads on this computer, restarts Haltdog and waits until the new version answers; if it
+doesn't, the version you had is put back. Agents wait a few seconds meanwhile. In Docker, pull the new image. Haltdog
+never looks for updates by itself.
 
 ### Other computers: a Mac mini for agents
 
@@ -103,8 +133,9 @@ counted and the loop, token and danger rules still apply. Reasoning text (DeepSe
 `eval "$(haltdog env)"` prints the two variables for the shell you are in (`--shell powershell` or `cmd` on
 Windows). For Claude Code it also sets `ANTHROPIC_CUSTOM_HEADERS` so every call carries the project: the
 `project` (and optional `agent`) in a `.haltdog.json` in the folder or a parent, else the name of the git
-`origin` repository; your own custom headers are kept. If Haltdog itself might not be running, `eval "$(haltdog env --fail-open)"` checks its health
-(150 ms to connect, 500 ms to answer) and, when it does not answer, clears them so the agent talks to the provider
+`origin` repository; your own custom headers are kept. Where a proxy is set, `NO_PROXY` gets this computer added. If
+Haltdog itself might not be running, `eval "$(haltdog env --fail-open)"` checks its health (150 ms to connect, 500 ms
+to answer) and, when it does not answer, clears them so the agent talks to the provider
 directly instead of failing; in code, `haltdog.failopen.pick_base_url(proxy_url, direct_url)` does the same
 (standard library only). For an agent that runs for hours, `haltdog.failopen.Switch(proxy_url,
 direct_url).transport()` is an httpx transport that goes direct as soon as a call can't reach Haltdog and back
@@ -233,6 +264,8 @@ exits with 2 and Cascade shows the agent why; Windsurf cannot ask, so a call tha
            "pre_mcp_tool_use": [{"command": "haltdog hook"}]}}
 ```
 
+CodeBuddy and WorkBuddy take Claude Code's format, in `~/.codebuddy/settings.json` and `~/.workbuddy/settings.json`.
+
 `haltdog setup` writes all of these itself. Cline is not wired by setup: point its Base URL at Haltdog by hand.
 
 On Windows, use the full path that `where haltdog` prints if the tool does not find `haltdog`. `haltdog doctor`
@@ -246,6 +279,76 @@ Tools in your `guarded_tools` list (for example `mcp__vercel__*` or `mcp__gmail_
 the tool asks you before each call (Cursor asks for MCP calls; its `preToolUse` hook cannot ask, so there they
 are blocked). The hook reads the list from `HALTDOG_GUARDED_TOOLS`, `haltdog.yaml` or
 the dashboard's Settings, and `allowed_domains` the same way.
+
+### Agent frameworks in one line (optional)
+
+`haltdog.adapters` puts an agent built with a framework behind Haltdog. `base_url()` gives the address for the
+framework's model client, with the agent and its client project in it (no headers needed); `guard_tools()` makes
+its tools check each call with the hook's rules before they run. A refused call returns Haltdog's reason as the
+tool's result, so the model reads why (`on_block="raise"` raises `haltdog.adapters.Blocked` instead). No framework
+is a dependency.
+
+```python
+from haltdog import adapters
+
+# OpenAI Agents SDK: Haltdog becomes the default client for every agent
+adapters.openai_agents(agent="Support bot", project="acme")
+agent = Agent(name="Support bot", tools=adapters.guard_tools([refund, lookup]))
+
+# LangChain / LangGraph
+llm = ChatOpenAI(model="gpt-4.1", base_url=adapters.base_url("openai", agent="Researcher"))
+graph.invoke(inputs, config={"callbacks": [adapters.langchain_callback()]})
+
+# CrewAI
+llm = LLM(model="anthropic/claude-sonnet-4-5", base_url=adapters.base_url("anthropic", agent="Crew"))
+
+# AutoGen
+client = OpenAIChatCompletionClient(model="gpt-4.1", base_url=adapters.base_url("openai", agent="Coder"))
+AssistantAgent("coder", model_client=client, tools=adapters.guard_tools([run_shell]))
+
+# Claude Agent SDK
+ClaudeAgentOptions(hooks=adapters.claude_agent_hooks(), env=adapters.claude_agent_env(agent="Release bot"))
+
+# any tool function
+@adapters.guard
+def run_shell(command: str) -> str: ...
+```
+
+Vercel AI SDK (TypeScript), from the npm package:
+
+```js
+import { createOpenAI } from "@ai-sdk/openai";
+import { haltdogBaseURL } from "haltdog/ai-sdk";
+const openai = createOpenAI({ baseURL: haltdogBaseURL("openai", { agent: "Support bot", project: "acme" }) });
+```
+
+### Local MCP servers: `haltdog wrap --mcp` (optional)
+
+Put `haltdog wrap --mcp` in front of a local (stdio) MCP server's command, and every `tools/call` is checked by
+the same guard as the hook before the server sees it. A refused call is answered as a tool error, so the model
+reads why and the server never runs it; one that needs a person is refused too, saying so, because a server cannot
+ask you mid-call. Everything else passes through unchanged. In Claude Desktop, Cursor, Windsurf or VS Code:
+
+```json
+{"mcpServers": {"github": {"command": "haltdog",
+  "args": ["wrap", "--mcp", "--name", "github", "--", "npx", "-y", "@modelcontextprotocol/server-github"]}}}
+```
+
+`haltdog wrap --mcp --name github --print-config -- <command>` prints that entry. Tools in `guarded_tools` match as
+`mcp__<name>__<tool>`; Watch only records what would have been refused and lets it through.
+
+### Coming from LangSmith, Langfuse, Helicone or LiteLLM
+
+```
+haltdog migrate --from helicone            # what changes, file by file
+haltdog migrate --from helicone --write    # make the address and header changes (originals kept; --undo)
+```
+
+It reads the project's code, `.env` files and configs, says what Haltdog does in place of each setting, changes
+Helicone's addresses and headers for you, turns a LiteLLM config's providers, budget and fallbacks into
+`haltdog.yaml` settings, and puts a LangSmith project name in `.haltdog.json`. Keys are never copied or shown.
+Guides: [Helicone](docs/migrate/helicone.md), [LangSmith](docs/migrate/langsmith.md),
+[Langfuse](docs/migrate/langfuse.md), [LiteLLM](docs/migrate/litellm.md).
 
 ### OpenTelemetry (optional)
 
@@ -281,6 +384,11 @@ an API Gateway or Lambda URL) is not that service itself, so list yours.
 
 Storage is SQLite in `~/.haltdog/` by default. For Postgres:
 `uv sync --extra postgres` and `HALTDOG_DATABASE_URL=postgresql+asyncpg://user:pass@host/haltdog`.
+`postgres://` and `postgresql://` addresses as hosts give them (Neon, Supabase, Heroku) work too. To move an
+existing Haltdog from its SQLite file to Postgres, keeping every record and the audit chain:
+`haltdog db migrate sqlite-to-postgres --to postgres://user:pass@host/haltdog` copies every table into an empty
+database, checks the audit chain before and after (same records, same last hash), and only reads the source.
+Then set `database_url` and restart.
 
 ## Haltdog Pro
 
@@ -299,8 +407,8 @@ stays free.
 - History is kept until you choose otherwise: Settings > Data > Keep task history (or `HALTDOG_RETENTION_DAYS=30`)
   deletes older finished tasks. Daily totals and the audit log stay.
 - Report cards are de-identified: no prompts, paths, commands or agent names unless you opt in.
-- No telemetry, no update checks. Haltdog contacts nothing but your providers and alert channels, and haltdog.com
-  only when you ask it to install Haltdog Pro.
+- No telemetry, no automatic update checks. Haltdog contacts nothing but your providers and alert channels, and only
+  when you ask it to: pypi.org for a newer version, haltdog.com to install Haltdog Pro.
 - The dashboard has no login on this computer: it trusts whoever can reach it, so it listens on 127.0.0.1 by
   default; with `--lan`, other computers need the password from Settings > Other computers. Web pages
   cannot use it through your browser: requests from other sites and DNS-rebinding host names are refused (set

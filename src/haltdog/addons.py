@@ -18,6 +18,17 @@ A start hook gets the Watchdog. To tighten limits for a while (Pro's night mode)
 for every call, so it must be quick; an exception in one leaves the limits as they were. Haltdog keeps only
 what tightens: a budget that would grow stays as it was and one set to 0 (which means no budget) becomes
 US$0.0001; an alert timeout that would grow, or become 0 (never), stays as it was.
+
+Three more lists on the Watchdog let an add-on add controls of its own. None can loosen one of Haltdog's:
+
+- ``wd.key_checks``: ``(provider, credentials) -> KeyUse | None``, asked before a call goes on. ``credentials`` are the
+  keys the client sent. A ``KeyUse`` refuses the call, or puts the provider's key in the place of the client's and
+  says which project and agent the call belongs to, whatever the client says. An exception refuses the call: a key
+  only the add-on knows must not go out to a provider.
+- ``wd.shared_budgets``: ``(ctx) -> [SharedBudget]``, daily budgets over several agents or projects this call counts
+  toward. ``wd.spend_listeners`` hear what each call cost: ``(ctx, usd)``. Calls on their way count too.
+- ``wd.approval_checks``: ``(approval) -> str``, asked when a person presses Allow once. A reason means that press is
+  not enough yet (a second person has to agree, say); "" lets it through. An exception counts as a reason.
 """
 
 from __future__ import annotations
@@ -35,7 +46,28 @@ from . import brand
 log = logging.getLogger(__name__)
 GROUP = f"{brand.SLUG}.addons"
 _KEY = re.compile(r"[a-z][a-z0-9-]{1,30}")
+_OPEN = re.compile(r"/api/v1/addons(?:/[a-z0-9][a-z0-9_-]*){2,6}")
 TAKEN: set[str] = set()  # Haltdog's own addresses; app.py fills it
+
+
+@dataclass(frozen=True)
+class KeyUse:
+    """What to do with a call that carries a key an add-on knows (``wd.key_checks``)."""
+
+    refuse: str = ""  # why the call is not sent; the agent reads it
+    provider_key: str = field(default="", repr=False)  # sent to the provider instead of what the client sent
+    project: str = ""
+    agent: str = ""
+
+
+@dataclass(frozen=True)
+class SharedBudget:
+    """A daily budget (UTC, or the day set in Settings) that several agents or projects spend from together."""
+
+    key: str  # the same key is the same budget
+    label: str  # how the refusal names it: "client Acme"
+    spent_usd: float
+    budget_usd: float
 
 
 @dataclass
@@ -47,6 +79,7 @@ class AddonContext:
     stop_hooks: list[Callable[[Any], Awaitable[None]]] = field(default_factory=list)
     pages: list[dict[str, str]] = field(default_factory=list)
     scripts: list[str] = field(default_factory=list)
+    open_paths: list[str] = field(default_factory=list)
 
     def add_page(self, key: str, label: str, icon: str = "card") -> None:
         """A dashboard page at ``/<key>`` in the sidebar; a script added with ``add_script`` draws it by setting
@@ -60,6 +93,14 @@ class AddonContext:
         if not url.startswith("/") or url.startswith("//"):
             raise ValueError("add-on scripts are served by Haltdog itself: give a path such as /pro/static/pro.js")
         self.scripts.append(url)
+
+    def add_open_path(self, path: str) -> None:
+        """An address of the add-on's own that takes a POST from another computer on the network, or from a browser
+        extension, with neither a sign-in nor Haltdog's API key. Haltdog lets every such call through to it, so the
+        add-on itself checks who is calling (by a team invite code, say)."""
+        if not _OPEN.fullmatch(path):
+            raise ValueError("an add-on can open only its own addresses, under /api/v1/addons/")
+        self.open_paths.append(path)
 
     def add_channel(self, factory: Callable[[Any], Any]) -> None:
         """``factory(wd)`` returns an alert channel (``name``, ``async send(alert) -> (ok, detail)``, and optionally
@@ -117,7 +158,8 @@ def load(ctx: AddonContext, env: dict[str, str] | None = None) -> list[Loaded]:
             item = Loaded(str(getattr(obj, "name", name)), str(getattr(obj, "version", "")), obj)
             setup = getattr(obj, "setup", None)
             if callable(setup):
-                lists = (ctx.channel_factories, ctx.start_hooks, ctx.stop_hooks, ctx.pages, ctx.scripts)
+                lists = (ctx.channel_factories, ctx.start_hooks, ctx.stop_hooks, ctx.pages, ctx.scripts,
+                         ctx.open_paths)
                 before = [len(x) for x in lists]
                 try:
                     setup(ctx)

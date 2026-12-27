@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "haltdog"
-version = "0.3.2"
+version = "0.5.0"
 description = "Haltdog: the sleep-safe kill switch for AI agents. Local-first watchdog that stops runaway loops and token burns."
 readme = "README.md"
 license = "Apache-2.0"
@@ -28,6 +28,9 @@ dependencies = [
     "sqlalchemy[asyncio]>=2.0.30,<3",
     "aiosqlite>=0.20,<1",
     "jinja2>=3.1,<4",
+    "truststore>=0.10,<1",
+    # Codex compresses its calls; Python 3.14 does this by itself, and 32-bit Linux would have to compile it
+    "zstandard>=0.22,<1 ; python_full_version < '3.14' and platform_machine != 'armv7l' and platform_machine != 'i686'",
 ]
 
 [project.urls]

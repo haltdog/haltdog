@@ -122,20 +122,22 @@ def lan_addresses() -> list[str]:
     return found
 
 
-def login_page(error: str = "", nxt: str = "/") -> str:
+def login_page(error: str = "", nxt: str = "/", lang: str = "en") -> str:
     from html import escape
 
     from . import brand
-    msg = f'<p class="err">{escape(error)}</p>' if error else ""
-    return f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{brand.NAME} · Sign in</title><style>
+    from .lang import words
+    msg = f'<p class="err">{escape(words(error, lang))}</p>' if error else ""
+    ask = words(f"Enter the password shown in Settings on the computer {brand.NAME} runs on.", lang)
+    return f"""<!doctype html><html lang="{lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{brand.NAME} · {words("Sign in", lang)}</title><style>
 body{{margin:0;min-height:100vh;display:grid;place-items:center;background:#F4F6FA;font:16px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:#1B2433}}
 form{{background:#fff;border:1px solid #E3E8F0;border-radius:20px;padding:32px;width:min(360px,90vw);box-shadow:0 8px 30px rgba(20,30,50,.08)}}
 h1{{font-size:22px;margin:0 0 6px}}p{{color:#5B6577;margin:0 0 18px;line-height:1.45}}
 input{{width:100%;box-sizing:border-box;font:inherit;padding:12px 14px;border:1px solid #CBD3E0;border-radius:12px;margin-bottom:14px}}
 button{{width:100%;font:inherit;font-weight:600;padding:12px;border:0;border-radius:12px;background:#1B2433;color:#fff;cursor:pointer}}
 .err{{color:#C4271D}}</style></head><body><form method="post" action="/login">
-<h1>{brand.NAME}</h1><p>Enter the password shown in Settings on the computer {brand.NAME} runs on.</p>{msg}
+<h1>{brand.NAME}</h1><p>{ask}</p>{msg}
 <input type="hidden" name="next" value="{escape(nxt)}">
-<input name="password" type="password" autocomplete="current-password" placeholder="xxxx-xxxx-xxxx" autofocus required aria-label="Password">
-<button type="submit">Sign in</button></form></body></html>"""
+<input name="password" type="password" autocomplete="current-password" placeholder="xxxx-xxxx-xxxx" autofocus required aria-label="{words("Password", lang)}">
+<button type="submit">{words("Sign in", lang)}</button></form></body></html>"""

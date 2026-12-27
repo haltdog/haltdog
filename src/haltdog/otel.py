@@ -33,7 +33,7 @@ from urllib.parse import unquote, urlparse
 
 import httpx
 
-from . import __version__
+from . import __version__, net
 
 log = logging.getLogger("haltdog.otel")
 
@@ -192,7 +192,7 @@ class OtlpExporter:
         self.protocol = protocol
         self.headers = {**{k: v for k, v in headers.items() if k.lower() != "content-type"},
                         "content-type": "application/x-protobuf" if protocol == "http/protobuf" else "application/json"}
-        self.client = client or httpx.AsyncClient(timeout=5.0)
+        self.client = client or net.client(timeout=5.0)
         self._owns_client = client is None
         self.service_name = service_name
         self.interval_s = interval_s

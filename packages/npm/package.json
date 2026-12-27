@@ -1,6 +1,6 @@
 {
   "name": "haltdog",
-  "version": "0.3.2",
+  "version": "0.5.0",
   "description": "Haltdog: the sleep-safe kill switch for AI agents. Runs the Haltdog watchdog with npx, no manual Python install.",
   "keywords": ["ai-agents", "llm", "kill-switch", "guardrails", "claude-code", "proxy", "observability"],
   "homepage": "https://haltdog.com",
@@ -9,6 +9,7 @@
   "license": "Apache-2.0",
   "author": "LEAF GLOW PTY LTD",
   "bin": { "haltdog": "bin/haltdog.js" },
-  "files": ["bin/haltdog.js"],
+  "files": ["bin/haltdog.js", "lib/ai-sdk.js", "lib/uv.js"],
+  "exports": { "./ai-sdk": "./lib/ai-sdk.js", "./package.json": "./package.json" },
   "engines": { "node": ">=18" }
 }
