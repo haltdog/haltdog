@@ -603,7 +603,16 @@ class Forwarder:
         try:
             info = parse_request(provider.protocol, "/" + path, query, body)
             kind = info.kind
-            if info.kind == "other" and request.method == "POST":
+            # AUD-32: whatever the method, a call with a body can carry a prompt, so it is checked like a POST. One
+            # without a body only reads (GET), or changes something at the provider (DELETE), which a pause holds.
+            sends = request.method == "POST" or bool(body)
+            if not sends and request.method not in ("GET", "HEAD", "OPTIONS"):
+                other = self.wd.prepare(provider_name, protocol, info, request.headers,
+                                        client=request.client.host if request.client else "")
+                block = self.wd.pause_block(other)
+                if block:
+                    return await self._refuse(other, block, body, query)
+            if info.kind == "other" and sends:
                 # Embeddings, images, audio, batches, legacy completions: paid like chat, so a pause, a spent
                 # budget and the personal-ID guard hold here too. They are passed through unrecorded.
                 other = self.wd.prepare(provider_name, protocol, info, request.headers,
@@ -616,7 +625,7 @@ class Forwarder:
                     body, block = await self.wd.pseudonymise(other, body)
                     if block:
                         return await self._refuse(other, block, body, query)
-            if info.kind != "other" and request.method == "POST":
+            if info.kind != "other" and sends:
                 ctx = self.wd.prepare(provider_name, protocol, info, request.headers,
                                       client=request.client.host if request.client else "")
                 ctx.raw_body = body

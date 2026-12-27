@@ -609,6 +609,34 @@ def _protected_ref(ref: str) -> bool:
     return ref in _PROTECTED or ref.startswith("release/")
 
 
+def _unnamed_push(tokens: list[str]) -> bool:
+    """`git push -f`, `git push -f origin`, `git push -f origin HEAD`: a plain force push that does not say which
+    branch it overwrites (AUD-35). --force-with-lease refuses to overwrite work it has not seen, so it is let through."""
+    if any(t in ("--tags", "--dry-run", "--help", "--delete", "--all", "--branches", "--mirror") for t in tokens):
+        return False
+    flags = {c for t in tokens if t[:1] == "-" and t[1:2] != "-" for c in t[1:]}
+    if flags & {"n", "d", "h"}:  # a dry run, a delete, help
+        return False
+    if "f" not in flags and not {"--force", "+HEAD", "+@"} & set(tokens):
+        return False
+    words, skip = [], False
+    for t in tokens:
+        if skip:
+            skip = False
+        elif t in ("-o", "--push-option", "--repo", "--receive-pack", "--exec"):
+            skip = True
+        elif t[:1] != "-" and not re.match(r"\d*[<>]", t):
+            words.append(t.strip("'\"()`"))
+    here = {"HEAD", "@", "$(git", ""}  # the branch it stands on, also asked from git: $(git branch --show-current)
+    return not words[1:] or any(w.lstrip("+") in here for w in words[1:])
+
+
+def _pushes_unnamed(cmd: str) -> bool:
+    if "git" not in cmd:
+        return False
+    return any(_unnamed_push(seg[m.end():].split()) for seg in re.split(_SEG, cmd) for m in [_GIT_PUSH.search(seg)] if m)
+
+
 def _git_problems(cmd: str) -> list[str]:
     """Force pushes and deletes of protected branches, and git clean -fdx, read token by token (linear)."""
     out: list[str] = []
@@ -621,7 +649,7 @@ def _git_problems(cmd: str) -> list[str]:
             refs = [t for t in tokens if not t.startswith("-")][1:]  # the first word is the remote
             force = any(t == "--force" or t.startswith("--force-with-lease") or (
                 t.startswith("-") and not t.startswith("--") and "f" in t[1:]) for t in tokens)  # -f, -uf, -fu
-            if force and "--all" in tokens:
+            if force and ("--all" in tokens or "--branches" in tokens):
                 out.append("force-pushes every branch, protected ones included")
             if "--mirror" in tokens:
                 out.append("mirrors every branch to the remote, overwriting or deleting what is there")
@@ -1658,7 +1686,7 @@ def calls_model_directly(cmd: str) -> bool:
 # Haltdog's own routes that change it (any host: it may run on another machine of the network). AUD-28: at an address
 # that is Haltdog's (its usual port, its name, or one setup wrote down) every /api/v1/ path counts, new ones too; at any
 # other only the paths another program is unlikely to have.
-_HD_API = re.compile(r"(?i)/api/v1/(?:sessions/[^/\s\"']{1,200}/(?:resume|pause)|agents/[^/\s\"']{1,200}/(?:config|pause|resume)"
+_HD_API = re.compile(r"(?i)/api/v1/(?:sessions/[^/\s\"']{1,200}/(?:resume|pause)|agents/[^/\s\"']{1,200}/(?:config|pause|resume|instruction)"
                      r"|rules/|mode\b|panic\b|settings\b|projects/|approvals/|signals/[^/\s\"']{1,200}/feedback"
                      r"|lan/password\b|pro/install\b|machines/|unlock-link\b|session/unlock\b"
                      r"|connections/(?:connect|test)\b|selfcheck\b|updates/(?:check|install)\b|addons/|demo/start\b"
@@ -1666,19 +1694,21 @@ _HD_API = re.compile(r"(?i)/api/v1/(?:sessions/[^/\s\"']{1,200}/(?:resume|pause)
 _HD_ANY = re.compile(r"(?i)(?:https?://)?([^\s\"'/<>()=]{1,200})/+api/+v1/+(?!hello\b)")
 
 
-def _own_ports() -> set[str]:
-    """The ports of the addresses `haltdog setup` or `join` wrote down, besides the usual one."""
-    ports = {"8787"}
+def _own_places() -> set[str]:
+    """The ports, and the hosts of addresses without one, that `haltdog setup` or `join` wrote down, besides the
+    usual port."""
+    places = {"8787"}
     for folder in [str(Path.home() / ".haltdog"), *_KEY_DIRS]:
         try:
             rows = json.loads((Path(folder) / "wired.json").read_text(encoding="utf-8"))
         except (OSError, ValueError, RuntimeError):
             continue
         for row in rows if isinstance(rows, list) else []:
-            m = re.search(r":(\d{2,5})(?:/|$)", str(row.get("base") or "")) if isinstance(row, dict) else None
+            m = re.match(r"https?://([^/:\s]+)(?::(\d{2,5}))?(?:/|$)", str(row.get("base") or ""), re.I) \
+                if isinstance(row, dict) else None
             if m:
-                ports.add(m.group(1))
-    return ports
+                places.add(m.group(2) or m.group(1).lower())
+    return places
 
 
 def _names_api(text: str) -> bool:
@@ -1688,8 +1718,8 @@ def _names_api(text: str) -> bool:
     hosts = [m.group(1).lower() for m in _HD_ANY.finditer(text)]
     if any("haltdog" in h for h in hosts):
         return True
-    ports = {h.rsplit(":", 1)[-1] for h in hosts if ":" in h}
-    return bool(ports) and bool(ports & _own_ports())
+    places = {h.rsplit("@", 1)[-1].rsplit(":", 1)[-1] for h in hosts}  # the port, or the host when there is none
+    return bool(places) and bool(places & _own_places())
 
 
 # Reading Haltdog's whole record, or a link that unlocks its dashboard for changes (D4B1-P1-13, D4B1-P0-01): from an
@@ -2089,7 +2119,14 @@ def _built(cmd: str) -> str:
 
 def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = None,
                     private_ok: list[str] | set[str] | None = None) -> list[Finding]:
-    """``private_ok``: the private folders agents may read (Settings), ``*`` for all of them."""
+    """``private_ok``: the private folders agents may read (Settings), ``*`` for all of them. What a call does with a
+    key (sends it away, deletes it) is told before the fact that it reads one (X11)."""
+    found = _all_findings(name, args, allowed_domains=allowed_domains, private_ok=private_ok)
+    return sorted(found, key=lambda f: f.rule_id == "X11")
+
+
+def _all_findings(name: str, args: Any, *, allowed_domains: set[str] | None = None,
+                  private_ok: list[str] | set[str] | None = None) -> list[Finding]:
     if is_file_edit(name) or codex_patch(args) is not None:
         edited = _guard_edit(name, args) or _edit_overreach(args)
         return [edited] if edited else []
@@ -2192,6 +2229,9 @@ def _check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None =
             add("X04", "vcs", why[0].upper() + why[1:], cmd)
     for why in _git_problems(cmd):
         add("X04", "vcs", why[0].upper() + why[1:], cmd)
+    if not any(f.category == "vcs" for f in found) and _pushes_unnamed(cmd):  # it may be a branch of your own: ask
+        found.append(Finding("X04", "vcs", "Force-pushes without naming the branch, which can be a protected one",
+                             cmd[:300], ask=True))
 
     # cloud and infrastructure
     for rx, why in _INFRA_PATTERNS:

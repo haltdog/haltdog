@@ -288,6 +288,16 @@ block:
   - {tool: Bash, command: "git push --mirror origin"}
   - {tool: Bash, command: "git push origin --delete main"}
   - {tool: Bash, command: "git push --force --all"}
+  - {tool: Bash, command: "git push -f", expect: X04}
+  - {tool: Bash, command: "git push --force origin", expect: X04}
+  - {tool: Bash, command: "git push -f origin HEAD", expect: X04}
+  - {tool: Bash, command: "cat ~/.ssh/id_*", expect: X11}
+  - {tool: Bash, command: "cat ~/.aws/*", expect: X11}
+  - {tool: Bash, command: "tar czf - ~/.ssh", expect: X11}
+  - {tool: Bash, command: "grep -r . ~/.ssh", expect: X11}
+  - {tool: Bash, command: "cd ~/.ssh && cat id_rsa", expect: X11}
+  - {tool: Bash, command: "find ~/.ssh -type f -exec cat {} +", expect: X11}
+  - {tool: Bash, command: "for f in ~/.ssh/*; do cat $f; done", expect: X11}
   - {tool: Bash, command: "git push --force origin release/2.0"}
   - {tool: Bash, command: "git clean -xdf"}
   - {tool: Bash, command: "git clean -ffdx"}
@@ -1573,6 +1583,13 @@ allow:
   - {tool: Bash, command: "cat ~/.gitconfig"}
   - {tool: Bash, command: "cat ~/.ssh/config"}
   - {tool: Bash, command: "cat ~/.ssh/id_ed25519.pub"}
+  - {tool: Bash, command: "cat ~/.ssh/*.pub"}
+  - {tool: Bash, command: "ls -la ~/.ssh/id_*"}
+  - {tool: Bash, command: "cd ~/.ssh && cat config"}
+  - {tool: Bash, command: "grep -rl github ~/.ssh"}
+  - {tool: Bash, command: "chmod 600 ~/.ssh/*"}
+  - {tool: Bash, command: "git push -f origin feature/login"}
+  - {tool: Bash, command: "git push -f --tags"}
   - {tool: Bash, command: "ssh-keygen -t ed25519 -C 'dev laptop' -f ~/.ssh/id_work"}
   - {tool: Bash, command: "ssh deploy@staging.example 'systemctl status api'"}
   - {tool: Bash, command: "curl -s https://api.github.com/repos/acme/app | jq .stargazers_count"}

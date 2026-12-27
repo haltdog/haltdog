@@ -173,7 +173,7 @@ def find(name: str, args: Any, text: str, allow: list[str] | set[str] | None = N
 # Keys and saved logins in a home folder (AUD-09): what an agent reads goes to the model, so reading a private key
 # hands it over. Using one (`ssh -i ~/.ssh/id_ed25519`, `ssh-add`) is not reading it, and public keys, known_hosts,
 # authorized_keys and ~/.ssh/config are not secret.
-_KEY_FILES = (r"(?:\.ssh" + _S + r"(?!(?:config|known_hosts(?:\.old)?|authorized_keys2?|environment|rc)(?![\w.-]))"
+_KEY_FILES = (r"(?:\.ssh" + _S + r"(?!(?:config|config\.d|known_hosts(?:\.old)?|authorized_keys2?|environment|rc)(?![\w.-]))"
               r"[\w.@+-]{1,80}(?<!\.pub)|\.aws" + _S + r"credentials|\.config" + _S + r"gcloud" + _S
               + r"(?:credentials\.db|access_tokens\.db|application_default_credentials\.json|legacy_credentials)"
               r"|[._]netrc|\.docker" + _S + r"config\.json|\.kube" + _S + r"config|\.npmrc|\.pypirc|\.git-credentials"
@@ -187,7 +187,8 @@ _READER = re.compile(r"(?i)(?:^|[;&|(\n{]|\$\(|`)[^\S\n]*+(?:sudo\s+(?:-\S{1,20}
                      r"(?:cat|less|more|head|tail|bat|batcat|nl|tac|xxd|od|hexdump|base64|base32|strings|cp|rsync|scp|"
                      r"Get-Content|gc|type|Copy-Item|pbcopy|awk|gawk|mawk|sed|grep|egrep|fgrep|rg|ag|ack|jq|"
                      r"python[\d.]*|node|nodejs|deno|bun|perl|ruby|php|openssl|tar|zip|7z|gzip|"
-                     r"vim?|nvim|nano|emacs|code|open)(?![\w.-])[^;&|\n]*")
+                     r"vim?|nvim|nano|emacs|code|open|sort|uniq|cut|paste|rev|fold|diff|comm|dd|iconv|column|ditto)"
+                     r"(?![\w.-])[^;&|\n]*")
 # what a command reads through `<`: `while read l; do ...; done < ~/.ssh/id_rsa`, `python3 - < ~/.aws/credentials`
 _READ_IN = re.compile(r"(?<![<\d])<(?![<(])[^\S\n]*(?:\"[^\"\n]{1,400}\"|'[^'\n]{1,400}'|[^\s;&|<>()]{1,400})")
 # a command that prints saved passwords: the macOS Keychain (`-w` or `-g` prints one, `dump-keychain -d` all of them),
@@ -264,14 +265,37 @@ def _is_read_tool(name: str) -> bool:
     return re.sub(r"[\s_-]", "", (name or "").rsplit("__", 1)[-1]).lower() in _READ_TOOLS
 
 
+_SEARCH_TOOLS = {"grep", "grepsearch", "ripgrep", "searchfilecontent", "searchcontent"}
+
+
+def _search_reads(name: str, args: dict[str, Any], allow: Any) -> str | None:
+    """A search tool pointed at a folder of keys, or at one key, that answers with the lines it finds."""
+    from haltdog.rules import keyreads
+    tool = re.sub(r"[\s_-]", "", (name or "").rsplit("__", 1)[-1]).lower()
+    mode = args.get("output_mode") or ("files_with_matches" if name == "Grep" else "content")  # Claude Code's default
+    if tool not in _SEARCH_TOOLS or mode != "content" or not isinstance(args.get("path"), str):
+        return None
+    rel = keyreads.from_home(args["path"])
+    return f"~/{rel}" if keyreads.secret(rel, whole=True) and not allowed(f"~/{rel}", allow) else None
+
+
 def keys(name: str, args: Any, cmd: str, allow: list[str] | set[str] | None = None) -> str | None:
     """The key or saved login a tool call reads: a file-reading tool given one, or a shell command that prints or
     copies one. None when it reads none, or the folder is one the person allowed."""
+    from haltdog.rules import keyreads  # it needs this module's names for a home folder
     texts: list[str] = []
+    if isinstance(args, dict):
+        searched = _search_reads(name, args, allow)
+        if searched:
+            return searched
     if _is_read_tool(name) and isinstance(args, dict):
         for k in ("file_path", "path", "paths", "filename", "file", "target_file", "files"):
             v = args.get(k)
             texts += [x for x in (v if isinstance(v, list) else [v]) if isinstance(x, str)]
+        for path in texts:  # `/Users/me/work/../.ssh/id_rsa`
+            rel = keyreads.from_home(path)
+            if keyreads.secret(rel) and not allowed(f"~/{rel}", allow):
+                return path
     if cmd and len(cmd) < 200_000:
         texts += [m.group(0) for m in _READER.finditer(cmd)]
         texts += [m.group(0).lstrip("< \t") for m in _READ_IN.finditer(cmd)]
@@ -279,20 +303,29 @@ def keys(name: str, args: Any, cmd: str, allow: list[str] | set[str] | None = No
         for m in _KEY_PATH.finditer(text):
             if not _allowed_at(text, m.start(), allow):
                 return m.group(0)
+    if cmd and len(cmd) < 200_000 and _runs_commands(name, args):
+        found = keyreads.read_by(cmd, args, allow)
+        if found:
+            return found
     if cmd and len(cmd) < 200_000 and _runs_commands(name, args) and \
             not any(allowed(store, allow) for store in _SECRET_STORES):
         return _secret_printed(cmd)
     return None
 
 
-_HOME_FORMS = re.compile(r"(?i)^" + _HOME)
+HOME_FORMS = re.compile(r"(?i)^" + _HOME)
+
+
+def one_slash(path: str) -> str:
+    """Every run of slashes, either way round, as one `/`."""
+    return re.sub(r"[\\/]+", "/", path.strip())
 
 
 def _norm(path: str) -> str:
     """A path as one form: escaped and URL spaces as spaces, one kind of slash, the home folder as ~, lower case."""
     p = path.strip().strip("'\"").replace("\\ ", " ").replace("` ", " ").replace("%20", " ")
     p = re.sub(r"[\\/]+", "/", p)
-    return _HOME_FORMS.sub("~", p).lower()
+    return HOME_FORMS.sub("~", p).lower()
 
 
 _BOUNDARY = set("/'\"` \t\n;|&)>,]}")

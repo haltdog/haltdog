@@ -385,7 +385,7 @@ class Watchdog:
                 self.paused_actors[a["id"]] = PauseInfo(a.get("pause_reason") or "paused", "restore", None, now_ms())
             if a.get("machine") and a["machine"] in self.machines:
                 self.actor_machine[a["id"]] = a["machine"]
-        for s in await self.repo.list_sessions(status="paused", limit=500):
+        for s in await self.repo.paused_sessions():
             self.paused_sessions[s["id"]] = PauseInfo((s.get("meta") or {}).get("pause_reason", "paused"),
                                                       "restore", None, s["last_ms"])
         for s in await self.repo.list_sessions(since_ms=now_ms() - 86_400_000, limit=1000):
