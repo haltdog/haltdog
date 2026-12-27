@@ -16,6 +16,9 @@ others). It copies each settings file before changing it, lists what it changed,
 Then start a new session in your agent. Sessions that were already open keep going around Haltdog until you restart
 them.
 
+Don't want it to start at login? Use `npx haltdog setup --no-service`, and start it yourself with `npx haltdog run`. Keep
+it running while your agents work: they are pointed at it, so their calls fail when it is off.
+
 ## 2. See the first stop
 
 ```bash
