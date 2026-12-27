@@ -23,6 +23,19 @@
 - **Every paused task stays paused after a restart (AUD-34).** Only the 500 most recent were loaded.
 - **A plain force push that doesn't name its branch is asked about (X04, AUD-35):** `git push -f`, `git push -f origin
   HEAD`. It can be main. `--force-with-lease`, or a named branch of your own, goes on.
+- **A cloud computer asked for its own keys is asked about (X13).** A web page can talk an agent into fetching
+  169.254.169.254, which hands out the machine's own keys. Any spelling counts, in a fetch tool or a command; the instance
+  id, zone and other harmless facts stay free. A public address that redirects there can't be seen from the call.
+- **An argument that turns a tool's safety check off is asked about (X13):** `allow_private_hosts`, `disable_sandbox`,
+  `dangerously_skip_...`. Letting private addresses through is fine when the call is for your own computer or network.
+- **Skills that hide a program are stopped (X04).** About 10,000 published skills had a helper that unpacks a program from
+  a long line of text and runs it. When the hook sees a skill's file being run, the skill's files are read first.
+- **More ways to run code nobody has seen (X04):** what `powershell -EncodedCommand` says is decoded and checked, `mshta`,
+  `regsvr32` and `rundll32` with a web address and `exec`/`eval` of a download are refused, and a program fetched with
+  `certutil` or `bitsadmin` and then run is asked about. A file downloaded and run within half an hour of reading a
+  skill is asked about; without a skill, installers run as before.
+- **One message to more than 30 people counts as a flood (W09), writing to or ringing the police asks first (X12)**, and
+  so do more posting tools (`post_to_page`, `share` on a social network's server).
 - **The Haltdog a computer joined is known without a port in its address too**, and the go-ahead for a held instruction
   is asked about on any host (AUD-28).
 
@@ -32,6 +45,8 @@
   `haltdog setup --undo`, and a slip like `haltdog setpu` to `haltdog setup`.
 - **`haltdog doctor` ends with the one thing to do next.** `--strict` gives scripts an exit code: 2 for a problem, 1 for
   only warnings, 0 for neither (without it nothing changes). `--json` marks that check with `next_step`.
+- **`haltdog doctor` looks at skills and tool servers.** It names a skill that hides a program or asks to be run as soon as
+  it is installed, and an MCP server reached over plain http on another computer or listening on every network.
 - **Plan page: "I have a license key"** in the message that checkout opens soon goes to the field for it.
 
 ### Fixed

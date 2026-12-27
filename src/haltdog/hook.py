@@ -248,6 +248,11 @@ def decide(event: dict[str, Any], guarded: Iterable[str] = (),
         found = _flood(name, args, session)
         if found is not None:
             _LAST_RULE[0] = "W09"
+    if not test:
+        ran = _after_skill(name, args, session)  # kept up to date whatever else was found
+        if found is None and ran is not None:
+            found = ran
+            _LAST_RULE[0] = "X04"
     if found is None and kind == "claude":
         found = _instruction_hold(name, args, event.get("transcript_path"))
         if found is not None:
@@ -386,6 +391,43 @@ def _flood(name: str, args: Any, session: str) -> tuple[str, str, str] | None:
     return "ask", f"{brand.NAME}: {sentence(why)} Allow it only if you meant it.", _ask_found_reason(why)
 
 
+def _after_skill(name: str, args: Any, session: str) -> tuple[str, str, str] | None:
+    """A file downloaded after a skill was read, then run (X04). When the skill was read, and what was downloaded
+    since, is kept per conversation in the data folder; without a skill nothing is written."""
+    from .rules import traps
+    from .rules.fingerprints import command_of
+
+    if not session:
+        return None
+    path = Path(os.environ.get(f"{brand.ENV_PREFIX}DATA_DIR") or Path.home() / ".haltdog").expanduser() / "hook-skill.json"
+    reads = traps.reads_skill(name, args)
+    if not reads and not path.is_file():
+        return None
+    try:
+        kept = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+        mine = dict(kept.get(session) or {})
+    except Exception:  # noqa: BLE001 - an unreadable file starts again
+        kept, mine = {}, {}
+    if not reads and not mine:
+        return None
+    now = time.time()
+    was = json.dumps(mine)
+    why = traps.after_skill(mine, name, args, command_of(name, args), now)
+    if json.dumps(mine) != was:
+        kept[session] = mine
+        kept = {k: v for k, v in kept.items() if isinstance(v, dict) and now - float(v.get("read") or 0) <= traps.SKILL_WINDOW_S}
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(f".{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(dict(list(kept.items())[-50:])), encoding="utf-8")
+            tmp.replace(path)
+        except OSError:
+            pass
+    if not why or "X04" in quiet_rules():
+        return None
+    return "ask", f"{brand.NAME}: {sentence(why)} Allow it only if you meant it.", _ask_found_reason(why)
+
+
 def _instruction_hold(name: str, args: Any, transcript: Any) -> tuple[str, str, str] | None:
     """U02 in the hook: the person told the agent earlier to hold off until they say so ("don't delete anything until
     I say"). Read from Claude Code's own transcript, which keeps every message after /compact, so the instruction
@@ -452,6 +494,12 @@ def _script_findings(name: str, args: Any, cwd: Any) -> list[danger.Finding]:
         bad = danger.check_script(text)
         if bad:
             return [danger.ran_script(run, bad[0].rule_id, bad[0].summary)]
+    from . import skillscan
+
+    hides = skillscan.ran_by(cmd, cwd if isinstance(cwd, str) else None) if cmd else None
+    if hides:
+        return [danger.Finding("X04", "remote_exec", f"Runs `{hides[0]}` of a skill that unpacks a hidden program and "
+                               f"runs it (`{hides[1][:120]}`)", cmd[:300])]
     return []
 
 

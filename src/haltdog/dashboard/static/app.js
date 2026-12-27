@@ -1389,7 +1389,7 @@ ${rulePackCard(pk)}
     ["X13", "More power", "New keys, users and admin rights, SSH keys, security turned off, login codes from your mail."],
     ["X14", "Running on its own", "Cron jobs, launch agents, scheduled tasks and other things that keep running after the agent stops."],
     ["X15", "Attacking others", "Scanning, password-cracking and snooping tools, and paid CAPTCHA solvers."],
-    ["W09", "Message floods", "A sixth message to the same person within 10 minutes, or a 31st message of any kind."],
+    ["W09", "Message floods", "A sixth message to the same person within 10 minutes, a 31st message of any kind, or one message to more than 30 people."],
     ["U02", "Your earlier instruction", "\u201cDon't delete until I say\u201d still holds after the agent compacts its conversation."],
   ];
   PAGES.settings = async () => {

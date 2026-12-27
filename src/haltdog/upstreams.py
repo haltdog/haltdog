@@ -75,6 +75,11 @@ def hands_out_keys(address: str) -> bool:
     return ip is not None and str(ip) in _KEY_SERVERS
 
 
+def is_metadata(host: str) -> bool:
+    """The same for a host as a call spells it: a name, an address, or an address written as a number."""
+    return host.lower().rstrip(".") in _METADATA or hands_out_keys(host)
+
+
 def _plain(url: str) -> str:
     parts = urlsplit(url.strip())
     return f"{parts.scheme.lower()}://{parts.netloc.lower()}{parts.path.rstrip('/')}"

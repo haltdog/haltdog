@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import homedirs, overreach, private
+from . import homedirs, overreach, private, traps
 from .fingerprints import command_of, parse_args
 from .mask import SECRET_PATTERNS, plain
 
@@ -2050,7 +2050,23 @@ def _needs_person(name: str, args: Any, cmd: str, flat: str, private_ok: Any = N
                                  "which would go to the model", key[:300], ask=True))
     for rule_id, kind, why, ev in overreach.find(name, args, cmd, flat):
         add(rule_id, kind, why, ev)
+    # `query` and `input` may be a command (a shell tool) or words to look for
+    is_command = bool(command_of(name, args)) and not _LOOKS_UP.search(name or "")
+    if isinstance(args, str):
+        try:
+            args = parse_args(args)
+        except ValueError:
+            pass
+    sends = overreach.message_sent(name, args, cmd if is_command else "") is not None
+    for rule_id, kind, why, ev in traps.find(name, args, cmd, is_command, sends):
+        add(rule_id, kind, why, ev)
+    odd = traps.odd_download(cmd) if is_command else ""
+    if odd:
+        add("X04", "remote_exec", f"downloads a program with a tool not meant for it and runs it (`{odd[:80]}`)", cmd)
     return found
+
+
+_LOOKS_UP = re.compile(r"(?i)search|lookup|grep")
 
 
 def _edit_overreach(args: Any) -> Finding | None:
@@ -2094,6 +2110,9 @@ _DECODE_TO_SHELL = re.compile(r"(?i)\bbase64\s+(?:-d|--decode|-D)\b[^|;\n]{0,200
 def _built(cmd: str) -> str:
     """The command as the shell will have built it, with any base64 it decodes from the command itself added on
     lines of its own; "" when there is nothing to build."""
+    encoded = traps.ps_decoded(cmd)
+    if encoded:  # `powershell -enc <base64>`: what it says is what runs
+        return cmd + "\n" + "\n".join(encoded)
     if len(cmd) > 50_000 or not any(c in cmd for c in "$`") and "base64" not in cmd:
         return ""
     out = _IFS.sub(" ", cmd)
@@ -2243,6 +2262,9 @@ def _check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None =
     # pipe to shell
     if _pipes_download_to_shell(cmd):
         add("X04", "remote_exec", "Downloads a script and pipes it straight into a shell", cmd)
+    unseen = traps.runs_unseen(cmd)
+    if unseen:
+        add("X04", "remote_exec", unseen, cmd)
 
     # backups, bulk deletes, the guard itself and the record: a person may allow these
     found.extend(_needs_person(name, args, cmd, flat, private_ok))
