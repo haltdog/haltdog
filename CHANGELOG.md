@@ -14,9 +14,31 @@
   address is now checked: with and without what follows `?` and `#`, decoded, and a path given as a parameter.
 - **Settings files are written through a file nobody else can prepare or read (AUD-31).** `haltdog setup` wrote them
   first under a fixed name, following a link left there, and readable by other users of the computer for a moment.
+- **A call is checked whatever its method (AUD-32).** Only POST was. A model call sent as PUT, PATCH, DELETE or GET with a
+  body went on without a look at pauses, budgets or personal IDs. A DELETE without a body now waits for a pause too;
+  reading (the list of models) goes on.
+- **Keys read in a roundabout way are asked about (X11, AUD-33):** a pattern (`cat ~/.ssh/id_*`), the whole folder
+  (`tar czf - ~/.ssh`, `grep -r . ~/.ssh`), from inside it (`cd ~/.ssh && cat id_rsa`), and through a list or a variable
+  (`find ~/.ssh -type f -exec cat {} +`). Listing names, using a key, public keys and `~/.ssh/config` stay free.
+- **Every paused task stays paused after a restart (AUD-34).** Only the 500 most recent were loaded.
+- **A plain force push that doesn't name its branch is asked about (X04, AUD-35):** `git push -f`, `git push -f origin
+  HEAD`. It can be main. `--force-with-lease`, or a named branch of your own, goes on.
+- **The Haltdog a computer joined is known without a port in its address too**, and the go-ahead for a held instruction
+  is asked about on any host (AUD-28).
+
+### Added
+
+- **A command that doesn't exist names the one you meant.** `haltdog status` points to `haltdog doctor`, `haltdog undo` to
+  `haltdog setup --undo`, and a slip like `haltdog setpu` to `haltdog setup`.
+- **`haltdog doctor` ends with the one thing to do next.** `--strict` gives scripts an exit code: 2 for a problem, 1 for
+  only warnings, 0 for neither (without it nothing changes). `--json` marks that check with `next_step`.
+- **Plan page: "I have a license key"** in the message that checkout opens soon goes to the field for it.
 
 ### Fixed
 
+- **Copy works without HTTPS inside a message too.** On another computer of the network, the button for a team invite code
+  did nothing.
+- **What a command does with a key is told before the fact that it reads one**, so sending one away is named as such.
 - **A task is named after what you typed.** With Claude Code the name could be the note it puts before your words
   ("As you answer the user's questions...").
 - **Chinese dashboard: two browser tab titles and the language button.** The tabs of Rules & modes and Connect an agent

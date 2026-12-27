@@ -144,8 +144,15 @@
   }
   async function copy(text, label = "Copied") {
     try { await navigator.clipboard.writeText(text); return true; } catch (_) {
-      const ta = document.createElement("textarea"); ta.value = text; document.body.appendChild(ta); ta.select();
-      try { document.execCommand("copy"); return true; } catch (__) { toast("Copy failed. Select the text and copy it by hand."); return false; } finally { ta.remove(); }
+      // without HTTPS (another computer on the network) there is no clipboard API. An open dialog makes the rest of the
+      // page inert, so the text to copy goes inside it.
+      const ta = document.createElement("textarea"), box = $$("dialog[open]").pop() || document.body, was = document.activeElement;
+      ta.value = text; ta.style.cssText = "position:fixed;top:0;left:0;opacity:0"; box.appendChild(ta); ta.select();
+      let ok = false;
+      try { ok = document.execCommand("copy"); } catch (__) { /* refused */ }
+      ta.remove(); if (was && was.focus) was.focus();
+      if (!ok) toast("Copy failed. Select the text and copy it by hand.");
+      return ok;
     }
   }
   document.addEventListener("click", async (e) => {
@@ -1350,8 +1357,11 @@ ${rulePackCard(pk)}
       <div class="card" style="margin-top:8px"><h2>License key</h2><p class="muted" style="margin-top:6px">Paste the key shown after checkout. ${esc(window.HD.brand)} downloads Haltdog Pro from haltdog.com once, installs it next to itself and restarts. A monthly plan's key then fetches its next month from haltdog.com by itself, sending only the key (you can turn that off on the Pro page).</p>
         <div class="row nowrap" style="margin-top:16px"><input type="text" placeholder="HDPRO-…" aria-label="License key" id="lic" spellcheck="false" autocomplete="off"><button class="btn quiet" type="button" id="lic-btn">Turn on Pro</button></div>${addonRows}</div>`;
     $$("[data-bill]").forEach((b) => b.onclick = () => { billing = b.dataset.bill; render(); });
-    $("#founder-btn").onclick = () => infoBox("Checkout opens soon", yr ? `Pro · Founder · US${usd(pp.founder_year)} once for 12 months, no automatic renewal.` : `Pro · Founder · US${usd(pp.founder_month)} per month, locked for as long as you stay subscribed.`,
-      `<a class="btn" href="https://haltdog.com/#pricing" target="_blank" rel="noopener">Open haltdog.com</a>`);
+    $("#founder-btn").onclick = () => {
+      infoBox("Checkout opens soon", yr ? `Pro · Founder · US${usd(pp.founder_year)} once for 12 months, no automatic renewal.` : `Pro · Founder · US${usd(pp.founder_month)} per month, locked for as long as you stay subscribed.`,
+        `<a class="btn" href="https://haltdog.com/#pricing" target="_blank" rel="noopener">Open haltdog.com</a><button class="btn" type="button" id="have-key">I have a license key</button>`);
+      $("#have-key").onclick = (e) => { e.target.closest("dialog").close(); $("#lic").scrollIntoView({ block: "center" }); $("#lic").focus(); };
+    };
     $("#lic-btn").onclick = async () => {
       const b = $("#lic-btn"), key = $("#lic").value.trim();
       if (!key) { toast("Paste your license key first."); return; }
@@ -1498,7 +1508,6 @@ ${rulePackCard(pk)}
       try {
         const r = await api("/invites", { body: { label: invForm.label.value, seats: +invForm.seats.value, days: +invForm.days.value } });
         infoBox("Invite code made", `Send it to your team. It is shown only now. On each computer: ${r.join}`, `<button class="btn" type="button" data-copy="${esc(r.code)}">Copy code</button>`);
-        $$("[data-copy]").forEach((b) => b.onclick = () => navigator.clipboard && navigator.clipboard.writeText(b.dataset.copy).then(() => toast("Copied.")));
         render(true);
       } catch (err) { toast(err.message); }
     };

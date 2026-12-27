@@ -1439,6 +1439,7 @@ window.HDI18n.add({
   "{x} once for 12 months, no automatic renewal.": "一次付 {x} 使用 12 个月，不会自动续期。",
   "{x} per month, locked for as long as you stay subscribed.": "每月 {x}，持续订阅期间价格不变。",
   "Open haltdog.com": "打开 haltdog.com",
+  "I have a license key": "我有授权密钥",
   "Paste your license key first.": "请先粘贴授权密钥。",
   "Installing…": "安装中…",
   "Haltdog Pro is on.": "Haltdog Pro 已启用。",

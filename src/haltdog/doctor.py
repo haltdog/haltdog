@@ -581,10 +581,23 @@ def run_checks(env: dict[str, str] | None = None, *, online: bool = True) -> lis
 _MARK = {OK: "OK  ", WARN: "WARN", FAIL: "FAIL", INFO: "    "}
 
 
+def next_step(checks: list[Check]) -> Check | None:
+    """The one thing to do first: the first problem that says how to fix it, else the first warning that does."""
+    return next((c for status in (FAIL, WARN) for c in checks if c.status == status and c.fix), None)
+
+
+def exit_code(checks: list[Check], *, strict: bool = False) -> int:
+    """1 when there is a problem, else 0. With ``strict``, for scripts: 2 for a problem, 1 for only warnings, 0 for
+    neither."""
+    fails, warns = (any(c.status == s for c in checks) for s in (FAIL, WARN))
+    return (2 if fails else int(warns)) if strict else int(fails)
+
+
 def main(args) -> int:
     checks = run_checks(online=not args.offline)
-    if args.json:
-        print(json.dumps([asdict(c) for c in checks], indent=2))
+    first = next_step(checks)
+    if args.json:  # still a list of checks; the one to do first is marked
+        print(json.dumps([{**asdict(c), "next_step": c is first} for c in checks], indent=2))
     else:
         print(f"\n{brand.NAME} doctor\n")
         for c in checks:
@@ -594,4 +607,6 @@ def main(args) -> int:
         fails = sum(c.status == FAIL for c in checks)
         warns = sum(c.status == WARN for c in checks)
         print(f"\n  {fails} problem(s), {warns} warning(s).\n")
-    return 1 if any(c.status == FAIL for c in checks) else 0
+        if first:
+            print(f"  Next step ({first.name}): {first.fix}\n")
+    return exit_code(checks, strict=args.strict)

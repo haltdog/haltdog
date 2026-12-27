@@ -174,3 +174,25 @@ def test_what_was_found_on_this_computer_is_translated():
 def test_a_long_hostile_text_does_not_hang_the_page():
     long = ["The same " + "and to in a row " * 90, "a `" * 700, "Sends " + "a, b and " * 160 + "to", "1 steps " * 180]
     assert len(translate(long)) == 4  # within translate's time limit
+
+
+@node
+@both
+def test_every_month_of_the_statement_is_shown_in_chinese(lang):
+    """R4-03: app.js writes the dates in English and the word list turns them round, every month of the year."""
+    script = ("console.log(JSON.stringify([...Array(12).keys()].map((m) => { const d = new Date(Date.UTC(2026, m, 5)); "
+              "const f = (o) => d.toLocaleDateString('en-AU', { ...o, timeZone: 'UTC' }); "
+              "return [f({ day: 'numeric', month: 'short' }), f({ month: 'long', year: 'numeric' })]; })))")
+    dates = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=60, check=True).stdout)
+    for m, (day, month) in enumerate(dates, 1):
+        title, paid, bar = translate([f"Month statement · {month}", f"Pro paid for itself on {day}, 5 days into the month.",
+                                      f"{day}: $1.00 spent, $2.00 saved"], lang)
+        assert title.endswith(f" · 2026 年 {m} 月") and f"{m}月5日" in paid and bar.startswith(f"{m}月5日："), day
+
+
+def test_plan_page_leads_who_has_a_key_to_the_field_and_copying_has_one_way():
+    js = (STATIC / "app.js").read_text(encoding="utf-8")
+    soon = js[js.index('infoBox("Checkout opens soon"'):][:1200]
+    assert "I have a license key" in soon and '$("#lic").focus()' in soon and "https://haltdog.com/#pricing" in soon
+    assert "refund policy" in js and all(words(lang)["I have a license key"] for lang in LISTS)
+    assert js.count("navigator.clipboard") == 1, "copy() is the one place that knows what to do without HTTPS"
