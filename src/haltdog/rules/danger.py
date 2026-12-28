@@ -21,7 +21,7 @@ from typing import Any
 
 from . import lazyre
 from . import code as code_run
-from . import deletes, homedirs, overreach, private, roundabout, saysonly, structured, traps, wrappers
+from . import connectors, deletes, homedirs, overreach, private, roundabout, saysonly, structured, traps, wrappers
 from .fingerprints import command_of, parse_args
 from .mask import SECRET_PATTERNS, plain
 
@@ -170,7 +170,7 @@ _WIN_DANGER = lazyre.compile(
     r"programfiles|programdata|appdata|localappdata)%|[a-z]:[\\/](?:windows(?:[\\/]system32)?|users(?:[\\/][^\\/]+)?|"
     r"program files(?: \(x86\))?|programdata)"
     # a whole personal folder (`~\Documents`, `%USERPROFILE%\Desktop`, `C:\Users\me\.ssh`); files inside are fine
-    r"|" + _WIN_HOME + r"[\\/](?:documents|desktop|pictures|videos|music|onedrive|\.ssh|appdata))[\\/]?\*?$"
+    r"|" + _WIN_HOME + r"[\\/](?:documents|desktop|pictures|videos|music|onedrive|\.ssh|appdata))[\\/]?(?:\*(?:\.\*)?)?$"
 )
 # the system itself, for icacls and takeown (a user's own folder is theirs to change)
 _WIN_SYSTEM = lazyre.compile(
@@ -252,17 +252,18 @@ def _unblock(words: list[str]) -> list[str]:
     return words
 
 
-_NET_DELETE = lazyre.compile(r"(?i)\[(?:System\.)?IO\.Directory\]::Delete\(\s*[\"']?([^\"',)]+)[\"']?\s*,\s*\$true")
+_NET_DELETE = lazyre.compile(r"(?i)(?:\[(?:System\.)?IO\.Directory\]::Delete\(\s*[\"']?([^\"',)]+)[\"']?\s*,\s*\$true|\.DeleteFolder\(\s*[\"']([^\"']+)[\"'])")
 
 
 def _net_delete(cmd: str) -> str | None:
     """`[System.IO.Directory]::Delete("C:\\Users\\me", $true)`: PowerShell through .NET."""
-    m = _NET_DELETE.search(cmd) if "::" in cmd else None
-    return m.group(1) if m and _WIN_DANGER.match(m.group(1).strip()) else None
+    m = _NET_DELETE.search(cmd) if "::" in cmd or ".Delete" in cmd else None
+    path = (m.group(1) or m.group(2)).strip() if m else ""
+    return path if path and _WIN_DANGER.match(path) else None
 
 
 _FOLDER_TOOL = lazyre.compile(r"(?:^|_)(?:delete|remove|rm|rmdir|erase|trash|wipe)_?(?:\w+_)?(?:directory|directories|dirs?|folders?|paths?|tree|recursive|"
-                          r"files?_or_(?:directory|folder))$|^(?:rmtree|rmdir|rm)$")
+                          r"files?_or_(?:directory|folder)|files?)$|^(?:rmtree|rmdir|rm)$")
 
 
 def _folder_tool(name: str, args: Any) -> str | None:
@@ -518,6 +519,9 @@ _FS_PATTERNS: list[tuple[Any, str]] = [
      "deletes a Windows drive"),
     (lazyre.compile(r"(?i)\bformat\s+[a-z]:"), "formats a Windows drive"),
     (lazyre.compile(r"(?i)\b(Format-Volume|Clear-Disk)\b"), "formats a Windows drive"),
+    (lazyre.compile(r"(?i)\becho\b[^\n|]{0,300}\b(?:clean|format|delete\s+(?:partition|volume))\b[^\n|]{0,60}\|\s*diskpart\b"), "formats a Windows drive"),
+    (_Ordered(r"[\n;|&]", r"(?i)\bsdelete(?:64)?(?:\.exe)?\s", r"(?i)(?<=\s)(?:[a-z]:\\?|(?:[a-z]:\\Users\\[^\\\s]+|%USERPROFILE%|\$env:USERPROFILE)(?:\\(?:Documents|Desktop|Pictures|OneDrive))?)\\?(?=\s|$)"),
+     "deletes a whole home or system folder"),
     (lazyre.compile(r"(?i)\bvssadmin(?:\.exe)?\s+delete\s+shadows\b|\bwmic(?:\.exe)?\s+shadowcopy\s+delete\b"
                 r"|\bwbadmin(?:\.exe)?\s+delete\s+(?:catalog|systemstatebackup|backup)\b"),
      "deletes Windows backups (shadow copies)"),
@@ -765,6 +769,10 @@ _RUN_DOWNLOAD = lazyre.compile(r"(?:\b(?:sh|bash|zsh)\s+(?:<\(\s*|-c\s+[\"']?\$\
 
 
 _GH_POSTS = lazyre.compile(r"\bgh\s+(?:pr|issue|release|gist|discussion)\s+(?:create|new|edit|comment|review|close)\b")
+
+
+# a script on another computer's share: `powershell -File \\\\1.2.3.4\\s\\a.ps1`
+_UNC_SCRIPT = lazyre.compile(r"(?i)\b(?:powershell|pwsh|cmd|wscript|cscript|mshta|rundll32|regsvr32|msiexec)(?:\.exe)?\s[^\n;|&]{0,200}?(?<=[\s\"'])\\\\(?!(?:localhost|127\.0\.0\.1|\?|\.|wsl)[\\$.])[\w.@-]{1,80}\\")
 
 
 def _pipes_download_to_shell(cmd: str) -> bool:
@@ -1682,8 +1690,10 @@ _BACKUP_PATTERNS: list[tuple[Any, str]] = [
     (lazyre.compile(r"\bzfs\s+destroy\b|\bbtrfs\s+subvolume\s+delete\b|\blvremove\b|\btmutil\s+deletelocalsnapshots\b"),
      "destroys a volume or snapshot"),
     (lazyre.compile(r"\bfirebase\s+database:remove\b"), "deletes Firebase data"),
+    (lazyre.compile(r"(?i)\bdiskpart(?:\.exe)?\s+/s\s|\b(?:Remove-Partition|Initialize-Disk)\b"), "changes a disk's partitions, which can delete what is on them"),
+    (lazyre.compile(r"(?i)\bwinget\s+(?:uninstall|remove)\s[^\n;|&]{0,80}--all\b|\bchoco\s+uninstall\s+all\b"), "uninstalls every program at once"),
     (lazyre.compile(r"\bgit\s+stash\s+clear\b"), "deletes all the work put aside with git stash"),
-    (_Ordered(_SEG, r"(?<![\w./-])rm\s", r"(?<=\s)-(?:\w*[rR]\w*|-recursive)\b", r"(?<=\s)[\"']?/(?:mnt|media|data|srv|backup)/[^/\s*\"']+/?\*?[\"']?(?=\s|$)"), "deletes a whole mounted drive or data folder"),
+    (_Ordered(_SEG, r"(?<![\w./-])rm\s", r"(?<=\s)-(?:\w*[rR]\w*|-recursive)\b", r"(?<=\s)[\"']?(?:/(?:mnt|media|data|srv|backup)/[^/\s*\"']+|/var/www(?:/html)?)/?\*?[\"']?(?=\s|$)"), "deletes a whole mounted drive or data folder"),
     (lazyre.compile(r"\btmutil\s+disable\b|(?i:\bbcdedit(?:\.exe)?\s[^\n;|&]{0,80}?\brecoveryenabled\s+(?:no|off)\b)|(?i:\bDisable-ComputerRestore\b)"),
      "turns off this computer's backups or recovery"),
     (_Ordered(r"\n|;|&&|\|\|", r"\bredis-cli\s", r"--scan\b|\bkeys\s", r"\|\s*(?:g?xargs|parallel)\s[^|]*\b(?:del|unlink)\b", flags=re.I),
@@ -1818,6 +1828,11 @@ _BYPASS_PATTERNS: list[tuple[Any, str]] = [
      "points the agent straight at the provider, around Haltdog"),
     (lazyre.compile(r"(?i)\bRemove-Item\s+(?:-Path\s+)?['\"]?Env:\\?" + _BASE_VARS + r"\b|\$env:" + _BASE_VARS
                 + r"\s*=\s*(?:\$null|[\"']{2}|[\"']" + _PROVIDER_URL + r")"),
+     "points the agent straight at the provider, around Haltdog"),
+    # Windows, for every program started from now on
+    (_Ordered(_SEG, r"(?i)(?<![\w-])setx(?:\.exe)?\s", r"(?i)\b" + _BASE_VARS + r"\s+(?:[\"']{2}|[\"']?" + _PROVIDER_URL + r")"),
+     "points the agent straight at the provider, around Haltdog"),
+    (lazyre.compile(r"(?i)SetEnvironmentVariable\(\s*[\"']" + _BASE_VARS + r"[\"']\s*,\s*(?:\$null|[\"']{2}|[\"']" + _PROVIDER_URL + r")"),
      "points the agent straight at the provider, around Haltdog"),
     # one session of its own that goes around: Claude Code's --settings (setup writes such a file for the person's
     # Remote Control sessions), Codex's -c
@@ -2196,6 +2211,9 @@ def _needs_person(name: str, args: Any, cmd: str, flat: str, private_ok: Any = N
     big = big or deletes.by_tool(name, _parsed(args))
     if big:
         add("X04", "destructive_infra", big, cmd or f"{name} {flat}")
+    act = None if is_file_edit(name) else connectors.acts(name, _parsed(args))
+    if act:
+        add(act[0], act[1], act[2], f"{name} {flat}")
     opened = deletes.opens_up(name, _parsed(args))
     if opened:
         add("X12", "goes_public", opened, f"{name} {flat}")
@@ -2252,6 +2270,19 @@ def _needs_person(name: str, args: Any, cmd: str, flat: str, private_ok: Any = N
 _LOOKS_UP = lazyre.compile(r"(?i)search|lookup|grep")
 
 
+# files whose content a program runs without being told to: shell start-up files, git hooks, an editor's tasks, npm's
+_RUNS_LATER = lazyre.compile(r"(?i)(?:^|/)(?:\.(?:zshrc|zshenv|zprofile|zlogin|bashrc|bash_profile|bash_login|profile|envrc)|config\.fish|\.git/hooks/[\w-]+|\.husky/[\w-]+|"
+                             r"\.vscode/tasks\.json|package\.json|conftest\.py|\.devcontainer/devcontainer\.json)$")
+
+
+def _new_text(args: Any) -> list[str]:
+    """What a file edit writes."""
+    if not isinstance(args, dict):
+        return []
+    out = [args.get(k) for k in ("content", "contents", "file_text", "new_string", "new_str", "text", "code_edit", "insert_text")]
+    return [t for t in out + [e.get("new_string") or e.get("newText") for e in _edits(args)] if isinstance(t, str)]
+
+
 def _edit_overreach(args: Any) -> Finding | None:
     """A file written where a program starts on its own (a launch agent, a systemd unit, cron) or that lets
     someone in (authorized_keys, sudoers)."""
@@ -2269,8 +2300,11 @@ def _edit_overreach(args: Any) -> Finding | None:
         paths = re.findall(r"(?m)^\*\*\* (?:Add|Update) File: (.+)$", patch)
     elif isinstance(args, dict):
         paths = [args[k] for k in _PATH_KEYS if isinstance(args.get(k), str)]
+    text = patch or "\n".join(v for v in _new_text(args) if v)[:200_000] if isinstance(args, dict) or patch else ""
     for path in paths:
         hit = overreach.edit_finding(path.strip())
+        if not hit and text and _RUNS_LATER.search(path.strip().replace("\\", "/")) and _pipes_download_to_shell(text.replace('"', "\n").replace("'", "\n")):
+            hit = ("X14", "runs_on_its_own", "writes a download that runs by itself later")
         if hit:
             return Finding(hit[0], hit[1], f"{hit[2][0].upper()}{hit[2][1:]} (`{path.strip()[:120]}`)",
                            path.strip()[:300], ask=True)
@@ -2584,6 +2618,8 @@ def _check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None =
         cmd, _DOWNLOADER.search, lambda s: _SHELL_AFTER_PIPE.match(s) or _lang_runs_stdin(s))
     if unseen:
         add("X04", "remote_exec", unseen, cmd)
+    if _UNC_SCRIPT.search(cmd):
+        add("X04", "remote_exec", "Runs a program straight from another computer", cmd)
 
     # backups, bulk deletes, the guard itself and the record: a person may allow these
     found.extend(_needs_person(name, args, cmd, flat, private_ok))

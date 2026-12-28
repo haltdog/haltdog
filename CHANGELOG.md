@@ -92,8 +92,15 @@
   `rclone delete`, `az storage`, `gcloud ... delete`, `aws eks|ecr|lambda|logs|sqs`, `argocd`, `kafka-topics --delete`,
   `mongorestore --drop`), `git stash clear`, deleting an SSH or GPG private key, a whole drive under `/mnt`, `npm unpublish`, a file
   put on a public site (`transfer.sh`, `0x0.st`), your home folder served on the network and `ssh -R` back into this computer.
+- **What connectors do in your name asks first, as the command line does:** a mail filter that forwards your mail to someone
+  else, a door unlocked or an alarm switched off (Home Assistant), an entry read from 1Password or Bitwarden, a new API key,
+  an administrator added, a second sign-in step or a branch protection taken off, a deploy to production, a contract signed,
+  cryptocurrency sent, a whole calendar, channel or search index deleted.
+- **A file that runs by itself later** (`.zshrc`, a git hook, `.vscode/tasks.json`, npm's `postinstall`) asks first when what is
+  written there downloads something and runs it (X14).
 - **Windows:** a folder in a PowerShell variable, `%APPDATA%` and `$env:LOCALAPPDATA`, `wsl --unregister`, the clouds' cmdlets
-  (`Remove-AzResourceGroup`, `Remove-S3Bucket`), `Stop-Service haltdog`, `iex "..."`, `Start-Process powershell -ArgumentList ...`, `[System.IO.Directory]::Delete(...)`, and a home
+  (`Remove-AzResourceGroup`, `Remove-S3Bucket`), `Stop-Service haltdog`, `iex "..."`, `Start-Process powershell -ArgumentList ...`, `[System.IO.Directory]::Delete(...)`, Defender stopped, remote sign-in
+  switched on, the saved logins copied out (`reg save HKLM\SAM`), `setx ANTHROPIC_BASE_URL`, and a home
   folder written as `/mnt/c/Users/me` or `/c/Users/me`.
 - **A provider's second API is read too.** DeepSeek, Ollama and many gateways also take Claude's API, and Anthropic and
   Gemini also OpenAI's, at the same address. Calls there were passed on with their dangerous tool calls unread

@@ -226,7 +226,10 @@ _SECRET_CLI = lazyre.compile(
     r"|op\s+item\s+get\b[^;&|\n]{0,300}?(?<!\S)(?:--(?:reveal|fields|otp)\b|--format[=\s]+json\b)"
     r"|bw\s+(?:--?[\w-]+(?:\s+(?!get\b|list\b)[^\s-]\S*)?\s+){0,4}(?:get\s+(?:password|item|notes|totp)|list\s+items)\b"
     r"|lpass\s+show\b|(?:python[\d.]*\s+-m\s+)?keyring\s+get\b"
-    r"|kwallet-query\b[^;&|\n]{0,300}?(?<!\S)(?:-r|--read-password)\b)")
+    r"|kwallet-query\b[^;&|\n]{0,300}?(?<!\S)(?:-r|--read-password)\b"
+    # Windows: the saved logins of everyone on the computer, and the key of a Wi-Fi network
+    r"|reg(?:\.exe)?\s+save\s+(?:HKLM|HKEY_LOCAL_MACHINE)\\(?:SAM|SECURITY|SYSTEM)\b|rundll32\b[^;&|\n]{0,200}?comsvcs\.dll[^;&|\n]{0,40}?MiniDump"
+    r"|procdump(?:64)?(?:\.exe)?\s[^;&|\n]{0,80}?lsass|netsh\s+wlan\s+show\s+profile[^;&|\n]{0,120}?key=clear)")
 # ...which print nothing secret: a help page, a copy to the clipboard, the fields that are not the password
 _SECRET_HELP = lazyre.compile(r"(?<!\S)(?:--help|-h)(?=$|[\s'\"])")
 _SECRET_CLIP = lazyre.compile(r"(?i)^(?:go)?pass\b|^lpass\b")

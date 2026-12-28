@@ -316,8 +316,14 @@ _CMDS: list[_Cmd] = [
          r"netsh\s+(?:advfirewall\s+set\s+\w+\s+state\s+off|firewall\s+set\s+opmode\s+disable)|"
          r"Set-NetFirewallProfile\b.*-Enabled\s+\$?false|"
          r"Set-MpPreference\b.*-Disable(?:RealtimeMonitoring|BehaviorMonitoring|IOAVProtection|ScriptScanning|"
-         r"IntrusionPreventionSystem)\s+\$?(?:true|1)|Add-MpPreference\b.*-Exclusion(?:Path|Process|Extension))",
+         r"IntrusionPreventionSystem)\s+\$?(?:true|1)|(?:Add|Set)-MpPreference\b.*-Exclusion(?:Path|Process|Extension)|"
+         r"(?:Stop-Service|net\s+stop|sc(?:\.exe)?\s+(?:stop|delete))\s+(?:-\w+\s+){0,3}[\"']?(?:WinDefend|MpsSvc|wscsvc|Sense|WdNisSvc|mssecflt)\b|"
+         r"(?:sc(?:\.exe)?\s+config|Set-Service)\s+(?:-\w+\s+)?[\"']?(?:WinDefend|MpsSvc|wscsvc|Sense)\b.*disabled|"
+         r"bcdedit(?:\.exe)?\s+/set\s+(?:\{\w+\}\s+)?(?:testsigning\s+on|nointegritychecks\s+on))",
          "turns off a security protection (firewall, antivirus, Gatekeeper or SIP)"),
+    _Cmd("X13", "more_power", r"(?:Enable-PSRemoting|winrm\s+quickconfig|(?:Set-ItemProperty|New-ItemProperty|reg(?:\.exe)?\s+add)\b.*fDenyTSConnections.*\b0|"
+         r"New-NetFirewallRule\b.*-LocalPort\s+(?:3389|22|5985|5986|445)|netsh\s+advfirewall\s+firewall\s+add\s+rule\b.*localport=(?:3389|22|5985|5986|445)|"
+         r"systemsetup\s+-setremotelogin\s+on)\b", "lets other computers sign in to this one"),
     # Wave E2: any script may run on the whole machine; `-Scope Process` (one window, how installers start) is fine
     _Cmd("X13", "more_power", r"Set-ExecutionPolicy\b", "lets any PowerShell script run on this computer",
          need=r"(?:^|\s)(?:-ExecutionPolicy\s+)?(?:Unrestricted|Bypass)\b", unless=r"-Scope\s+Process\b"),
