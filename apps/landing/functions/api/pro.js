@@ -21,7 +21,7 @@
  *          and "pro-wheel", the wheel as base64)
  */
 
-import { resendKey } from "./key-mail.js";
+import { isOrderId, resendKey } from "./key-mail.js";
 
 const utf8 = new TextEncoder();
 const dec = new TextDecoder();
@@ -122,7 +122,7 @@ export function licenseTerms(evt, env, nowSec = Math.floor(Date.now() / 1000)) {
   return { plan, exp: Math.floor(paidTo) + GRACE_DAYS * DAY };
 }
 
-/** Called by the Paddle webhook for every verified event: makes and keeps the key of a paid Pro order. */
+/** Called by the payment webhook (Paddle's or Stripe's) for every verified event: makes and keeps the key of a paid Pro order. */
 export async function issueLicense(evt, env, nowSec = Math.floor(Date.now() / 1000)) {
   const kv = env.HALTDOG_KV;
   const terms = licenseTerms(evt, env, nowSec);
@@ -173,7 +173,7 @@ async function body(request) {
 
 async function keyForOrder(request, env) {
   const { txn, nonce } = await body(request);
-  if (typeof txn !== "string" || !/^txn_[a-z0-9]{10,60}$/.test(txn)) return reply({ error: "That is not a Paddle order id." }, 400);
+  if (typeof txn !== "string" || !isOrderId(txn)) return reply({ error: "That is not a Haltdog order id." }, 400);
   const raw = env.HALTDOG_KV ? await env.HALTDOG_KV.get(`lic-page:${txn}`) : null;
   // Paddle's webhook can land a few seconds after the buyer's browser: the page asks again
   if (!raw) return reply({ pending: true }, 202);

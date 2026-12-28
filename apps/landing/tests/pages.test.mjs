@@ -9,7 +9,7 @@ test("pricing.html names the seller, the Merchant of Record and the refund polic
   const page = read("pricing.html");
   assert.match(page, /<link rel="canonical" href="https:\/\/haltdog\.com\/pricing">/);
   assert.match(page, /LEAF GLOW PTY LTD \(ABN 97 704 908 878/);
-  assert.match(page, /Paddle\.com is the Merchant of Record for all our orders/);
+  assert.match(page, /sold through Link, Stripe's Merchant of Record service \(Sold through Link, LLC\)/);
   assert.match(page, /14-day money-back guarantee/);
   assert.match(page, /href="\/refund"/);
   for (const buy of ["founderMonthly", "founderFirstYear", "proMonthly"]) assert.match(page, new RegExp(`data-buy="${buy}"`));
@@ -68,4 +68,11 @@ test("every page asks for the same stylesheet version", () => {
     for (const m of read(f).matchAll(/site\.(?:css|js)\?v=(\w+)/g)) tags.add(m[1]);
   }
   assert.equal(tags.size, 1, [...tags].join(", "));
+});
+
+test("no page still names Paddle as the seller", () => {
+  for (const f of ["index.html", "pricing.html", "terms.html", "privacy.html", "refund.html", "success.html", "404.html", "docs.html"]) {
+    assert.doesNotMatch(read(f), /paddle/i, f);
+  }
+  assert.match(read("assets/config.js"), /paymentProvider: "stripe"/);
 });

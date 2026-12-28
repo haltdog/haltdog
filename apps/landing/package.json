@@ -2,7 +2,7 @@
   "name": "haltdog-landing",
   "private": true,
   "type": "module",
-  "description": "haltdog.com: static site plus Cloudflare Pages Functions for Paddle",
+  "description": "haltdog.com: static site plus Cloudflare Pages Functions for payments",
   "scripts": {
     "test": "node --test tests/*.test.mjs",
     "build:worker": "node scripts/build-worker.mjs",
