@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- **More of what can stand around a command is read through.** `{ ...; }`, `( ... )`, an `if`, a loop, a function, a
+  command over several lines (`psql \` and `-c 'DROP ...'` on the next), a setting in front (`AWS_PROFILE=prod aws ...`),
+  `env -i`, `uv run`, `poetry run`, `op run --`, `strace`, `systemd-run`, `busybox`, and a command handed over as text:
+  `su -c '...'`, `xargs sh -c '...'`, `tmux send-keys '...'`, `npx -c '...'`, `out=$(...)`, `echo '...' | sh`, and
+  `os.system("...")` or `execSync("...")` in a line of Python, Node, Perl, Ruby or AppleScript.
+- **A key in a GitHub issue, pull request, release or gist** made with `gh` is stopped (X06).
+
+### Fixed
+
+- **A command that only says something dangerous is left alone:** a commit message, a pull request's text, `echo`, a
+  comment, a search (`grep 'rm -rf /' src/`) or notes written to a Markdown or text file. It still counts when something
+  in the same command could run the text, and in files that agents obey (`CLAUDE.md`, `AGENTS.md`, `SKILL.md`).
+
 ## 0.5.2 (2026-12-28)
 
 ### Security

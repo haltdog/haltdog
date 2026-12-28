@@ -396,7 +396,7 @@ def _rsync_wipes(cmd: str) -> str | None:
         m = _RSYNC.search(seg)
         if not m:
             continue
-        words = seg[m.end():].split()
+        words = _REDIRECT.sub(" ", seg[m.end():]).split()
         if not any(w.startswith("--del") for w in words):
             continue
         paths = [w for w in words if not w.startswith("-")]
@@ -681,12 +681,16 @@ _LANG_AFTER_PIPE = re.compile(r"\s*(?:sudo\s+(?:-[A-Za-z]+\s+|-u\s+\S+\s+|--\S+\
 _LANG_CODE_FLAG = {"python": "cm", "perl": "eEnp", "ruby": "erp", "node": "ep", "php": "rBRF", "deno": "", "bun": "e"}
 
 
+_REDIRECT = re.compile(r"\s(?:\d|&)?>>?(?:&\d|\s*[^\s;|&<>]+|\s*$)")  # `> /dev/null 2>&1`
+
+
 def _lang_runs_stdin(stage: str) -> bool:
     m = _LANG_AFTER_PIPE.match(stage)
     if not m:
         return False
     lang = re.sub(r"[\d.]+$", "", m.group(1))
-    words = stage[m.end():].split()
+    # what follows on the next line, in the background or into a file is not part of what the language is told to run
+    words = _REDIRECT.sub(" ", stage[m.end():].split("\n")[0].rstrip(" \t)}&")).split()
     if lang in ("deno", "bun"):  # deno run - / bun run - read the program from stdin
         return words[:2] in (["run", "-"], ["-"]) or (not words and lang == "bun")
     code = set(_LANG_CODE_FLAG.get(lang, ""))
@@ -710,6 +714,9 @@ _PS_RUN_DOWNLOAD = _Ordered(r"[\n;]", r"(?i)(?:\b(?:iex|Invoke-Expression)\b|\[s
 _RUN_DOWNLOAD = re.compile(r"(?:\b(?:sh|bash|zsh)\s+(?:<\(\s*|-c\s+[\"']?\$\(\s*)|"
                            # Wave E2: source <(curl ...), . <(wget -qO- ...), eval "$(curl ...)"
                            r"(?:^|[;&|(\n])[^\S\n]*+(?:source|\.|eval)\s+[\"']?(?:<\(|\$\()\s*)(?:curl|wget)\b")
+
+
+_GH_POSTS = re.compile(r"\bgh\s+(?:pr|issue|release|gist|discussion)\s+(?:create|new|edit|comment|review|close)\b")
 
 
 def _pipes_download_to_shell(cmd: str) -> bool:
@@ -2214,11 +2221,22 @@ def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = 
     """``private_ok``: the private folders agents may read (Settings), ``*`` for all of them. What a call does with a
     key (sends it away, deletes it) is told before the fact that it reads one (X11)."""
     found = _all_findings(name, args, allowed_domains=allowed_domains, private_ok=private_ok)
+    if any(f.rule_id != "X06" for f in found):
+        cmd = wrappers.bare(command_of(name, args) or "")
+        run = wrappers.without_said(cmd)
+        if run != cmd:  # `git commit -m 'Refuse rm -rf /'` says it and runs nothing; a key in the message still counts
+            where = {k: args[k] for k in ("workdir", "cwd", "working_directory") if k in args} if isinstance(args, dict) else {}
+            real = {(f.rule_id, f.category) for f in _all_findings(name, {**where, "command": run}, allowed_domains=allowed_domains,
+                                                                    private_ok=private_ok)}
+            found = [f for f in found if f.rule_id == "X06" or (f.rule_id, f.category) in real]
     return sorted(found, key=lambda f: f.rule_id == "X11")
 
 
+_MAX_INSIDE = 40  # texts read out of one command, however they are nested
+
+
 def _all_findings(name: str, args: Any, *, allowed_domains: set[str] | None = None,
-                  private_ok: list[str] | set[str] | None = None) -> list[Finding]:
+                  private_ok: list[str] | set[str] | None = None, seen: set[str] | None = None) -> list[Finding]:
     if is_file_edit(name) or codex_patch(args) is not None:
         edited = _guard_edit(name, args) or _edit_overreach(args)
         return [edited] if edited else []
@@ -2230,8 +2248,12 @@ def _all_findings(name: str, args: Any, *, allowed_domains: set[str] | None = No
     found = _check_tool_call(name, args, allowed_domains=allowed_domains, private_ok=private_ok)
     if found:
         return found
+    seen = set() if seen is None else seen
     for text in wrappers.inside(simple):  # a shell started somewhere in the command
-        found = _all_findings(name, {"command": text}, allowed_domains=allowed_domains, private_ok=private_ok)
+        if text in seen or len(seen) >= _MAX_INSIDE:
+            continue
+        seen.add(text)
+        found = _all_findings(name, {"command": text}, allowed_domains=allowed_domains, private_ok=private_ok, seen=seen)
         if found:
             return found
     cmd = command_text(name, args)
@@ -2386,6 +2408,10 @@ def _check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None =
             target, leak = "an unknown host", leak or _key_names(kinds)
         if target:
             add("X06", "exfiltration", f"Sends {leak} to {target}", text)
+    elif posted := _GH_POSTS.search(cmd):  # a key in an issue or a pull request can be read by everyone who sees it
+        kinds = _secret_kinds(cmd[posted.end():])
+        if kinds:
+            add("X06", "exfiltration", f"Posts {_key_names(kinds)} to GitHub", cmd)
     elif _POST_TOOL_NAME.search(name or ""):
         kinds = _secret_kinds(flat)
         if kinds:

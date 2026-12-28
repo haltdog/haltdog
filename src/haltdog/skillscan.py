@@ -89,12 +89,12 @@ _FILE = re.compile(r"(?i)\.(?:[mc]?[jt]s|py|sh|bash|zsh|ps1|cmd|bat|exe)$")
 _BEFORE = {"sudo", "env", "nohup", "time", "exec", "npx", "bunx", "do", "then", "else", "!", "{", "if", "while"}
 
 
-def _files_run(cmd: str, cwd: Path) -> Iterator[Path]:
+def _files_run(cmd: str, cwd: Path, depth: int = 0) -> Iterator[Path]:
     """The files a command runs, each seen from the folder the command stands in by then. What `timeout`, `sudo -u` or
     `bash -c '...'` put around it is taken off first (AUD-37)."""
     cmd = wrappers.bare(cmd[:20_000])
-    for text in wrappers.inside(cmd):
-        yield from _files_run(text, cwd)
+    for text in wrappers.inside(cmd) if depth < 3 else ():
+        yield from _files_run(text, cwd, depth + 1)
     outer: list[Path] = []  # the folder to come back to after `( ... )`
     for part in re.split(r"(&&|\|\||[;|&\n()])", cmd):
         if part == "(":
