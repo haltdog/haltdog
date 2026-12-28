@@ -55,6 +55,8 @@
   the event in the computer's old code page, could not, and an event that can't be read passes. It is read as UTF-8 now.
 - **A command padded with a megabyte of filler could outlast the coding tool's ten-second wait for the hook** and then run
   unchecked. Over 300,000 characters the beginning and the end are checked, and a command that long waits for you.
+- An agent that sets `disableAllHooks`, Gemini CLI's `hooksConfig` or Codex's `features.hooks`, in a project's settings too, or that
+  takes the hook out of Gemini CLI's or Qwen Code's file, has to ask (X10). The self-check says so when a tool's hooks are off.
 - **A whole folder of yours leaving this computer asks first (X11):** your home folder, Documents, Desktop or Downloads packed
   and uploaded, or copied with `scp`, `rsync`, `aws s3`, `gsutil` or `rclone`. A project inside them passes.
 - Windows and Microsoft 365: deleting a user, a group, a mailbox, a site, a virtual machine or a disk with PowerShell asks.

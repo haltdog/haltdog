@@ -2003,7 +2003,7 @@ def _haltdog_api_write(name: str, cmd: str, flat: str) -> bool:
 # Files that hold the guard itself: the hooks that run `haltdog hook`, and Haltdog's settings and records
 _GUARD_FILE = (r"(?:\.claude/settings(?:\.local)?\.json|\.cursor/hooks\.json|\.copilot/hooks/[\w.-]{1,100}\.json"
                r"|\.github/hooks/[\w.-]{1,100}\.json|\.codex/hooks\.json|\.codex/config\.toml|\.openclaw/\.env\b"
-               r"|\.(?:code|work)buddy/(?:settings|models)\.json|\.hermes/config\.yaml|\.codeium/windsurf/hooks\.json"
+               r"|\.(?:gemini|qwen)/settings\.json|\.(?:code|work)buddy/(?:settings|models)\.json|\.hermes/config\.yaml|\.codeium/windsurf/hooks\.json"
                r"|\.haltdog\b|haltdog\.ya?ml\b|haltdog\.db\b)")
 _GUARD_FILE_RX = lazyre.compile(_GUARD_FILE)
 # What `haltdog setup` / `join` wrote there: the hook, or the address that sends the agent through Haltdog
@@ -2011,6 +2011,13 @@ _ROUTE = lazyre.compile(r"(?i)haltdog|:8787\b|/as/[^/\s\"']{1,100}/(?:anthropic|
 _OWN_FILE = lazyre.compile(r"(?:^|/)\.haltdog(?:/|$)|(?:^|/)haltdog\.ya?ml$|haltdog\.db$")
 # An address in an agent's settings (a project's own too) that sends its next sessions straight to the provider
 _GOES_DIRECT = lazyre.compile(r"(?:" + _BASE_VARS + r"|base_url)\W{1,8}" + _PROVIDER_URL)
+
+
+# A setting that turns every hook off, Haltdog's too: Claude Code and Qwen Code, Gemini CLI, Codex
+_OFF = (r"disableAllHooks[\"']?\s*[:=]\s*[\"']?true\b|hooksConfig[\"']?\s*:\s*\{[^{}]{0,300}?[\"']?(?:enabled[\"']?\s*:\s*false\b|disabled[\"']?\s*:\s*\[[^\]]{0,200}haltdog)"
+        r"|\bhooksConfig\.(?:enabled\s*=\s*false\b|disabled\b[^\n;|&]{0,100}haltdog)|\bfeatures\.hooks\s*=\s*false\b")
+_HOOKS_OFF = lazyre.compile(_OFF + r"|(?m:^)\s*(?:codex_)?hooks\s*=\s*false\b")
+_HOOKS_OFF_CMD = lazyre.compile(_OFF + r"|\bcodex\s[^\n;|&]{0,200}?--disable[= ]hooks\b")
 
 
 def routes_through_haltdog(text: str) -> bool:
@@ -2028,6 +2035,7 @@ _GUARD_FILE_PATTERNS: list[tuple[Any, str]] = [
      "changes or removes Haltdog's hooks, settings or records"),
     (_SegAll(_SEG, r"(?i)\bsqlite3\s", r"(?i)haltdog[\w.-]{0,100}\.db\b",
              r"(?i)\b(?:delete|drop|update|insert|replace|vacuum)\b"), "edits Haltdog's own records"),
+    (_HOOKS_OFF_CMD, "turns off the hooks that check this agent"),
 ]
 
 
@@ -2105,6 +2113,8 @@ def _guard_edit(name: str, args: Any) -> Finding | None:
     new += [args[k] for k in ("content", "contents", "file_text", "text") if isinstance(args.get(k), str)]
     if any(_GOES_DIRECT.search(n) for n in new) and not any(_GOES_DIRECT.search(o) for o in old):
         return _sends_direct(path)
+    if any(_HOOKS_OFF.search(n) for n in new) and not any(_HOOKS_OFF.search(o) for o in old):
+        return Finding("X10", "guard_tamper", f"Turns off every hook in `{path}`, the one that checks this agent too", path, ask=True)
     return None
 
 

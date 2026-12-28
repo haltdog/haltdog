@@ -139,6 +139,13 @@ def _our_hooks(entries: list[Any]) -> list[dict[str, Any]]:
             if isinstance(h, dict) and wire._is_our_hook(h)]  # noqa: SLF001
 
 
+def _hooks_off(data: dict[str, Any]) -> bool:
+    """The switch that turns every hook of the tool off: Claude Code's and Qwen Code's, and Gemini CLI's."""
+    gemini = data.get("hooksConfig") if isinstance(data.get("hooksConfig"), dict) else {}
+    named = gemini.get("disabled") if isinstance(gemini.get("disabled"), list) else []
+    return data.get("disableAllHooks") is True or gemini.get("enabled") is False or brand.SLUG in named
+
+
 def _env_value(text: str, var: str) -> str:
     m = re.search(rf"^\s*(?:export\s+)?{var}\s*=\s*['\"]?([^'\"\n]*)", text, re.M)
     return m.group(1).strip() if m else ""
@@ -250,6 +257,8 @@ def wiring(data_dir: Path, home: Path, fix: bool = True, providers: dict[str, An
             ours = _our_hooks(_hook_entries(tool, data))
             if not ours:
                 problems.append("the Haltdog hook was taken out")
+            elif _hooks_off(data):
+                problems.append("its hooks are turned off in that file, so commands go through unchecked")
             elif any(not _runnable(str(h.get("command", ""))) for h in ours):
                 if fix and _fix_hooks(tool, path, data, data_dir, home, base):
                     fixed = "The hook named a Haltdog program that had moved; it now runs this one."
