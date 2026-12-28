@@ -51,7 +51,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from . import brand
-from .rules import danger, tasks
+from .rules import danger, edits, tasks
 from .rules.mask import sentence
 
 
@@ -617,6 +617,10 @@ def _guard_write(name: str, args: Any, cwd: Any) -> list[danger.Finding]:
     the line are caught from the edit itself; a whole file needs the old one to compare.)"""
     if not danger.is_file_edit(name) or not isinstance(args, dict):
         return []
+    given = edits.pieces(args)
+    if len(given) > 1:
+        return next((found for piece in given if (found := _guard_write(name, piece, cwd))), [])
+    args = given[0]
     path = next((args[k] for k in ("file_path", "path", "filename", "target_file") if isinstance(args.get(k), str)), "")
     text = next((args[k] for k in ("content", "file_text", "contents", "text") if isinstance(args.get(k), str)), None)
     if not path or text is None or danger.routes_through_haltdog(text) or not danger.is_guard_file(path):

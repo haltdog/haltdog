@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from . import lazyre
+from . import edits, lazyre
 
 _TEST_FILE = lazyre.compile(r"(?i)(?:^|[\\/])(?:tests?|__tests__|specs?|testing)[\\/]|(?:^|[\\/])test_[^\\/]+\.py$|"
                         r"_test\.(?:py|go|rb|exs?)$|\.(?:test|spec)\.[cm]?[jt]sx?$|(?:Tests?|Spec|IT)\.(?:java|kt|cs|swift|scala)$|"
@@ -78,6 +78,10 @@ def _edits(name: str, args: Any) -> list[tuple[str, str, str]]:
         return out
     if not isinstance(args, dict):
         return out
+    given = edits.pieces(args)
+    if len(given) > 1:
+        return [e for piece in given for e in _edits(name, piece)]
+    args = given[0]
     path = next((args[k] for k in _PATH_KEYS if isinstance(args.get(k), str)), "")
     if not path:
         return out

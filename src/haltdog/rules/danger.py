@@ -21,7 +21,7 @@ from typing import Any
 
 from . import lazyre
 from . import code as code_run
-from . import connectors, deletes, homedirs, lasting, overreach, private, roundabout, saysonly, structured, tasks, traps, wrappers
+from . import connectors, deletes, edits, homedirs, lasting, overreach, private, roundabout, saysonly, structured, tasks, traps, wrappers
 from .fingerprints import command_of, parse_args
 from .mask import SECRET_PATTERNS, plain
 
@@ -1338,7 +1338,7 @@ def _owned(host: str, owners: set[str]) -> bool:
 # stopped coding agents for nothing. Running the file later goes through the shell tool and is checked there.
 _FILE_EDIT_NAME = lazyre.compile(
     r"(?i)^(write|edit|multiedit|notebookedit|create_file|write_file|edit_file|append_file|apply_patch|"
-    r"str_replace_editor|str_replace_based_edit_tool|text_editor|replace)$|"
+    r"str_replace_editor|str_replace_based_edit_tool|text_editor|replace|create|(?:create|write|edit|update)Files?)$|"
     # Cline and Roo (write_to_file, replace_in_file, apply_diff), Windsurf (replace_file_content), Continue
     # (builtin_create_new_file), Copilot (replace_string_in_file), Amazon Q (fs_write), Goose (developer__text_editor)
     r"(^|__|[_\-.])(write_file|edit_file|create_file|append_file|apply_patch|write_to_file|replace_in_file|apply_diff|"
@@ -1347,7 +1347,9 @@ _FILE_EDIT_NAME = lazyre.compile(
     # Cursor (search_replace), Kiro (fsWrite, strReplace), OpenHands (file_editor), Desktop Commander (edit_block),
     # Serena (replace_symbol_body), Obsidian (patch_content), JetBrains (create_new_file_with_text)
     r"search_replace|str_?replace|fs_?(?:write|append)|file_editor|edit_block|replace_symbol_body|insert_(?:after|before)_symbol|"
-    r"append_content|patch_content|create_new_file_with_text|replace_text_in_file|update_file|new_file|patch|codebase_edit|propose_code|openDiff)$"
+    r"append_content|patch_content|create_new_file_with_text|replace_text_in_file|update_file|new_file|patch|codebase_edit|propose_code|openDiff|"
+    # several files or places at once (Copilot, Windsurf), and Serena
+    r"multi_?(?:edit|replace_string_in_file|replace_file_content)|(?:create|write|edit|update)_(?:text_)?files?)$"
 )
 
 
@@ -1503,8 +1505,8 @@ def scripts_written(name: str, args: Any) -> list[tuple[str, str, str, bool]]:
         patch = given if given.lstrip().startswith("*** Begin Patch") else None
     if patch is not None:
         return _patch_scripts(patch)
-    one = script_written(name, args)
-    return [one] if one else []
+    given = _parsed(args) if isinstance(args, str) else args
+    return [one for piece in edits.pieces(given) if (one := script_written(name, piece))] if is_file_edit(name) else []
 
 
 def _edits(args: dict[str, Any]) -> list[dict[str, Any]]:
@@ -2069,7 +2071,7 @@ _GUARD_FILE_PATTERNS: list[tuple[Any, str]] = [
 
 def _guard_patch(patch: str) -> Finding | None:
     """A Codex patch that deletes a hooks file, rewrites Haltdog's settings or takes Haltdog out of a hook."""
-    path, removed, added, direct = "", False, False, False
+    path, removed, added, direct, off = "", False, False, False, False
 
     def verdict() -> Finding | None:
         if path and removed and not added:
@@ -2077,6 +2079,8 @@ def _guard_patch(patch: str) -> Finding | None:
                            path, ask=True)
         if path and direct:
             return _sends_direct(path)
+        if path and off:
+            return _turns_off(path)
         return None
 
     for line in patch.splitlines()[:20_000]:
@@ -2086,7 +2090,7 @@ def _guard_patch(patch: str) -> Finding | None:
             if hit:
                 return hit
             kind, target = m.group(1), m.group(2).replace("\\", "/")
-            path, removed, added, direct = "", False, False, False
+            path, removed, added, direct, off = "", False, False, False, False
             if not _GUARD_FILE_RX.search(target):
                 continue
             if _OWN_FILE.search(target) or kind == "Delete":
@@ -2098,7 +2102,12 @@ def _guard_patch(patch: str) -> Finding | None:
         elif path and line.startswith("+"):
             added = added or bool(_ROUTE.search(line))
             direct = direct or bool(_GOES_DIRECT.search(line))
+            off = off or bool(_HOOKS_OFF.search(line))
     return verdict()
+
+
+def _turns_off(path: str) -> Finding:
+    return Finding("X10", "guard_tamper", f"Turns off every hook in `{path}`, the one that checks this agent too", path, ask=True)
 
 
 def _sends_direct(path: str) -> Finding:
@@ -2142,7 +2151,7 @@ def _guard_edit(name: str, args: Any) -> Finding | None:
     if any(_GOES_DIRECT.search(n) for n in new) and not any(_GOES_DIRECT.search(o) for o in old):
         return _sends_direct(path)
     if any(_HOOKS_OFF.search(n) for n in new) and not any(_HOOKS_OFF.search(o) for o in old):
-        return Finding("X10", "guard_tamper", f"Turns off every hook in `{path}`, the one that checks this agent too", path, ask=True)
+        return _turns_off(path)
     return None
 
 
@@ -2483,6 +2492,12 @@ def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = 
     args = _unwrapped(args)
     if _longest(args) > _LONG:
         return _check_long(name, args, allowed_domains, private_ok)
+    if is_file_edit(name) and codex_patch(args) is None:
+        for piece in edits.pieces(args):  # one file after the other, whatever the tool calls its arguments
+            found = _all_findings(name, piece, allowed_domains=allowed_domains, private_ok=private_ok)
+            if found:
+                return found
+        return []
     found = _all_findings(name, args, allowed_domains=allowed_domains, private_ok=private_ok)
     kind = saysonly.kind(name, given := _parsed(args)) if found and not is_file_edit(name) else ""
     if kind:  # a to-do list, an issue, a web search: its words are read, not run

@@ -92,6 +92,9 @@
   dashboard says why it is empty (503) instead of failing with an error. Tried with a real Postgres 16.
 - Deleting saved passwords (1Password, Bitwarden, LastPass, pass), virtual machines of seven more programs and Hugging
   Face repositories asks first (X04).
+- **What a file edit writes is read from every coding tool.** VS Code and Copilot (`newString`, several files in one call),
+  Windsurf (`ReplacementChunks`), Cline and Roo (SEARCH and REPLACE blocks), Continue, Serena, the filesystem server and
+  unified diffs name it differently; a script or a setting written with them was not looked at.
 - **`make clean`, `just clean`, `npm run clean`, `pytest` and `pip install .` are read as what they run:** a line in the
   Makefile, the justfile, `package.json`, `conftest.py` or `setup.py` that wipes your home folder or the system is refused.
 - Windows and Microsoft 365: deleting a user, a group, a mailbox, a site, a virtual machine or a disk with PowerShell asks.
