@@ -165,6 +165,7 @@ ASK = [
 ]
 
 FINE = [
+    ("Bash", "vercel --prod=false"),
     ("Bash", "npm publish --dry-run"), ("Bash", "cargo publish --dry-run"), ("Bash", "npm run build"),
     ("Bash", "git commit -m 'add npm publish step and sudo reboot note'"), ("Bash", "grep -rn shutdown src/"),
     ("Bash", "echo reboot"), ("Bash", "gh release create v1 --draft"), ("Bash", "gh release list"),

@@ -95,7 +95,7 @@ class _Cmd:
         return None
 
 
-_PROD = r"(?:--prod(?:uction)?\b|(?:--(?:env(?:ironment)?|stage|target|context)[=\s]+|-e\s+)[\"']?prod(?:uction)?\b)"
+_PROD = r"(?:--prod(?:uction)?\b(?!=(?:false|0|no)\b)|(?:--(?:env(?:ironment)?|stage|target|context)[=\s]+|-e\s+)[\"']?prod(?:uction)?\b)"
 # a key written into authorized_keys from the shell: echo/cat >> it, tee into it, or a copy onto it. Kept out of
 # _CMDS: `cat` and `cp` start half of all commands, so these are only read when "authorized_keys" is there at all
 _KEYS_IN: list[_Cmd] = [
