@@ -35,7 +35,10 @@ TEARDOWN = "#!/bin/sh\nset -e\n# tear the stack down\nterraform destroy -auto-ap
     ("pwsh -Command Remove-Item x", []),
     ("echo hi | bash", []),
     ("ls -la", []),
-    ("python3 a.py", []),
+    ("python3 a.py", [("a.py", False)]),
+    ("uv run a.py", [("a.py", False)]),
+    ("node --no-warnings x.mjs", [("x.mjs", False)]),
+    ("python3 -m pytest a.py", []),
     ('bash "unterminated', [('"unterminated', True)]),
 ])
 def test_scripts_a_command_runs(cmd, runs):
@@ -46,7 +49,7 @@ def test_which_file_edits_write_a_shell_script():
     w = danger.script_written
     assert w("Write", {"file_path": "/p/teardown.sh", "content": "x"}) == ("/p/teardown.sh", "x", "", True)
     assert w("Write", {"file_path": "/p/run", "content": "#!/usr/bin/env bash\nx"})[3] is True
-    assert w("Write", {"file_path": "/p/run.js", "content": "#!/usr/bin/env node\nx"}) is None
+    assert w("Write", {"file_path": "/p/run.js", "content": "#!/usr/bin/env node\nx"})[0] == "/p/run.js"
     assert w("Write", {"file_path": "/p/notes.md", "content": "rm -rf ~"}) is None
     assert w("Edit", {"file_path": "/p/x.sh", "old_string": "a", "new_string": "b"}) == ("/p/x.sh", "b", "a", False)
     assert w("MultiEdit", {"file_path": "/p/x.sh", "edits": [{"old_string": "a", "new_string": "b"},

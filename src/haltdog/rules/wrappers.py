@@ -180,11 +180,13 @@ def bare(cmd: str) -> str:
 
 # a command given as text to something that runs it
 _RUNS_TEXT = re.compile(
-    r"(?<![\w./-])(?:"
+    r"(?<![\w./-])(?i:"
     r"su(?:\s+(?:-|-l|--login|[a-z_][\w.-]*)){0,3}\s+(?:-c|--command)|runuser(?:\s+(?:-|-l|[a-z_][\w.-]*)){0,3}\s+-c|"
     r"(?:xargs|-exec(?:dir)?|-ok(?:dir)?)\b[^;|&\n'\"]{0,120}?\s(?:/[\w./-]{0,60}/)?(?:ba|z|da)?sh\s+-[a-z]*c|"
     r"script(?:\s+-[aefqF]+)*(?:\s+/dev/null)?\s+(?:-c|(?:ba|z)?sh\s+-[a-z]*c)|"
     r"(?:cmd(?:\.exe)?\s+/[ck]\s+)(?:ba|z)?sh\s+-[a-z]*c|env\s+(?:-i\s+)?(?:-S|--split-string)[\s=]*|"
+    r"(?:powershell|pwsh)(?:\.exe)?(?:\s+-(?!c\b|co|e)[a-zA-Z]+(?:\s+(?!-)[\w.]+)?){0,8}\s+-c(?:ommand)?|cmd(?:\.exe)?\s+/[ckCK]|"
+    r"(?:iex|[Ii]nvoke-[Ee]xpression)|[Ss]tart-[Pp]rocess\s+[^;|&\n]{0,80}?-ArgumentList\s+[\"']?-c(?:ommand)?[\"']?\s*,|"
     r"(?:npx|npm\s+(?:exec|x))\s+(?:--?[\w=-]+\s+){0,5}?(?:-c|--call)|nix(?:-shell|\s+develop)\b[^;|&\n'\"]{0,160}?\s(?:--run|--command|-c)|"
     r"nodemon\b[^;|&\n'\"]{0,160}?\s(?:--exec|-x)|(?:hyperfine|concurrently)(?:\s+--?[\w-]+(?:[ =][\w.]+)?){0,8}|"
     r"parallel\b[^;|&\n'\"]{0,120}?\s:::|tmux\s+(?:send(?:-keys)?|new(?:-session|-window)?|neww|splitw|split-window|respawn-pane)"
@@ -235,7 +237,7 @@ def _said(literal: str) -> str:
     return re.sub(r"\\([\s\S])", lambda m: {"n": "\n", "t": "\t"}.get(m.group(1), m.group(1)), text)
 
 
-def _called(code: str) -> list[str]:
+def called(code: str) -> list[str]:
     """The commands a piece of Python, Node, Perl, Ruby or AppleScript hands to a shell."""
     out = []
     for m in _CALLS_SHELL.finditer(code):
@@ -245,6 +247,25 @@ def _called(code: str) -> list[str]:
             out.append(words[2] if words[1:2] == ["-c"] and len(words) > 2 else " ".join(words))
         out.append(first)
     return [t for t in dict.fromkeys(out) if " " in t]
+
+
+_CODE_GIVEN = re.compile(r"\s(?:-[a-zA-Z]*[ce]|--eval|-p)[^\S\n]+((?:'[^']*+'|\"(?:[^\"\\]|\\[\s\S])*+\"|\\')++)")
+
+
+_INTO_CODE = re.compile(r">\s*['\"]?([^\s'\"<>|;&]{1,100}\.(?:py|js|mjs|cjs|ts))\b")
+
+
+def scripts(cmd: str) -> list[str]:
+    """The Python, Node, Perl or Ruby a command carries with it: `python3 -c '...'`, `node - <<EOF`."""
+    if len(cmd) > _MAX or not _SCRIPTED.search(cmd):
+        return []
+    found = [_text(q) for q in _CODE_GIVEN.findall(cmd)]
+    for m in _STEP.finditer(cmd):
+        if m["end"]:
+            into = _INTO_CODE.search(cmd[max(0, m.start() - 120):m.start()] + " " + (m["rest"] or ""))
+            if _SCRIPTED.search(cmd, max(0, m.start() - 80), m.start()) or into and into[1] in cmd[m.end():]:
+                found.append(m["body"])  # `node - <<EOF`, or `cat > x.py <<EOF ... EOF` and then `python x.py`
+    return found[:10]
 
 
 def inside(cmd: str) -> list[str]:
@@ -276,11 +297,8 @@ def inside(cmd: str) -> list[str]:
         without = _ASSIGNED.sub(r"\1", cmd)
         if without != cmd:
             texts.append(without)
-    if _SCRIPTED.search(cmd):
-        words = [_text(q) for q in re.findall(r"\s(?:-[a-zA-Z]*[ce]|--eval)[^\S\n]+((?:'[^']*+'|\"(?:[^\"\\]|\\[\s\S])*+\")+)", cmd)]
-        words += [m["body"] for m in _STEP.finditer(cmd) if m["end"] and _SCRIPTED.search(cmd, max(0, m.start() - 80), m.start())]
-        for code in words[:10]:
-            texts += _called(code)
+    for code in scripts(cmd):
+        texts += called(code)
     return [bare(t) for t in dict.fromkeys(texts[:20]) if t.strip()]
 
 

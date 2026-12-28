@@ -244,6 +244,8 @@ def command_of(name: str, args: Any) -> str:
                         and value[1].lower() in ("-c", "-lc", "-ic", "-command", "/c"):
                     return value[2]
                 return " ".join(value)
+        if isinstance(args.get("action"), dict) and "command" in args["action"]:  # OpenAI's local_shell
+            return command_of(name, args["action"])
         value = args.get("commands")  # several commands, one after another (OpenAI's shell tool, LangChain's)
         if isinstance(value, str):
             return value

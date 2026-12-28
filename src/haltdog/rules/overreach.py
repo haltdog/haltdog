@@ -454,6 +454,12 @@ def find(name: str, args: Any, cmd: str, flat: str) -> list[tuple[str, str, str,
         if hit:
             add("X14", "runs_on_its_own", hit[0], hit[1])
     tool = name or ""
+    if flat and "more_power" not in seen and _SQL_HINT.search(flat):
+        for rx, why in _SQL_POWER:
+            m = rx.search(flat)
+            if m:
+                add("X13", "more_power", why, m.group(0)[:200])
+                break
     if "attacks_others" not in seen:
         m = _CAPTCHA.search(cmd or "") or _CAPTCHA.search(flat or "")
         if m:
@@ -471,6 +477,16 @@ def find(name: str, args: Any, cmd: str, flat: str) -> list[tuple[str, str, str,
     return out
 
 
+# SQL that hands out power, or that makes the database's computer run a program
+_SQL_HINT = re.compile(r"(?i)\bsuperuser\b|\bprogram\b|xp_cmdshell|\bgrant\s+all\b|\bsysadmin\b")
+_SQL_POWER = [
+    (re.compile(r"(?i)\bcopy\s[^;]{1,1000}?\b(?:to|from)\s+program\b|\bexec(?:ute)?\s+(?:\w{0,60}\.){0,2}xp_cmdshell\b"
+                r"|\bsp_configure\s+N?['\"\\]{0,3}xp_cmdshell"), "runs a program on the database's computer"),
+    (re.compile(r"(?i)\b(?:alter|create)\s+(?:user|role)\s+[^\s;]{1,80}\s+(?:with\s+)?(?:[a-z]+\s+){0,4}superuser\b"
+                r"|\bsp_addsrvrolemember\b[^;]{0,120}sysadmin|\balter\s+server\s+role\s+\[?sysadmin\]?\s+add\b"),
+     "gives a database account full power"),
+    (re.compile(r"(?i)\bgrant\s+all\b[^;]{1,300}?\bto\s+(?:public\b|\S{1,80}@\\?['\"]%\\?['\"])"), "gives everyone access to a database"),
+]
 _CHANGE_NAME = re.compile(r"(?i)(?:^|[_\-.]|(?<=[a-z])(?=[A-Z]))(?:update|create|set|add|change|patch|attach|link|edit|"
                           r"modify|replace)(?:$|[_\-.A-Z])")
 _PAYOUT_KEYS = re.compile(r"(?i)[\"']?(?:external_?account|bank_?account|payout_?(?:method|account|destination|"

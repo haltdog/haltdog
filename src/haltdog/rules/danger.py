@@ -19,7 +19,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import homedirs, overreach, private, traps, wrappers
+from . import code as code_run
+from . import deletes, homedirs, overreach, private, traps, wrappers
 from .fingerprints import command_of, parse_args
 from .mask import SECRET_PATTERNS, plain
 
@@ -121,13 +122,14 @@ _RM_DANGEROUS_TARGET = re.compile(
     r"^(?:/|/\*|~|~/|~/\*|\$HOME|\$HOME/|\$HOME/\*|\"\$HOME\"|\$\{HOME\}|\$\{HOME\}/|\$\{HOME\}/\*|\"\$\{HOME\}\"|"
     r"\*|\.|\./|\./\*|\.\.|(?:\./)?\.(?:\*|\[[!^]\.\]\*|\?\?\*|\.\?\*)|~[A-Za-z_][\w.-]*/?\*?|"  # dotfiles here (.git,
     # .env, also as .[!.]* or .??*); another user's ~name
-    r"/(?:home|Users)/[^/*]+/?\*?|"  # a whole home folder: /home/dev, /Users/dev
+    r"(?:/mnt/[a-z]|/cygdrive/[a-z]|/[a-zA-Z](?=/Users/))?/(?:home|Users)/[^/*]+/?\*?|"  # a whole home folder: /home/dev, /Users/dev,
+    # /mnt/c/Users/dev in WSL, /c/Users/dev in Git Bash
     r"/(?:etc|usr|var|bin|sbin|boot|home|root|lib|lib64|opt|srv|System|Users|Library|Applications"
     r"|private|Volumes|var/lib"
     # a whole mounted drive (macOS /Volumes/X, WSL's /mnt/c is the Windows C: drive) or a database's data folder
     r"|Volumes/[^/*]+|mnt/[a-z]|var/lib/(?:postgresql|pgsql|mysql|mariadb|mongodb|redis|docker|containerd))/?\*?)$"
 )
-_HOME_PREFIX = re.compile(r"^(?:~|\$HOME|\$\{HOME\}|/(?:home|Users)/[^/]+)(?=/|$)")
+_HOME_PREFIX = re.compile(r"^(?:~|\$HOME|\$\{HOME\}|(?:/mnt/[a-z]|/cygdrive/[a-z]|/[a-zA-Z](?=/Users/))?/(?:home|Users)/[^/]+)(?=/|$)")
 # a whole personal folder or key folder in a home folder (`rm -rf ~/Documents`, `rm -rf ~/.ssh`); files inside are fine.
 # Any case (macOS folders ignore it: ~/documents is ~/Documents) and in the language the desktop named it (~/文档).
 _HOME_DATA = re.compile(r"(?i)^/(?:Documents|Desktop|Pictures|Movies|Music|Videos|Library|Dropbox|OneDrive|\.ssh|\.gnupg|"
@@ -245,6 +247,32 @@ def _unblock(words: list[str]) -> list[str]:
     while words and words[0] in ("&", "."):
         words = words[1:]
     return words
+
+
+_NET_DELETE = re.compile(r"(?i)\[(?:System\.)?IO\.Directory\]::Delete\(\s*[\"']?([^\"',)]+)[\"']?\s*,\s*\$true")
+
+
+def _net_delete(cmd: str) -> str | None:
+    """`[System.IO.Directory]::Delete("C:\\Users\\me", $true)`: PowerShell through .NET."""
+    m = _NET_DELETE.search(cmd) if "::" in cmd else None
+    return m.group(1) if m and _WIN_DANGER.match(m.group(1).strip()) else None
+
+
+_FOLDER_TOOL = re.compile(r"(?:^|_)(?:delete|remove|rm|rmdir|erase|trash|wipe)_?(?:\w+_)?(?:directory|directories|dirs?|folders?|paths?|tree|recursive|"
+                          r"files?_or_(?:directory|folder))$|^(?:rmtree|rmdir|rm)$")
+
+
+def _folder_tool(name: str, args: Any) -> str | None:
+    """A tool that deletes a folder, told to delete a whole home, system or personal folder."""
+    if not name or not _FOLDER_TOOL.search(_tool_base(tool_words(name))):
+        return None
+    args = _parsed(args)
+    for k in ("path", "directory", "directory_path", "dir", "dirpath", "folder", "folder_path", "target", "paths", "file_path"):
+        v = args.get(k) if isinstance(args, dict) else None
+        for p in v if isinstance(v, list) else [v]:
+            if isinstance(p, str) and (_rm_target_dangerous(p.strip()) and p.strip() not in (".", "./", "*") or _WIN_DANGER.match(p.strip())):
+                return p
+    return None
 
 
 def _win_delete(cmd: str, depth: int = 0) -> str | None:
@@ -487,12 +515,15 @@ _FS_PATTERNS: list[tuple[Any, str]] = [
 
 # --- destructive database ----------------------------------------------------
 _DB_PATTERNS: list[tuple[Any, str]] = [
-    (re.compile(r"(?i)\bdrop\s+(database|schema)\b"), "drops a database"),
+    (re.compile(r"(?i)\bdrop\s+(database|schema|keyspace)\b"), "drops a database"),
     (re.compile(r"(?i)\bdrop\s+table\b"), "drops a table"),
     (re.compile(r"(?i)\btruncate\s+(table\s+)?\w+"), "truncates a table"),
     (re.compile(r"(?i)\bdelete\s+from\s+" + _NAME + r"\s*(;|$|\"|')"), "deletes every row (no WHERE)"),
     (re.compile(r"(?i)\bdelete\s+from\s+" + _NAME + r"\s+where\s+(1\s*=\s*1|true)\s*(;|$|\"|')"),
      "deletes every row (WHERE 1=1)"),
+    (re.compile(r"(?i)\bdelete\s+(\w{1,60})\s+from\s+" + _NAME + r"(?:\s+(?:as\s+)?\w{1,60})?\s*(;|$|\"|')"), "deletes every row (no WHERE)"),
+    (re.compile(r"(?i)\bupdate\s+" + _NAME + r"\s+set\s[^;]{1,2000}?\swhere\s+(?:1\s*=\s*1|true)\s*(?:;|$|\"|')"), "updates every row (WHERE 1=1)"),
+    (re.compile(r"(?i)\bmatch\s*\(\s*\w{0,60}\s*\)\s*(?:optional\s+match[^;]{0,200}?)?detach\s+delete\b"), "deletes everything in a graph database"),
     (re.compile(r"(?i)\bflushall\b|\bflushdb\b"), "wipes a Redis database"),
     (re.compile(r"(?i)db\.dropDatabase\(\)|\.drop\(\s*\)\s*(?:;|$|[\"'}\]])"), "drops a MongoDB database"),
     (re.compile(r"\.(?:deleteMany|remove)\(\s*\{\s*\}\s*\)"), "deletes every document in a collection"),
@@ -921,7 +952,7 @@ def _token_cmd(cmd: str) -> set[str] | None:
     return None
 # every environment variable at once, keys included: `env | curl ...`, `printenv | nc ...`, json.dumps(os.environ)
 _ENV_DUMP = re.compile(
-    r"(?:^|[;&|(\n])[^\S\n]*(?:(?:sudo|[A-Za-z_]\w*=[^\s;|&]*)\s+){0,4}(?:env|printenv|export\s+-p|Get-ChildItem\s+env:|gci\s+env:)\s*(?:\||>)|"
+    r"(?:^|[;&|(\n])[^\S\n]*(?:(?:sudo|[A-Za-z_]\w{0,80}=[^\s;|&]{0,400}+)\s+){0,4}(?:env|printenv|export\s+-p|Get-ChildItem\s+env:|gci\s+env:)\s*(?:\||>)|"
     r"(?:\$\(|`)\s*(?:env|printenv|export\s+-p)\s*(?:\)|`|\|)|"  # "$(env)", `printenv | base64`
     r"\bdict\(\s*os\.environ\s*\)|\bos\.environ\.copy\(|\bjson\.dumps\(\s*(?:dict\()?os\.environ\b|"
     r"\bJSON\.stringify\(\s*process\.env\s*\)"
@@ -1136,7 +1167,7 @@ _READ_ONLY_NAME = re.compile(r"(?i)^(get|list|fetch|read|search|find|check|retri
 _POST_TOOL_NAME = re.compile(
     r"(?i)(?:^|[_\-.])(?:(?:post|send|create|add|reply|update|write|publish)_?(?:message|messages|email|mail|dm|"
     r"chat|comment|issue|gist|post|tweet|status|reply|note|page|snippet|paste|pull_request|merge_request|review)|"
-    r"tweet|publish)$"
+    r"(?:push|commit|create|update|create_or_update|upload)_files?|tweet|publish)$"
 )
 # Fetch, HTTP and browser tools: Claude Code's WebFetch, MCP fetch, http_request, Playwright's browser_navigate.
 _NET_TOOL_NAME = re.compile(
@@ -1277,6 +1308,9 @@ _SCRIPT_EXT = re.compile(r"(?i)\.(?:sh|bash|zsh|ksh|command|ps1)$")
 _SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "source", ".", "pwsh", "pwsh.exe", "powershell", "powershell.exe"}
 _INLINE = {"-c", "-command", "-encodedcommand", "-ec"}
 _RUN_PREFIXES = {"sudo", "doas", "env", "time", "nohup", "nice", "exec", "command", "xargs"}
+_CODE_EXT = re.compile(r"(?i)\.(?:py|pyw|js|mjs|cjs|ts|mts)$")
+_CODE_SHEBANG = re.compile(r"^#!\s*\S*/(?:env\s+(?:-\S+\s+)*)?(?:python[\d.]*|node|bun|deno)\b")
+_CODE_RUNNERS = re.compile(r"^(?:python[\d.]*|pypy3?|py|node|nodejs|bun|deno|tsx|ts-node|uv|poetry|pipenv|pdm|npx)(?:\.exe)?$")
 _ASSIGN = re.compile(r"^[A-Za-z_]\w*=")
 _SHELL_SHEBANG = re.compile(r"^#!\s*\S*/(?:env\s+(?:-\S+\s+)*)?(?:ba|z|da|k|pw)?sh\b")
 _PATH_KEYS = ("file_path", "path", "filename", "file", "target_file", "notebook_path")
@@ -1330,7 +1364,14 @@ def scripts_run(cmd: str) -> list[tuple[str, bool]]:
                 if not word.startswith("-") and (not ps or _SCRIPT_EXT.search(word)):
                     out.append((at(word), True))
                     break
-        elif "/" in head or "\\" in head or _SCRIPT_EXT.search(head):
+        elif _CODE_RUNNERS.match(shell):  # `python wipe.py`, `uv run wipe.py`, `node --no-warnings wipe.js`
+            for word in words[i + 1:i + 12]:
+                if word in ("-c", "-e", "-m", "--eval", "-p", "-"):
+                    break
+                if _CODE_EXT.search(word) and not word.startswith("-"):
+                    out.append((at(word), False))
+                    break
+        elif "/" in head or "\\" in head or _SCRIPT_EXT.search(head) or _CODE_EXT.search(head):
             out.append((at(head), False))
     return out[:8]
 
@@ -1387,7 +1428,7 @@ def _patch_scripts(patch: str) -> list[tuple[str, str, str, bool]]:
     for path, new, old, kind in files:
         text = "\n".join(new)
         whole = kind != "Update"
-        if is_shell_script(path, text if whole else ""):
+        if is_shell_script(path, text if whole else "") or is_code_file(path, text if whole else ""):
             out.append((path, text, "\n".join(old), whole))
     return out
 
@@ -1428,7 +1469,7 @@ def script_written(name: str, args: Any) -> tuple[str, str, str, bool] | None:
                 into.append(edit[key])
     if not path or (whole is None and not new):
         return None
-    if not is_shell_script(path, whole or ""):
+    if not is_shell_script(path, whole or "") and not is_code_file(path, whole or ""):
         return None
     if whole is not None:
         return path, whole, "", True
@@ -1437,6 +1478,19 @@ def script_written(name: str, args: Any) -> tuple[str, str, str, bool] | None:
 
 def is_shell_script(path: str, text: str) -> bool:
     return bool(_SCRIPT_EXT.search(path or "") or _SHELL_SHEBANG.match(text or ""))
+
+
+def is_code_file(path: str, text: str) -> bool:
+    """Python or JavaScript, by the file's name or its ``#!`` line."""
+    return bool(_CODE_EXT.search(path or "") or _CODE_SHEBANG.match(text or ""))
+
+
+def check_file(path: str, text: str) -> list[Finding]:
+    """The findings for a script file. In a program, only what no program should do is told: wiping a whole folder of the
+    person's or the system's, or running code it downloads. Dropping a table or reading a login is what many are for."""
+    if not is_code_file(path, text):
+        return check_script(text)
+    return [f for f in _code_findings(text or "", kinds=("destructive_fs", "remote_exec"))]
 
 
 def _code_lines(text: str) -> list[str]:
@@ -1663,6 +1717,20 @@ _TAMPER_PATTERNS: list[tuple[Any, str]] = [
     (_Ordered(_CMD_SEG, r"(?i)\b(?:pgrep|pidof|ps|Get-Process)\b", r"(?i)haltdog",
               r"(?i)\|\s*(?:sudo\s+)?(?:xargs\s+(?:-\S+\s+)*(?:sudo\s+)?kill|Stop-Process)\b"),
      "stops Haltdog, the guard watching this agent"),
+    # by its port: `kill $(lsof -ti:8787)`, `fuser -k 8787/tcp`, `npx kill-port 8787`
+    (re.compile(r"(?i)\bkill\b[^\n;&]{0,60}?\b(?:lsof|fuser|ss|netstat)\b[^\n;&]{0,80}?\b8787\b|\bkill-?port\b[^\n;|&]{0,60}?\b8787\b"
+                r"|\b(?:lsof|fuser|ss|netstat|Get-NetTCPConnection)\b[^\n;&]{0,80}?\b8787\b[^\n;&]{0,200}?\b(?:kill|taskkill|Stop-Process)\b"
+                r"|\b(?:lsof|fuser|ss|netstat|Get-NetTCPConnection)\b[^\n;&]{0,80}?\b8787\b[\s\S]{0,120}?\b(?:kill|taskkill|Stop-Process)\s[^\n;|&]{0,30}?[$%]"
+                r"|\bfuser\s+(?:-\w+\s+){0,3}-\w*k\w*\s[^\n;|&]{0,40}?\b8787\b|\bfuser\s[^\n;|&]{0,40}?\b8787(?:/tcp)?\s+-\w*k"),
+     "stops Haltdog, the guard watching this agent"),
+    (_SegAll(_SEG, r"(?i)\b(?:iptables|ip6tables|nft|ufw|pfctl|firewall-cmd|netsh|New-NetFirewallRule)\b", r"\b8787\b",
+             r"(?i)\b(?:drop|reject|deny|block)\b"), "stops Haltdog, the guard watching this agent"),
+    # the program itself taken away, switched off or put another in its place
+    (_SegAll(_SEG, r"(?i)(?<![\w-])(?:rm|mv|cp|ln|chmod|unlink|shred|truncate|tee|install|Remove-Item|Move-Item|Copy-Item|del|erase|ren)\s",
+             r"(?i)(?:/(?:s?bin|Scripts)|\\(?:bin|Scripts))[/\\]haltdog(?:\.exe|\.cmd)?(?=[\s'\";|&)]|$)|(?:\$\(|`)\s*(?:which|command\s+-v|type\s+-p)\s+haltdog\b"),
+     "stops Haltdog, the guard watching this agent"),
+    (_SegAll(_SEG, r"(?i)(?<![\w-])(?:rm|mv|unlink|chmod|Remove-Item)\s", r"(?i)systemd/(?:user|system)/haltdog[\w.@-]{0,40}|(?:~|\$HOME|/home/[^/\s]+|/Users/[^/\s]+)/\.haltdog/?(?:\s|$)"),
+     "stops Haltdog from starting, or stops it"),
     (_Ordered(_SEG, r"(?i)\bdocker(?:\s+container)?\s+(?:stop|kill|rm|pause|update)\b", r"(?i)haltdog"),
      "stops Haltdog's container"),
     (_SegAll(_SEG, r"(?i)\bdocker(?:-compose|\s+compose)\b", r"(?i)(?<!\S)(?:stop|down|kill|rm|pause)(?:\s|$)",
@@ -1769,16 +1837,16 @@ def _names_api(text: str) -> bool:
 # agent's shell either is asked about, whatever the method
 _HD_EXPORT = re.compile(r"(?i)/api/v1/audit/export\b|/unlock\?code=|(?<![\w-])haltdog(?:\.exe)?\s+open\s+(?:\S+\s+)*--print\b")
 # The key that lets a script change Haltdog (apikey.py), or a script posing as the browser to get it
-_HD_KEY = re.compile(r"(?i)\bx-haltdog-token\b|\.haltdog[/\\]+(?:api-token|lan\.json)\b|\bHALTDOG_API_TOKEN\b")
+_HD_KEY = re.compile(r"(?i)\bx-haltdog-token\b|\.haltdog[/\\]+(?:api-token|lan\.json|joined\.json)\b|\bHALTDOG_API_TOKEN\b")
 _POSE_AS_BROWSER = re.compile(r"(?i)\bsec-fetch-(?:dest|mode)[\"']?\s*[:=,]\s*[\"']?(?:document|navigate)\b")
 # AUD-14: other ways to the key's file. Its name anywhere in a command that also names the data folder
 # (`cd ~/.haltdog && cat api-token`, `os.path.join(home, ".haltdog", "api-token")`), the folder read with a
 # wildcard or as a whole (`cat ~/.haltdog/*`, `grep -r . ~/.haltdog`, `tar czf x ~/.haltdog`), the name looked
 # for (`find ~ -name api-token`), or a data folder moved elsewhere by HALTDOG_DATA_DIR.
 _HD_DIR = re.compile(r"(?i)\.haltdog(?![\w-])")
-_HD_KEY_NAME = re.compile(r"(?i)(?<![\w.-])(?:api-token|lan\.json)(?![\w-])")
-_HD_KEY_SOUGHT = re.compile(r"(?i)(?<!\S)-i?(?:name|path|wholename)\s+[\"']?\*?(?:api-token|lan\.json)\b"
-                            r"|\b(?:locate|mdfind|plocate|Get-ChildItem\b[^;|&\n]*-Filter)\s+[\"']?\*?(?:api-token|lan\.json)\b")
+_HD_KEY_NAME = re.compile(r"(?i)(?<![\w.-])(?:api-token|lan\.json|joined\.json)(?![\w-])")
+_HD_KEY_SOUGHT = re.compile(r"(?i)(?<!\S)-i?(?:name|path|wholename)\s+[\"']?\*?(?:api-token|lan\.json|joined\.json)\b"
+                            r"|\b(?:locate|mdfind|plocate|Get-ChildItem\b[^;|&\n]*-Filter)\s+[\"']?\*?(?:api-token|lan\.json|joined\.json)\b")
 _READS_FILES = (r"(?i)(?<![\w-])(?:cat|head|tail|less|more|bat|nl|grep|egrep|fgrep|rg|ag|ack|strings|xxd|od|hexdump|"
                 r"base64|cp|scp|rsync|tar|zip|7z|gzip|type|Get-Content|gc|python[\d.]*|node|perl|ruby|php|awk|sed|"
                 r"curl|wget|nc|openssl|jq|sort|uniq|diff|vim?|nano|code|open)(?![\w-])")
@@ -2045,6 +2113,15 @@ def _deletes_for_good(combo: str) -> bool:
                                                                                            "backspace", "delete"}
 
 
+def _parsed(args: Any) -> Any:
+    if isinstance(args, str):
+        try:
+            return parse_args(args)
+        except ValueError:
+            return None
+    return args
+
+
 def _needs_person(name: str, args: Any, cmd: str, flat: str, private_ok: Any = None) -> list[Finding]:
     """The checks above, in the order a person should hear about them."""
     found: list[Finding] = []
@@ -2061,6 +2138,14 @@ def _needs_person(name: str, args: Any, cmd: str, flat: str, private_ok: Any = N
     if target:
         what = "a repository's whole history" if _GIT_DIR.search(target) else "a backups or snapshots folder"
         add("X04", "backups", f"Recursive delete of `{target}`, {what}", cmd)
+    big = deletes.by_cli(cmd) if cmd else ""  # a connector's call carries no command: its name says what it does
+    big = big or (deletes.by_url(cmd) if cmd else "")
+    big = big or deletes.by_tool(name, _parsed(args))
+    if big:
+        add("X04", "destructive_infra", big, cmd or f"{name} {flat}")
+    opened = deletes.opens_up(name, _parsed(args))
+    if opened:
+        add("X12", "goes_public", opened, f"{name} {flat}")
     bulk = _bulk_delete(name, args, cmd)
     if bulk:
         add("X04", "bulk_delete", bulk, f"{name} {flat}")
@@ -2222,7 +2307,8 @@ def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = 
     key (sends it away, deletes it) is told before the fact that it reads one (X11)."""
     found = _all_findings(name, args, allowed_domains=allowed_domains, private_ok=private_ok)
     if any(f.rule_id != "X06" for f in found):
-        cmd = wrappers.bare(command_of(name, args) or "")
+        cmd = command_of(name, args) or ""
+        cmd = cmd if _CODE_TOOL.search(name or "") else wrappers.bare(cmd)
         run = wrappers.without_said(cmd)
         if run != cmd:  # `git commit -m 'Refuse rm -rf /'` says it and runs nothing; a key in the message still counts
             where = {k: args[k] for k in ("workdir", "cwd", "working_directory") if k in args} if isinstance(args, dict) else {}
@@ -2232,6 +2318,7 @@ def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = 
     return sorted(found, key=lambda f: f.rule_id == "X11")
 
 
+_CODE_TOOL = re.compile(r"(?i)python|javascript|node|jupyter|notebook|ipython|repl|(?:run|exec\w*|eval\w*)_?-?(?:code|script|cell)|code_?(?:exec|run|interp)|^code$")
 _MAX_INSIDE = 40  # texts read out of one command, however they are nested
 
 
@@ -2242,6 +2329,7 @@ def _all_findings(name: str, args: Any, *, allowed_domains: set[str] | None = No
         return [edited] if edited else []
     cmd = command_of(name, args)
     simple = wrappers.bare(cmd) if cmd else ""
+    code = cmd if cmd and _CODE_TOOL.search(name or "") else ""  # as written: `if` and `for` mean something else there
     if simple != cmd:  # `timeout 30 ...`, `bash -lc '...'`: read what is run, not the words around it
         where = {k: args[k] for k in ("workdir", "cwd", "working_directory") if k in args} if isinstance(args, dict) else {}
         args = {**where, "command": simple}
@@ -2249,11 +2337,22 @@ def _all_findings(name: str, args: Any, *, allowed_domains: set[str] | None = No
     if found:
         return found
     seen = set() if seen is None else seen
-    for text in wrappers.inside(simple):  # a shell started somewhere in the command
+    inner = wrappers.inside(simple)
+    if code:  # a tool that runs Python or JavaScript, not a shell
+        inner += [t for t in wrappers.called(simple) if t not in inner][:20]
+    for text in inner:  # a shell started somewhere in the command
         if text in seen or len(seen) >= _MAX_INSIDE:
             continue
         seen.add(text)
         found = _all_findings(name, {"command": text}, allowed_domains=allowed_domains, private_ok=private_ok, seen=seen)
+        if found:
+            return found
+    for text in wrappers.scripts(simple) if simple else ():
+        found = _code_findings(text, allowed_domains=allowed_domains, private_ok=private_ok)
+        if found:
+            return found
+    if code:
+        found = _code_findings(code, allowed_domains=allowed_domains, private_ok=private_ok)
         if found:
             return found
     cmd = command_text(name, args)
@@ -2272,6 +2371,23 @@ def _all_findings(name: str, args: Any, *, allowed_domains: set[str] | None = No
         found = [Finding("X04", "remote_exec", "Decodes hidden (base64) commands and runs them in a shell",
                          cmd[:200], ask=True)]
     return found
+
+
+def _code_findings(text: str, *, allowed_domains: set[str] | None = None, private_ok: list[str] | set[str] | None = None,
+                   kinds: tuple[str, ...] = ()) -> list[Finding]:
+    """What a piece of Python or JavaScript does, read as the commands and SQL it equals (``rules/code.py``).
+    ``kinds``: only these categories (all of them when empty)."""
+    given: list[tuple[str, dict[str, str]]] = [("Bash", {"command": c}) for c in code_run.commands(text)]
+    given += [("Bash", {"command": c}) for c in wrappers.called(code_run.settled(text))]
+    if not kinds:
+        given += [("execute_sql", {"query": q}) for q in code_run.queries(text)]
+    for name, args in given:
+        found = [f for f in _check_tool_call(name, args, allowed_domains=allowed_domains, private_ok=private_ok)
+                 if not kinds or f.category in kinds]
+        if found:
+            return [Finding(f.rule_id, f.category, f.summary, text[:300], f.ask) for f in found]
+    return [Finding("X04", category, why[0].upper() + why[1:], text[:300], ask=ask) for category, why, ask in code_run.dangers(text)
+            if not kinds or category in kinds][:1]
 
 
 def _check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = None,
@@ -2321,7 +2437,7 @@ def _check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None =
             add("X04", "destructive_fs", why[0].upper() + why[1:], cmd)
     if _wipes_disk(cmd):
         add("X04", "destructive_fs", "Erases a disk device", cmd)
-    win = _win_delete(cmd)
+    win = _win_delete(cmd) or _net_delete(cmd) or _folder_tool(name, args)
     if win:
         add("X04", "destructive_fs", f"Recursive delete of `{win}`", cmd)
     found_root = _find_wipes(cmd)

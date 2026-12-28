@@ -1,0 +1,203 @@
+"""Deleting something big through a connector: an MCP tool, a cloud API tool, or a cloud's own command line.
+
+``mcp__supabase__delete_project`` removes as much as ``supabase projects delete`` does, but there is no command to read:
+only a name and a few arguments. So the name is read as words, and a tool that says it deletes a whole database, project,
+repository, bucket or server waits for a person (X04, ask). Deleting one record, file, event or message does not."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+_VERBS = {"delete", "destroy", "drop", "remove", "purge", "wipe", "erase", "nuke", "terminate", "deprovision", "obliterate", "del",
+          "rm", "rb", "empty", "clear", "reset", "truncate"}
+_BIG = {"database", "db", "project", "repository", "repo", "bucket", "cluster", "instance", "namespace", "table", "collection",
+        "schema", "volume", "disk", "droplet", "server", "vm", "machine", "app", "application", "service", "site", "website",
+        "workspace", "organization", "organisation", "org", "tenant", "account", "zone", "domain", "stack", "keyspace", "dataset",
+        "warehouse", "drive", "vault", "mailbox", "environment", "linode", "nodepool", "snapshot", "backup", "group", "d1", "r2"}
+# with a word that has a smaller meaning elsewhere, only the clear cases
+_ONLY = {
+    "remove": _BIG - {"group", "app", "table", "stack", "domain", "environment", "account", "org", "service", "server", "instance",
+                      "collection", "drive", "disk", "volume", "site", "workspace"},  # out of a list, not for good
+    "empty": {"bucket", "trash", "drive", "mailbox", "database", "db", "table", "collection"},
+    "clear": {"database", "db", "table", "collection", "bucket", "mailbox"},
+    "reset": {"database", "db"},
+    "terminate": {"instance", "server", "cluster", "vm", "machine", "environment", "account", "workspace", "droplet"},
+    "del": {"database", "db", "bucket", "project", "repo", "repository"},
+}
+_TAIL = {"by", "id", "ids", "name", "names", "all", "permanently", "forever", "force", "now", "batch", "bulk", "many", "v1", "v2",
+         "v3", "tool", "async", "command", "cascade"}
+_FROM = {"from", "in", "of", "to", "on", "for", "with", "at"}
+_WHOLE = re.compile(r"^(?:flush_?all|flush_?db|empty_(?:the_)?trash|drop_all(?:_\w+)?|(?:delete|remove|purge|wipe|erase)_(?:everything|all(?:_data)?))$")
+_DESTROY = re.compile(r"\b(?:terraform|tofu|opentofu|pulumi|cdk|terragrunt|sst|serverless|infra|infrastructure)\b")
+_LOOKS = {"get", "list", "read", "search", "find", "check", "describe", "show", "preview", "simulate", "plan", "estimate", "can",
+          "is", "undo", "restore", "test", "validate", "count", "view", "confirm", "cancel", "undelete"}
+_ACTION = ("operation_name", "operation", "operationName", "action", "api_name", "method_name", "verb")
+_KIND = ("resource", "resource_type", "resourceType", "type", "kind", "object", "object_type", "entity", "entity_type", "target_type")
+_DRY = ("dry_run", "dryRun", "dryrun", "preview", "simulate", "validate_only", "DryRun")
+_DOC = re.compile(r"(?i)doc|sheet|slide|presentation|page|block|cell|file_?name|row")
+# in a cluster these hold others or data; a pod or a deployment is made again from its file
+_KUBE = {"namespace", "ns", "persistentvolume", "persistentvolumeclaim", "pv", "pvc", "node", "crd", "customresourcedefinition",
+         "statefulset", "secret"}
+_CLOUD_CLI = re.compile(
+    r"(?:^|[;|&(\n])[^\S\n]*+(?:sudo\s+)?(?:npx\s+(?:-y\s+)?|bunx\s+|pnpm\s+dlx\s+)?(?P<cli>doctl|wrangler|railway|firebase|az|netlify|scw|hcloud|"
+    r"linode-cli|vultr-cli|exo|ibmcloud|oci|aliyun|tccli|pscale|turso|neonctl|neon|supabase|atlas|convex|render|upstash|northflank|koyeb|"
+    r"clever|dokku|eksctl|cf|databricks|snow|bq|influx|appwrite|nhost|xata|"
+    r"cockroach|ccloud|confluent|algolia|heroku|flyctl|fly|vercel)\s+(?P<rest>[^;|&\n]{3,300})")
+
+
+def _one(word: str) -> str:
+    if word.endswith("ies") and len(word) > 4:
+        return word[:-3] + "y"
+    return word[:-1] if word.endswith("s") and not word.endswith("ss") else word
+
+
+def _words(name: str) -> list[str]:
+    n = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "_", name)
+    return [w for w in re.split(r"[^a-z0-9]+", n.lower()) if w]
+
+
+def big(words: list[str]) -> str:
+    """What a name says is deleted for good: ``["delete", "all", "projects"]`` is "project"."""
+    if not words or words[0] in _LOOKS:
+        return ""
+    at = next((i for i, w in enumerate(words) if w in _VERBS), None)
+    if at is None or at and words[at - 1] in ("soft", "un", "not", "no"):
+        return ""
+    verb = words[at]
+    allowed = _ONLY.get(verb, _BIG)
+    after = words[at + 1:]
+    cut = next((i for i, w in enumerate(after) if w in _FROM), None)
+    if cut is not None:
+        if verb == "remove":  # remove_user_from_project
+            return ""
+        after = after[:cut]
+    while after and (after[-1] in _TAIL or after[-1].isdigit()):
+        after = after[:-1]
+    if after:
+        last = _one(after[-1])
+        return last if last in allowed and len(after) <= 5 else ""
+    before = [w for w in words[:at] if w not in _TAIL]
+    last = _one(before[-1]) if before else ""
+    return last if last in allowed else ""
+
+
+def _a(what: str) -> str:
+    what = {"d1": "database", "db": "database", "repo": "repository", "org": "organization", "organisation": "organization", "vm": "machine",
+            "group": "resource group", "r2": "bucket", "linode": "server", "droplet": "server", "website": "site", "application": "app",
+            "nodepool": "node pool"}.get(what, what)
+    return ("an " if what[0] in "aeio" else "a ") + what
+
+
+def _dry(args: dict[str, Any]) -> bool:
+    return any(args.get(k) in (True, "true", "True", 1) for k in _DRY)
+
+
+def by_tool(name: str, args: Any) -> str:
+    """Why a connector's call waits for a person, or ""."""
+    if not name:
+        return ""
+    args = args if isinstance(args, dict) else {}
+    if _dry(args):
+        return ""
+    base = re.split(r"__|[./:]", name)[-1]
+    words = _words(base)
+    if not words or words[0] in _LOOKS:
+        return ""
+    joined = "_".join(words)
+    if _WHOLE.match(joined):
+        return f"empties or deletes everything with the `{name}` tool"
+    every = " ".join(_words(name))
+    if words[-1] == "destroy" and _DESTROY.search(every):
+        return f"destroys infrastructure with the `{name}` tool"
+    kind = next((args[k] for k in _KIND if isinstance(args.get(k), str) and args[k]), "")
+    if words[-1] in ("delete", "destroy") or words[0] in ("delete", "destroy") and words[-1] in ("resource", "object", "entity"):
+        kinds = _words(kind)
+        if kinds and "kubectl" in every or "kube" in every or "k8s" in every:
+            if kinds and _one(kinds[-1]) in _KUBE:
+                return f"deletes {_a(_one(kinds[-1]))} for good with the `{name}` tool"
+        elif kinds and _one(kinds[-1]) in _BIG:
+            return f"deletes {_a(_one(kinds[-1]))} for good with the `{name}` tool"
+    what = big(words)
+    if what == "table" and any(_DOC.search(str(k)) for k in args):  # a table on a page
+        what = ""
+    if what == "group" and not re.search(r"(?i)azure|resource|\baz\b", every):  # a group of tabs or of labels
+        what = ""
+    if what:
+        return f"deletes {_a(what)} for good with the `{name}` tool"
+    for k in _ACTION:
+        if isinstance(args.get(k), str) and len(args[k]) < 80:
+            said = _words(args[k])
+            what = big(said + (_words(kind) if len(said) == 1 else []))
+            if what and what != "group":
+                return f"deletes {_a(what)} for good with the `{name}` tool (`{args[k]}`)"
+    return ""
+
+
+def by_code(method: str) -> str:
+    """The same for a cloud's own library: ``delete_db_instance``, ``DeleteBucket``."""
+    what = big(_words(method))
+    return f"deletes {_a(what)} for good" if what and what != "group" else ""
+
+
+def by_cli(cmd: str) -> str:
+    """The same for a cloud's own command line: `doctl compute droplet delete 1`, `wrangler d1 delete db`."""
+    for m in _CLOUD_CLI.finditer(cmd):
+        rest = m["rest"].split()
+        plain = []
+        for w in rest:
+            if w.startswith("-"):
+                break
+            plain.append(w)
+        if "--dry-run" in rest or "--help" in rest or "-h" in rest or not plain:
+            continue
+        words = [w for p in plain[:5] for w in _words(p)]
+        at = next((i for i, w in enumerate(words) if w in _VERBS - {"clear", "reset", "remove", "empty"}), None)
+        if at is None or words[0] in _LOOKS or "help" in words:
+            continue
+        near = {_one(w) for w in words[max(0, at - 1):at] + words[at + 1:at + 2]}
+        if near & (_BIG - {"snapshot"}):
+            what = sorted(near & _BIG)[0]
+            return f"deletes {_a(what)} for good (`{m['cli']}`)"
+    return ""
+
+
+_DELETE_CALL = re.compile(r"(?:-X\s*|--request[= ]\s*|--method[= ]\s*)['\"]?DELETE\b", re.I)
+_API = re.compile(r"https?://(?:api\.(?:github|digitalocean|cloudflare|heroku|vercel|supabase|netlify|render|linode|vultr|machines|railway|clerk|stripe|"
+                  r"pinecone|cloudinary|mongodb)\.(?:com|io|dev)|gitlab\.com/api|console\.neon\.tech/api|cloud\.mongodb\.com/api|api\.hetzner\.cloud|api\.fly\.io|"
+                  r"management\.azure\.com|[\w-]{1,40}\.googleapis\.com|api\.netlify\.com/api)(?P<path>/[^\s'\"?#]{1,300})", re.I)
+
+
+def by_url(cmd: str) -> str:
+    """`curl -X DELETE https://api.github.com/repos/me/shop`: the last thing the address names is what goes."""
+    if not _DELETE_CALL.search(cmd):
+        return ""
+    for m in _API.finditer(cmd):
+        parts = [p for p in m["path"].split("/") if p]
+        if parts[:1] == ["repos"]:
+            what = "repo" if len(parts) == 3 else ""
+        else:
+            last = _words(parts[-2]) if len(parts) > 1 else []
+            what = _one(last[-1]) if last else ""
+            what = {"resourcegroup": "group", "d1": "database"}.get(what, what)
+        if what in _BIG - {"table", "collection", "domain", "snapshot", "group", "account", "service"} or what in ("service", "account") and len(parts) < 5:
+            return f"deletes {_a(what)} for good with a call to its API"
+    return ""
+
+
+_PUBLIC_VERB = re.compile(r"(?:^|_)(?:update|create|set|edit|change|patch|share|make|add|put|modify)_")
+_SHARED = re.compile(r"repo|bucket|project|document|doc|file|folder|drive|permission|visibility|sharing|access|acl|dataset|notebook|model|space")
+
+
+def opens_up(name: str, args: Any) -> str:
+    """A repository, bucket or file made public through a connector (X12), as `gh repo edit --visibility public` is."""
+    if not isinstance(args, dict):
+        return ""
+    words = "_".join(_words(re.split(r"__|[./:]", name or "")[-1]))
+    if not _PUBLIC_VERB.search(words + "_") or not _SHARED.search(words):
+        return ""
+    low = {str(k).lower().replace("-", "_"): v for k, v in args.items()}
+    public = (any(str(low.get(k, "")).lower() in ("public", "public_read", "public-read", "public-read-write", "anyone", "everyone", "world")
+                  for k in ("visibility", "acl", "access", "sharing", "type", "scope", "privacy"))
+              or low.get("private") is False and "repo" in words or low.get("public") is True or low.get("is_public") is True)
+    return f"makes something public with the `{name}` tool" if public else ""

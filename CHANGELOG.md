@@ -46,7 +46,28 @@
   `env -i`, `uv run`, `poetry run`, `op run --`, `strace`, `systemd-run`, `busybox`, and a command handed over as text:
   `su -c '...'`, `xargs sh -c '...'`, `tmux send-keys '...'`, `npx -c '...'`, `out=$(...)`, `echo '...' | sh`, and
   `os.system("...")` or `execSync("...")` in a line of Python, Node, Perl, Ruby or AppleScript.
-- **A key in a GitHub issue, pull request, release or gist** made with `gh` is stopped (X06).
+- **Connectors (MCP) that delete something big ask first (X04).** `delete_project`, `delete_repository`, `drop-collection`,
+  `flushall`, `terraform destroy` as a tool and the like went through, as they carry no command to read. Haltdog now reads
+  the tool's name and what it acts on: a whole database, project, repository, bucket, server or account waits for you;
+  deleting one file, row, event or message does not. A whole home folder is refused, as `rm -rf` is. The same goes for
+  `doctl`, `wrangler`, `az`, `firebase`, `hcloud` and other clouds' command lines.
+- **A connector that makes a repository, bucket or file public** asks first, as `gh repo edit --visibility public` does (X12).
+- **A key in a GitHub issue, pull request, release or gist** made with `gh`, or in a file a connector pushes, is stopped (X06).
+- **Python and JavaScript an agent writes and runs on the spot are read as the commands they equal** (a notebook cell, a
+  `run_code` tool, `python3 -c`, `node - <<EOF`): `shutil.rmtree(Path.home() / "Documents")`, a loop that deletes every file
+  under a home folder, reading a key with `read_text()`, `cur.execute("DELETE FROM users")`, `prisma.user.deleteMany()`,
+  `boto3` deleting a bucket or a database server, and `exec()` of code just downloaded or unpacked from base64. The folder is
+  followed through variables and joined parts. A program file (`python wipe.py`, `uv run wipe.py`, `node wipe.js`) is read
+  before it runs too, for wiping a whole folder of yours or running code it downloads; dropping a table there is left alone.
+- **More ways to switch Haltdog off ask first (X10):** ending whatever holds its port (`kill $(lsof -ti:8787)`, `kill-port`),
+  a firewall rule on that port, removing or replacing the `haltdog` program, its startup file, or reading a joined
+  computer's key (`joined.json`).
+- **SQL:** `UPDATE ... WHERE 1=1`, `MATCH (n) DETACH DELETE n`, `DROP KEYSPACE`, a program started on the database's computer
+  (`COPY ... TO PROGRAM`, `xp_cmdshell`), full power for an account (`SUPERUSER`) and access for everyone ask first.
+- **`curl -X DELETE` on a whole repository, project, zone, server or database** at GitHub, Cloudflare, DigitalOcean, Supabase,
+  Vercel and others asks first, as their command lines do.
+- **Windows:** `iex "..."`, `Start-Process powershell -ArgumentList ...`, `[System.IO.Directory]::Delete(...)`, and a home
+  folder written as `/mnt/c/Users/me` or `/c/Users/me`.
 - **A provider's second API is read too.** DeepSeek, Ollama and many gateways also take Claude's API, and Anthropic and
   Gemini also OpenAI's, at the same address. Calls there were passed on with their dangerous tool calls unread
   (`/deepseek/anthropic/v1/messages`, `/ollama/v1/messages`, `/anthropic/v1/chat/completions`). The path of a call now
