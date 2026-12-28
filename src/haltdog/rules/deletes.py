@@ -148,7 +148,7 @@ _CMDLET = lazyre.compile(r"(?i)(?:^|[;|&(\n{])[^\S\n]*+Remove-(Az|S3|EC2|RDS|DDB
 
 # storage, queue, cluster and database programs with words of their own; one command each, up to the next separator
 _TO = r"[^;|&\n]{0,300}?"
-_AT = r"(?:^|[;|&(\n])[^\S\n]*+(?:sudo\s+)?(?:npx\s+(?:-y\s+)?|bundle\s+exec\s+)?"
+_AT = r"(?:^|[;|&(\n])[^\S\n]*+(?:sudo\s+){0,2}(?:npx\s+(?:-y\s+)?|bundle\s+exec\s+)?"
 _PROGRAMS: list[tuple[Any, str]] = [
     (lazyre.compile(_AT + r"(?:mc|minio-client|mcli)\s+(?:rb\s" + _TO + r"--force|rm\s" + _TO + r"(?:-r\b|--recursive|--force))"), "empties or deletes a storage bucket"),
     (lazyre.compile(_AT + r"s3cmd\s+(?:rb\s|(?:del|rm)\s" + _TO + r"(?:-r\b|--recursive))"), "empties or deletes a storage bucket"),
@@ -174,9 +174,9 @@ _PROGRAMS: list[tuple[Any, str]] = [
      "replaces a database: what is in it now goes first"),
     (lazyre.compile(_AT + r"(?:glab\s+repo\s+(?:delete|archive)|gh\s+repo\s+archive)\b"), "deletes or closes a whole repository"),
     (lazyre.compile(_AT + r"(?:npm|pnpm|yarn\s+npm)\s+unpublish\b|" + _AT + r"(?:cargo|gem)\s+yank\b(?!" + _TO + r"--undo)"), "takes a published package away from everyone who uses it"),
-    (lazyre.compile(_AT + r"gpg2?\s" + _TO + r"--delete-secret(?:-and-public)?-keys?\b|" + _AT + r"rm\s" + _TO + r"/\.ssh/id_[a-z0-9]+(?=\s|$|[\"'])"),
+    (lazyre.compile(_AT + r"gpg2?\s" + _TO + r"--delete-secret(?:-and-public)?-keys?\b|" + _AT + r"rm\s" + _TO + r"/\.ssh/id_[a-z0-9]+(?=[\s\"';&|)}]|$)"),
      "deletes a private key for good"),
-    (lazyre.compile(_AT + r"brew\s+(?:uninstall|remove|rm)\s" + r"[^;|&\n]{0,60}?\$\(\s*brew\s+(?:list|leaves)|" + _AT + r"(?:apt|apt-get)\s" + _TO + r"\b(?:remove|purge)\s" + _TO + r"(?<=[\s'\"])\*(?=[\s'\"]|$)"),
+    (lazyre.compile(_AT + r"brew\s+(?:uninstall|remove|rm)\s" + r"[^;|&\n]{0,60}?\$\(\s*brew\s+(?:list|leaves)|" + _AT + r"(?:apt|apt-get)\s" + _TO + r"\b(?:remove|purge)\s" + _TO + r"(?<=[\s'\"])\*(?=[\s'\";&|)}]|$)"),
      "uninstalls every program at once"),
 ]
 

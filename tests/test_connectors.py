@@ -190,3 +190,10 @@ def test_an_everyday_call_passes(name, args):
 def test_odd_arguments_do_not_break_it(name, args):
     check_tool_call(name, args)
     check_tool_call(name, json.dumps(args))
+
+
+@pytest.mark.parametrize("name,args", [
+    ("deploy_prod", {"service": "checkout"}), ("unlock_door", {"door": "front"}), ("create_api_key", {"name": "a"}),
+    ("sign_contract", {"id": 1}), ("assign_role", {"role": "admin"}), ("reset_mfa", {"user": "a"})])
+def test_a_function_of_your_own_app_is_what_the_agent_is_for(name, args):
+    assert check_tool_call(name, args) == []

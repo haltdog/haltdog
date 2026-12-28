@@ -38,8 +38,10 @@ def _has_key(args: Any, names: tuple[str, ...], depth: int = 0) -> bool:
 
 
 def acts(name: str, args: Any) -> tuple[str, str, str] | None:
-    """(rule, category, what it does) for a call that waits for a person, else None."""
-    if not name or "__" not in name and "." not in name and "_" not in name.strip("_") and not re.search(r"[a-z][A-Z]|-", name):
+    """(rule, category, what it does) for a call that waits for a person, else None. Only a connector's tool, which carries
+    the connector's name in front: a function of your own app (`unlock_door` of a smart home bot, `create_api_key` of a
+    support bot) is what that agent was made for, and Settings > guarded tools is where it is made to ask."""
+    if not name or not re.search(r"\w(?:__|[.:/])\w", name):
         return None
     args = args if isinstance(args, dict) else {}
     base = re.split(r"__|[./:]", name)[-1]

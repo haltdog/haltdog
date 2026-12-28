@@ -22,7 +22,7 @@ _XARGS = lazyre.compile(r"^\s*(?:sudo\s+)?(?:g?xargs|parallel)\s(?:[^|]{0,120}?\
 _LOOP = lazyre.compile(r"\|\s*while\s+(?:IFS=\S{0,8}\s+)?read\s+(?:-\w+\s+(?:(?:''|\"\"|\$'[^']{0,6}')\s+)?){0,4}(?P<name>[A-Za-z_]\w{0,30})\s*[;\n]\s*do\s+"
                        r"(?P<body>[^\n|]{0,300}?)" + _REMOVES + r"(?P<what>[^;\n|]{0,300})")
 _CHOOSES = lazyre.compile(r"\[|\b(?:if|case|test|grep|continue)\b")
-_FD = lazyre.compile(r"(?:^|[;&|(\n])\s*(?:fd|fdfind)\s(?P<args>[^;|&\n]{0,300}?)\s(?:-x|-X|--exec|--exec-batch)\s+" + _REMOVES)
+_FD = lazyre.compile(r"(?:^|[;&|(\n{]|\b(?:sudo|do|then|else)\b)\s*(?:-\w+\s+(?:\w+\s+)?){0,3}(?:fd|fdfind)\s(?P<args>[^;|&\n]{0,300}?)\s(?:-x|-X|--exec|--exec-batch)\s+" + _REMOVES)
 _FD_PICKS = lazyre.compile(r"(?<!\S)(?:-[eg]\b|--extension|--glob|--max-results|-d\b)")
 _SRM = lazyre.compile(r"(?:^|[;&|(\n])\s*(?:sudo\s+)?(?:srm|(?:npx\s+(?:-y\s+)?|bunx\s+|pnpm\s+dlx\s+)?(?:rimraf|del-cli))\s(?P<args>[^;|&\n]{0,400})")
 _TAR = lazyre.compile(r"(?:^|[;&|(\n])\s*(?:sudo\s+)?g?tar\s(?P<args>[^;|&\n]{0,600})")
@@ -101,7 +101,7 @@ def wipes(cmd: str, dangerous: Danger) -> str:
 # --- what reaches a shell --------------------------------------------------------------------------------------------
 _PASSES = lazyre.compile(r"(?i)^\s*(?:sudo\s+)?(?:tee|cat|sed|g?awk|tr|head|tail|rev|tac|gunzip|zcat|gzip|bzcat|xzcat|zstd|base64|xxd|openssl|jq|cut|"
                          r"iconv|dos2unix|envsubst|grep|uudecode)\b")
-_UNPACKS = lazyre.compile(r"(?i)\bxxd\s+(?:-\w+\s+){0,3}-\w*r|\brev\b|\bopenssl\s+(?:enc|aes-[\w-]+|base64)\b[^|]{0,80}\s-d\b|\bbase(?:64|32)\s+(?:-d|-D|--decode)\b|"
+_UNPACKS = lazyre.compile(r"(?i)\bxxd\s+(?:-\w+\s+){0,3}-\w*r|\brev\b|\bopenssl\s+(?:enc|aes-[\w-]+|base64)\b[^|]{0,80}\s-d\b|\bbase32\s+(?:-d|-D|--decode)\b|"
                           r"\btr\s+['\"]?A-Za-z['\"]?\s+['\"]?N-ZA-Mn-za-m|\buudecode\b")
 _LANG_CODE = lazyre.compile(r"(?:^|[;&|(\n])[^\S\n]*(?:sudo\s+)?(?:/usr/(?:local/)?bin/)?(?:python[\d.]*|perl|ruby|node|php|bun)\s+(?:-\w+\s+){0,3}"
                             r"(?:<\(\s*|(?:-[cer]|--eval)\s+[\"']?(?:\$\(|`)\s*)(?:curl|wget)\b")
@@ -124,7 +124,7 @@ def runs_passed_on(cmd: str, downloads: Callable[[str], object], shell: Callable
                 first -= 1
             if first < end - 1 and downloads(stages[first]):
                 return "Downloads a script and pipes it straight into a shell"
-            if sum(1 for s in stages[first:end] if _UNPACKS.search(s)) and end - first > 1 and _UNPACKS.search("|".join(stages[1:end])):
+            if any(_UNPACKS.search(s) for s in stages[1:end]):  # (base64 alone is read, or asked about, in danger.py)
                 return "Unpacks a hidden command and runs it in a shell"
     return ""
 

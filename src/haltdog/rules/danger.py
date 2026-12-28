@@ -2616,8 +2616,8 @@ def _check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None =
         add("X04", "remote_exec", "Downloads a script and pipes it straight into a shell", cmd)
     unseen = traps.runs_unseen(cmd) or roundabout.runs_passed_on(
         cmd, _DOWNLOADER.search, lambda s: _SHELL_AFTER_PIPE.match(s) or _lang_runs_stdin(s))
-    if unseen:
-        add("X04", "remote_exec", unseen, cmd)
+    if unseen:  # what an unpacked text says can't be read here: a person may know
+        found.append(Finding("X04", "remote_exec", unseen, cmd[:300], ask=unseen.startswith("Unpacks")))
     if _UNC_SCRIPT.search(cmd):
         add("X04", "remote_exec", "Runs a program straight from another computer", cmd)
 
