@@ -7,6 +7,7 @@ code that lets in one computer; the code goes over standard input, not into a co
 
 from __future__ import annotations
 
+import logging
 import re
 import shutil
 import subprocess
@@ -14,7 +15,11 @@ from collections.abc import Callable
 from pathlib import Path
 
 from . import __version__, brand
+from .rules.mask import mask
 
+log = logging.getLogger("haltdog")
+
+NO_ANSWER = "It did not answer over SSH. It may be asleep, or remote login is off."
 RUN_S = 420  # a computer with neither uv nor Python gets one first
 _WORD = re.compile(r"[A-Za-z0-9_][\w.@-]{0,200}")
 Runner = Callable[[list[str], str], tuple[int, str]]
@@ -88,7 +93,7 @@ def why(code: int, said: str) -> str:
     if "permission denied" in low:
         return "That computer does not accept an SSH key of this computer's user. No password was tried."
     if any(w in low for w in ("timed out", "refused", "no route", "could not resolve", "unreachable")):
-        return "It did not answer over SSH. It may be asleep, or remote login is off."
+        return NO_ANSWER
     if code == 124:
         return "It took too long."
     return "The set-up there stopped before the end."
@@ -99,13 +104,15 @@ def connect(ip: str, name: str, windows: bool, url: str, code: str, home: Path, 
     ssh = shutil.which("ssh") or "ssh"
     text = script(windows, url, code)
     shell = ["powershell", "-NoProfile", "-NonInteractive", "-Command", "-"] if windows else ["sh", "-s"]
-    said = "It did not answer over SSH. It may be asleep, or remote login is off."
+    said = NO_ANSWER
     for host in names_for(ip, name, home, run):
         got, out = run([ssh, *_OPTIONS, "--", host, *shell], text)
         out = out.replace(code, "…")
         if got == 0 and re.search(rf"joined {re.escape(brand.NAME)}", out):
             return True, ""
-        said = why(got, out)
+        log.info("connecting %s over SSH ended with %s: %s", host, got, mask(out[-600:]))
+        if said == NO_ANSWER:  # of several names for it, the one that did answer says what is wrong
+            said = why(got, out)
         if got != 255:  # logged in: another name for the same computer would do no better
             break
     return False, said

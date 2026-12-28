@@ -160,7 +160,7 @@ def test_join_once_then_everything_goes_by_itself(hub, mini, monkeypatch, capsys
     data = mini / ".haltdog"
     assert helper.joined(data)["hub"] == url
     if os.name != "nt":
-        assert (data / helper.FILE).stat().st_mode & 0o077 == 0
+        assert (data / helper.FILE).stat().st_mode & 0o077 == 0 and data.stat().st_mode & 0o077 == 0
     # an agent installed days later
     (mini / ".codex").mkdir()
     (mini / ".codex" / "config.toml").write_text('model = "gpt-5.2"\n')
@@ -282,6 +282,17 @@ def test_what_went_wrong_is_said_in_words(tmp_path, code, said, why):
     ok, words = sshjoin.connect("192.168.0.50", "", False, "http://h", "HD-AAAA", tmp_path, run)
     assert not ok and why in words and "HD-AAAA" not in words
     assert len(asked) == 1
+
+
+def test_the_name_that_answered_says_what_is_wrong(tmp_path):
+    answers = iter([(255, "Host key verification failed."), (255, "Connection refused"), (255, "Could not resolve hostname")])
+    (tmp_path / ".ssh").mkdir()
+    (tmp_path / ".ssh" / "config").write_text("Host imac\n")
+
+    def run(cmd, text):
+        return (0, "hostname 192.168.0.50\n") if "-G" in cmd else next(answers)
+    ok, words = sshjoin.connect("192.168.0.50", "imac", False, "http://h", "HD-AAAA", tmp_path, run)
+    assert not ok and "never logged in there" in words
 
 
 def test_the_script_runs_in_a_real_shell(tmp_path):

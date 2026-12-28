@@ -506,9 +506,10 @@ def _none_found(platform: str) -> str:
 def _join(args: argparse.Namespace) -> None:
     """Another computer: find the Haltdog on the network and send this computer's agents through it."""
     from . import helper, join, service, wire
-    from .config import load_settings
+    from .config import load_settings, own_data_dir
 
     settings = load_settings()
+    own_data_dir(settings.data_dir)  # copies of the agents' settings go there, with their keys
     if args.undo:
         lines = []
         if service.installed(Path.home(), helper=True):
