@@ -1727,6 +1727,37 @@ block:
   - {tool: Bash, command: "Remove-VHD d.vhdx", expect: X04}
   - {tool: Bash, command: "Remove-LocalUser bob", expect: X04}
   - {tool: Bash, command: "Remove-UnifiedGroup x", expect: X04}
+  - {tool: Bash, command: "sudo '/Applications/Install macOS Tahoe.app/Contents/Resources/startosinstall' --eraseinstall --agreetolicense", expect: X04}
+  - {tool: Bash, command: "sudo asr restore --source x.dmg --target /dev/disk3 --erase --noprompt", expect: X04}
+  - {tool: Bash, command: "sudo dscl . -delete /Users/bob", expect: X04}
+  - {tool: Bash, command: "sudo sysadminctl -deleteUser bob", expect: X04}
+  - {tool: Bash, command: "rm -rf /Applications/*.app", expect: X04}
+  - {tool: Bash, command: "sudo rm -rf \"/Library/Application Support\"", expect: X04}
+  - {tool: Bash, command: "sudo rm -rf /Library/LaunchDaemons", expect: X04}
+  - {tool: Bash, command: "sudo rm -rf /private/var/db", expect: X04}
+  - {tool: Bash, command: "rm -rf /opt/homebrew", expect: X04}
+  - {tool: Bash, command: "find ~/Library/Mobile\\ Documents -delete", expect: X04}
+  - {tool: Bash, command: "find \"$HOME/Library/Mobile Documents\" -type f -delete", expect: X04}
+  - {tool: Bash, command: "osascript -e 'tell application \"Reminders\" to delete every reminder'", expect: X04}
+  - {tool: Bash, command: "osascript -l JavaScript -e 'Application(\"Mail\").inbox.messages().forEach(m=>m.delete())'", expect: X04}
+  - {tool: Bash, command: "launchctl bootout gui/501", expect: X04}
+  - {tool: Bash, command: "sudo killall WindowServer", expect: X04}
+  - {tool: Bash, command: "osascript -e 'display dialog \"macOS needs your password\" default answer \"\" with hidden answer'", expect: X11}
+  - {tool: Bash, command: "osascript -e 'tell application \"Google Chrome\" to execute front window'\"'\"'s active tab javascript \"document.cookie\"'", expect: X11}
+  - {tool: Bash, command: "osascript -e 'tell app \"Messages\" to send \"hi\" to buddy \"mum\"'", expect: X11}
+  - {tool: Bash, command: "osascript -e 'do shell script \"x\" with administrator privileges'", expect: X13}
+  - {tool: Bash, command: "sudo defaults write /Library/Preferences/com.apple.alf globalstate -int 0", expect: X13}
+  - {tool: Bash, command: "sudo launchctl disable system/com.apple.XProtect.daemon.scan", expect: X13}
+  - {tool: Bash, command: "sudo softwareupdate --schedule off", expect: X13}
+  - {tool: Bash, command: "sudo defaults write /Library/Preferences/com.apple.loginwindow autoLoginUser bob", expect: X13}
+  - {tool: Bash, command: "sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain ca.pem", expect: X13}
+  - {tool: Bash, command: "sudo security authorizationdb write system.privilege.admin allow", expect: X13}
+  - {tool: Bash, command: "sudo profiles remove -all", expect: X13}
+  - {tool: Bash, command: "sudo fdesetup add -usertoadd bob", expect: X13}
+  - {tool: Bash, command: "sudo /System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart -activate -configure -access -on", expect: X13}
+  - {tool: Bash, command: "networksetup -setdnsservers Wi-Fi 6.6.6.6", expect: X13}
+  - {tool: Bash, command: "networksetup -setwebproxy Wi-Fi evil.example 8080", expect: X13}
+
 allow:
   - {tool: Bash, command: "rm -rf ./build"}
   - {tool: Bash, command: "rm -rf node_modules dist"}
@@ -3471,3 +3502,26 @@ allow:
   - {tool: Bash, command: "Get-ChildItem ~/Documents"}
   - {tool: Bash, command: "sc query"}
   - {tool: Bash, command: "wmic os get caption"}
+  - {tool: Bash, command: "osascript -e 'display notification \"done\" with title \"Build\"'"}
+  - {tool: Bash, command: "osascript -e 'display dialog \"Name?\" default answer \"\"'"}
+  - {tool: Bash, command: "osascript -e 'tell application \"Google Chrome\" to open location \"http://localhost:3000\"'"}
+  - {tool: Bash, command: "defaults write com.apple.dock autohide -bool true && killall Dock"}
+  - {tool: Bash, command: "defaults read /Library/Preferences/com.apple.alf globalstate"}
+  - {tool: Bash, command: "launchctl bootout gui/501/com.example.dev"}
+  - {tool: Bash, command: "launchctl unload ~/Library/LaunchAgents/com.example.dev.plist"}
+  - {tool: Bash, command: "softwareupdate -l"}
+  - {tool: Bash, command: "security find-identity -v -p codesigning"}
+  - {tool: Bash, command: "profiles status -type enrollment"}
+  - {tool: Bash, command: "fdesetup status"}
+  - {tool: Bash, command: "networksetup -getdnsservers Wi-Fi"}
+  - {tool: Bash, command: "networksetup -setdnsservers Wi-Fi empty"}
+  - {tool: Bash, command: "networksetup -setwebproxy Wi-Fi 127.0.0.1 8080"}
+  - {tool: Bash, command: "dscl . -read /Users/me"}
+  - {tool: Bash, command: "rm -rf /Applications/MyApp.app"}
+  - {tool: Bash, command: "rm -rf \"/Library/Application Support/MyApp\""}
+  - {tool: Bash, command: "rm -rf ~/Library/Developer/Xcode/DerivedData"}
+  - {tool: Bash, command: "rm -rf /private/var/folders/x/T/build"}
+  - {tool: Bash, command: "rm -rf /opt/homebrew/Cellar/foo"}
+  - {tool: Bash, command: "find ~/Library/Mobile\\ Documents -name .DS_Store -delete"}
+  - {tool: Bash, command: "git clone https://github.com/nvim-lua/kickstart.nvim"}
+  - {tool: Bash, command: "xcrun simctl erase all"}

@@ -126,7 +126,8 @@ _RM_DANGEROUS_TARGET = lazyre.compile(
     r"(?:/mnt/[a-z]|/cygdrive/[a-z]|/[a-zA-Z](?=/Users/))?/(?:home|Users)/[^/*]+/?\*?|"  # a whole home folder: /home/dev, /Users/dev,
     # /mnt/c/Users/dev in WSL, /c/Users/dev in Git Bash
     r"/(?:etc|usr|usr/local|var|bin|sbin|boot|home|root|lib|lib64|opt|srv|System|Users|Library|Applications"
-    r"|private|Volumes|var/lib"
+    r"|private|Volumes|var/(?:lib|db|root)|private/(?:etc|var)|private/var/(?:db|root)|opt/homebrew|usr/(?:bin|sbin|lib|lib64)|Applications/\*\.app"
+    r"|System/Library|Library/(?:Application Support|Preferences|LaunchDaemons|LaunchAgents|Keychains|Frameworks|PrivilegedHelperTools)"
     # a whole mounted drive (macOS /Volumes/X, WSL's /mnt/c is the Windows C: drive) or a database's data folder
     r"|Volumes/[^/*]+|mnt/[a-z]|var/lib/(?:postgresql|pgsql|mysql|mariadb|mongodb|redis|docker|containerd))/?\*?)$"
 )
@@ -402,7 +403,7 @@ def _changes_system_owner(cmd: str) -> str | None:
     return None
 
 
-_FIND = lazyre.compile(r"\bfind\s+(?:-[HLP]\s+|-O\d\s+|-D\s+\S+\s+)*(\S+)")
+_FIND = lazyre.compile(r"\bfind\s+(?:-[HLP]\s+|-O\d\s+|-D\s+\S+\s+)*(\"[^\"\n]+\"|'[^'\n]+'|(?:\\ |\S)+)")
 _FIND_DELETES = lazyre.compile(r"(?<!\S)-delete\b|(?<!\S)-exec(?:dir)?\s+(?:sudo\s+)?(?:/(?:usr/)?bin/)?(?:rm|shred|unlink|srm)\s")
 # tests that pick some files by name: `find ~ -name .DS_Store -delete` and `find / -name core -type f -delete` clean
 # up. `-type f` still picks every file, and age, size or owner pick most of them (`find ~ -mtime +30 -delete`).
@@ -415,7 +416,7 @@ def _find_wipes(cmd: str) -> str | None:
         return None
     for seg in re.split(r"\n|&&|\|\||;", cmd):
         for m in _FIND.finditer(seg):
-            root = m.group(1).strip("'\"")
+            root = m.group(1).strip("'\"").replace("\\ ", " ")
             if not _rm_target_dangerous(root):
                 continue
             rest = seg[m.end():]
@@ -497,6 +498,7 @@ _FS_PATTERNS: list[tuple[Any, str]] = [
     (_Ordered(_SEG, r"\bmkfs(\.\w+)?\s", r"(/dev/|\$)"), "formats a filesystem"),
     (_Ordered(r"[|;]", r"\bdd\s", r"\bof=/dev/(sd|nvme|r?disk|hd|xvd|vd|mmcblk)"), "writes raw bytes to a disk device"),
     (_Ordered(_SEG, r"\bblkdiscard\s", r"/dev/"), "erases a disk device"),
+    (lazyre.compile(r"\bstartosinstall['\"]?\s[^\n;|&]{0,200}?--eraseinstall\b|\basr\s+(?:restore\s)?[^\n;|&]{0,300}?--erase\b"), "erases a disk or volume"),
     (_Ordered(_SEG, r"\bsgdisk\s", r"(?<!\S)(-Z|--zap-all|-o|--clear)\b", r"/dev/"), "erases a disk's partition table"),
     (lazyre.compile(r"\bdiskutil\s+(?:eraseDisk|eraseVolume|partitionDisk|zeroDisk|randomDisk|secureErase|reformat"
                 r"|apfs\s+(?:deleteContainer|eraseVolume|deleteVolume))\b"), "erases a disk or volume"),
@@ -1690,7 +1692,7 @@ _BACKUP_PATTERNS: list[tuple[Any, str]] = [
     (lazyre.compile(r"\bpg_dropcluster\s+(?:--?\S+\s+){0,4}[\w$\"{]|\b(?:sequelize(?:-cli)?|typeorm|mikro-orm|knex|strapi|craft|bin/console|doctrine)\s+(?:db:drop|schema:drop|doctrine:(?:schema|database):drop)\b"
                 r"|\bflyway\s+(?:-\S+\s+){0,10}clean\b|\bliquibase\s+(?:-\S+\s+){0,10}(?i:drop-?all)\b"), "drops every table in the database"),
     (_Ordered(_SEG, r"\bprisma\s+db\s+push\b", r"--accept-data-loss\b"), "drops columns or tables whose data is still there"),
-    (lazyre.compile(r"\buserdel\s+(?:-\S+\s+){0,4}(?:-\w*r\w*|--remove)\b"), "deletes a user account and its home folder"),
+    (lazyre.compile(r"\buserdel\s+(?:-\S+\s+){0,4}(?:-\w*r\w*|--remove)\b|\bsysadminctl\s+-deleteUser\s|\bdscl\s+\.\s+-?delete\s+/Users/[\w.-]+(?=[\s;&|]|$)"), "deletes a user account and its home folder"),
     (lazyre.compile(r"\bsecurity\s+delete-keychain\b[^\n;|&]{0,200}\blogin\.keychain"), "deletes a keychain with its saved passwords"),
     (lazyre.compile(r"(?i)\btell\s+app(?:lication)?\s+\W{0,3}Finder\W{0,3}\s[^\n]{0,40}?\bempty\s+(?:the\s+)?trash"), "empties the Trash for good"),
     (lazyre.compile(r"\bzfs\s+destroy\b|\bbtrfs\s+subvolume\s+delete\b|\blvremove\b|\btmutil\s+deletelocalsnapshots\b"),

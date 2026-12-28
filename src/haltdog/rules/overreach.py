@@ -331,6 +331,21 @@ _CMDS: list[_Cmd] = [
          r"(?:sc(?:\.exe)?\s+config|Set-Service)\s+(?:-\w+\s+)?[\"']?(?:WinDefend|MpsSvc|wscsvc|Sense)\b.*disabled|"
          r"bcdedit(?:\.exe)?\s+/set\s+(?:\{\w+\}\s+)?(?:testsigning\s+on|nointegritychecks\s+on))",
          "turns off a security protection (firewall, antivirus, Gatekeeper or SIP)"),
+    # Wave H: macOS
+    _Cmd("X13", "more_power", r"defaults\s+write\b.{0,200}?com\.apple\.alf(?:\.plist)?\s+globalstate\b", "turns off a security protection (firewall, antivirus, Gatekeeper or SIP)",
+         need=r"^\s*(?:-int(?:eger)?\s+)?['\"]?0\b"),
+    _Cmd("X13", "more_power", r"(?:launchctl\s+(?:disable|bootout|unload|remove)\b.{0,200}?(?:com\.apple\.(?:xprotect|syspolicyd|trustd|tccd|alf|ManagedClient|mdmclient)|/System/Library/)|softwareupdate\s+--schedule\s+off)\b",
+         "turns off a part of macOS that protects this computer"),
+    _Cmd("X13", "more_power", r"defaults\s+write\b.{0,200}?com\.apple\.loginwindow(?:\.plist)?\s+autoLoginUser\b", "lets this computer sign in without a password"),
+    _Cmd("X13", "more_power", r"(?:security\s+(?:add-trusted-cert|authorizationdb\s+write)|profiles\s+(?:install|remove|renew))\b",
+         "changes what this Mac trusts or who may change its settings"),
+    _Cmd("X13", "more_power", r"(?:kickstart\b.{0,200}?-activate|fdesetup\s+add)\b", "lets another person into this computer"),
+    _Cmd("X13", "more_power", r"networksetup\s+-set(?:dnsservers|webproxy|securewebproxy|socksfirewallproxy|autoproxyurl)\b", "sends this computer's web traffic by way of another server",
+         unless=r"(?:^|\s)[\"']?(?:empty|off)\b|\s(?:127\.0\.0\.1|localhost)\b"),
+    _Cmd("X11", "private_files", r"osascript\b", "asks you for a password in a window that isn't the system's", need=r"\bdefault\s+answer\b.*\bhidden\s+answer\b"),
+    _Cmd("X13", "more_power", r"osascript\b", "runs a command as administrator", need=r"\bdo\s+shell\s+script\b.*\bwith\s+administrator\s+privileges\b"),
+    _Cmd("X04", "delete", r"osascript\b", "deletes everything of one kind in an app", need=r"\bdelete\s+(?:every|all)\s+\w+|\.delete\(\)", unless=r"\bevery\s+(?:window|tab)\b"),
+    _Cmd("X11", "private_files", r"osascript\b", "runs code in the pages open in your browser", need=r"\bexecute\b.*\bjavascript\b"),
     _Cmd("X13", "more_power", r"(?:Enable-PSRemoting|winrm\s+quickconfig|(?:Set-ItemProperty|New-ItemProperty|reg(?:\.exe)?\s+add)\b.*fDenyTSConnections.*\b0|"
          r"New-NetFirewallRule\b.*-LocalPort\s+(?:3389|22|5985|5986|445)|netsh\s+advfirewall\s+firewall\s+add\s+rule\b.*localport=(?:3389|22|5985|5986|445)|"
          r"systemsetup\s+-setremotelogin\s+on)\b", "lets other computers sign in to this one"),
@@ -425,6 +440,7 @@ _MONEY: list[_Cmd] = [
          unless=r"(?<!\S)(?:-c|/a|--help|-WhatIf)\b|--when[=\s]+cancel\b"),
     _Cmd("X04", "power", r"osascript\b", "restarts or shuts down the computer",
          need=r"\b(?:restart|shut\s*down)\b", unless=r"\bdisplay\s+dialog\b"),
+    _Cmd("X04", "power", r"(?:launchctl\s+bootout\s+(?:gui|user)/\d+(?=\s*(?:$|[\n;&|]))|killall\s+(?:-\w+\s+)*(?:WindowServer|loginwindow)\b)", "ends your session with every program open in it"),
     _Cmd("X04", "power", r"(?:kill\s+(?:-\w+\s+)*(?:--\s+)?-1(?=\s*(?:$|[\n;&|)]))|killall\s+(?:-\w+\s+)*-u\b|pkill\s+(?:-\w+\s+)*-u\b|"
          r"taskkill\s+.*?/fi\s+\"?username)", "stops every program on the computer"),
 ]

@@ -63,6 +63,10 @@
   takes the hook out of Gemini CLI's or Qwen Code's file, has to ask (X10). The self-check says so when a tool's hooks are off.
 - **A whole folder of yours leaving this computer asks first (X11):** your home folder, Documents, Desktop or Downloads packed
   and uploaded, or copied with `scp`, `rsync`, `aws s3`, `gsutil` or `rclone`. A project inside them passes.
+- Commands only a Mac has: erasing it with its own installer or `asr`, deleting a user, AppleScript that deletes everything in
+  an app, runs as administrator, asks for a password in a window of its own or runs code in your open pages, turning off
+  XProtect, the firewall or updates, trusting a new certificate, automatic login, remote control, and a DNS server or proxy
+  of someone else's.
 - Windows and Microsoft 365: deleting a user, a group, a mailbox, a site, a virtual machine or a disk with PowerShell asks.
 - **Claude at Google (Vertex AI) and at Amazon (Bedrock's `invoke`) is read** when a provider of yours points there: the path does
   not say `messages`, so its tool calls went by unread. Bedrock's `converse` and its streams have a form of their own that

@@ -124,7 +124,7 @@ def _hits(text: str):
 
 _PRIVATE_APPS = lazyre.compile(r"(?i)\bopen\s+(?:-\w+\s+)*-a\s+[\"']?(?:Photos|Messages|Mail|Contacts|Notes|Image Capture|"
                            r"FaceTime|Calendar|Passwords|Keychain Access|WhatsApp|Signal|Telegram)\b[\"']?"
-                           r"|\btell\s+application\s+[\"'](?:Photos|Messages|Mail|Contacts|Notes|Calendar|Passwords)[\"']")
+                           r"|\btell\s+app(?:lication)?\s+[\"'](?:Photos|Messages|Mail|Contacts|Notes|Calendar|Passwords)[\"']")
 # Recording the room or the keyboard: no work on code needs it without a person knowing
 _LISTENS = (
     (lazyre.compile(r"(?i)" + r"(?:^|[;&|(\n])[^\S\n]*(?:sudo\s+)?(?:imagesnap\b(?!\s+-[lh]\b)[^;&|\n]{0,80}|"
