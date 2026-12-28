@@ -450,7 +450,7 @@ Repository layout:
 ```
 src/haltdog/        proxy, rules, store, alerts, demo, dashboard, report cards
 tests/              pytest suites, golden dangerous-command cases
-apps/landing/       haltdog.com: static site, legal pages, Paddle checkout and webhook (Cloudflare Pages)
+apps/landing/       haltdog.com: static site, legal pages, checkout and webhook (Cloudflare Pages)
 config/             example configuration
 scripts/            licence and DCO checks, smoke test, SDK compatibility
 ```

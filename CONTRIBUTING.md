@@ -13,7 +13,7 @@ uv run pytest                 # a few minutes
 uv run haltdog demo loop      # the 20-second demo, no API key
 ```
 
-The website and its Paddle webhook have their own tests: `make test-web` (Node 20+).
+The website and its payment webhook have their own tests: `make test-web` (Node 20+).
 
 ## What a pull request needs
 

@@ -47,7 +47,8 @@
   only warnings, 0 for neither (without it nothing changes). `--json` marks that check with `next_step`.
 - **`haltdog doctor` looks at skills and tool servers.** It names a skill that hides a program or asks to be run as soon as
   it is installed, and an MCP server reached over plain http on another computer or listening on every network.
-- **Plan page: "I have a license key"** in the message that checkout opens soon goes to the field for it.
+- **Plan page:** the button for Pro leads to the checkout on haltdog.com, orders are now sold through Link (Stripe's
+  Merchant of Record service), and "I have a license key" goes to the field for the key.
 
 ### Fixed
 

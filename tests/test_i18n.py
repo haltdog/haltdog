@@ -192,7 +192,7 @@ def test_every_month_of_the_statement_is_shown_in_chinese(lang):
 
 def test_plan_page_leads_who_has_a_key_to_the_field_and_copying_has_one_way():
     js = (STATIC / "app.js").read_text(encoding="utf-8")
-    soon = js[js.index('infoBox("Checkout opens soon"'):][:1200]
+    soon = js[js.index('infoBox("Buy it on haltdog.com"'):][:1200]
     assert "I have a license key" in soon and '$("#lic").focus()' in soon and "https://haltdog.com/#pricing" in soon
     assert "refund policy" in js and all(words(lang)["I have a license key"] for lang in LISTS)
     assert js.count("navigator.clipboard") == 1, "copy() is the one place that knows what to do without HTTPS"
