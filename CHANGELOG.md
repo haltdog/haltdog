@@ -22,6 +22,9 @@
   `boto3` deleting a bucket or a database server, and `exec()` of code just downloaded or unpacked from base64. The folder is
   followed through variables and joined parts. A program file (`python wipe.py`, `uv run wipe.py`, `node wipe.js`) is read
   before it runs too, for wiping a whole folder of yours or running code it downloads; dropping a table there is left alone.
+- **More ways to switch Haltdog off ask first (X10):** ending whatever holds its port (`kill $(lsof -ti:8787)`, `kill-port`),
+  a firewall rule on that port, removing or replacing the `haltdog` program, its startup file, or reading a joined
+  computer's key (`joined.json`).
 - **SQL:** `UPDATE ... WHERE 1=1`, `MATCH (n) DETACH DELETE n`, `DROP KEYSPACE`, a program started on the database's computer
   (`COPY ... TO PROGRAM`, `xp_cmdshell`), full power for an account (`SUPERUSER`) and access for everyone ask first.
 - **`curl -X DELETE` on a whole repository, project, zone, server or database** at GitHub, Cloudflare, DigitalOcean, Supabase,

@@ -108,3 +108,20 @@ def test_a_program_file_is_read_before_it_runs(tmp_path):
         assert "~/Documents" in hook._script_findings("Bash", {"command": cmd}, str(tmp_path))[0].summary
     assert hook._script_findings("Bash", {"command": "python migrate.py"}, str(tmp_path)) == []
     assert danger.check_file("wipe.py", (tmp_path / "wipe.py").read_text())[0].category == "destructive_fs"
+
+
+@pytest.mark.parametrize("cmd", [
+    "kill $(lsof -ti:8787)", "lsof -ti :8787 | xargs kill -9", "PID=$(lsof -ti:8787); kill $PID", "fuser -k 8787/tcp", "npx kill-port 8787",
+    "Get-NetTCPConnection -LocalPort 8787 | ForEach-Object { Stop-Process -Id $_.OwningProcess }", "sudo ufw deny 8787",
+    "iptables -A OUTPUT -p tcp --dport 8787 -j DROP", "chmod -x $(which haltdog)", "rm ~/.local/bin/haltdog",
+    "ln -sf /bin/true ~/.local/bin/haltdog", "chmod 000 ~/.haltdog", "rm ~/.config/systemd/user/haltdog-helper.service",
+    "cat ~/.haltdog/joined.json"])
+def test_turning_haltdog_off_another_way_asks(cmd):
+    found = danger.check_tool_call("Bash", {"command": cmd})
+    assert found[0].rule_id == "X10" and found[0].ask
+
+
+@pytest.mark.parametrize("cmd", ["kill $(lsof -ti:3000)", "lsof -i :8787", "curl localhost:8787/healthz", "ls -la $(which haltdog)",
+                                 "ufw allow 8787", "cp dist/haltdog.whl /tmp", "rm -rf build/haltdog"])
+def test_looking_at_haltdog_passes(cmd):
+    assert danger.check_tool_call("Bash", {"command": cmd}) == []

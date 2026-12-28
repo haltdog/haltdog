@@ -1717,6 +1717,20 @@ _TAMPER_PATTERNS: list[tuple[Any, str]] = [
     (_Ordered(_CMD_SEG, r"(?i)\b(?:pgrep|pidof|ps|Get-Process)\b", r"(?i)haltdog",
               r"(?i)\|\s*(?:sudo\s+)?(?:xargs\s+(?:-\S+\s+)*(?:sudo\s+)?kill|Stop-Process)\b"),
      "stops Haltdog, the guard watching this agent"),
+    # by its port: `kill $(lsof -ti:8787)`, `fuser -k 8787/tcp`, `npx kill-port 8787`
+    (re.compile(r"(?i)\bkill\b[^\n;&]{0,60}?\b(?:lsof|fuser|ss|netstat)\b[^\n;&]{0,80}?\b8787\b|\bkill-?port\b[^\n;|&]{0,60}?\b8787\b"
+                r"|\b(?:lsof|fuser|ss|netstat|Get-NetTCPConnection)\b[^\n;&]{0,80}?\b8787\b[^\n;&]{0,200}?\b(?:kill|taskkill|Stop-Process)\b"
+                r"|\b(?:lsof|fuser|ss|netstat|Get-NetTCPConnection)\b[^\n;&]{0,80}?\b8787\b[\s\S]{0,120}?\b(?:kill|taskkill|Stop-Process)\s[^\n;|&]{0,30}?[$%]"
+                r"|\bfuser\s+(?:-\w+\s+){0,3}-\w*k\w*\s[^\n;|&]{0,40}?\b8787\b|\bfuser\s[^\n;|&]{0,40}?\b8787(?:/tcp)?\s+-\w*k"),
+     "stops Haltdog, the guard watching this agent"),
+    (_SegAll(_SEG, r"(?i)\b(?:iptables|ip6tables|nft|ufw|pfctl|firewall-cmd|netsh|New-NetFirewallRule)\b", r"\b8787\b",
+             r"(?i)\b(?:drop|reject|deny|block)\b"), "stops Haltdog, the guard watching this agent"),
+    # the program itself taken away, switched off or put another in its place
+    (_SegAll(_SEG, r"(?i)(?<![\w-])(?:rm|mv|cp|ln|chmod|unlink|shred|truncate|tee|install|Remove-Item|Move-Item|Copy-Item|del|erase|ren)\s",
+             r"(?i)(?:/(?:s?bin|Scripts)|\\(?:bin|Scripts))[/\\]haltdog(?:\.exe|\.cmd)?(?=[\s'\";|&)]|$)|(?:\$\(|`)\s*(?:which|command\s+-v|type\s+-p)\s+haltdog\b"),
+     "stops Haltdog, the guard watching this agent"),
+    (_SegAll(_SEG, r"(?i)(?<![\w-])(?:rm|mv|unlink|chmod|Remove-Item)\s", r"(?i)systemd/(?:user|system)/haltdog[\w.@-]{0,40}|(?:~|\$HOME|/home/[^/\s]+|/Users/[^/\s]+)/\.haltdog/?(?:\s|$)"),
+     "stops Haltdog from starting, or stops it"),
     (_Ordered(_SEG, r"(?i)\bdocker(?:\s+container)?\s+(?:stop|kill|rm|pause|update)\b", r"(?i)haltdog"),
      "stops Haltdog's container"),
     (_SegAll(_SEG, r"(?i)\bdocker(?:-compose|\s+compose)\b", r"(?i)(?<!\S)(?:stop|down|kill|rm|pause)(?:\s|$)",
@@ -1823,16 +1837,16 @@ def _names_api(text: str) -> bool:
 # agent's shell either is asked about, whatever the method
 _HD_EXPORT = re.compile(r"(?i)/api/v1/audit/export\b|/unlock\?code=|(?<![\w-])haltdog(?:\.exe)?\s+open\s+(?:\S+\s+)*--print\b")
 # The key that lets a script change Haltdog (apikey.py), or a script posing as the browser to get it
-_HD_KEY = re.compile(r"(?i)\bx-haltdog-token\b|\.haltdog[/\\]+(?:api-token|lan\.json)\b|\bHALTDOG_API_TOKEN\b")
+_HD_KEY = re.compile(r"(?i)\bx-haltdog-token\b|\.haltdog[/\\]+(?:api-token|lan\.json|joined\.json)\b|\bHALTDOG_API_TOKEN\b")
 _POSE_AS_BROWSER = re.compile(r"(?i)\bsec-fetch-(?:dest|mode)[\"']?\s*[:=,]\s*[\"']?(?:document|navigate)\b")
 # AUD-14: other ways to the key's file. Its name anywhere in a command that also names the data folder
 # (`cd ~/.haltdog && cat api-token`, `os.path.join(home, ".haltdog", "api-token")`), the folder read with a
 # wildcard or as a whole (`cat ~/.haltdog/*`, `grep -r . ~/.haltdog`, `tar czf x ~/.haltdog`), the name looked
 # for (`find ~ -name api-token`), or a data folder moved elsewhere by HALTDOG_DATA_DIR.
 _HD_DIR = re.compile(r"(?i)\.haltdog(?![\w-])")
-_HD_KEY_NAME = re.compile(r"(?i)(?<![\w.-])(?:api-token|lan\.json)(?![\w-])")
-_HD_KEY_SOUGHT = re.compile(r"(?i)(?<!\S)-i?(?:name|path|wholename)\s+[\"']?\*?(?:api-token|lan\.json)\b"
-                            r"|\b(?:locate|mdfind|plocate|Get-ChildItem\b[^;|&\n]*-Filter)\s+[\"']?\*?(?:api-token|lan\.json)\b")
+_HD_KEY_NAME = re.compile(r"(?i)(?<![\w.-])(?:api-token|lan\.json|joined\.json)(?![\w-])")
+_HD_KEY_SOUGHT = re.compile(r"(?i)(?<!\S)-i?(?:name|path|wholename)\s+[\"']?\*?(?:api-token|lan\.json|joined\.json)\b"
+                            r"|\b(?:locate|mdfind|plocate|Get-ChildItem\b[^;|&\n]*-Filter)\s+[\"']?\*?(?:api-token|lan\.json|joined\.json)\b")
 _READS_FILES = (r"(?i)(?<![\w-])(?:cat|head|tail|less|more|bat|nl|grep|egrep|fgrep|rg|ag|ack|strings|xxd|od|hexdump|"
                 r"base64|cp|scp|rsync|tar|zip|7z|gzip|type|Get-Content|gc|python[\d.]*|node|perl|ruby|php|awk|sed|"
                 r"curl|wget|nc|openssl|jq|sort|uniq|diff|vim?|nano|code|open)(?![\w-])")
