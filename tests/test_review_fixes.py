@@ -84,6 +84,34 @@ async def test_an_idle_task_leaves_memory_and_its_numbers_continue_when_it_retur
         assert (await wd.repo.get_session("weekly"))["steps"] == 3
 
 
+async def test_a_hub_with_very_many_tasks_keeps_the_latest_in_memory(tmp_path, monkeypatch):
+    monkeypatch.setattr("haltdog.core.TASKS_KEPT", 3)
+    async with running_app(tmp_path, _ok()) as (app, client):
+        wd = app.state.wd
+        for i in range(6):
+            assert (await _call(client, f"t{i}", "hello")).status_code == 200
+        await wd.drain()
+        assert wd.forget_idle() == 0  # they all ran within the hour
+        for i in range(5):
+            wd.session_last[f"t{i}"] -= 2 * 3600 - i
+        assert wd.forget_idle() == 3
+        assert set(wd.session_last) == {"t3", "t4", "t5"}
+
+
+def test_a_quiet_task_still_knows_the_lines_it_has_seen():
+    from haltdog.rules.engine import RuleEngine, _new_share
+
+    engine = RuleEngine()
+    st = engine.state("s")
+    text = "\n".join(f"line number {i}" for i in range(500))
+    assert _new_share(st, text) > 0.95
+    assert engine.fold(before=0) == 1 and isinstance(st.lines, bytes) and len(st.lines) < 8_000
+    assert engine.fold(before=0) == 0
+    assert _new_share(st, text) == 0 and isinstance(st.lines, bytearray)
+    st.requests.append((100.0, "x"))
+    assert engine.fold(before=50) == 0  # it ran since
+
+
 async def test_raising_a_project_budget_lets_the_same_task_continue(tmp_path):
     async with running_app(tmp_path, _ok(USAGE), project_daily_budget_usd=1.0, spend_per_minute_usd=1e9) as (app, client):
         wd = app.state.wd

@@ -17,6 +17,7 @@ import hashlib
 import json
 import re
 import time
+import zlib
 from collections import OrderedDict, deque
 from dataclasses import asdict, dataclass, field
 from typing import Any
@@ -208,6 +209,8 @@ def _new_share(st: "SessionState", text: str) -> float:
         return 0.0
     if st.lines is None:
         st.lines = bytearray(_LINE_BITS // 8)
+    elif isinstance(st.lines, bytes):  # folded while the task was quiet
+        st.lines = bytearray(zlib.decompress(st.lines))
     bits, new = st.lines, 0
     for ln in lines:
         h = hash(ln) & 0xFFFFFFFFFFFFFFFF
@@ -268,7 +271,7 @@ class SessionState:
             self.fired.pop(rule_id, None)
     compactions: int = 0  # L03: compactions since the last step that brought new information or changed something
     strict_np: int = 0  # L03: steps since then
-    lines: bytearray | None = None  # L03: a Bloom filter of the tool-output lines this task has seen
+    lines: bytearray | bytes | None = None  # L03: a Bloom filter of the tool-output lines this task has seen; bytes: folded
     used_tools: bool = False
     last_result_error: bool = False
     unreachable_step: int = 0  # the last step whose tool results said a real service could not be reached
@@ -590,6 +593,17 @@ class RuleEngine:
 
     def forget(self, session_id: str) -> None:
         self.sessions.pop(session_id, None)
+
+    def fold(self, before: float) -> int:
+        """Tasks quiet since ``before`` (time.time()) keep their filter of seen lines in a few hundred bytes instead of
+        32 KB; it is unfolded when the task goes on."""
+        n = 0
+        for whole in self.sessions.values():
+            for st in (whole, *whole.helpers.values()):
+                if isinstance(st.lines, bytearray) and (not st.requests or st.requests[-1][0] < before):
+                    st.lines = zlib.compress(st.lines, 1)
+                    n += 1
+        return n
 
     def forget_failures(self, actor_id: str | None = None, project: str | None = None) -> None:
         """A person resumed the agent or the project: earlier failed calls no longer count towards pausing it."""

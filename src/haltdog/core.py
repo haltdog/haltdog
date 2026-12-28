@@ -95,6 +95,7 @@ _STOPS_KEPT = 10_000
 _MACHINES_KEPT = 1_000
 _LOOPBACK = ("127.", "::1", "localhost", "testclient")
 IDLE_FORGET_S = 86_400  # a task idle this long leaves memory (rule state, counters); it is recalled if it returns
+TASKS_KEPT = 5_000  # past this many, tasks idle for an hour leave memory too, the longest idle first
 
 
 def slug(text: str) -> str:
@@ -713,19 +714,27 @@ class Watchdog:
         cutoff = time.time() - max_idle_s
         held = {a.session_id for a in self.approvals.values()}
         idle = [sid for sid, t in self.session_last.items() if t <= cutoff and sid not in held]
+        if (over := len(self.session_last) - len(idle) - TASKS_KEPT) > 0:
+            resting = sorted((t, sid) for sid, t in self.session_last.items()
+                             if cutoff < t < time.time() - 3600 and sid not in held)
+            idle += [sid for _, sid in resting[:over]]
         self.forget_sessions(idle)
         return len(idle)
 
     async def _retention_loop(self) -> None:
+        purge_at = 0.0
         while True:
             try:
                 self.forget_idle()
-                await self.purge_history()
+                self.engine.fold(time.time() - 600)
+                if time.monotonic() >= purge_at:
+                    purge_at = time.monotonic() + 6 * 3600
+                    await self.purge_history()
             except asyncio.CancelledError:
                 raise
             except Exception as e:  # noqa: BLE001 - housekeeping must never stop the proxy
                 log.warning("could not delete old history: %r", e)
-            await asyncio.sleep(6 * 3600)
+            await asyncio.sleep(600)
 
     # ------------------------------------------------------------------ self-check
     SELFCHECK_S = 6 * 3600
