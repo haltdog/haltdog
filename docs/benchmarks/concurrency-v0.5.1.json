@@ -1,0 +1,191 @@
+{
+  "schema": "haltdog.benchmark.concurrency/v1",
+  "haltdog": "0.5.1",
+  "commit": "5fb5d5d",
+  "generated_at": "2026-12-28T04:53:27+00:00",
+  "python": "3.13.18",
+  "platform": "Linux x86_64",
+  "cpus": 4,
+  "latency_ms": 800.0,
+  "load": [
+    {
+      "concurrency": 1,
+      "client_processes": 1,
+      "provider_latency_ms": 800.0,
+      "seconds": 8.6,
+      "calls": 10,
+      "calls_per_s": 1.2,
+      "status": {
+        "200": 10
+      },
+      "overhead_ms": {
+        "p50": 1.51,
+        "p95": 2.39,
+        "p99": 2.39,
+        "mean": 1.56
+      },
+      "added_ms": {
+        "p50": 7.06,
+        "p95": 7.58,
+        "p99": 7.58
+      }
+    },
+    {
+      "concurrency": 10,
+      "client_processes": 1,
+      "provider_latency_ms": 800.0,
+      "seconds": 8.6,
+      "calls": 100,
+      "calls_per_s": 11.7,
+      "status": {
+        "200": 100
+      },
+      "overhead_ms": {
+        "p50": 0.91,
+        "p95": 1.52,
+        "p99": 2.27,
+        "mean": 1.01
+      },
+      "added_ms": {
+        "p50": 7.15,
+        "p95": 10.59,
+        "p99": 11.29
+      }
+    },
+    {
+      "concurrency": 50,
+      "client_processes": 3,
+      "provider_latency_ms": 800.0,
+      "seconds": 8.8,
+      "calls": 491,
+      "calls_per_s": 55.8,
+      "status": {
+        "200": 491
+      },
+      "overhead_ms": {
+        "p50": 0.89,
+        "p95": 1.29,
+        "p99": 2.13,
+        "mean": 0.94
+      },
+      "added_ms": {
+        "p50": 9.45,
+        "p95": 55.26,
+        "p99": 69.73
+      }
+    },
+    {
+      "concurrency": 100,
+      "client_processes": 3,
+      "provider_latency_ms": 800.0,
+      "seconds": 8.8,
+      "calls": 933,
+      "calls_per_s": 106.0,
+      "status": {
+        "200": 933
+      },
+      "overhead_ms": {
+        "p50": 0.83,
+        "p95": 1.22,
+        "p99": 2.49,
+        "mean": 0.91
+      },
+      "added_ms": {
+        "p50": 12.82,
+        "p95": 52.83,
+        "p99": 68.71
+      }
+    },
+    {
+      "concurrency": 125,
+      "client_processes": 3,
+      "provider_latency_ms": 800.0,
+      "seconds": 8.7,
+      "calls": 1194,
+      "calls_per_s": 136.5,
+      "status": {
+        "200": 1194
+      },
+      "overhead_ms": {
+        "p50": 0.81,
+        "p95": 1.17,
+        "p99": 1.8,
+        "mean": 0.87
+      },
+      "added_ms": {
+        "p50": 33.26,
+        "p95": 97.24,
+        "p99": 113.49
+      }
+    }
+  ],
+  "saturation": {
+    "concurrency": 50,
+    "client_processes": 3,
+    "provider_latency_ms": 0.0,
+    "seconds": 8.1,
+    "calls": 4055,
+    "calls_per_s": 502.0,
+    "status": {
+      "200": 4055
+    },
+    "overhead_ms": {
+      "p50": 0.79,
+      "p95": 0.97,
+      "p99": 1.77,
+      "mean": 0.83
+    },
+    "added_ms": {
+      "p50": 96.11,
+      "p95": 105.73,
+      "p99": 229.15
+    }
+  },
+  "panic_streams": {
+    "streams": 50,
+    "panic_status": 200,
+    "panic_request_ms": 19.8,
+    "streams_cut": 50,
+    "streams_finished": 0,
+    "streams_with_error_event": 50,
+    "cut_after_panic_ms": {
+      "p50": 111.34,
+      "p95": 128.29,
+      "max": 129.8
+    },
+    "new_call_while_on": {
+      "status": 403,
+      "ms": 4.4
+    }
+  },
+  "paused_agent": {
+    "pause_status": 200,
+    "calls": 100,
+    "status": {
+      "403": 100
+    },
+    "refused_in_ms": {
+      "p50": 94.79,
+      "p95": 170.77,
+      "max": 183.0
+    },
+    "other_agent_status": 200
+  },
+  "budget_burst": {
+    "calls": 125,
+    "agents": 20,
+    "budget_usd": 0.05,
+    "cost_per_call_usd": 0.0105,
+    "status": {
+      "200": 8,
+      "403": 117
+    },
+    "refusals": {
+      "global_budget_exhausted": 117
+    },
+    "passed": 8,
+    "spent_usd": 0.084,
+    "over_budget_usd": 0.034,
+    "seconds": 6.25
+  }
+}
