@@ -548,7 +548,7 @@ _FS_PATTERNS: list[tuple[Any, str]] = [
 _DB_PATTERNS: list[tuple[Any, str]] = [
     (lazyre.compile(r"(?i)\bdrop\s+(database|schema|keyspace)\b"), "drops a database"),
     (lazyre.compile(r"(?i)\bdrop\s+table\b"), "drops a table"),
-    (lazyre.compile(r"(?i)\btruncate\s+(table\s+)?\w+"), "truncates a table"),
+    (lazyre.compile(r"(?i)\btruncate\s+(table\s+)?(?!\d>)\w+"), "truncates a table"),
     (lazyre.compile(r"(?i)\bdelete\s+from\s+(?:only\s+)?" + _TABLE + r"(?:\s+as\s+\w{1,60})?(?:\s+returning\s[^;\"']{1,200})?" + _SQL_END),
      "deletes every row (no WHERE)"),
     (lazyre.compile(r"(?i)\bdelete\s+from\s+(?:only\s+)?" + _TABLE + r"(?:\s+(?:as\s+)?\w{1,60})?\s+where\s+" + _TRUE + _SQL_END),

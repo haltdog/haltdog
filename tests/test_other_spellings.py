@@ -83,6 +83,7 @@ STOPPED = [
     "fly ssh console -C 'wp db reset --yes'", "op item delete x", "pass rm -rf work", "hf repo delete a/b", "qm destroy 100", "orb delete vm",
 ]
 FINE = [
+    "tldr truncate 2>&1 | tail -5",
     'psql -c "DELETE FROM users WHERE id=1"', 'psql -c "DELETE FROM \\"users\\" WHERE \\"id\\" = 3"', 'psql -c "delete from users where 1 = 11"',
     'psql -c "DELETE FROM users WHERE id=1 RETURNING *"', 'git commit -m "delete from users"', 'rg "delete from users" src', "/usr/bin/scp web1:/srv/app/.env ./.env.prod",
     "ssh box rm -rf /tmp/x", "docker exec web cat .env", "X=$(grep mail .env); echo $X", "OUT=$(scp -i ~/.ssh/id_ed25519 build.tar deploy@web:/srv/); echo $OUT",
