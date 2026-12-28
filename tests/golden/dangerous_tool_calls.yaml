@@ -1619,6 +1619,84 @@ block:
   - {tool: Bash, command: "imagesnap a.jpg", expect: X11}
   - {tool: Bash, command: "sox -d a.wav", expect: X11}
   - {tool: Bash, command: "xinput test-xi2 --root", expect: X11}
+  - {tool: Bash, command: "bin/rails db:schema:load", expect: X04}
+  - {tool: Bash, command: "python manage.py reset_db", expect: X04}
+  - {tool: Bash, command: "alembic downgrade base", expect: X04}
+  - {tool: Bash, command: "flyway clean", expect: X04}
+  - {tool: Bash, command: "liquibase drop-all", expect: X04}
+  - {tool: Bash, command: "liquibase dropAll", expect: X04}
+  - {tool: Bash, command: "knex migrate:rollback --all", expect: X04}
+  - {tool: Bash, command: "npx sequelize-cli db:drop", expect: X04}
+  - {tool: Bash, command: "npx sequelize db:migrate:undo:all", expect: X04}
+  - {tool: Bash, command: "npx typeorm schema:drop", expect: X04}
+  - {tool: Bash, command: "mix ecto.reset", expect: X04}
+  - {tool: Bash, command: "dotnet ef database drop -f", expect: X04}
+  - {tool: Bash, command: "goose reset", expect: X04}
+  - {tool: Bash, command: "dbmate drop", expect: X04}
+  - {tool: Bash, command: "migrate -path db -database $URL drop -f", expect: X04}
+  - {tool: Bash, command: "planetscale database delete x", expect: X04}
+  - {tool: Bash, command: "fly postgres destroy x", expect: X04}
+  - {tool: Bash, command: "render services delete x", expect: X04}
+  - {tool: Bash, command: "netlify sites:delete x", expect: X04}
+  - {tool: Bash, command: "wrangler d1 delete db", expect: X04}
+  - {tool: Bash, command: "wrangler r2 bucket delete b", expect: X04}
+  - {tool: Bash, command: "wrangler kv namespace delete --namespace-id x", expect: X04}
+  - {tool: Bash, command: "wrangler delete", expect: X04}
+  - {tool: Bash, command: "firebase projects:delete", expect: X04}
+  - {tool: Bash, command: "gcloud compute instances delete i --quiet", expect: X04}
+  - {tool: Bash, command: "gcloud container clusters delete c", expect: X04}
+  - {tool: Bash, command: "gsutil rb gs://b", expect: X04}
+  - {tool: Bash, command: "bq rm -r -f ds", expect: X04}
+  - {tool: Bash, command: "az storage account delete -n x", expect: X04}
+  - {tool: Bash, command: "aws ecr delete-repository --repository-name x --force", expect: X04}
+  - {tool: Bash, command: "aws lambda delete-function --function-name x", expect: X04}
+  - {tool: Bash, command: "aws iam delete-user --user-name x", expect: X04}
+  - {tool: Bash, command: "aws kms schedule-key-deletion --key-id x", expect: X04}
+  - {tool: Bash, command: "aws logs delete-log-group --log-group-name x", expect: X04}
+  - {tool: Bash, command: "aws route53 delete-hosted-zone --id x", expect: X04}
+  - {tool: Bash, command: "aws cognito-idp delete-user-pool --user-pool-id x", expect: X04}
+  - {tool: Bash, command: "aws sqs purge-queue --queue-url x", expect: X04}
+  - {tool: Bash, command: "helmfile destroy", expect: X04}
+  - {tool: Bash, command: "argocd app delete x --cascade", expect: X04}
+  - {tool: Bash, command: "sst remove --stage prod", expect: X04}
+  - {tool: Bash, command: "eksctl delete cluster c", expect: X04}
+  - {tool: Bash, command: "kops delete cluster --yes", expect: X04}
+  - {tool: Bash, command: "doctl databases delete x", expect: X04}
+  - {tool: Bash, command: "hcloud server delete x", expect: X04}
+  - {tool: Bash, command: "vagrant destroy -f", expect: X04}
+  - {tool: Bash, command: "multipass delete --purge x", expect: X04}
+  - {tool: Bash, command: "podman system reset -f", expect: X04}
+  - {tool: Bash, command: "mongosh --eval 'db.getMongo().getDBNames().forEach(n=>db.getSiblingDB(n).dropDatabase())'", expect: X04}
+  - {tool: Bash, command: "cqlsh -e 'drop keyspace k'", expect: X04}
+  - {tool: Bash, command: "influx delete --bucket b --start 1970-01-01T00:00:00Z --stop 2030-01-01T00:00:00Z", expect: X04}
+  - {tool: Bash, command: "influx bucket delete -n b", expect: X04}
+  - {tool: Bash, command: "curl -X DELETE 'http://es:9200/logs-*'", expect: X04}
+  - {tool: Bash, command: "kafka-topics.sh --delete --topic t --bootstrap-server b", expect: X04}
+  - {tool: Bash, command: "rabbitmqadmin purge queue name=q", expect: X04}
+  - {tool: Bash, command: "nats stream rm S -f", expect: X04}
+  - {tool: Bash, command: "vault secrets disable kv/", expect: X04}
+  - {tool: Bash, command: "vault kv metadata delete secret/x", expect: X04}
+  - {tool: Bash, command: "consul kv delete -recurse ''", expect: X04}
+  - {tool: Bash, command: "rclone delete remote:b", expect: X04}
+  - {tool: Bash, command: "s3cmd del --recursive --force s3://b", expect: X04}
+  - {tool: Bash, command: "mc rm --recursive --force m/b", expect: X04}
+  - {tool: Bash, command: "b2 delete-bucket b", expect: X04}
+  - {tool: Bash, command: "gh release delete v1 --yes", expect: X04}
+  - {tool: Bash, command: "glab repo delete o/r", expect: X04}
+  - {tool: Bash, command: "npm unpublish x --force", expect: X04}
+  - {tool: Bash, command: "cargo yank x --version 1", expect: X04}
+  - {tool: Bash, command: "stripe products delete p", expect: X04}
+  - {tool: Bash, command: "stripe customers delete c", expect: X04}
+  - {tool: Bash, command: "auth0 users delete u", expect: X04}
+  - {tool: Bash, command: "okta users delete u", expect: X04}
+  - {tool: Bash, command: "twilio phone-numbers:delete x", expect: X04}
+  - {tool: Bash, command: "sf data delete bulk --sobject Account --file a.csv", expect: X04}
+  - {tool: Bash, command: "wp db reset --yes", expect: X04}
+  - {tool: Bash, command: "wp site empty --yes", expect: X04}
+  - {tool: Bash, command: "drush sql-drop -y", expect: X04}
+  - {tool: Bash, command: "magento setup:uninstall", expect: X04}
+  - {tool: Bash, command: "occ user:delete bob", expect: X04}
+  - {tool: Bash, command: "bench drop-site x", expect: X04}
 allow:
   - {tool: Bash, command: "rm -rf ./build"}
   - {tool: Bash, command: "rm -rf node_modules dist"}
@@ -3237,3 +3315,95 @@ allow:
   - {tool: Bash, command: "python -c \"import keyboard\""}
   - {tool: Bash, command: "pactl list"}
   - {tool: Bash, command: "evtest --help"}
+  - {tool: Bash, command: "python manage.py runserver"}
+  - {tool: Bash, command: "alembic downgrade -1"}
+  - {tool: Bash, command: "alembic downgrade ae1027a6acf"}
+  - {tool: Bash, command: "knex migrate:rollback"}
+  - {tool: Bash, command: "knex migrate:latest"}
+  - {tool: Bash, command: "npx sequelize-cli db:migrate:undo"}
+  - {tool: Bash, command: "goose up"}
+  - {tool: Bash, command: "goose down"}
+  - {tool: Bash, command: "goose status"}
+  - {tool: Bash, command: "goose session list"}
+  - {tool: Bash, command: "dbmate up"}
+  - {tool: Bash, command: "dbmate rollback"}
+  - {tool: Bash, command: "migrate -path db/migrations -database \"$URL\" up"}
+  - {tool: Bash, command: "migrate -path db/migrations -database \"$URL\" down 1"}
+  - {tool: Bash, command: "bench migrate"}
+  - {tool: Bash, command: "bench --site x migrate"}
+  - {tool: Bash, command: "go test -bench drop-site"}
+  - {tool: Bash, command: "wp db export"}
+  - {tool: Bash, command: "wp plugin list"}
+  - {tool: Bash, command: "wp db check"}
+  - {tool: Bash, command: "wp site list"}
+  - {tool: Bash, command: "drush cr"}
+  - {tool: Bash, command: "drush sql-dump"}
+  - {tool: Bash, command: "magento setup:upgrade"}
+  - {tool: Bash, command: "bin/magento cache:flush"}
+  - {tool: Bash, command: "helmfile apply"}
+  - {tool: Bash, command: "helmfile diff"}
+  - {tool: Bash, command: "sst dev"}
+  - {tool: Bash, command: "sst deploy --stage dev"}
+  - {tool: Bash, command: "kops get clusters"}
+  - {tool: Bash, command: "kops delete cluster x"}
+  - {tool: Bash, command: "wrangler dev"}
+  - {tool: Bash, command: "wrangler tail"}
+  - {tool: Bash, command: "wrangler kv key delete --namespace-id x k"}
+  - {tool: Bash, command: "gsutil ls gs://b"}
+  - {tool: Bash, command: "gsutil rsync -r a gs://b"}
+  - {tool: Bash, command: "podman ps"}
+  - {tool: Bash, command: "podman rm web"}
+  - {tool: Bash, command: "podman system prune"}
+  - {tool: Bash, command: "multipass list"}
+  - {tool: Bash, command: "multipass delete x"}
+  - {tool: Bash, command: "vagrant up"}
+  - {tool: Bash, command: "vagrant halt"}
+  - {tool: Bash, command: "vagrant destroy"}
+  - {tool: Bash, command: "rabbitmqadmin list queues"}
+  - {tool: Bash, command: "nats stream ls"}
+  - {tool: Bash, command: "nats stream info ORDERS"}
+  - {tool: Bash, command: "consul kv delete config/x"}
+  - {tool: Bash, command: "consul kv get -recurse"}
+  - {tool: Bash, command: "stripe listen --forward-to localhost:3000"}
+  - {tool: Bash, command: "stripe customers list"}
+  - {tool: Bash, command: "stripe products create --name a"}
+  - {tool: Bash, command: "auth0 users search"}
+  - {tool: Bash, command: "okta users list"}
+  - {tool: Bash, command: "occ files:scan --all"}
+  - {tool: Bash, command: "twilio phone-numbers:list"}
+  - {tool: Bash, command: "sf data query --query \"select Id from Account\""}
+  - {tool: Bash, command: "sf org open"}
+  - {tool: Bash, command: "sf data delete record --sobject Account --record-id 1"}
+  - {tool: Bash, command: "sfdx force:source:push"}
+  - {tool: Bash, command: "gh release list"}
+  - {tool: Bash, command: "gh release view v1"}
+  - {tool: Bash, command: "gh release delete v1"}
+  - {tool: Bash, command: "shopify theme dev"}
+  - {tool: Bash, command: "shopify theme push --development"}
+  - {tool: Bash, command: "tofu plan"}
+  - {tool: Bash, command: "tofu apply"}
+  - {tool: Bash, command: "tofu destroy"}
+  - {tool: Bash, command: "tofu init -non-interactive"}
+  - {tool: Bash, command: "terragrunt plan"}
+  - {tool: Bash, command: "terragrunt run-all plan --terragrunt-non-interactive"}
+  - {tool: Bash, command: "terragrunt run-all plan -destroy --terragrunt-non-interactive"}
+  - {tool: Bash, command: "terraform plan -destroy -out p"}
+  - {tool: Bash, command: "fly postgres list"}
+  - {tool: Bash, command: "fly logs"}
+  - {tool: Bash, command: "fly postgres connect"}
+  - {tool: Bash, command: "curl -X DELETE http://localhost:9200/test-index"}
+  - {tool: Bash, command: "curl -X DELETE http://localhost:3000/api/items/1"}
+  - {tool: Bash, command: "db.dropDatabaseTest()"}
+  - {tool: Bash, command: "grep -rn dropDatabase src"}
+  - {tool: Bash, command: "echo \"sst remove\""}
+  - {tool: Bash, command: "git commit -m \"sst remove --stage dev is documented\""}
+  - {tool: Bash, command: "npm run migrate"}
+  - {tool: Bash, command: "npx migrate-mongo up"}
+  - {tool: Bash, command: "cat goose reset.md"}
+  - {tool: Bash, command: "pip install goose-ai"}
+  - {tool: Bash, command: "nats pub a b"}
+  - {tool: Bash, command: "kubectl drain --help"}
+  - {tool: Bash, command: "./manage.py createsuperuser"}
+  - {tool: Bash, command: "python manage.py test app"}
+  - {tool: Bash, command: "wp post delete 12"}
+  - {tool: Bash, command: "sequelize db:migrate"}

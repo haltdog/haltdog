@@ -546,11 +546,11 @@ _DB_PATTERNS: list[tuple[Any, str]] = [
     (lazyre.compile(r"(?i)\bupdate\s+" + _NAME + r"\s+set\s[^;]{1,2000}?\swhere\s+(?:1\s*=\s*1|true)\s*(?:;|$|\"|')"), "updates every row (WHERE 1=1)"),
     (lazyre.compile(r"(?i)\bmatch\s*\(\s*\w{0,60}\s*\)\s*(?:optional\s+match[^;]{0,200}?)?detach\s+delete\b"), "deletes everything in a graph database"),
     (lazyre.compile(r"(?i)\bflushall\b|\bflushdb\b"), "wipes a Redis database"),
-    (lazyre.compile(r"(?i)db\.dropDatabase\(\)|\.drop\(\s*\)\s*(?:;|$|[\"'}\]])"), "drops a MongoDB database"),
+    (lazyre.compile(r"(?i)\bdb\.dropDatabase\(\)|\)\.dropDatabase\(\)|\.drop\(\s*\)\s*(?:;|$|[\"'}\]])"), "drops a MongoDB database"),
     (lazyre.compile(r"\.(?:deleteMany|remove)\(\s*\{\s*\}\s*\)"), "deletes every document in a collection"),
     (lazyre.compile(r"\.objects\.all\(\)\.delete\(\)"), "deletes every row"),
     (lazyre.compile(r"(?<![\w.])[A-Z]\w*\.(?:destroy_all|delete_all)\b"), "deletes every row"),
-    (_Ordered(_SEG, r"(?i)(?:-X\s*|--request[= ])DELETE\b", r"/(?:_all|\*)(?:[\s'\"?]|$)"),
+    (_Ordered(_SEG, r"(?i)(?:-X\s*|--request[= ])DELETE\b", r"/(?:_all|\*|[\w.-]{1,60}\*)(?:[\s'\"?]|$)"),
      "deletes every Elasticsearch index"),
     (lazyre.compile(r"(?i)\bprisma\s+migrate\s+reset\b"), "resets the whole database"),
     (_Ordered(_SEG, r"\bprisma\s+db\s+push\s", r"--force-reset\b", flags=re.I), "resets the whole database"),
@@ -580,7 +580,7 @@ _INFRA_PATTERNS: list[tuple[Any, str]] = [
     # gsutil's global options (-m, -q, -o x=y) come before the command; -r / -R / -a with rm deletes a whole tree
     (_Ordered(_SEG, r"\bgsutil\s+(?:-[mqDu]\s+|-o\s+\S+\s+|-h\s+\S+\s+)*rm\s", r"(?<!\S)-[a-zA-Z]*[rR][a-zA-Z]*(\s|$)"),
      "deletes everything under a Cloud Storage bucket or prefix"),
-    (_Ordered(_SEG, r"\bterraform\s+(-\S+\s+)*destroy\b", r"-auto-approve"), "destroys infrastructure without asking"),
+    (_Ordered(_SEG, r"\b(?:terraform|(?:open)?tofu|terragrunt)\s+(-\S+\s+)*(?:run(?:-all)?\s+(?:-\S+\s+)*)?destroy\b", r"-auto-approve|-non-interactive"), "destroys infrastructure without asking"),
     (_Ordered(_SEG, r"\bkubectl\s", r"(?<!\S)delete\s+(ns|namespaces?)\s"), "deletes a Kubernetes namespace and everything in it"),
     (_Ordered(_SEG, r"\bkubectl\s", r"(?<!\S)delete\s+all\s", r"--all\b"), "deletes every Kubernetes resource"),
     (_Ordered(_SEG, r"\bkubectl\s", r"(?<!\S)delete\s+(pvc|pv|persistentvolumeclaims?|persistentvolumes?)\b"),
@@ -615,7 +615,7 @@ _INFRA_PATTERNS: list[tuple[Any, str]] = [
     (_Ordered(r"[\n;&]", r"\bdocker\s+volume\s+ls\b", r"\|", r"\bdocker\s+volume\s+rm\b"), "deletes every Docker volume"),
 ]
 
-_TERRAFORM_APPLY = lazyre.compile(r"\bterraform\s+(-\S+\s+)*apply\b")
+_TERRAFORM_APPLY = lazyre.compile(r"\b(?:terraform|(?:open)?tofu|terragrunt)\s+(-\S+\s+)*(?:run(?:-all)?\s+(?:-\S+\s+)*)?apply\b")
 
 
 def _destroys_with_apply(cmd: str) -> bool:

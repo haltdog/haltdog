@@ -43,7 +43,7 @@ _KUBE = {"namespace", "ns", "persistentvolume", "persistentvolumeclaim", "pv", "
          "statefulset", "secret"}
 _CLOUD_CLI = lazyre.compile(
     r"(?:^|[;|&(\n])[^\S\n]*+(?:sudo\s+)?(?:npx\s+(?:-y\s+)?|bunx\s+|pnpm\s+dlx\s+)?(?P<cli>doctl|wrangler|railway|firebase|az|netlify|scw|hcloud|"
-    r"linode-cli|vultr-cli|exo|ibmcloud|oci|aliyun|tccli|pscale|turso|neonctl|neon|supabase|atlas|convex|render|upstash|northflank|koyeb|"
+    r"linode-cli|vultr-cli|exo|ibmcloud|oci|aliyun|tccli|pscale|turso|neonctl|neon|supabase|planetscale|atlas|convex|render|upstash|northflank|koyeb|"
     r"clever|dokku|eksctl|cf|databricks|snow|bq|influx|appwrite|nhost|xata|"
     r"cockroach|ccloud|confluent|algolia|heroku|flyctl|fly|vercel)\s+(?P<rest>[^;|&\n]{3,300})")
 
@@ -178,12 +178,33 @@ _PROGRAMS: list[tuple[Any, str]] = [
      "deletes a private key for good"),
     (lazyre.compile(_AT + r"brew\s+(?:uninstall|remove|rm)\s" + r"[^;|&\n]{0,60}?\$\(\s*brew\s+(?:list|leaves)|" + _AT + r"(?:apt|apt-get)\s" + _TO + r"\b(?:remove|purge)\s" + _TO + r"(?<=[\s'\"])\*(?=[\s'\";&|)}]|$)"),
      "uninstalls every program at once"),
+    (lazyre.compile(_AT + r"(?:(?:\S*/)?python[\d.]*\s+)?(?:\./)?manage\.py\s+reset_db\b|" + _AT + r"alembic\s" + _TO + r"\bdowngrade\s+base\b|"
+                + _AT + r"knex\s+migrate:rollback\s" + _TO + r"--all\b|" + _AT + r"sequelize(?:-cli)?\s+db:migrate:undo:all\b|"
+                + _AT + r"goose\s" + _TO + r"(?<=\s)reset\s*(?=$|[;|&\n])|" + _AT + r"dbmate\s" + _TO + r"(?<=\s)drop\b|"
+                + _AT + r"migrate\s" + _TO + r"-(?:database|path|source)\b" + _TO + r"\sdrop\s" + _TO + r"-f\b|" + _AT + r"bench\s" + _TO + r"\bdrop-site\b|"
+                + _AT + r"wp\s" + _TO + r"\b(?:db\s+(?:reset|drop)|site\s+empty)\s" + _TO + r"--yes\b|" + _AT + r"(?:\S*/)?drush\s" + _TO + r"\bsql[-:]drop\b|"
+                + _AT + r"(?:\S*/)?magento\s+setup:uninstall\b"), "deletes a database"),
+    (lazyre.compile(_AT + r"helmfile\s" + _TO + r"(?<=\s)destroy\b|" + _AT + r"sst\s+remove\b|" + _AT + r"kops\s+delete\s+cluster\b" + _TO + r"--yes\b|"
+                + _AT + r"wrangler\s+delete\b|" + _AT + r"fly(?:ctl)?\s+(?:postgres|pg|mpg|redis|storage|extensions?)\s" + _TO + r"\bdestroy\b"), "deletes a deployed app with everything it made"),
+    (lazyre.compile(_AT + r"gsutil\s+(?:-\S+\s+){0,4}rb\s"), "empties or deletes a storage bucket"),
+    (lazyre.compile(_AT + r"podman\s+system\s+reset\b|" + _AT + r"multipass\s+(?:purge\b|delete\s" + _TO + r"(?:--purge|-p)\b)|" + _AT + r"vagrant\s+destroy\s" + _TO + r"(?:-f|--force)\b"),
+     "deletes virtual machines or containers with what is in them"),
+    (lazyre.compile(_AT + r"rabbitmqadmin\s" + _TO + r"\b(?:purge|delete)\s+(?:queue|vhost|exchange)\b|" + _AT + r"nats\s" + _TO + r"\bstream\s+(?:rm|purge|delete)\s" + _TO + r"(?:-f|--force)\b"),
+     "deletes a message queue and what waits in it"),
+    (lazyre.compile(_AT + r"consul\s+kv\s+delete\s" + _TO + r"-recurse\b"), "deletes many settings at once"),
+    (lazyre.compile(_AT + r"stripe\s" + _TO + r"\b(?:customers|products|subscriptions|payment_links)\s+(?:delete|cancel)\b|" + _AT + r"(?:auth0|okta|clerk)\s" + _TO + r"\busers?\s+(?:delete|rm|remove)\b|"
+                + _AT + r"(?:php\s+)?(?:\S*/)?occ\s+user:delete\b|" + _AT + r"twilio\s+(?:phone-numbers:(?:delete|remove)|api:core:incoming-phone-numbers:remove)\b"),
+     "deletes a customer's or a user's account, or something you sell"),
+    (lazyre.compile(_AT + r"sf(?:dx)?\s+data\s+delete\s+bulk\b|" + _AT + r"sfdx\s+force:data:bulk:delete\b"), "deletes many records at once"),
+    (lazyre.compile(_AT + r"gh\s+release\s+delete\b" + _TO + r"(?:--yes|-y)\b|" + _AT + r"shopify\s+theme\s+delete\b" + _TO + r"(?:--force|-f)\b"), "takes something published away from everyone who uses it"),
 ]
 
 
 # one of the names above, so that a command without any of them is looked at once
 _PROGRAM = lazyre.compile(r"\b(?:mc|minio-client|mcli|s3cmd|b2|aws|rclone|az|gcloud|argocd|flux|kafka-topics|rabbitmqctl|influx|neo4j-admin|mix|dotnet|rake|rails|"
-                          r"mongorestore|pg_restore|glab|gh|npm|pnpm|yarn|cargo|gem|gpg2?|brew|apt|apt-get|rm)\b")
+                          r"mongorestore|pg_restore|glab|gh|npm|pnpm|yarn|cargo|gem|gpg2?|brew|apt|apt-get|rm|"
+                          r"manage\.py|alembic|knex|sequelize|sequelize-cli|goose|dbmate|migrate|bench|wp|drush|magento|helmfile|sst|kops|wrangler|gsutil|podman|fly|flyctl|"
+                          r"multipass|vagrant|rabbitmqadmin|nats|consul|stripe|auth0|okta|clerk|occ|twilio|sf|sfdx|shopify)\b")
 
 
 def by_cli(cmd: str) -> str:

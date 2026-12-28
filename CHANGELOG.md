@@ -47,6 +47,10 @@
 
 ### Security
 
+- **OpenTofu and Terragrunt are read like Terraform:** `tofu destroy -auto-approve` passed before. Whole databases, clusters, sites
+  and accounts deleted with Alembic, Knex, Sequelize, dbmate, goose, golang-migrate, WP-CLI, Drush, Magento, Bench, Helmfile, SST,
+  kops, Podman, Multipass, Vagrant, RabbitMQ, NATS, Consul, the Stripe, Auth0, Okta, Fly and Salesforce CLIs ask now, and
+  `curl -X DELETE .../logs-*` on Elasticsearch is stopped.
 - **More saved logins are private (X11):** those of rclone, PostgreSQL, MySQL, Vault, Cargo, RubyGems, Composer, Kaggle,
   Hugging Face, Databricks, Snowflake, Oracle Cloud, DigitalOcean, Fly, Railway, Netlify, Vercel, Wrangler, Supabase, the
   Stripe CLI, GitLab's, Gemini CLI, Qwen Code, OpenCode, sops and the Linux keyring; `/etc/shadow`; and the sign-in that Slack, Discord
