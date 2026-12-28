@@ -24,8 +24,28 @@ def _own_business(record: logging.LogRecord) -> bool:
     return not str(record.msg).startswith(("Unsupported upgrade", "No supported WebSocket library"))
 
 
+def more_files() -> None:
+    """Room for many calls at once. A call takes two open files (the agent's connection and the provider's), and a Mac
+    gives a program that starts at login 256: from about 120 calls at the same time on, new ones failed."""
+    try:
+        import resource  # noqa: PLC0415 - not on Windows, which has no such limit
+    except ImportError:
+        return
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    for want in (8192, 4096, 1024):
+        want = want if hard == resource.RLIM_INFINITY else min(want, hard)
+        if soft == resource.RLIM_INFINITY or soft >= want:
+            return
+        try:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (want, hard))
+            return
+        except (OSError, ValueError):  # macOS says no above a limit of its own
+            continue
+
+
 def serve(app: FastAPI, host: str, port: int) -> bool:
     """Until SIGTERM or Ctrl+C. False when it could not start."""
+    more_files()
     server = Server(uvicorn.Config(app, host=host, port=port, log_level="warning", proxy_headers=False,
                                    server_header=False, timeout_graceful_shutdown=GRACE_S))
     logging.getLogger("uvicorn.error").addFilter(_own_business)

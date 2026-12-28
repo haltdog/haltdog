@@ -209,3 +209,12 @@ def test_containers_and_wsl_are_listed_and_never_entered(monkeypatch):
     wsl = "\ufeff  NAME                   STATE           VERSION\r\n* Ubuntu                 Running         2\r\n" \
           "  Haltdog-Ubuntu         Stopped         2\r\n  docker-desktop         Running         2\r\n"
     assert [(b["name"], b["running"]) for b in running.parse_wsl(wsl)] == [("Ubuntu", True), ("Haltdog-Ubuntu", False)]
+
+
+def test_a_computer_that_joined_another_one_is_not_taken_over(at_home, ran):
+    """Its agents go through the other computer's Haltdog, also when it had none yet and nothing was changed."""
+    from haltdog import helper
+
+    helper.remember(at_home / ".haltdog", "http://192.168.1.5:8787", "Mini", "a.b")
+    cli.main(["run"])
+    assert ran == ["run"]

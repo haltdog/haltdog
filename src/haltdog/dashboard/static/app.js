@@ -541,8 +541,8 @@
     const row = (t) => `<div class="quiet-row"><span class="grow"><b translate="no">${esc(t.tool)}</b> ${status(...label[t.state])}<br><span class="sub">${how(t)}</span></span>${act(t)}</div>`;
     const cloud = h.mode === "cloud" ? `<form id="help-cloud" class="grid g2" style="padding:0 22px 16px"><div><label class="f" for="hc-key">Its API key</label><input id="hc-key" type="password" name="ai_help_secret" value="${esc(s.ai_help_secret)}" autocomplete="off"></div><div><label class="f" for="hc-url">Address, if it isn't Anthropic's</label><input id="hc-url" name="ai_help_url" value="${esc(s.ai_help_url)}" placeholder="https://api.example.com/v1"></div><div><label class="f" for="hc-model">Model</label><input id="hc-model" name="ai_help_model" value="${esc(s.ai_help_model)}" placeholder="claude-haiku-5-5"></div><div style="align-self:end"><button class="btn primary" type="submit">Save</button></div></form>` : "";
     const sees = h.mode === "off" ? "Off: only known addresses and recipes are used."
-      : h.model ? `<span>It sees the names in a settings file, never a value or a key, and only picks a line. Used now:</span> <span translate="no">${esc(h.model)}</span>`
-      : h.mode === "cloud" ? "It sees the names in a settings file, never a value or a key, and only picks a line. It needs a key."
+      : h.model ? `<span>It sees the names in a settings file, never a value or a key, and only says which address is a model's. Used now:</span> <span translate="no">${esc(h.model)}</span>`
+      : h.mode === "cloud" ? "It sees the names in a settings file, never a value or a key, and only says which address is a model's. It needs a key."
       : "No model runs on this computer now (Ollama or LM Studio). Known addresses and recipes work without one.";
     const modes = [["local", "Only on this computer"], ["cloud", "A cloud model"], ["off", "Off"]].map(([v, t]) => `<option value="${v}"${h.mode === v ? " selected" : ""}>${t}</option>`).join("");
     slot.innerHTML = `<div class="card flush"><div class="card-head" style="padding:20px 22px 0;margin:0"><h2>Other AI tools here</h2></div>

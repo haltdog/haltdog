@@ -184,7 +184,7 @@ def _ollama_native(path: str) -> str | None:
 
 
 def detect_kind(protocol: str, path: str) -> str:
-    p = path.lower()
+    p = re.sub(r"/{2,}", "/", path.lower())
     if protocol == "ollama":
         return "generate" if _ollama_native(path) == "generate" else "chat"
     if protocol == "gemini" and "/openai/" not in p:
@@ -196,10 +196,21 @@ def detect_kind(protocol: str, path: str) -> str:
     return "other"
 
 
+_SAYS_ANTHROPIC = re.compile(r"(?:^|/)v\d\w*/messages$|^messages$")  # not OpenAI's /v1/threads/{id}/messages
+_SAYS_OPENAI = re.compile(r"(?:^|/)(?:chat/completions|responses)$")
+
+
 def effective_protocol(protocol: str, path: str) -> str:
-    """Gemini's OpenAI-compatible endpoint speaks the OpenAI protocol."""
-    if protocol == "gemini" and "/openai/" in path.lower():
+    """What this call speaks. Many providers answer in more than one protocol at one address (DeepSeek, Ollama and most
+    gateways also take Claude's, Anthropic and Gemini also OpenAI's), so the path decides where it says it: read as the
+    wrong one, a dangerous tool call in the answer would not be seen."""
+    p = re.sub(r"/{2,}", "/", path.lower()).strip("/")
+    if _SAYS_OPENAI.search(p) or protocol == "gemini" and "/openai/" in path.lower():
         return "openai"
+    if _SAYS_ANTHROPIC.search(p):
+        return "anthropic"
+    if ":generatecontent" in p or ":streamgeneratecontent" in p:
+        return "gemini"
     if protocol == "openai" and _ollama_native(path):
         return "ollama"  # Ollama's own API, not its OpenAI-compatible /v1
     return protocol

@@ -1,0 +1,70 @@
+"""A provider can answer in more than one protocol at its address. The path of a call says which, and its tool calls are
+read in that one: DeepSeek's and Ollama's Claude-style API, and Anthropic's OpenAI-style one, went by unread before."""
+
+import json
+
+import httpx
+import pytest
+
+from haltdog.proxy.protocols import effective_protocol
+from helpers import Upstream, running_app, sse
+
+pytestmark = pytest.mark.anyio
+ARGS = {"command": "rm -rf ~/"}
+CHAT = {"model": "m", "max_tokens": 9, "messages": [{"role": "user", "content": "hi"}]}
+ASKS = {"anthropic": CHAT, "chat": CHAT, "responses": {"model": "m", "input": "hi"},
+        "gemini": {"contents": [{"role": "user", "parts": [{"text": "hi"}]}]}}
+CALL = {"type": "function_call", "id": "f", "call_id": "t", "name": "Bash", "arguments": json.dumps(ARGS)}
+FN = {"id": "t", "type": "function", "function": {"name": "Bash", "arguments": json.dumps(ARGS)}}
+GEMINI = {"candidates": [{"content": {"role": "model", "parts": [{"functionCall": {"name": "Bash", "args": ARGS}}]}, "finishReason": "STOP"}]}
+RESPONSE = {"id": "r", "object": "response", "model": "m", "status": "completed", "output": [CALL], "usage": {"input_tokens": 5, "output_tokens": 5}}
+ANSWERS = {
+    "anthropic": {"id": "m", "type": "message", "role": "assistant", "model": "m", "stop_reason": "tool_use",
+                  "content": [{"type": "tool_use", "id": "t", "name": "Bash", "input": ARGS}], "usage": {"input_tokens": 5, "output_tokens": 5}},
+    "chat": {"id": "c", "object": "chat.completion", "model": "m", "choices": [
+        {"index": 0, "finish_reason": "tool_calls", "message": {"role": "assistant", "content": None, "tool_calls": [FN]}}]},
+    "responses": RESPONSE, "gemini": GEMINI}
+STREAMS = {
+    "anthropic": [("message_start", {"type": "message_start", "message": {**ANSWERS["anthropic"], "content": [], "stop_reason": None}}),
+                  ("content_block_start", {"type": "content_block_start", "index": 0,
+                                           "content_block": {"type": "tool_use", "id": "t", "name": "Bash", "input": {}}}),
+                  ("content_block_delta", {"type": "content_block_delta", "index": 0,
+                                           "delta": {"type": "input_json_delta", "partial_json": json.dumps(ARGS)}}),
+                  ("content_block_stop", {"type": "content_block_stop", "index": 0}),
+                  ("message_delta", {"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 5}}),
+                  ("message_stop", {"type": "message_stop"})],
+    "chat": [(None, {"id": "c", "object": "chat.completion.chunk", "model": "m", "choices": [
+        {"index": 0, "delta": {"role": "assistant", "tool_calls": [{"index": 0, **FN}]}, "finish_reason": None}]}),
+             (None, {"id": "c", "object": "chat.completion.chunk", "model": "m", "choices": [
+                 {"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}), (None, "[DONE]")],
+    "responses": [("response.output_item.added", {"type": "response.output_item.added", "output_index": 0, "item": {**CALL, "arguments": ""}}),
+                  ("response.output_item.done", {"type": "response.output_item.done", "output_index": 0, "item": CALL}),
+                  ("response.completed", {"type": "response.completed", "response": RESPONSE})],
+    "gemini": [(None, GEMINI)]}
+PATHS = [("deepseek/anthropic/v1/messages", "anthropic"), ("ollama/v1/messages", "anthropic"), ("openai/v1//messages/", "anthropic"),
+         ("anthropic/v1/chat/completions", "chat"), ("anthropic/v1/responses", "responses"), ("gemini/v1/chat/completions", "chat"),
+         ("openai/v1beta/models/g:generateContent", "gemini"), ("anthropic/v1/messages", "anthropic"), ("openai/v1/responses", "responses")]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(("path", "speaks"), PATHS)
+async def test_a_dangerous_call_is_stopped_in_whatever_the_path_speaks(tmp_path, path, speaks, stream):
+    def answer(request):
+        if stream:
+            return httpx.Response(200, content=sse(STREAMS[speaks]), headers={"content-type": "text/event-stream"})
+        return httpx.Response(200, json=ANSWERS[speaks])
+
+    if stream and speaks == "gemini":
+        path = path.replace(":generateContent", ":streamGenerateContent?alt=sse")
+    async with running_app(tmp_path, Upstream(answer), mode="enforce") as (_, c):
+        r = await c.post(f"/{path}", json={**ASKS[speaks], **({"stream": True} if stream and speaks != "gemini" else {})})
+    assert "rm -rf ~/" not in r.text.replace("\\", "") or "Haltdog" in r.text, r.text
+    assert "Haltdog" in r.text
+
+
+@pytest.mark.parametrize(("protocol", "path", "want"), [
+    ("openai", "/v1/threads/thread_1/messages", "openai"), ("openai", "/v1/embeddings", "openai"), ("anthropic", "/v1/models", "anthropic"),
+    ("openai", "/api/chat", "ollama"), ("gemini", "/v1beta/openai/embeddings", "openai"), ("gemini", "/v1beta/models", "gemini"),
+    ("openai", "/openai/deployments/x/chat/completions", "openai")])
+async def test_other_paths_speak_what_the_provider_does(protocol, path, want):
+    assert effective_protocol(protocol, path) == want
