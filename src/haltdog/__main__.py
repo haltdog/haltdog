@@ -593,6 +593,29 @@ def _update(args: argparse.Namespace) -> None:
              f"`{brand.command('setup --undo')}`.")
 
 
+# What people type for something Haltdog calls by another name
+_OTHER_NAMES = {
+    "status": "doctor", "check": "doctor", "health": "doctor", "diagnose": "doctor",
+    "undo": "setup --undo", "uninstall": "setup --undo", "remove": "setup --undo", "disable": "setup --undo",
+    "install": "setup", "init": "setup", "enable": "setup", "connect": "setup",
+    "start": "run", "serve": "run", "server": "run", "up": "run",
+    "upgrade": "update", "dashboard": "open", "ui": "open", "web": "open", "login": "open", "version": "--version",
+}
+
+
+def _unknown_command(word: str, known: list[str]) -> str:
+    """What to say when there is no such command: the one that was probably meant, and where all of them are."""
+    import difflib
+
+    low = word.lower()
+    meant = _OTHER_NAMES.get(low) or next(iter(difflib.get_close_matches(low, [*known, *_OTHER_NAMES], n=1)), None)
+    meant = _OTHER_NAMES.get(meant or "", meant)
+    said = f"There is no `{brand.command(word[:40])}`."
+    if meant:
+        said += f" Did you mean `{brand.command(meant)}`?"
+    return f"{said}\nAll commands: `{brand.command('--help')}`"
+
+
 def main(argv: list[str] | None = None) -> None:
     _never_crash_on_output()
     p = argparse.ArgumentParser(prog=brand.SLUG, description=f"{brand.NAME}: {brand.TAGLINE}")
@@ -632,6 +655,8 @@ def main(argv: list[str] | None = None) -> None:
     doc = sub.add_parser("doctor", help="check this machine is ready (read-only)")
     doc.add_argument("--offline", action="store_true", help="skip the connection test to each upstream")
     doc.add_argument("--json", action="store_true", help="machine-readable output")
+    doc.add_argument("--strict", action="store_true",
+                     help="for scripts: exit with 2 for a problem, 1 for only warnings, 0 for neither")
     sub.add_parser("hook", help="hook for Claude Code, Cursor and Copilot CLI: deny dangerous tool calls (JSON on stdin)")
     au = sub.add_parser("audit", help="check an exported audit log file offline")
     au_sub = au.add_subparsers(dest="audit_cmd", required=True)
@@ -694,6 +719,13 @@ def main(argv: list[str] | None = None) -> None:
     e.add_argument("--url", help="Haltdog's address (default: from settings)")
     e.add_argument("--project", help="project name for Claude Code's calls (default: .haltdog.json or git origin)")
     e.add_argument("--no-project", action="store_true", help="do not add the project header")
+    given = sys.argv[1:] if argv is None else argv
+    if given and not given[0].startswith("-") and given[0] not in sub.choices:
+        if given[0].lower() == "help":
+            p.print_help()
+            return
+        print(_unknown_command(given[0], list(sub.choices)), file=sys.stderr)
+        sys.exit(2)
     args = p.parse_args(argv)
     if args.cmd == "env":
         _env(args)

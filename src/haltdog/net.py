@@ -153,6 +153,9 @@ def explain(exc: BaseException, url: str) -> str:
         seen = seen.__cause__ or seen.__context__
     text = " ".join(chain).lower()
     via = None if host in LOOPBACK or bypassed(host, _get(os.environ, "NO_PROXY")) else proxied(os.environ)
+    if "metadata service" in text:
+        return (f"{host} leads to a cloud's metadata service, which hands out this machine's own keys, and not to a "
+                f"model. Nothing was sent")
     if "certificate" in text:
         return (f"this computer does not trust the certificate that came back for {host}. On a company network, ask IT "
                 f"for its root certificate and add it to this computer")

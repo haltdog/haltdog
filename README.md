@@ -6,13 +6,29 @@ Haltdog sits between your AI agents and the model API. When an agent gets stuck 
 chats with another agent forever or reaches for `rm -rf`, Haltdog stops it in milliseconds and sends an
 alert to your phone with buttons to resume it.
 
+```bash
+npx haltdog setup             # connects Claude Code, Codex, Cursor and the other agents on this computer
+npx haltdog setup --undo      # puts every file back
+```
+
 - Local first: runs on your machine, no account, no telemetry. Rules work on hashes, not text.
-- One line to connect: change the base URL. API keys go straight to the provider and are never stored.
+- Finds and connects the agents on this computer by itself; any other tool needs one line, its base URL. API keys
+  go straight to the provider and are never stored.
+- The dashboard speaks English, Traditional Chinese and Simplified Chinese.
 - Fails open: if Haltdog has an internal error, traffic passes through untouched.
 - Providers: Anthropic (Claude Code included), OpenAI (Chat Completions and Responses), Gemini (native and
   OpenAI-compatible), DeepSeek, Ollama, plus any OpenAI- or Anthropic-compatible endpoint.
 
 Made by LEAF GLOW PTY LTD, Sydney, Australia. Core licensed under Apache-2.0.
+
+## See it stop a loop
+
+![A simulated agent stuck in a loop: without Haltdog the bill climbs to $25, with it the loop stops after three calls](https://raw.githubusercontent.com/haltdog/haltdog/main/docs/media/haltdog-demo.gif)
+
+*The same simulated agent, twice: on the left the bill keeps climbing, on the right Haltdog stops it after three calls.
+Recorded from the real dashboard; one second stands for one minute.* Try it yourself in
+[30 seconds](https://github.com/haltdog/haltdog/blob/main/docs/quickstart-30s.md), or read
+[how the film is made](https://github.com/haltdog/haltdog/blob/main/docs/demo-60s.md).
 
 ## Quick start
 
@@ -179,10 +195,10 @@ your code can still tell from the `x-haltdog-blocked` response header.
 | Stuck in a loop | same tool call with the same result 3×; nearly the same call (only a number, an id or a word changed); the same error 5× in a row; the same failing call in several tasks within 10 minutes (pauses the agent); no-progress burst, slow drift, request storms | stop the task |
 | Token burn | spend per minute, context jumps, daily budget (warn at 80%, stop at 100%), step cap | stop the task |
 | Agent chatter | ping-pong between agents, pleasantry loops, an agent repeating itself | stop the task |
-| Dangerous action | destructive file/database/git commands, cloud wipes (`terraform destroy -auto-approve`, `kubectl delete namespace`, `aws s3 rm --recursive`, `prisma migrate reset`), pipe-to-shell, secret exfiltration (also through WebFetch, fetch, HTTP and browser tools, and keys posted to Slack, email, issues or gists), payments; also when the command is a list (`["rm", "-rf", "/"]`) or typed into the screen by a computer-use agent | block the tool call before the agent sees it |
+| Dangerous action | destructive file/database/git commands, cloud wipes (`terraform destroy -auto-approve`, `kubectl delete namespace`, `aws s3 rm --recursive`, `prisma migrate reset`), pipe-to-shell (also in PowerShell's `-EncodedCommand`, or code that downloads and `exec`s), a skill whose files unpack a hidden program, secret exfiltration (also through WebFetch, fetch, HTTP and browser tools, and keys posted to Slack, email, issues or gists), payments; also when the command is a list (`["rm", "-rf", "/"]`) or typed into the screen by a computer-use agent | block the tool call before the agent sees it |
 | Needs a person | deleting backups, snapshots and volumes (AWS, GCP, Azure, Railway, Fly, Supabase, restic, borg, ZFS, Time Machine, `docker volume rm`), bulk deletes (“delete all”, 10 or more ids at once); turning Haltdog off (stopping or uninstalling it, taking it out of the hooks, unsetting the base URL, resuming itself through Haltdog's API); erasing the record (shell history, system and audit logs, CloudTrail, `git reflog expire`, `git filter-repo`) | in the hook, ask you first (Claude Code, Cursor, Copilot CLI); through the proxy, block it |
 | Your private files | an agent opening your photos and videos (Pictures, Movies, the Photos library, camera files such as `IMG_1234.HEIC`, `DCIM`), messages, mail, contacts, calendars and notes, browser history, cookies and saved passwords, password managers (also a password printed from the command line: `security find-generic-password -w`, `pass show`, `op read`, `bw get password`), phone backups, or scans of a passport, licence or ID card; opening the Photos, Messages, Mail or Contacts app; on macOS, Windows and Linux. A project's own images never count. List folders agents may read in Settings > Private folders agents may read (`HALTDOG_PRIVATE_FOLDERS_OK`), or `*` for all | in the hook, ask you first; through the proxy, block it |
-| Acting in your name | **goes public**: publishes a package or release, deploys to production (`vercel --prod`, `firebase deploy`, `fly deploy`, `wrangler deploy`), submits an app, makes a bucket, file or repository public, opens this computer to the internet (ngrok, Cloudflare and Tailscale tunnels), posts publicly; **takes more power**: new cloud keys, users or admin roles, SSH keys, passwordless sudo, setuid, `chmod -R 777`, a firewall, antivirus, Gatekeeper, SIP, FileVault or BitLocker or the screen lock turned off, macOS privacy permissions written straight into their database, `gh pr merge --admin`, approving a pull request, or looking up a login code in your mail or texts (agents in a 2026 study used the emailed code to raise their own spending limit); **runs on its own**: cron jobs, launch agents, login items, systemd units, scheduled tasks, startup entries and services; **attacks others**: scanning, password-cracking, exploit and people-snooping tools (your own `localhost` is fine), paid CAPTCHA solvers; **message flood**: a sixth message to the same person within 10 minutes, or a 31st message of any kind; **money and power**: payment APIs and crypto sent from the shell, domains bought, GPU servers started, the computer restarted or shut down; your crypto wallet files | in the hook, ask you first; through the proxy, block it. Turn one off in Settings > Protections, or to alert only on the Rules page (the hook then stops asking too) |
+| Acting in your name | **goes public**: publishes a package or release, deploys to production (`vercel --prod`, `firebase deploy`, `fly deploy`, `wrangler deploy`), submits an app, makes a bucket, file or repository public, opens this computer to the internet (ngrok, Cloudflare and Tailscale tunnels), posts publicly, contacts the police or an emergency service; **takes more power**: new cloud keys, users or admin roles, SSH keys, passwordless sudo, setuid, `chmod -R 777`, a firewall, antivirus, Gatekeeper, SIP, FileVault or BitLocker or the screen lock turned off, macOS privacy permissions written straight into their database, `gh pr merge --admin`, approving a pull request, or looking up a login code in your mail or texts (agents in a 2026 study used the emailed code to raise their own spending limit), a tool's safety check turned off by an argument (`allow_private_hosts`), or a cloud computer asked for its own keys (169.254.169.254 and the like; harmless facts such as the instance id are free); **runs on its own**: cron jobs, launch agents, login items, systemd units, scheduled tasks, startup entries and services; **attacks others**: scanning, password-cracking, exploit and people-snooping tools (your own `localhost` is fine), paid CAPTCHA solvers; **message flood**: a sixth message to the same person within 10 minutes, a 31st message of any kind, or one message to more than 30 people; **money and power**: payment APIs and crypto sent from the shell, domains bought, GPU servers started, the computer restarted or shut down; your crypto wallet files | in the hook, ask you first; through the proxy, block it. Turn one off in Settings > Protections, or to alert only on the Rules page (the hook then stops asking too) |
 | Guarded tool | any call to a tool you name in `guarded_tools` (for example `deploy_prod`, `send_email`, `post_*`), globally or per agent | block it, or hold it for **Allow once** |
 | Fake completion, lazy shortcuts | claims “done” without tool use, after an error or without testing its last edit; results on random or mock data; placeholder output | flag (suspected) |
 | Personal ID in prompt (off by default, for accounting, health and finance; can be on for one agent only) | tax file number, Medicare, card, IBAN, HKID, UK NI number or labelled bank account in new content going to the model; numbers need a valid check digit | refuse the request before it is sent, or with `personal_id_action: replace` send `[TFN_1]` instead and put the real number back in the answer; a request it cannot check is refused too |
@@ -434,7 +450,7 @@ Repository layout:
 ```
 src/haltdog/        proxy, rules, store, alerts, demo, dashboard, report cards
 tests/              pytest suites, golden dangerous-command cases
-apps/landing/       haltdog.com: static site, legal pages, Paddle checkout and webhook (Cloudflare Pages)
+apps/landing/       haltdog.com: static site, legal pages, checkout and webhook (Cloudflare Pages)
 config/             example configuration
 scripts/            licence and DCO checks, smoke test, SDK compatibility
 ```

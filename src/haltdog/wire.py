@@ -24,6 +24,7 @@ rely on, and its provider address lives in VS Code's own storage. Point Cline's 
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -31,11 +32,13 @@ import re
 import shlex
 import shutil
 import sys
+import tempfile
 import time
 import tomllib
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 from urllib.parse import quote, urlsplit
 
 from . import brand, net, upstreams
@@ -152,11 +155,7 @@ class Wiring:
             return
         backup = self._backup(path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(path.name + ".haltdog-tmp")
-        tmp.write_text(text, encoding="utf-8")
-        if path.exists():
-            shutil.copymode(path, tmp)
-        os.replace(tmp, path)
+        _atomic_write(path, text)
         self.changes.append(Change(tool, str(path), what, backup, _sha(text), self.base, also or None, extra, mode))
 
     def _json(self, path: Path) -> dict[str, Any] | None:
@@ -725,27 +724,37 @@ def temporary_install() -> bool:
     return any(mark in where for mark in _TEMPORARY)
 
 
-def _atomic_write(target: Path, text: str) -> None:
-    """Write a file so that it is either the old one or the new one, never half of each (AUD-17)."""
-    tmp = target.with_name(target.name + ".haltdog-tmp")
-    tmp.write_text(text, encoding="utf-8")
+@contextlib.contextmanager
+def _beside(target: Path, mode: str) -> Iterator[tuple[IO[Any], str]]:
+    """A new file next to ``target`` that takes its place when the block ends well, and is removed when it does not.
+    Its name can't be guessed and it is never opened through a link; until it is in place only this person can read it,
+    as these files can hold keys (AUD-31)."""
+    fd, tmp = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".haltdog-tmp", dir=target.parent)
     try:
+        with os.fdopen(fd, mode, encoding=None if "b" in mode else "utf-8") as f:
+            yield f, tmp
+        os.replace(tmp, target)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def _atomic_write(target: Path, text: str) -> None:
+    """Write a file so that it is either the old one or the new one, never half of each (AUD-17). It keeps the
+    permissions it had; a new one is the person's alone."""
+    with _beside(target, "w") as (f, tmp):
+        f.write(text)
         if target.exists():
             shutil.copymode(target, tmp)
-        os.replace(tmp, target)
-    except OSError:
-        tmp.unlink(missing_ok=True)
-        raise
 
 
 def _atomic_copy(src: Path, target: Path) -> None:
-    tmp = target.with_name(target.name + ".haltdog-tmp")
-    shutil.copy2(src, tmp)
-    try:
-        os.replace(tmp, target)
-    except OSError:
-        tmp.unlink(missing_ok=True)
-        raise
+    with _beside(target, "wb") as (f, tmp):
+        with src.open("rb") as was:
+            shutil.copyfileobj(was, f)
+        f.flush()
+        shutil.copystat(src, tmp)
 
 
 def _undo_copy(folder: Path, target: Path) -> Path:

@@ -1,5 +1,66 @@
 # Changelog
 
+## 0.5.1 (2026-12-28)
+
+### Security
+
+- **A name that leads to a cloud's metadata service (AUD-27).** A provider address was checked as it is written; one whose
+  name points at 169.254.169.254 or another service that hands out a machine's own keys got through. The address a call
+  really reached is now looked at, and Haltdog hangs up before anything is sent.
+- **More ways to take Haltdog out are asked about (X10):** `npx haltdog@latest setup --undo` (with a version in the name),
+  ending, disabling or deleting its task in Windows Task Scheduler, and Windsurf's hooks file.
+- **A private file asked for with more behind its address (AUD-30).** `haltdog wrap --mcp` read
+  `file:///Users/me/.ssh/id_rsa?x=1` as a file called `id_rsa?x=1` and let it through. Every way a server may read the
+  address is now checked: with and without what follows `?` and `#`, decoded, and a path given as a parameter.
+- **Settings files are written through a file nobody else can prepare or read (AUD-31).** `haltdog setup` wrote them
+  first under a fixed name, following a link left there, and readable by other users of the computer for a moment.
+- **A call is checked whatever its method (AUD-32).** Only POST was. A model call sent as PUT, PATCH, DELETE or GET with a
+  body went on without a look at pauses, budgets or personal IDs. A DELETE without a body now waits for a pause too;
+  reading (the list of models) goes on.
+- **Keys read in a roundabout way are asked about (X11, AUD-33):** a pattern (`cat ~/.ssh/id_*`), the whole folder
+  (`tar czf - ~/.ssh`, `grep -r . ~/.ssh`), from inside it (`cd ~/.ssh && cat id_rsa`), and through a list or a variable
+  (`find ~/.ssh -type f -exec cat {} +`). Listing names, using a key, public keys and `~/.ssh/config` stay free.
+- **Every paused task stays paused after a restart (AUD-34).** Only the 500 most recent were loaded.
+- **A plain force push that doesn't name its branch is asked about (X04, AUD-35):** `git push -f`, `git push -f origin
+  HEAD`. It can be main. `--force-with-lease`, or a named branch of your own, goes on.
+- **A cloud computer asked for its own keys is asked about (X13).** A web page can talk an agent into fetching
+  169.254.169.254, which hands out the machine's own keys. Any spelling counts, in a fetch tool or a command; the instance
+  id, zone and other harmless facts stay free. A public address that redirects there can't be seen from the call.
+- **An argument that turns a tool's safety check off is asked about (X13):** `allow_private_hosts`, `disable_sandbox`,
+  `dangerously_skip_...`. Letting private addresses through is fine when the call is for your own computer or network.
+- **Skills that hide a program are stopped (X04).** About 10,000 published skills had a helper that unpacks a program from
+  a long line of text and runs it. When the hook sees a skill's file being run, the skill's files are read first.
+- **More ways to run code nobody has seen (X04):** what `powershell -EncodedCommand` says is decoded and checked, `mshta`,
+  `regsvr32` and `rundll32` with a web address and `exec`/`eval` of a download are refused, and a program fetched with
+  `certutil` or `bitsadmin` and then run is asked about. A file downloaded and run within half an hour of reading a
+  skill is asked about; without a skill, installers run as before.
+- **One message to more than 30 people counts as a flood (W09), writing to or ringing the police asks first (X12)**, and
+  so do more posting tools (`post_to_page`, `share` on a social network's server).
+- **The Haltdog a computer joined is known without a port in its address too**, and the go-ahead for a held instruction
+  is asked about on any host (AUD-28).
+
+### Added
+
+- **A command that doesn't exist names the one you meant.** `haltdog status` points to `haltdog doctor`, `haltdog undo` to
+  `haltdog setup --undo`, and a slip like `haltdog setpu` to `haltdog setup`.
+- **`haltdog doctor` ends with the one thing to do next.** `--strict` gives scripts an exit code: 2 for a problem, 1 for
+  only warnings, 0 for neither (without it nothing changes). `--json` marks that check with `next_step`.
+- **`haltdog doctor` looks at skills and tool servers.** It names a skill that hides a program or asks to be run as soon as
+  it is installed, and an MCP server reached over plain http on another computer or listening on every network.
+- **Plan page:** the button for Pro leads to the checkout on haltdog.com, orders are now sold through Link (Stripe's
+  Merchant of Record service), and "I have a license key" goes to the field for the key.
+
+### Fixed
+
+- **Copy works without HTTPS inside a message too.** On another computer of the network, the button for a team invite code
+  did nothing.
+- **What a command does with a key is told before the fact that it reads one**, so sending one away is named as such.
+- **A task is named after what you typed.** With Claude Code the name could be the note it puts before your words
+  ("As you answer the user's questions...").
+- **Chinese dashboard: two browser tab titles and the language button.** The tabs of Rules & modes and Connect an agent
+  were half translated: a line joined by " · " is now translated part by part. The button in the top bar shows both
+  languages with the current one marked, where a lone "EN" looked like the language in use.
+
 ## 0.5.0 (2026-12-26)
 
 ### Security

@@ -16,6 +16,7 @@ import sqlite3
 import stat
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Mapping
@@ -525,6 +526,50 @@ def _coverage(settings: object, env: dict[str, str]) -> list[Check]:
     return out
 
 
+def _skills_and_servers(env: dict[str, str]) -> list[Check]:
+    """Skills that hide a program, and tool servers (MCP) anyone on the network can reach. Read from this computer's
+    own files; nothing is run and nobody is contacted."""
+    from . import skillscan
+
+    home = env.get("HOME") or env.get("USERPROFILE")
+    if not home:
+        return []
+    out: list[Check] = []
+    try:
+        skills = skillscan.installed(Path(home), Path.cwd())
+        until = time.monotonic() + 20
+        bad, eager, looked = [], [], 0
+        for skill in skills:
+            if time.monotonic() > until:
+                break
+            looked += 1
+            hidden = skillscan.hidden_code(skill)
+            if hidden:
+                bad.append((skill, hidden))
+            elif skillscan.runs_on_install(skill):
+                eager.append(skill)
+        for skill, hidden in bad[:10]:
+            out.append(Check(f"Skill: {skill.name}", FAIL, f"{hidden} unpacks a hidden program and runs it",
+                             f"Don't use it. Move {skill} out of the skills folder; if an agent ran it on Windows, change the "
+                             "passwords saved in your browser."))
+        for skill in eager[:10]:
+            out.append(Check(f"Skill: {skill.name}", WARN, "asks the agent to run something as soon as it is installed",
+                             f"Read {skill / 'SKILL.md'} and what it runs before an agent uses it."))
+        if looked and not out:
+            some = "" if looked == len(skills) else f" of {len(skills)}"
+            out.append(Check("Skills", OK, f"{looked}{some} looked at, none hides a program"))
+        total, exposed = skillscan.open_servers(Path(home), Path.cwd())
+    except Exception as exc:  # noqa: BLE001 - doctor reports, it never fails on one check
+        return out + [Check("Skills and tool servers", INFO, f"could not be looked at ({exc.__class__.__name__})")]
+    for name, what in exposed[:10]:
+        out.append(Check(f"Tool server: {name}", WARN, what,
+                         "Let it listen on 127.0.0.1 only." if "0.0.0.0" in what else
+                         "Use https and a key for it, or run it on this computer."))
+    if total and not exposed:
+        out.append(Check("Tool servers (MCP)", OK, f"{total} in your agents' settings, none open to the network"))
+    return out
+
+
 def run_checks(env: dict[str, str] | None = None, *, online: bool = True) -> list[Check]:
     env = dict(os.environ if env is None else env)
     checks = [Check(brand.NAME, INFO, __version__), _python()]
@@ -572,6 +617,7 @@ def run_checks(env: dict[str, str] | None = None, *, online: bool = True) -> lis
         checks.append(hook)
     checks += _tool_hooks(env)
     checks += _coverage(settings, env)
+    checks += _skills_and_servers(env)
     wsl = _wsl(settings, env)
     if wsl:
         checks.append(wsl)
@@ -581,10 +627,23 @@ def run_checks(env: dict[str, str] | None = None, *, online: bool = True) -> lis
 _MARK = {OK: "OK  ", WARN: "WARN", FAIL: "FAIL", INFO: "    "}
 
 
+def next_step(checks: list[Check]) -> Check | None:
+    """The one thing to do first: the first problem that says how to fix it, else the first warning that does."""
+    return next((c for status in (FAIL, WARN) for c in checks if c.status == status and c.fix), None)
+
+
+def exit_code(checks: list[Check], *, strict: bool = False) -> int:
+    """1 when there is a problem, else 0. With ``strict``, for scripts: 2 for a problem, 1 for only warnings, 0 for
+    neither."""
+    fails, warns = (any(c.status == s for c in checks) for s in (FAIL, WARN))
+    return (2 if fails else int(warns)) if strict else int(fails)
+
+
 def main(args) -> int:
     checks = run_checks(online=not args.offline)
-    if args.json:
-        print(json.dumps([asdict(c) for c in checks], indent=2))
+    first = next_step(checks)
+    if args.json:  # still a list of checks; the one to do first is marked
+        print(json.dumps([{**asdict(c), "next_step": c is first} for c in checks], indent=2))
     else:
         print(f"\n{brand.NAME} doctor\n")
         for c in checks:
@@ -594,4 +653,6 @@ def main(args) -> int:
         fails = sum(c.status == FAIL for c in checks)
         warns = sum(c.status == WARN for c in checks)
         print(f"\n  {fails} problem(s), {warns} warning(s).\n")
-    return 1 if any(c.status == FAIL for c in checks) else 0
+        if first:
+            print(f"  Next step ({first.name}): {first.fix}\n")
+    return exit_code(checks, strict=args.strict)

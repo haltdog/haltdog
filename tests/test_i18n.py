@@ -10,6 +10,7 @@ import pytest
 
 from haltdog import discover, selfcheck
 from haltdog.config import load_settings
+from haltdog.dashboard.routes import PAGES
 from haltdog.entitlements import PLAN_FEATURES
 from haltdog.lan import login_page
 from haltdog.lang import page_language, reads_chinese
@@ -68,11 +69,13 @@ async def test_an_english_page_loads_none_of_it_and_the_setting_changes_every_pa
         assert r.status_code == 200 and r.json()["language"] == "zh-Hant"
         page = (await client.get("/", headers={**BROWSER, "accept-language": "en-AU"})).text
         assert '<html lang="zh-Hant"' in page and 'data-lang="en"' in page
+        assert '<span class="on">中</span><span>EN</span>' in page  # the language in use is the marked one
         assert (await client.put("/api/v1/settings", json={"language": "zh-Hans"})).status_code == 200
         assert "i18n/zh-Hans.js" in (await client.get("/", headers=BROWSER)).text
         assert (await client.put("/api/v1/settings", json={"language": "en"})).status_code == 200
         page = (await client.get("/", headers={**BROWSER, "accept-language": "en-AU,zh-CN;q=0.5"})).text
         assert '<html lang="en"' in page and 'data-lang="zh-Hans"' in page
+        assert '<span>中</span><span class="on">EN</span>' in page
         for name in ("i18n.js", "zh-Hant.js", "zh-Hans.js"):
             assert (await client.get(f"/static/i18n/{name}")).status_code == 200
 
@@ -132,6 +135,15 @@ def test_what_the_dashboard_says_is_translated():
 
 
 @node
+@both
+def test_the_browser_tab_says_what_the_sidebar_says(lang):
+    pages = list(PAGES.values())
+    names = translate(pages, lang)
+    assert None not in names
+    assert translate([f"{p} · Haltdog" for p in pages], lang) == [f"{n} · Haltdog" for n in names]
+
+
+@node
 def test_numbers_names_and_commands_stay_as_they_are():
     got = translate([
         "Two tasks need you.", "Spending $6.35/min (limit $5.00/min)", "3 calls · 0 blocked · 5 min ago",
@@ -162,3 +174,25 @@ def test_what_was_found_on_this_computer_is_translated():
 def test_a_long_hostile_text_does_not_hang_the_page():
     long = ["The same " + "and to in a row " * 90, "a `" * 700, "Sends " + "a, b and " * 160 + "to", "1 steps " * 180]
     assert len(translate(long)) == 4  # within translate's time limit
+
+
+@node
+@both
+def test_every_month_of_the_statement_is_shown_in_chinese(lang):
+    """R4-03: app.js writes the dates in English and the word list turns them round, every month of the year."""
+    script = ("console.log(JSON.stringify([...Array(12).keys()].map((m) => { const d = new Date(Date.UTC(2026, m, 5)); "
+              "const f = (o) => d.toLocaleDateString('en-AU', { ...o, timeZone: 'UTC' }); "
+              "return [f({ day: 'numeric', month: 'short' }), f({ month: 'long', year: 'numeric' })]; })))")
+    dates = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=60, check=True).stdout)
+    for m, (day, month) in enumerate(dates, 1):
+        title, paid, bar = translate([f"Month statement · {month}", f"Pro paid for itself on {day}, 5 days into the month.",
+                                      f"{day}: $1.00 spent, $2.00 saved"], lang)
+        assert title.endswith(f" · 2026 年 {m} 月") and f"{m}月5日" in paid and bar.startswith(f"{m}月5日："), day
+
+
+def test_plan_page_leads_who_has_a_key_to_the_field_and_copying_has_one_way():
+    js = (STATIC / "app.js").read_text(encoding="utf-8")
+    soon = js[js.index('infoBox("Buy it on haltdog.com"'):][:1200]
+    assert "I have a license key" in soon and '$("#lic").focus()' in soon and "https://haltdog.com/#pricing" in soon
+    assert "refund policy" in js and all(words(lang)["I have a license key"] for lang in LISTS)
+    assert js.count("navigator.clipboard") == 1, "copy() is the one place that knows what to do without HTTPS"

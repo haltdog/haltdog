@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import io
@@ -286,6 +287,43 @@ async def test_aud27_other_computers_do_not_reach_a_kept_address_of_this_one(tmp
                     elif not path.startswith("//"):
                         assert r.status_code == 200, (path, r.text)
         assert len(up.requests) == 3
+
+
+@pytest.mark.parametrize(("address", "keys"), [
+    ("169.254.169.254", True), ("::ffff:169.254.169.254", True), ("100.100.100.200", True), ("fd00:ec2::254", True),
+    ("169.254.170.2", True), ("169.254.12.7", False), ("fe80::1%en0", False), ("10.0.0.8", False), ("1.1.1.1", False),
+])
+def test_aud27_only_a_metadata_service_is_hung_up_on(address, keys):
+    assert upstreams.hands_out_keys(address) is keys
+
+
+async def test_aud27_a_name_that_leads_to_a_metadata_service_gets_nothing(tmp_path, monkeypatch):
+    """A real connection: the name looks like any other, and what it reaches is what counts."""
+    got: list[bytes] = []
+
+    async def server(reader, writer):
+        got.append(await reader.read(65536))
+        answer = b'{"id":"x","object":"chat.completion","model":"m","choices":[{"index":0,"message":' \
+                 b'{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}'
+        writer.write(b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: %d\r\n"
+                     b"connection: close\r\n\r\n%s" % (len(answer), answer))
+        writer.close()
+
+    srv = await asyncio.start_server(server, "127.0.0.1", 0)
+    port = srv.sockets[0].getsockname()[1]
+    _keep(tmp_path, gw=f"http://localhost:{port}/v1")
+    body = {"model": "m", "messages": [{"role": "user", "content": "hi"}]}
+    try:
+        async with running_app(tmp_path, None) as (_app, client):
+            ok = await client.post("/gw/chat/completions", json=body)
+            assert ok.status_code == 200 and b"chat/completions" in got[0]
+            got.clear()
+            monkeypatch.setattr(upstreams, "_KEY_SERVERS", {"127.0.0.1"})
+            no = await client.post("/gw/chat/completions", json=body)
+            await asyncio.sleep(0.05)
+            assert no.status_code == 502 and "metadata service" in no.text and b"".join(got) == b""
+    finally:
+        srv.close()
 
 
 # ------------------------------------------------------------------------- AUD-28: every write of Haltdog's own API

@@ -140,6 +140,9 @@ class Repository(ABC):
                             limit: int = 100, project: str | None = None) -> list[dict[str, Any]]: ...
 
     @abstractmethod
+    async def paused_sessions(self) -> list[dict[str, Any]]: ...
+
+    @abstractmethod
     async def projects_since(self, since_ms: int) -> list[str]:
         """Names of the projects with a task active since since_ms."""
 
@@ -466,6 +469,11 @@ class SqlRepository(Repository):
         if conds:
             stmt = stmt.where(and_(*conds))
         return await self._fetchall(stmt)
+
+    async def paused_sessions(self) -> list[dict[str, Any]]:
+        """Every paused task, however many: after a restart each one must still be stopped (AUD-34)."""
+        return await self._fetchall(select(sessions.c.id, sessions.c.meta, sessions.c.last_ms)
+                                    .where(sessions.c.status == "paused"))
 
     # ---------- steps ----------
     async def add_step(self, step: dict[str, Any]) -> str:

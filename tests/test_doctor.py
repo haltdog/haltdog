@@ -274,3 +274,40 @@ def test_stopped_while_agents_are_connected_is_a_failure_with_the_way_back(tmp_p
     server = _by_name(run_checks({"HALTDOG_DATA_DIR": str(tmp_path), "HALTDOG_PORT": str(_free_port())},
                                  online=False))["Server"]
     assert server.status == WARN and "haltdog run" in server.fix
+
+
+# ------------------------------------------------------------- the one thing to do first, and exit codes for scripts
+def _args(**kw):
+    import argparse
+    return argparse.Namespace(**{"offline": True, "json": False, "strict": False, **kw})
+
+
+def _checks(*rows):
+    from haltdog.doctor import Check
+    return [Check(name, status, "detail", fix) for name, status, fix in rows]
+
+
+def test_the_next_step_is_the_first_problem_else_the_first_warning_with_a_fix(monkeypatch, capsys):
+    from haltdog import doctor
+    rows = _checks(("Alerts", WARN, "Connect Telegram."), ("Odd", FAIL, ""), ("Database", FAIL, "Free some space."))
+    monkeypatch.setattr(doctor, "run_checks", lambda online: rows)
+    assert doctor.main(_args()) == 1
+    assert capsys.readouterr().out.rstrip().endswith("Next step (Database): Free some space.")
+    doctor.main(_args(json=True))
+    said = json.loads(capsys.readouterr().out)
+    assert [c["name"] for c in said if c["next_step"]] == ["Database"]
+    assert set(said[0]) == {"name", "status", "detail", "fix", "next_step"}  # still a list, one key more
+    assert doctor.next_step(rows[:1]).name == "Alerts"
+
+
+def test_no_next_step_when_all_is_well(monkeypatch, capsys):
+    from haltdog import doctor
+    monkeypatch.setattr(doctor, "run_checks", lambda online: _checks(("Python", OK, ""), ("Mode", INFO, "x")))
+    assert doctor.main(_args()) == 0 and "Next step" not in capsys.readouterr().out
+
+
+def test_exit_codes_for_scripts_and_the_default_ones_unchanged():
+    from haltdog.doctor import exit_code
+    good, warn, bad = _checks(("a", OK, "")), _checks(("a", WARN, "")), _checks(("a", WARN, ""), ("b", FAIL, ""))
+    assert [exit_code(c) for c in (good, warn, bad)] == [0, 0, 1]
+    assert [exit_code(c, strict=True) for c in (good, warn, bad)] == [0, 1, 2]

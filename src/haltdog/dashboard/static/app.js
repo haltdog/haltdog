@@ -144,8 +144,15 @@
   }
   async function copy(text, label = "Copied") {
     try { await navigator.clipboard.writeText(text); return true; } catch (_) {
-      const ta = document.createElement("textarea"); ta.value = text; document.body.appendChild(ta); ta.select();
-      try { document.execCommand("copy"); return true; } catch (__) { toast("Copy failed. Select the text and copy it by hand."); return false; } finally { ta.remove(); }
+      // without HTTPS (another computer on the network) there is no clipboard API. An open dialog makes the rest of the
+      // page inert, so the text to copy goes inside it.
+      const ta = document.createElement("textarea"), box = $$("dialog[open]").pop() || document.body, was = document.activeElement;
+      ta.value = text; ta.style.cssText = "position:fixed;top:0;left:0;opacity:0"; box.appendChild(ta); ta.select();
+      let ok = false;
+      try { ok = document.execCommand("copy"); } catch (__) { /* refused */ }
+      ta.remove(); if (was && was.focus) was.focus();
+      if (!ok) toast("Copy failed. Select the text and copy it by hand.");
+      return ok;
     }
   }
   document.addEventListener("click", async (e) => {
@@ -1346,12 +1353,15 @@ ${rulePackCard(pk)}
         <div class="plan"><div class="kicker">Annual agreement</div><h3>Enterprise</h3><div class="price">Custom</div><div class="per">Private deployment</div><a class="btn" href="mailto:support@haltdog.com?subject=Haltdog%20Enterprise">Talk to us</a>${li(pf.enterprise)}</div>
       </div>
       <p style="margin-top:18px;font-size:14px"><b>Pro · Founder</b>&nbsp;&nbsp; ${yr ? `US${usd(pp.founder_year)} once for 12 months, with no automatic renewal. Before it ends, continue at US${usd(pp.founder_month)}/month.` : `US${usd(pp.founder_month)}/month for as long as you stay subscribed, or US${usd(pp.founder_year)} once for 12 months.`} Standard Pro is US${usd(pp.pro_month)}/month after the founder seats.</p>
-      <p class="fine" style="margin-top:8px">Prices in US dollars. Sales tax, VAT or GST is calculated at checkout. 14-day money-back guarantee, see the <a href="https://haltdog.com/refund" target="_blank" rel="noopener">refund policy</a>. Our order process is conducted by our online reseller Paddle.com. Paddle.com is the Merchant of Record for all our orders.</p>
+      <p class="fine" style="margin-top:8px">Prices in US dollars. Sales tax, VAT or GST is calculated at checkout. 14-day money-back guarantee, see the <a href="https://haltdog.com/refund" target="_blank" rel="noopener">refund policy</a>. Orders are sold through Link, Stripe's Merchant of Record service (Sold through Link, LLC).</p>
       <div class="card" style="margin-top:8px"><h2>License key</h2><p class="muted" style="margin-top:6px">Paste the key shown after checkout. ${esc(window.HD.brand)} downloads Haltdog Pro from haltdog.com once, installs it next to itself and restarts. A monthly plan's key then fetches its next month from haltdog.com by itself, sending only the key (you can turn that off on the Pro page).</p>
         <div class="row nowrap" style="margin-top:16px"><input type="text" placeholder="HDPRO-…" aria-label="License key" id="lic" spellcheck="false" autocomplete="off"><button class="btn quiet" type="button" id="lic-btn">Turn on Pro</button></div>${addonRows}</div>`;
     $$("[data-bill]").forEach((b) => b.onclick = () => { billing = b.dataset.bill; render(); });
-    $("#founder-btn").onclick = () => infoBox("Checkout opens soon", yr ? `Pro · Founder · US${usd(pp.founder_year)} once for 12 months, no automatic renewal.` : `Pro · Founder · US${usd(pp.founder_month)} per month, locked for as long as you stay subscribed.`,
-      `<a class="btn" href="https://haltdog.com/#pricing" target="_blank" rel="noopener">Open haltdog.com</a>`);
+    $("#founder-btn").onclick = () => {
+      infoBox("Buy it on haltdog.com", yr ? `Pro · Founder · US${usd(pp.founder_year)} once for 12 months, no automatic renewal.` : `Pro · Founder · US${usd(pp.founder_month)} per month, locked for as long as you stay subscribed.`,
+        `<a class="btn" href="https://haltdog.com/#pricing" target="_blank" rel="noopener">Open haltdog.com</a><button class="btn" type="button" id="have-key">I have a license key</button>`);
+      $("#have-key").onclick = (e) => { e.target.closest("dialog").close(); $("#lic").scrollIntoView({ block: "center" }); $("#lic").focus(); };
+    };
     $("#lic-btn").onclick = async () => {
       const b = $("#lic-btn"), key = $("#lic").value.trim();
       if (!key) { toast("Paste your license key first."); return; }
@@ -1379,7 +1389,7 @@ ${rulePackCard(pk)}
     ["X13", "More power", "New keys, users and admin rights, SSH keys, security turned off, login codes from your mail."],
     ["X14", "Running on its own", "Cron jobs, launch agents, scheduled tasks and other things that keep running after the agent stops."],
     ["X15", "Attacking others", "Scanning, password-cracking and snooping tools, and paid CAPTCHA solvers."],
-    ["W09", "Message floods", "A sixth message to the same person within 10 minutes, or a 31st message of any kind."],
+    ["W09", "Message floods", "A sixth message to the same person within 10 minutes, a 31st message of any kind, or one message to more than 30 people."],
     ["U02", "Your earlier instruction", "\u201cDon't delete until I say\u201d still holds after the agent compacts its conversation."],
   ];
   PAGES.settings = async () => {
@@ -1498,7 +1508,6 @@ ${rulePackCard(pk)}
       try {
         const r = await api("/invites", { body: { label: invForm.label.value, seats: +invForm.seats.value, days: +invForm.days.value } });
         infoBox("Invite code made", `Send it to your team. It is shown only now. On each computer: ${r.join}`, `<button class="btn" type="button" data-copy="${esc(r.code)}">Copy code</button>`);
-        $$("[data-copy]").forEach((b) => b.onclick = () => navigator.clipboard && navigator.clipboard.writeText(b.dataset.copy).then(() => toast("Copied.")));
         render(true);
       } catch (err) { toast(err.message); }
     };

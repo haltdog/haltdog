@@ -18,8 +18,9 @@ It is a seatbelt, not a sandbox.
 - runaway loops, spend spikes and budgets, before the next model call is sent;
 - dangerous tool calls before the agent receives them (rule X04): recursive deletes of a home, root, system,
   personal or mounted-drive folder (on Linux, macOS and Windows), database drops and delete-everything calls,
-  force pushes to protected branches, cloud, disk and backup wipes, pipe-to-shell installers (also PowerShell
-  `irm | iex`), money-moving tools. A shell script the agent runs is checked line by line;
+  force pushes to protected branches (one that names no branch is asked about), cloud, disk and backup wipes,
+  pipe-to-shell installers (also PowerShell `irm | iex`), money-moving tools. A shell script the agent runs is
+  checked line by line;
 - keys and credential files leaving the machine (X06) through a shell command, a fetch, HTTP or browser tool,
   or a message, issue or gist the agent posts;
 - personal IDs sent to the model, when you turn on X09;
