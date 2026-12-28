@@ -4,12 +4,14 @@ In this order, and each tool once:
 
 1. what worked here before (``recipes.json``) and a few recipes that come with Haltdog;
 2. an address already in the tool's settings that belongs to a model maker Haltdog knows;
-3. the customer's own AI model reads what the settings look like and points at the place for the address.
+3. the customer's own AI model is asked about each other address there: is it a model's, and which protocol is it?
 
-The model only ever picks from a numbered list: which place, and which of three protocols. Haltdog checks the pick with
-fixed rules, writes its own address there and nothing else, keeps a copy of the file, and proves that no other value in
-it changed. So a model that is wrong, or was talked into something by a text in the settings, can do no more than name a
-place that is refused. What it sees holds no values: texts are left out, addresses are cut to their host.
+The model has four answers: one of three protocols, or none. Haltdog chooses the addresses to ask about with fixed
+rules, writes its own there and nothing else, keeps a copy of the file, and proves that no other value in it changed.
+Nothing is ever added on a model's word: a small one makes up names, and a tool that stops at a setting it doesn't know
+would never make the calls that show it. So a model that is wrong, or was talked into something by a text in the
+settings, can at most send the calls of another such address through Haltdog, and they go on to where they went before.
+What it sees holds no values: texts are left out, addresses are cut to their host.
 
 Then the tool's own calls decide. The first one answered makes it a recipe for next time; three that fail put the file
 back. A model on this computer is used by default (Ollama, LM Studio), never one of theirs that runs elsewhere; a cloud
@@ -41,7 +43,7 @@ log = logging.getLogger("haltdog")
 
 STATE, RECIPES = wire.ADAPT_FILE, "recipes.json"
 ROUTES = {"anthropic": "/anthropic", "openai": "/openai/v1", "gemini": "/gemini"}
-MOST_BYTES, MOST_LINES = 64_000, 160
+MOST_BYTES, MOST_LINES, MOST_PLACES = 64_000, 160, 12
 OWN = "a recipe that comes with Haltdog"
 FAILS = 3  # calls that fail before the first good one: the settings go back
 
@@ -63,10 +65,11 @@ FILES: dict[str, tuple[str, ...]] = {
 class Recipe:
     tool: str
     file: str  # under the home folder
-    path: tuple[str, ...]  # keys down to the address; "*" is each entry of a list
+    path: tuple[Any, ...]  # keys down to the address; "*" is each entry of a list
     protocol: str
     add: bool = False  # the tool has no such line yet: write one
     only_if: tuple[str, tuple[str, ...], str] | None = None  # (file, path, value) that must hold
+    host: str = ""  # only where the address is one of this host's: entries of a list can speak different protocols
 
 
 # From the makers' documentation, read 2026-12-28. Gemini CLI takes the address only with an API key.
@@ -157,7 +160,7 @@ def write_value(text: str, kind: str, path: tuple[Any, ...], value: str) -> str 
 _ADDRESS = re.compile(r"(?i)^(?:(?:[a-z0-9]+[_-])*(?:base|api|end|host)[_-]?(?:url|uri|base|point|host|address)|base|host|(?:[a-z0-9]+_)+host|"
                       r"[a-z]*(?:baseurl|apibase|endpoint|apiurl))$")
 _NOT_MODELS = re.compile(r"(?i)mcp|telemetr|otel|otlp|proxy|webhook|update|registry|oauth|callback|redirect|search|embed|"
-                         r"sentry|analytic|log|server|hook|key|secret|token|password|git|docs|schema")
+                         r"sentry|analytic|image|picture|avatar|asset|cdn|static|storage|database|redis|plugin|extension|market|log|server|hook|key|secret|token|password|git|docs|schema")
 
 
 def allowed(path: tuple[Any, ...], now: Any) -> bool:
@@ -214,65 +217,69 @@ def _safe_key(key: Any) -> str:
     return text if re.fullmatch(r"[A-Za-z_$][\w .$-]{0,39}|\d{1,2}", text) and mask(text) == text else "(name)"
 
 
-def picture(files: list[tuple[str, dict[str, Any]]]) -> tuple[str, list[tuple[int, tuple[Any, ...]]]]:
-    """What the settings look like, one numbered line for each place, and which place each number is."""
-    lines: list[str] = []
-    places: list[tuple[int, tuple[Any, ...]]] = []
-    for i, (name, data) in enumerate(files):
-        for path, value in _leaves(data):
-            if len(places) >= MOST_LINES:
-                break
-            what = " > ".join(_safe_key(k) for k in path) or f"file {name}"
-            lines.append(f"{len(places)}. {what}: {_shown(path[-1] if path else '', value)}")
-            places.append((i, path))
-    return "\n".join(lines), places
+Place = tuple[int, tuple[Any, ...]]  # (which file, keys down to the address)
 
 
-SCHEMA = {"type": "object", "additionalProperties": False, "required": ["changes"], "properties": {"changes": {
-    "type": "array", "maxItems": 3, "items": {
-        "type": "object", "additionalProperties": False, "required": ["place", "add", "protocol"], "properties": {
-            "place": {"type": "integer"}, "add": {"type": "string"},
-            "protocol": {"type": "string", "enum": list(ROUTES)}}}}}}
+def places(files: list[tuple[str, dict[str, Any]]]) -> list[Place]:
+    """What the model may be asked about: each address that stands where `allowed` lets one stand."""
+    return [(i, path) for i, (_, data) in enumerate(files) for path, value in _leaves(data)
+            if path and isinstance(value, str) and value and allowed(path, value)][:MOST_PLACES]
 
 
-def question(tool: str, shown: str, wrong: str = "") -> str:
-    return (f"{tool} is an AI agent program. Its model calls should go through a gateway on this computer. Below is what its "
-            f"settings look like, one numbered line for each place; values are left out.\n\n{shown}\n\nWhere does the base "
-            f"address of its model API belong? Answer only with JSON: {{\"changes\": [{{\"place\": NUMBER, \"add\": \"\", "
-            f"\"protocol\": \"anthropic\" | \"openai\" | \"gemini\"}}]}}. \"place\" is the number of a line that holds that "
-            f"address now, with \"add\" empty. If there is none, \"place\" is the number of the group (or file) it belongs in and "
-            f"\"add\" is the name {tool} uses for it, such as base_url. \"protocol\" is the API it speaks there. Leave out "
-            f"addresses of anything else than a model API. If you are not sure, answer {{\"changes\": []}}."
-            + (f"\n\nYour last answer was refused: {wrong}" if wrong else ""))
+def picture(files: list[tuple[str, dict[str, Any]]], place: Place, others: list[Place]) -> str:
+    """What the settings look like round ``place``, line by line: the largest group with no other such address in it. A
+    small model takes the names round one address for those of the next."""
+    i, path = place
+    name, data = files[i]
+    rest = [p for j, p in others if j == i and p != path]
+    top = next(path[:n] for n in range(len(path)) if n == len(path) - 1 or not any(p[:n] == path[:n] for p in rest))
+    lines = [f"--> {_line(path, _at(data, path))}"]
+    for at, value in _leaves(_at(data, top), top):
+        if len(lines) > MOST_LINES:
+            break
+        if at != path:
+            lines.append(f"    {_line(at, value) if at else f'file {name}: (group)'}")
+    return "\n".join(lines)
 
 
-def picked(answer: str, files: list[tuple[str, dict[str, Any]]], places: list[tuple[int, tuple[Any, ...]]], tool: str,
-           ) -> tuple[list[Recipe], str]:
-    """The model's answer as recipes, or why it is refused."""
+def _line(path: tuple[Any, ...], value: Any) -> str:
+    return " > ".join(_safe_key(k) for k in path) + f": {_shown(path[-1], value)}"
+
+
+NONE = "none"
+# the only answers there are
+SCHEMA = {"type": "object", "additionalProperties": False, "required": ["protocol"], "properties": {
+    "protocol": {"type": "string", "enum": [*ROUTES, NONE]}}}
+
+
+def question(tool: str, shown: str) -> str:
+    return (f"{tool} is an AI agent program. Below is what a part of its settings looks like; values are left out.\n\n{shown}\n\n"
+            f"Look at the one line marked with -->. Is it the address of an API for language models? If so, which protocol "
+            f"does {tool} speak there: \"anthropic\" (Claude's API), \"gemini\" (Google's API) or \"openai\" (OpenAI's API, or one "
+            f"compatible with it)? The names around the line and its provider tell. If it is the address of anything else "
+            f"(pictures, weather, notes, a website, a tool), the answer is \"none\". Answer only with JSON: "
+            f"{{\"protocol\": \"anthropic\" | \"openai\" | \"gemini\" | \"none\"}}.")
+
+
+def picked(answer: str) -> str:
+    """The protocol the model named; "" for none and for whatever else it said."""
     m = re.search(r"\{.*\}", answer, re.S)
     try:
-        rows = json.loads(m[0])["changes"] if m else None
+        said = json.loads(m[0])["protocol"] if m else None
     except (ValueError, KeyError, TypeError):
-        rows = None
-    if not isinstance(rows, list):
-        return [], "it was not the JSON asked for."
-    out = []
-    for r in rows[:3]:
-        if not isinstance(r, dict) or type(r.get("place")) is not int or not 0 <= r["place"] < len(places) \
-                or r.get("protocol") not in ROUTES or not isinstance(r.get("add", ""), str):
-            return [], "a place or protocol in it does not exist."
-        i, path = places[r["place"]]
-        name, data = files[i]
-        now, add = _at(data, path), r.get("add", "")
-        if add:
-            if not isinstance(now, dict) or not re.fullmatch(r"[A-Za-z_][\w-]{0,39}", add):
-                return [], "something can be added only to a group or file, under a plain name."
-            path = (*path, add)
-            now, add = now.get(add), "yes" if add not in now else ""
-        if not path or not allowed(path, now):
-            return [], f"place {r['place']} is not one for the address of a model API."
-        out.append(Recipe(tool, name, tuple("*" if isinstance(k, int) else k for k in path), r["protocol"], bool(add)))
-    return list(dict.fromkeys(out)), ""
+        return ""
+    return said if isinstance(said, str) and said in ROUTES else ""
+
+
+def _host(address: Any) -> str:
+    try:
+        return (urlsplit(address).hostname or "") if isinstance(address, str) else ""
+    except ValueError:
+        return ""
+
+
+def _exactly(tool: str, file: str, data: dict[str, Any], path: tuple[Any, ...], protocol: str) -> Recipe:
+    return Recipe(tool, file, path, protocol, host=_host(_at(data, path)))
 
 
 Ask = Callable[[str], str]
@@ -380,7 +387,9 @@ def _save(data_dir: Path, rows: dict[str, dict[str, Any]]) -> None:
 
 
 def _row(r: Recipe) -> dict[str, Any]:
-    return {"tool": r.tool, "file": r.file, "path": list(r.path), "protocol": r.protocol, "add": r.add}
+    """As it is kept: a place in a list by its host, as the entries may stand in another order next time."""
+    return {"tool": r.tool, "file": r.file, "path": ["*" if isinstance(k, int) else k for k in r.path],
+            "protocol": r.protocol, "host": r.host}
 
 
 def recipes(data_dir: Path) -> list[Recipe]:
@@ -388,10 +397,11 @@ def recipes(data_dir: Path) -> list[Recipe]:
     out = []
     for r in _load(Path(data_dir) / RECIPES, []):
         try:
-            got = Recipe(str(r["tool"]), str(r["file"]), tuple(str(k) for k in r["path"]), str(r["protocol"]), bool(r["add"]))
+            got = Recipe(str(r["tool"]), str(r["file"]), tuple(str(k) for k in r["path"]), str(r["protocol"]),
+                         host=str(r["host"]))
         except (KeyError, TypeError):
             continue
-        if got.tool in FILES and got.file in FILES[got.tool] and got.protocol in ROUTES and got.path and allowed(got.path, None):
+        if got.tool in FILES and got.file in FILES[got.tool] and got.protocol in ROUTES and got.host and got.path and allowed(got.path, None):
             out.append(got)
     return out
 
@@ -513,8 +523,9 @@ class Adapter:
                 row.update(state="waiting", by=by, recipes=[_row(r) for r in done], changes=[c.__dict__ for c in changes])
                 break
         else:
-            found = self.model() if files else None
-            row["needs_model"] = bool(files) and found is None
+            open_ = bool(places(files))
+            found = self.model() if open_ else None
+            row["needs_model"] = open_ and found is None
             if found:
                 row["model"], ask = found
                 done, changes = self._ask(tool, files, ask)
@@ -538,22 +549,22 @@ class Adapter:
                 if path and isinstance(value, str) and value and allowed(path, value):
                     for protocol in ROUTES:
                         if upstreams.find(value, protocol, every):
-                            out.append(Recipe(tool, name, tuple("*" if isinstance(k, int) else k for k in path), protocol))
+                            out.append(_exactly(tool, name, data, path, protocol))
                             break
         return list(dict.fromkeys(out))
 
     def _ask(self, tool: str, files: list[tuple[str, dict[str, Any]]], ask: Ask) -> tuple[list[Recipe], list[wire.Change]]:
-        shown, places = picture(files)
-        wrong = ""
-        for _ in range(2):
+        out = []
+        every = places(files)
+        for place in every:
             try:
-                got, wrong = picked(ask(question(tool, shown, wrong)), files, places, tool)
+                protocol = picked(ask(question(tool, picture(files, place, every))))
             except Exception as e:  # noqa: BLE001 - a model that can't answer is no reason to stop
                 log.warning("the AI model did not answer about %s: %r", tool, e)
                 return [], []
-            if not wrong:
-                return self.apply(tool, got)
-        return [], []
+            if protocol:
+                out.append(_exactly(tool, *files[place[0]], place[1], protocol))
+        return self.apply(tool, out)
 
     def apply(self, tool: str, todo: list[Recipe]) -> tuple[list[Recipe], list[wire.Change]]:
         """Write Haltdog's address where the recipes say, all of them or none."""
@@ -574,6 +585,8 @@ class Adapter:
                 continue
             for at in _expand(data, r.path):
                 now = _at(data, at)
+                if r.host and _host(now) != r.host:
+                    continue
                 if not allowed(at, now) or not now and not r.add or now and w._enters(now) is not None:  # noqa: SLF001
                     continue
                 route = w._route(tool, now, r.protocol, ROUTES[r.protocol])  # noqa: SLF001 - and on to where it went before

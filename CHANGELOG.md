@@ -30,13 +30,21 @@
 - **AI tools Haltdog has no code for are connected by themselves too:** Gemini CLI, Qwen Code, OpenCode, Goose, Aider,
   Continue, Docker Agent, AingDesk and Enconvo, where their settings take an address. In this order: what worked here
   before, a recipe of Haltdog's own, an address of a known model maker in the settings, and last **an AI model of yours**
-  that points at the place. The model runs on this computer (Ollama, LM Studio) unless you choose a cloud one and give a
-  key (`ai_help: local | cloud | off`). It sees the names in a settings file, never a value or a key, and only picks a
-  numbered line; Haltdog writes its own address there and checks that nothing else changed. The tool's own calls decide:
+  that is asked, one address at a time, whether it is a model's and which protocol it speaks. The model runs on this
+  computer (Ollama, LM Studio) unless you choose a cloud one and give a key (`ai_help: local | cloud | off`). It sees the
+  names in a settings file, never a value or a key; Haltdog changes only an address that stands there already, adds no
+  setting on a model's word, and checks that nothing else changed. The tool's own calls decide:
   the first one answered makes it a rule for next time, three that fail put the file back. The rules that stop an agent
   use no AI. New: `GET /api/v1/ai-help`, `POST /api/v1/ai-help/{tool}/connect` and `/undo`.
 - **Agents with their settings in another folder** (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `OPENCLAW_STATE_DIR`,
   `COPILOT_HOME`, `CODEBUDDY_CONFIG_DIR`, `HERMES_HOME`) are found and connected there, a second account included.
+
+### Security
+
+- **A provider's second API is read too.** DeepSeek, Ollama and many gateways also take Claude's API, and Anthropic and
+  Gemini also OpenAI's, at the same address. Calls there were passed on with their dangerous tool calls unread
+  (`/deepseek/anthropic/v1/messages`, `/ollama/v1/messages`, `/anthropic/v1/chat/completions`). The path of a call now
+  decides how it is read. An address that `setup` found in a tool's own settings was read in that tool's protocol already.
 
 ### Fixed
 
