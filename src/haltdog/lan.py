@@ -91,7 +91,7 @@ class LanAccess:
     def check(self, password: str, client: str) -> bool:
         """The password, with at most 10 wrong tries per address in 10 minutes."""
         now = time.time()
-        tries = [t for t in self._failures.get(client, []) if now - t < 600]
+        tries = [t for t in self._failures.get(client, []) if 0 <= now - t < 600]
         if len(tries) >= 10:
             self._failures[client] = tries
             return False

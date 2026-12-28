@@ -111,7 +111,7 @@ class Invites:
         each); `name_key` is the office key its agents' calls carry (x-haltdog-machine), kept so withdrawing the
         code blocks those too. Wrong codes count toward a limit per address, so a code can't be guessed by trying."""
         now = time.time()
-        tries = [t for t in self._failures.get(client, []) if now - t < 600]
+        tries = [t for t in self._failures.get(client, []) if 0 <= now - t < 600]
         if len(tries) >= _TRIES:
             self._failures[client] = tries
             return None, "Too many wrong codes from this computer. Wait 10 minutes."

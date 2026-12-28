@@ -726,12 +726,14 @@ class Watchdog:
         self.forget_sessions(idle)
         return len(idle)
 
+    QUIET_S = 120.0  # a task quiet this long is kept folded, in a fraction of the memory
+
     async def _retention_loop(self) -> None:
         purge_at = 0.0
         while True:
             try:
                 self.forget_idle()
-                self.engine.fold(time.time() - 600)
+                self.engine.fold(time.time() - self.QUIET_S)
                 if time.monotonic() >= purge_at:
                     purge_at = time.monotonic() + 6 * 3600
                     await self.purge_history()
@@ -739,7 +741,7 @@ class Watchdog:
                 raise
             except Exception as e:  # noqa: BLE001 - housekeeping must never stop the proxy
                 log.warning("could not delete old history: %r", e)
-            await asyncio.sleep(600)
+            await asyncio.sleep(self.QUIET_S)
 
     # ------------------------------------------------------------------ a database that can't be written
     STORAGE_LOOK_S = 10.0
@@ -3217,7 +3219,7 @@ class Watchdog:
             now = time.time()
             if now - self._refused_alerted.get(ctx.session_id, 0.0) >= 600:  # one alert per task per 10 minutes
                 if len(self._refused_alerted) > 5000:
-                    self._refused_alerted = {k: t for k, t in self._refused_alerted.items() if now - t < 600}
+                    self._refused_alerted = {k: t for k, t in self._refused_alerted.items() if 0 <= now - t < 600}
                 self._refused_alerted[ctx.session_id] = now
                 self.spawn(self.send_alert(Alert(
                     kind="refused", agent=ctx.actor_name, label=label, rule_id=rule,
@@ -3534,7 +3536,7 @@ class Watchdog:
         alert.currency, alert.aud_per_usd = self.settings.currency, self.settings.aud_per_usd
         alert.reset_at = self.midnight_words()
         if alert.kind != "test":
-            recent = [t for t in self._alert_times if now - t < 60]
+            recent = [t for t in self._alert_times if 0 <= now - t < 60]
             if len(recent) >= 20:
                 return []
             self._alert_times.append(now)

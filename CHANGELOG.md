@@ -151,7 +151,7 @@
 
 ### Fixed
 
-- **Less memory on a hub with many tasks.** A task quiet for ten minutes takes about half as much as before, and past 5,000
+- **Less memory on a hub with many tasks.** A task quiet for two minutes takes about half as much as before, and past 5,000
   tasks the ones idle for an hour leave memory first (it was a day for all of them). Their numbers go on when they return.
 - **The check before each tool call of a coding agent starts about twice as fast** (some 160 ms instead of 270 ms on our
   test machine): a pattern is made ready when it is first needed.
