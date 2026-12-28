@@ -416,12 +416,16 @@ def _put_back(failed: dict[str, str]) -> list[str]:
 
 def _setup(args: argparse.Namespace) -> None:
     """This computer: start at login, and every agent installed here goes through Haltdog. Nothing to edit."""
-    from . import service, wire
+    from . import helper, service, wire
     from .config import load_settings, own_data_dir
 
     settings = load_settings()
     home = Path.home()
     own_data_dir(settings.data_dir)
+    if helper.joined(settings.data_dir) and not args.no_agents:  # from now on this computer has a Haltdog of its own
+        if service.installed(home, helper=True):
+            service.uninstall(home, helper=True)
+        helper.leave(settings.data_dir)
     if args.undo:
         lines = [service.uninstall(home)] + (wire.undo(settings.data_dir) or ["no agent settings to put back"])
         _report(f"{brand.NAME} is off for this computer's agents.", lines)

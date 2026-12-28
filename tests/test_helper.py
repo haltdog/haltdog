@@ -211,6 +211,18 @@ def test_the_hub_at_a_new_address_is_found_and_only_the_real_one(hub, mini, monk
     assert (mini / ".codex" / "config.toml").read_text() == (second / "config.toml").read_text() == 'model = "gpt-5.2"\n'
 
 
+def test_a_haltdog_of_its_own_ends_the_helper(mini, monkeypatch):
+    """Two of them would each pull new agents their way."""
+    helper.remember(mini / ".haltdog", "http://127.0.0.1:9", "Mini", "")
+    gone = []
+    monkeypatch.setattr(service, "installed", lambda home, helper=False: helper)
+    monkeypatch.setattr(service, "uninstall", lambda home, helper=False: gone.append(helper) or "")
+    monkeypatch.setattr(service, "install", lambda *a, **k: "Starts when you log in.")
+    monkeypatch.setattr(cli, "_answers", lambda *a, **k: True)
+    cli.main(["setup", "--no-open"])
+    assert gone == [True] and helper.joined(mini / ".haltdog") == {}
+
+
 def test_nothing_is_pointed_at_a_hub_that_does_not_answer(mini):
     (mini / ".codex").mkdir()
     helper.remember(mini / ".haltdog", "http://127.0.0.1:9", "Mini", "")

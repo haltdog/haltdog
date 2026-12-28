@@ -547,7 +547,7 @@
     const modes = [["local", "Only on this computer"], ["cloud", "A cloud model"], ["off", "Off"]].map(([v, t]) => `<option value="${v}"${h.mode === v ? " selected" : ""}>${t}</option>`).join("");
     slot.innerHTML = `<div class="card flush"><div class="card-head" style="padding:20px 22px 0;margin:0"><h2>Other AI tools here</h2></div>
       ${h.tools.map(row).join("") || `<div class="quiet-row"><span class="grow muted">No other AI tool that takes an address was found.</span></div>`}
-      <div class="field-row" style="margin:0 22px"><div class="t"><b>An AI model may help find the place</b><small>${sees}</small></div><select id="help-mode" aria-label="An AI model may help find the place" style="width:auto">${modes}</select></div>${cloud}</div>`;
+      <div class="field-row" style="margin:0 22px;flex-wrap:wrap"><div class="t" style="flex:1 1 220px"><b>An AI model may help find the place</b><small>${sees}</small></div><select id="help-mode" aria-label="An AI model may help find the place" style="width:auto">${modes}</select></div>${cloud}</div>`;
     const save = async (body) => { try { await api("/settings", { method: "PUT", body }); toast("Saved."); } catch (e) { toast(String(e.message || e)); } loadHelped(); };
     $("#help-mode").onchange = (e) => save({ ai_help: e.target.value });
     if ($("#help-cloud")) $("#help-cloud").onsubmit = (e) => { e.preventDefault(); save(Object.fromEntries(new FormData(e.target))); };
