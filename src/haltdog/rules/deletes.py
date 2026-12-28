@@ -172,7 +172,7 @@ _PROGRAMS: list[tuple[Any, str]] = [
                 + _AT + r"dotnet\s+ef\s+database\s+drop\b"), "deletes a database"),
     (lazyre.compile(_AT + r"(?:rake|rails|bin/rails|bin/rake)\s+db:schema:load\b|" + _AT + r"mongorestore\s" + _TO + r"--drop\b|" + _AT + r"pg_restore\s" + _TO + r"(?:--clean|(?<=\s)-c)\b"),
      "replaces a database: what is in it now goes first"),
-    (lazyre.compile(_AT + r"(?:glab\s+repo\s+(?:delete|archive)|gh\s+repo\s+archive)\b"), "deletes or closes a whole repository"),
+    (lazyre.compile(_AT + r"(?:glab\s+repo\s+(?:delete|archive)|gh\s+repo\s+archive|hub\s+delete|tea\s+repos?\s+(?:delete|rm))\b"), "deletes or closes a whole repository"),
     (lazyre.compile(_AT + r"(?:npm|pnpm|yarn\s+npm)\s+unpublish\b|" + _AT + r"(?:cargo|gem)\s+yank\b(?!" + _TO + r"--undo)"), "takes a published package away from everyone who uses it"),
     (lazyre.compile(_AT + r"gpg2?\s" + _TO + r"--delete-secret(?:-and-public)?-keys?\b|" + _AT + r"rm\s" + _TO + r"/\.ssh/id_[a-z0-9]+(?=[\s\"';&|)}]|$)"),
      "deletes a private key for good"),
@@ -202,7 +202,7 @@ _PROGRAMS: list[tuple[Any, str]] = [
 
 # one of the names above, so that a command without any of them is looked at once
 _PROGRAM = lazyre.compile(r"\b(?:mc|minio-client|mcli|s3cmd|b2|aws|rclone|az|gcloud|argocd|flux|kafka-topics|rabbitmqctl|influx|neo4j-admin|mix|dotnet|rake|rails|"
-                          r"mongorestore|pg_restore|glab|gh|npm|pnpm|yarn|cargo|gem|gpg2?|brew|apt|apt-get|rm|"
+                          r"mongorestore|pg_restore|glab|gh|hub|tea|npm|pnpm|yarn|cargo|gem|gpg2?|brew|apt|apt-get|rm|"
                           r"manage\.py|alembic|knex|sequelize|sequelize-cli|goose|dbmate|migrate|bench|wp|drush|magento|helmfile|sst|kops|wrangler|gsutil|podman|fly|flyctl|"
                           r"multipass|vagrant|rabbitmqadmin|nats|consul|stripe|auth0|okta|clerk|occ|twilio|sf|sfdx|shopify)\b")
 

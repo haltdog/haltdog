@@ -2491,6 +2491,11 @@ def _all_findings(name: str, args: Any, *, allowed_domains: set[str] | None = No
         found = _all_findings(name, {"command": read}, allowed_domains=allowed_domains, private_ok=private_ok, seen=seen)
         if found:
             return found
+    known = roundabout.same_program(cmd) if cmd else ""
+    if known:  # `podman`, `oc`, `tofu`: the same words as docker, kubectl and terraform
+        found = _check_tool_call(name, {"command": known}, allowed_domains=allowed_domains, private_ok=private_ok)
+        if found:
+            return [Finding(f.rule_id, f.category, f.summary, cmd[:300], f.ask) for f in found]
     plain = _dequoted(cmd) if cmd else ""
     if plain and plain != cmd:  # read again as the shell will run it
         found = _check_tool_call(name, {"command": plain}, allowed_domains=allowed_domains, private_ok=private_ok)

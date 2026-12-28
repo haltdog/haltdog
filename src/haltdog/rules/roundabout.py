@@ -192,3 +192,16 @@ def readable(cmd: str) -> str:
             return m["at"] + found if found else m[0]
         cmd = _GLOB.sub(name, cmd)
     return cmd
+
+
+# programs that take the same commands as a better known one
+_SAME = {"podman": "docker", "nerdctl": "docker", "podman-compose": "docker-compose", "oc": "kubectl", "k": "kubectl",
+         "kubecolor": "kubectl", "tofu": "terraform", "opentofu": "terraform", "hub": "gh"}
+_AS_PROGRAM = lazyre.compile(r"((?:^|[;|&(\n{]|\$\(|`)[^\S\n]*+(?:sudo\s+)?(?:/[\w./-]{1,60}/)?)"
+                             r"(podman-compose|podman|nerdctl|oc|k|kubecolor|tofu|opentofu|hub)(?=\s+[\w-])")
+
+
+def same_program(cmd: str) -> str:
+    """`podman compose down -v` as `docker compose down -v`, so that one set of patterns reads both."""
+    text = _AS_PROGRAM.sub(lambda m: m[1] + _SAME[m[2]], cmd)
+    return re.sub(r"\b(kubectl\s+delete\s+)project(?=\s)", r"\1namespace", text) if text != cmd else ""

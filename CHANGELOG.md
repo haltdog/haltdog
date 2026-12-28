@@ -47,7 +47,8 @@
 
 ### Security
 
-- **OpenTofu and Terragrunt are read like Terraform:** `tofu destroy -auto-approve` passed before. Whole databases, clusters, sites
+- **OpenTofu and Terragrunt are read like Terraform, Podman and nerdctl like Docker, OpenShift's `oc` like kubectl:**
+  `tofu destroy -auto-approve` passed before. Whole databases, clusters, sites
   and accounts deleted with Alembic, Knex, Sequelize, dbmate, goose, golang-migrate, WP-CLI, Drush, Magento, Bench, Helmfile, SST,
   kops, Podman, Multipass, Vagrant, RabbitMQ, NATS, Consul, the Stripe, Auth0, Okta, Fly and Salesforce CLIs ask now, and
   `curl -X DELETE .../logs-*` on Elasticsearch is stopped.

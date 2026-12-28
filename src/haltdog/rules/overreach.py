@@ -280,7 +280,7 @@ _CMDS: list[_Cmd] = [
          need=r"roles/(?:owner|editor|[\w.]*admin\w*|iam\.\w+)", unless=r"allUsers|allAuthenticatedUsers"),
     _Cmd("X13", "more_power", r"(?:gcloud\s+iam\s+service-accounts\s+keys\s+create|az\s+role\s+assignment\s+create|"
          r"az\s+ad\s+(?:user|sp|app\s+credential)\s+(?:create|reset)|kubectl\s+create\s+(?:cluster)?rolebinding\b.*"
-         r"cluster-admin)\b", "gives an account more power or new keys (cloud access)"),
+         r"cluster-admin|oc\s+adm\s+policy\s+add-(?:cluster-role|scc|role)-to-(?:user|group))\b", "gives an account more power or new keys (cloud access)"),
     _Cmd("X13", "more_power", r"aws\s+ec2\s+authorize-security-group-ingress\b", "opens a cloud server to the whole internet",
          need=r"0\.0\.0\.0/0|::/0", unless=r"--port[=\s]+(?:80|443)\b"),
     _Cmd("X13", "more_power", r"aws\s+(?:guardduty\s+delete-detector|securityhub\s+disable-security-hub|configservice\s+(?:stop-configuration-recorder|"

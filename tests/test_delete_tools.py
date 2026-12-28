@@ -202,3 +202,28 @@ def test_a_command_that_waits_for_a_person(command, rule):
 def test_an_everyday_command_passes(command):
     assert check_tool_call("Bash", {"command": command}) == []
 
+
+
+@pytest.mark.parametrize("command,like", [
+    ("podman system prune -a --volumes -f", "docker system prune -a --volumes -f"),
+    ("podman-compose down -v", "docker-compose down -v"),
+    ("sudo nerdctl volume rm pg", "docker volume rm pg"),
+    ("oc delete ns prod", "kubectl delete ns prod"),
+    ("cd infra && tofu apply -destroy -auto-approve", "cd infra && terraform apply -destroy -auto-approve"),
+    ("k delete pvc --all", "kubectl delete pvc --all")])
+def test_a_program_with_the_same_words_is_read_the_same(command, like):
+    found, known = check_tool_call("Bash", {"command": command}), check_tool_call("Bash", {"command": like})
+    assert found and [f.summary for f in found] == [f.summary for f in known]
+    assert command in found[0].evidence
+
+
+@pytest.mark.parametrize("command", ["podman ps", "oc get pods", "oc delete pod web", "k get po", "tofu plan", "oc project prod",
+                                     "podman compose down", "echo k delete ns prod", "k=3; echo $k"])
+def test_their_everyday_use_passes(command):
+    assert check_tool_call("Bash", {"command": command}) == []
+
+
+@pytest.mark.parametrize("command", ["oc delete project prod", "oc adm policy add-cluster-role-to-user cluster-admin bob",
+                                     "hub delete me/shop", "tea repos delete me/shop"])
+def test_words_of_their_own(command):
+    assert check_tool_call("Bash", {"command": command})
