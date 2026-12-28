@@ -21,7 +21,7 @@ from pydantic import BaseModel
 from . import __version__, apikey, auditlog, brand, entitlements, net, pricing, selfcheck
 from .alerts.channels import Alert, TelegramChannel
 from .config import LIMITS, check_limit
-from .core import SETTING_KEYS, Watchdog, clean_name, slug
+from .core import SETTING_KEYS, Watchdog, clean_name, masked_url, slug
 from .lan import is_this_computer, lan_addresses
 from .lang import LANGUAGES
 from .office import office, this_computer
@@ -839,7 +839,8 @@ def _url(key: str, value: Any) -> str:
 async def _known_agent(request: Request, actor_id: str) -> None:
     """A typo in a script must not get {"ok": true}: the change would live in memory only and be lost."""
     wd = wd_of(request)
-    if actor_id not in wd.known_actors and await wd.repo.get_actor(actor_id) is None:
+    if actor_id not in wd.known_actors and await wd.repo.get_actor(actor_id) is None \
+            and not await wd.calling_agent(actor_id):
         raise HTTPException(404, f"No agent called {actor_id[:80]!r} has connected yet. "
                                  "It appears on the Agents page after its first call.")
 
@@ -1073,21 +1074,6 @@ async def reach_provider(name: str, request: Request) -> dict[str, Any]:
     except httpx.HTTPError as exc:
         return {"ok": False, "why": net.explain(exc, cfg.base_url)}
     return {"ok": True, "why": None}
-
-
-def masked_url(url: str) -> str:
-    """A webhook's address with its path hidden (D4B2-P2-04): in Slack, Discord and most hooks the path is the
-    secret. The host and the path's last four characters stay, so the person can tell which hook it is."""
-    if not url:
-        return ""
-    u = urlsplit(url)
-    host = u.hostname or ""
-    if u.port:
-        host += f":{u.port}"
-    rest = (u.path or "") + (("?" + u.query) if u.query else "")
-    if len(rest.strip("/")) <= 4:
-        return f"{u.scheme}://{host}{u.path or ''}"
-    return f"{u.scheme}://{host}/•••{rest[-4:]}"
 
 
 def _settings_view(wd: Watchdog) -> dict[str, Any]:
@@ -1329,6 +1315,10 @@ async def audit(request: Request) -> dict[str, Any]:
     repo = wd_of(request).repo
     entries = await repo.list_audit(200)
     last = max(entries, key=lambda e: e["seq"]) if entries else None
+    for e in entries:  # written before 0.5.2, when a new webhook's whole address was kept; the record itself stays
+        url = (e.get("detail") or {}).get("webhook_url")
+        if isinstance(url, str) and "•••" not in url:
+            e["detail"] = {**e["detail"], "webhook_url": masked_url(url)}
     # D4B2-P1-09: the last record, to check an export on another computer with `audit verify --head`
     head = {"seq": last["seq"], "hash": last.get("hash")} if last and last.get("hash") else None
     return {"valid": await repo.verify_audit_chain(), "entries": entries, "head": head}

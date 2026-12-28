@@ -20,6 +20,7 @@ import base64
 import json
 import logging
 import math
+import re
 import time
 from typing import Any, AsyncIterator
 from urllib.parse import unquote, urlsplit
@@ -48,7 +49,7 @@ from .breaker import RETRYABLE, retry_after, with_model
 from .encoding import TooLarge, decoded
 from .reach import reached
 from .reply import customer_reply
-from .restore import restore_ndjson, restore_raw, restore_sse
+from .restore import restore_ndjson, restore_sse
 from .sse import SSEFramer, Unparsed, parse_block
 
 log = logging.getLogger("haltdog.proxy")
@@ -444,6 +445,23 @@ def _reply_tail(ctx: CallContext, acc: ResponseAccumulator, text: str) -> bytes 
     return None
 
 
+_LOOSE_JSON = json.JSONDecoder(strict=False)
+# asking which models or which version there is: a client does it before every start, and it spends and reveals nothing
+_LOOK_UP = re.compile(r"/(?:models(?:/[^/]+)?|api/(?:tags|version|ps)|v1)?/?$")
+
+
+def _read_loosely(text: bytes) -> Any:
+    """A body that is not strictly JSON, as a lenient client reads it: bytes that are not UTF-8 replaced, control
+    characters allowed inside strings, and whatever follows it left out. None when it still can't be read, or is one
+    of several JSON lines."""
+    s = text.decode("utf-8", "replace").strip()
+    try:
+        data, end = _LOOSE_JSON.raw_decode(s)
+    except ValueError:
+        return None
+    return None if s[end:].lstrip().startswith("{") else data
+
+
 def _feed_unframed(acc: ResponseAccumulator, text: bytes) -> None:
     """A stream sent as one plain body (a wrong content type, or compressed although identity was asked for): read
     its SSE events or JSON lines, so its tool calls are still checked and its tokens counted."""
@@ -458,8 +476,8 @@ def _feed_unframed(acc: ResponseAccumulator, text: bytes) -> None:
         for line in text.splitlines():
             line = line.strip()
             if line.startswith(b"{"):
-                try:
-                    data = json.loads(line)
+                try:  # and whatever follows the object on its line
+                    data, _end = _LOOSE_JSON.raw_decode(line.decode("utf-8", "replace"))
                 except ValueError:
                     continue
                 acc.on_event(None, data)
@@ -595,7 +613,6 @@ class Forwarder:
                                                   f"check.", "request_too_large"), status_code=413)
             if plain is not None:
                 body = plain
-        open_pseudo = None  # X09 replace when the rest of the gate failed open: answers are still restored
         query = request.url.query
         protocol = effective_protocol(provider.protocol, path)
         ctx: CallContext | None = None
@@ -604,12 +621,15 @@ class Forwarder:
             info = parse_request(provider.protocol, "/" + path, query, body)
             kind = info.kind
             # AUD-32: whatever the method, a call with a body can carry a prompt, so it is checked like a POST. One
-            # without a body only reads (GET), or changes something at the provider (DELETE), which a pause holds.
+            # without a body reads (GET) or changes something at the provider (DELETE): nothing to check but a pause.
             sends = request.method == "POST" or bool(body)
-            if not sends and request.method not in ("GET", "HEAD", "OPTIONS"):
+            changes = request.method not in ("GET", "HEAD", "OPTIONS")
+            # reading (a file, a batch's results) waits for a pause too; a client may still ask which models there are
+            reads = request.method in ("GET", "HEAD") and self.wd.anything_paused() and not _LOOK_UP.search("/" + path)
+            if not sends and (changes or reads):
                 other = self.wd.prepare(provider_name, protocol, info, request.headers,
                                         client=request.client.host if request.client else "")
-                block = self.wd.pause_block(other)
+                block = self.wd.pause_block(other) if changes else self.wd.paused_now(other)
                 if block:
                     return await self._refuse(other, block, body, query)
             if info.kind == "other" and sends:
@@ -649,8 +669,8 @@ class Forwarder:
                     body, block = await self.wd.pseudonymise(ctx, body)
                     if block:
                         return await self._refuse(ctx, block, body, query)
-        except Exception:
-            self.wd.stats["fail_open"] += 1
+        except Exception as exc:
+            self.wd.failed_open(exc)
             log.exception("watchdog pre-check failed; forwarding anyway (fail-open)")
             try:  # a pause still holds: failing open must not restart a stopped agent
                 stop = self.wd.pause_block(ctx)
@@ -669,7 +689,6 @@ class Forwarder:
                     {k: v for k, v in request.headers.items() if plain is None or k != "content-encoding"}, body)
             if strict is None and ctx is not None and ctx.pseudo is not None:
                 body, strict = await self.wd.pseudonymise(ctx, body)
-                open_pseudo = ctx.pseudo
             if strict and ctx is None:
                 if strict.code == "watchdog_unavailable":
                     return JSONResponse(block_payload(protocol, kind, strict.message, strict.code), status_code=503,
@@ -681,7 +700,8 @@ class Forwarder:
                 return JSONResponse(block_payload(protocol, kind, f"{brand.NAME} is unavailable and fail-open is off.",
                                                   "watchdog_unavailable"), status_code=503,
                                     headers={"x-should-retry": "true"})
-            ctx = None
+            # the answer is still read when it is known whose call this is: a dangerous tool call in it is stopped,
+            # and the call is on the record
 
         # H2: a provider failing this model again and again gets a short pause; calls are answered at once
         bkey: tuple[str, str] | None = None
@@ -749,21 +769,17 @@ class Forwarder:
                     ctx.request.model = fell_back
                     continue
             break
-        out = await self._answer(ctx, resp, t_start, open_pseudo, protocol)
+        out = await self._answer(ctx, resp, t_start)
         if fell_back:
             out.headers[FALLBACK_HEADER] = fell_back
         return out
 
-    async def _answer(self, ctx: CallContext | None, resp: httpx.Response, t_start: float, open_pseudo: Any,
-                      protocol: str) -> Response:
+    async def _answer(self, ctx: CallContext | None, resp: httpx.Response, t_start: float) -> Response:
         """The provider's answer, passed on as it comes (streams) or read whole and checked."""
         ctype = resp.headers.get("content-type", "")
         encoding = resp.headers.get("content-encoding", "identity").lower()
         if ctx is None:
-            stream = self._raw(resp)
-            if open_pseudo is not None and encoding in ("identity", ""):
-                stream = restore_raw(open_pseudo, protocol, stream, ctype)
-            return StreamingResponse(stream, status_code=resp.status_code, headers=_response_headers(resp))
+            return StreamingResponse(self._raw(resp), status_code=resp.status_code, headers=_response_headers(resp))
         if ctx.protocol == "ollama" and "ndjson" in ctype and encoding in ("identity", ""):
             headers = _response_headers(resp)
             headers[OVERHEAD_HEADER] = f"{ctx.gate_ms:.2f}"
@@ -919,7 +935,14 @@ class Forwarder:
             except RecursionError:
                 deep = _deep_call(text)
             except ValueError:
-                _feed_unframed(acc, text)
+                try:
+                    data = _read_loosely(text)
+                    if data is None:
+                        _feed_unframed(acc, text)
+                    else:
+                        acc.on_body(data)
+                except RecursionError:
+                    deep = _deep_call(text)
             else:
                 acc.on_body(data)
         except Exception:
@@ -1135,7 +1158,9 @@ class Forwarder:
                 data = None
                 calls = [_deep_call(line)]
             except ValueError:
-                return None  # blank or not JSON: pass it through untouched
+                data, calls = _read_loosely(line), []
+                if data is None:
+                    return None  # blank or not JSON: pass it through untouched
             else:
                 calls = []
             try:

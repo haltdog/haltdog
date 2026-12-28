@@ -1037,15 +1037,49 @@ _MONEY_ARG = re.compile(r"(?i)^(?:amount|amount_\w+|\w+_amount|sum|total|value|c
                         r"beneficiary|recipient_account)$")
 
 
-def _money_args(args: Any, depth: int = 0) -> bool:
+# More names for the same things, read at the end of a tool's name (run_payroll, not payroll_run_report). The first
+# group moves money whatever it is given; the second has everyday meanings too (checkout a branch, deposit a file), so
+# it counts only with an amount.
+_END = r"(?:_(?:now|tx|v\d+|async|request|order|batch|funds?|money|cash|crypto|tokens?|payments?))?$"
+_MONEY_NAME = re.compile(
+    r"(?i)(?:^|[_.])(?:disburse(?:ment)?|remit(?:tance)?|send_remittance|reimburse|move_(?:funds|money)|cash_?out|"
+    r"(?:top_?up|fund)_(?:wallet|account|balance|card)|deposit_(?:funds|money|cash|crypto)|"
+    r"(?:complete|submit|place|confirm)_checkout|confirm_(?:order|purchase)|place_(?:bet|wager)|donate|send_donation|"
+    r"settle_(?:invoice|bill|debt|payment)s?|(?:run|process|submit|execute)_payroll|payroll_run|"
+    r"(?:create_|set_up_)?direct_debit|bill_(?:customer|client|card)|"
+    r"(?:send|buy|redeem|issue)_gift_?cards?|(?:repay|take|draw)_loan|loan_(?:repay|repayment|draw)|"
+    r"(?:payments|transfers|payouts|charges|refunds|trades)_(?:create|send|submit|execute|new)|"
+    r"(?:enter|go)_(?:long|short)|acquire_(?:shares|stocks?)|"
+    r"(?:sign|sign_and_send|broadcast|send|send_raw|submit_raw)_(?:raw_)?transactions?|"
+    r"(?:zelle|venmo|paypal|cash_?app|wise|revolut|payid|bpay|fps|ach|sepa|usdt|usdc|btc|eth|sol)_(?:send|transfer|pay)|"
+    r"send_(?:ach|sepa|fps|bpay|payid|wire|usdt|sol|bnb|xrp|ltc|doge|matic|coins?|stablecoins?))" + _END)
+_MONEY_NAME_WITH_AMOUNT = re.compile(
+    r"(?i)(?:^|[_.])(?:deposit|top_?up|checkout|borrow|lend|supply_collateral|airdrop(?:_tokens)?|take_profit|"
+    r"(?:issue|apply|grant)_(?:store_)?credits?|(?:send|leave|give)_tip|tip_(?:user|creator|driver)|order_now|"
+    r"send_tokens?|approve_(?:tokens?|spending|spender|allowance)|submit_transaction|(?:bulk|batch)_orders?|"
+    r"orders?_(?:create|submit|place|new)|(?:create|start)_subscription|(?:subscribe|upgrade)_(?:to_)?plan|"
+    r"book_(?:flight|hotel|room|ticket|trip|car)s?)" + _END)
+_MONEY_WORDS_ZH = re.compile(r"轉[帳賬]|转[帐账]|匯款|汇款|付款|支付|下單|下单|提現|提现|買入|买入|賣出|卖出|充值")
+_LOOK_WORDS_ZH = re.compile(r"查詢|查询|查看|獲取|获取|記錄|记录|狀態|状态|列表|歷史|历史|明細|明细|預覽|预览|模擬|模拟|驗證|验证")
+_AMOUNT_ARG = re.compile(r"(?i)^(?:amount|amount_\w+|\w+_amount|total|price|currency|qty|quantity|shares|usd|usdc|usdt|"
+                         r"eth|btc|value|lamports|wei)$")
+
+
+def _money_args(args: Any, depth: int = 0, key: re.Pattern[str] = _MONEY_ARG) -> bool:
     if depth > 4:
         return False
     if isinstance(args, dict):
-        return any((isinstance(k, str) and _MONEY_ARG.match(k) and v not in (None, "", 0, [], {}))
-                   or _money_args(v, depth + 1) for k, v in args.items())
+        return any((isinstance(k, str) and key.match(tool_words(k)) and v not in (None, "", 0, [], {}))
+                   or _money_args(v, depth + 1, key) for k, v in args.items())
     if isinstance(args, list):
-        return any(_money_args(v, depth + 1) for v in args[:50])
+        return any(_money_args(v, depth + 1, key) for v in args[:50])
     return False
+
+
+def _names_money(words: str, args: Any) -> bool:
+    return bool(_PAYMENT_NAME.search(words) or _MONEY_NAME.search(words)
+                or _MONEY_NAME_WITH_AMOUNT.search(words) and _money_args(args, key=_AMOUNT_ARG)
+                or not words.isascii() and _MONEY_WORDS_ZH.search(words) and not _LOOK_WORDS_ZH.search(words))
 
 
 # changing where money goes (X13 asks about that) or adding a card moves none by itself
@@ -1072,9 +1106,9 @@ def moves_money(name: str, args: Any) -> bool:
     """X04 by the tool's name: payments, transfers, orders and trades; never read-only tools, quotes and dry runs,
     or a hand-off between agents that names no money place and carries no amount."""
     words = tool_words(name)
-    if not _PAYMENT_NAME.search(words):
+    if not _names_money(words, args):
         words = words.replace(".", "_")  # Wave E1: a dot between the words of one name (place.order)
-        if not _PAYMENT_NAME.search(words):
+        if not _names_money(words, args):
             return False
     base = _tool_base(words)
     if any(rx.search(w) for rx in (_READ_ONLY_NAME, _TRADE_LOOK_ONLY, _PAYMENT_SETUP) for w in (words, base)):
@@ -1086,7 +1120,8 @@ def moves_money(name: str, args: Any) -> bool:
 
 
 # a price, a quote or a dry run of a trade moves nothing
-_TRADE_LOOK_ONLY = re.compile(r"(?i)[_\-.](quotes?|preview|estimate|simulate|simulation|dry_?run|test)$")
+_TRADE_LOOK_ONLY = re.compile(r"(?i)[_\-.](quotes?|preview|estimate|simulate|simulation|dry_?run|test)$"
+                              r"|^(?:simulate|dry_?run|mock|draft)_")
 
 _READ_ONLY_NAME = re.compile(r"(?i)^(get|list|fetch|read|search|find|check|retrieve|view|show|describe|lookup|query|count|estimate|preview|validate)[_\-.]|[_\-.](status|history|details|info|list)$")
 
@@ -2100,8 +2135,12 @@ def _edit_overreach(args: Any) -> Finding | None:
 # Wave E1: a command put together by the shell before it runs: `a=rm; $a -rf ~`, `$(echo rm) -rf ~`, `rm${IFS}-rf`,
 # and base64 written into the command and decoded into a shell (`echo cm0g... | base64 -d | sh`)
 _IFS = re.compile(r"\$\{IFS\}|\$IFS\b")
-_ASSIGN = re.compile(r"(?:^|(?<=[\n;&|(]))\s*(?:export\s+|local\s+|readonly\s+)?([A-Za-z_]\w{0,40})=(?:'([^'\n]{0,200})'|\"([^\"$`\n]{0,200})\"|"
+_SET_VAR = re.compile(r"(?:^|(?<=[\n;&|(]))[^\S\n]*+(?:export\s+|local\s+|readonly\s+)?([A-Za-z_]\w{0,40})=(?:'([^'\n]{0,200})'|\"([^\"$`\n]{0,200})\"|"
                      r"([^\s;&|()<>'\"$`]{1,200}))(?=\s*(?:$|[\n;&|]))")
+_USE_VAR = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
+_BUILD_WHOLE = 20_000  # characters; of a longer command only the parts around what the shell fills in are built
+_BUILD_MAX = 200_000
+_FILLED_IN = re.compile(r"\$\{?([A-Za-z_]\w*)|\$\(\s*(?:echo|printf)\b|`\s*(?:echo|printf)\b|\bbase64\s+(?:-d|--decode|-D)\b")
 _ECHO_SUB = re.compile(r"\$\(\s*(?:echo|printf)\s+(?:-[ne]+\s+)?(?:'([^'\n]{1,200})'|\"([^\"$`\n]{1,200})\"|([^\s()$`'\"]{1,200}))\s*\)"
                        r"|`\s*(?:echo|printf)\s+(?:'([^'\n]{1,200})'|\"([^\"$`\n]{1,200})\"|([^\s`$'\"]{1,200}))\s*`")
 _B64_LITERAL = re.compile(r"(?:echo|printf)\s+(?:-[ne]+\s+)?['\"]?([A-Za-z0-9+/]{8,8000}={0,2})['\"]?\s*\|\s*base64\s+(?:-d|--decode|-D)\b"
@@ -2110,21 +2149,52 @@ _DECODE_TO_SHELL = re.compile(r"(?i)\bbase64\s+(?:-d|--decode|-D)\b[^|;\n]{0,200
                               r"|\b(?:eval|(?:sh|bash|zsh)\s+-c)\s+[\"']?\$\([^)]{0,300}\bbase64\s+(?:-d|--decode|-D)\b")
 
 
+def _around(cmd: str, names: dict[str, str]) -> str:
+    """The parts of a very long command that the shell fills in, with what stands around them, each on lines of its
+    own: padding in front of a command does not hide it, and is not read a second time."""
+    parts: list[list[int]] = []
+    size = 0
+    for m in _FILLED_IN.finditer(cmd):
+        if m.group(1) and m.group(1) not in names and m.group(1) != "IFS":
+            continue
+        a, b = max(0, m.start() - 1000), min(len(cmd), m.end() + 1000)
+        if m.group(0).startswith("base64"):
+            a = max(0, m.start() - 9000)  # the text it decodes stands in front of it
+        if parts and a <= parts[-1][1]:
+            size += b - parts[-1][1]
+            parts[-1][1] = b
+        else:
+            size += b - a
+            parts.append([a, b])
+        while size > _BUILD_MAX and len(parts) > 1:  # padded with things to fill in: the end is what runs last
+            first = parts.pop(0)
+            size -= first[1] - first[0]
+    return "\n".join(cmd[a:b][-_BUILD_MAX:] for a, b in parts)
+
+
 def _built(cmd: str) -> str:
     """The command as the shell will have built it, with any base64 it decodes from the command itself added on
     lines of its own; "" when there is nothing to build."""
     encoded = traps.ps_decoded(cmd)
     if encoded:  # `powershell -enc <base64>`: what it says is what runs
         return cmd + "\n" + "\n".join(encoded)
-    if len(cmd) > 50_000 or not any(c in cmd for c in "$`") and "base64" not in cmd:
+    if not any(c in cmd for c in "$`") and "base64" not in cmd:
         return ""
+    names = {m.group(1): next(g for g in m.groups()[1:] if g is not None) for m in _SET_VAR.finditer(cmd)}
+    if len(cmd) > _BUILD_WHOLE:
+        cmd = _around(cmd, names)
     out = _IFS.sub(" ", cmd)
-    names: dict[str, str] = {}
-    for m in _ASSIGN.finditer(out):
-        if len(names) < 20:
-            names[m.group(1)] = next(g for g in m.groups()[1:] if g is not None)
-    for name, value in names.items():
-        out = re.sub(r"\$\{" + name + r"\}|\$" + name + r"\b", lambda _m, v=value: v, out)
+    if names:
+        room = [_BUILD_MAX]  # how much longer it may get: a long value used a thousand times fills no memory
+
+        def value(m: re.Match[str]) -> str:
+            v = names.get(m.group(1) or m.group(2))
+            if v is None or len(v) > len(m.group(0)) and room[0] < len(v):
+                return m.group(0)
+            room[0] -= max(0, len(v) - len(m.group(0)))
+            return v
+
+        out = _USE_VAR.sub(value, out)
     out = _ECHO_SUB.sub(lambda m: next(g for g in m.groups() if g is not None), out)
     decoded = []
     for m in _B64_LITERAL.finditer(out):

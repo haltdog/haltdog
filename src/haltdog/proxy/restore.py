@@ -54,35 +54,3 @@ async def restore_ndjson(table: Pseudonyms, protocol: str, lines: AsyncIterator[
             yield json.dumps(new, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n"
     for _, new in restorer.flush():
         yield json.dumps(new, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n"
-
-
-async def restore_raw(table: Pseudonyms, protocol: str, chunks: AsyncIterator[bytes], ctype: str) -> AsyncIterator[bytes]:
-    """An answer passed on without Haltdog's checks (the gate failed open): framed here, then restored."""
-    if "text/event-stream" in ctype:
-        async def frames() -> AsyncIterator[bytes]:
-            framer = SSEFramer()
-            async for chunk in chunks:
-                for frame in framer.feed(chunk):
-                    yield frame
-            rest = framer.flush()
-            if rest:
-                yield rest
-
-        async for out in restore_sse(table, protocol, frames()):
-            yield out
-    elif "ndjson" in ctype:
-        async def lines() -> AsyncIterator[bytes]:
-            buf = b""
-            async for chunk in chunks:
-                buf += chunk
-                *done, buf = buf.split(b"\n")
-                for line in done:
-                    yield line + b"\n"
-            if buf:
-                yield buf
-
-        async for out in restore_ndjson(table, protocol, lines()):
-            yield out
-    else:
-        body = b"".join([chunk async for chunk in chunks])
-        yield table.restore_body(body)

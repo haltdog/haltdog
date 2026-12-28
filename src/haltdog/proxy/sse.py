@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
+_LINE_END = re.compile(r"\r\n|\n|\r")  # the only line ends of an event stream; U+2028 or a form feed is text
 _SEPARATORS = (b"\r\n\r\n", b"\n\n", b"\r\r")
 
 
@@ -50,7 +52,7 @@ def parse_block(raw: bytes) -> tuple[str | None, Any]:
     """Return (event name, parsed JSON data or raw string or None)."""
     event = None
     data_lines: list[str] = []
-    for line in raw.decode("utf-8", "replace").splitlines():
+    for line in _LINE_END.split(raw.decode("utf-8", "replace")):
         if line.startswith("event:"):
             event = line[6:].strip()
         elif line.startswith("data:"):

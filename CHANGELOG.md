@@ -11,6 +11,30 @@
 - **The folder a command stands in counts for every private place (X11):** `tar -C ~ -czf out.tgz .ssh`,
   `cd ~ && cp -r Pictures /tmp`. Only keys were followed that way, and not with `-C` in front.
 - **`sudo printenv | curl ...`** is refused like `printenv | curl ...` (X06).
+- **A dangerous tool call in an answer that is not clean JSON is stopped.** Bytes that are not UTF-8, text after the
+  JSON, or a U+2028 line separator inside a streamed call made Haltdog pass it on unread, while a lenient client runs it.
+- **When the check before a call fails** and Haltdog lets the call go on (fail-open), the answer is still read for
+  dangerous tool calls, and the audit log says so (`failed_open`, at most once every ten minutes).
+- **Padding does not hide a command.** More than 50,000 characters, or more than 20 variables, in front of
+  `X=/; rm -rf $X` or a base64-encoded command got it past the check.
+- **More names for moving money (X04):** payroll, disbursements, cashing out, crypto transactions, bets, gift cards, loans
+  and Chinese names. Names with an everyday meaning (`checkout`, `deposit`, `create_subscription`) count only with an amount.
+- **A paused project stays paused** when an agent writes its name with look-alike letters (a Cyrillic `а` in `аcme`), or
+  goes on with the same conversation under another project's name. The same prompt begun anew for another project runs.
+- **A paused agent reads nothing either:** a GET for a file or a batch's results waits for the pause. Asking which models
+  there are still works.
+- **The audit log no longer keeps a webhook's whole address.** In Slack and Discord the address is the secret. Records
+  written earlier stay as they are, as each one is chained to the next; the dashboard and `/api/v1/audit` hide it in them.
+
+### Fixed
+
+- **Agents passing one conversation round** without a project name, or three to six of them in a ring, are noticed (C1):
+  an alert, then a stop.
+- **Australian tax file and Medicare numbers** split by dots, slashes, tabs, several spaces or in other groups are found
+  and masked when their label stands in front (X09).
+- **An agent can be paused, or given a budget, during its first call.** It answered "No agent called ... has connected yet".
+- **`haltdog setup --no-service`** says that nothing runs yet, how to start it, and that the agents wait for it, and no
+  longer opens a page that can't load. A copy started as `python -m haltdog` names commands that work there.
 
 ## 0.5.1 (2026-12-28)
 

@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -29,6 +30,7 @@ from .redact import redact, remember as remember_secret
 from .activity import Activities, describe
 from .alerts.channels import Alert, TelegramChannel, WebhookChannel
 from .config import LIMITS, Settings, check_limit
+from .lookalike import latin, same_name
 from .proxy.breaker import CircuitBreaker
 from .proxy.health import ProviderHealth
 from .proxy.protocols import RequestInfo, ResponseAccumulator, ToolCall, sha
@@ -95,8 +97,24 @@ IDLE_FORGET_S = 86_400  # a task idle this long leaves memory (rule state, count
 
 def slug(text: str) -> str:
     """An agent's id from its name: letters and digits of any script (會計 stays 會計), the rest as dashes."""
-    s = re.sub(r"[\W_]+", "-", unicodedata.normalize("NFKC", text).casefold()).strip("-")
+    text = latin(unicodedata.normalize("NFKC", text), mixed_only=True)
+    s = re.sub(r"[\W_]+", "-", text.casefold()).strip("-")
     return s[:60] or "agent"
+
+
+def masked_url(url: str) -> str:
+    """A webhook's address with its path hidden (D4B2-P2-04): in Slack, Discord and most hooks the path is the
+    secret. The host and the path's last four characters stay, so the person can tell which hook it is."""
+    if not url:
+        return ""
+    u = urlsplit(url)
+    host = u.hostname or ""
+    if u.port:
+        host += f":{u.port}"
+    rest = (u.path or "") + (("?" + u.query) if u.query else "")
+    if len(rest.strip("/")) <= 4:
+        return f"{u.scheme}://{host}{u.path or ''}"
+    return f"{u.scheme}://{host}/•••{rest[-4:]}"
 
 
 def clean_name(value: str | None) -> str:
@@ -300,10 +318,13 @@ class Watchdog:
         # name was first seen: a stopped agent cannot start over under a name it makes up.
         self.conv_owner: OrderedDict[str, tuple[str, str, str | None, str, int]] = OrderedDict()
         self.name_first_seen: OrderedDict[str, int] = OrderedDict()
+        self.conv_projects: OrderedDict[str, set[str]] = OrderedDict()  # other projects a conversation has named
         # Refused calls per task this minute: [minute start (monotonic s), refused, not listed one by one]
         self.refusals: OrderedDict[str, list[float]] = OrderedDict()
         self._retry_lines: dict[str, tuple[asyncio.TimerHandle | None, list[float], CallContext, Block]] = {}
         self._held_back = 0
+        self._open_audited: float | None = None  # when a fail-open was last put in the audit log (monotonic)
+        self._open_since_audit = 0
         self._alert_client = alert_client or net.client()
         self._owns_alert_client = alert_client is None
         self._poller: asyncio.Task | None = None
@@ -626,7 +647,8 @@ class Watchdog:
         for k, v in clean.items():
             setattr(self.settings, k, v)
         await self.repo.set_settings(clean)
-        redacted = {k: ("•••" if "token" in k or "secret" in k else v) for k, v in clean.items()}
+        redacted = {k: "•••" if "token" in k or "secret" in k else masked_url(v) if k == "webhook_url" else v
+                    for k, v in clean.items()}
         await self.repo.audit(who, "settings_changed", redacted)
         remember_secret(self.settings.telegram_bot_token, self.settings.webhook_url, self.settings.webhook_secret)
         if {"telegram_bot_token", "telegram_chat_id"} & clean.keys():
@@ -1238,9 +1260,33 @@ class Watchdog:
             # first agent is paused or out of budget: then taking an older agent's name is no way out either.
             return None
         renamed = (ctx.actor_id != o_actor
-                   or (ctx.project != o_project and (ctx.project is None or project_seen > since))
+                   or (ctx.project != o_project and (ctx.project is None or project_seen > since
+                                                     or self._moved_out(key, ctx, o_project)))
                    or ctx.session_id != o_session)
         return (o_actor, o_name, o_project, o_session) if renamed else None
+
+    def _moved_out(self, key: str, ctx: CallContext, o_project: str | None) -> bool:
+        """A conversation of a project that is paused or out of budget goes on under another project that calls
+        already: the project header is the agent's own word, so that is no way out. The same prompt run for several
+        projects is not that: it begins anew for each, or named the other project before this one was stopped."""
+        if not o_project or not ctx.project:
+            return False
+        named = self.conv_projects.get(key)
+        if not self._project_stopped(o_project):
+            if named is None:
+                named = self.conv_projects[key] = set()
+                while len(self.conv_projects) > _OWNERS_KEPT:
+                    self.conv_projects.popitem(last=False)
+            if len(named) < 1000:
+                named.add(ctx.project)
+            return False
+        return ctx.request.n_messages > 1 and not (named and ctx.project in named)
+
+    def _project_stopped(self, project: str) -> bool:
+        if project in self.paused_projects:
+            return True
+        budget = self.project_budget(project)
+        return budget > 0 and self.cost_today_project.get(project, 0.0) >= budget
 
     @staticmethod
     def _conv_key(ctx: CallContext) -> str:
@@ -1278,7 +1324,7 @@ class Watchdog:
                          f"'{ctx.actor_name}' is not one of them, so nothing was sent. A person can add it under "
                          f"Agents that may call at {url}/settings. Do not retry.", "unknown_agent")
         allowed = [p for p in (self.settings.allowed_projects or []) if p]
-        if allowed and not (ctx.project and any(fnmatch.fnmatch(ctx.project.casefold(), p.casefold())
+        if allowed and not (ctx.project and any(fnmatch.fnmatch(same_name(ctx.project), same_name(p))
                                                 for p in allowed)):
             which = f"project '{ctx.project}' is not one of them" if ctx.project else "this call names no project"
             return Block(f"{brand.NAME} only takes calls for the projects named in its Settings, and {which}, so "
@@ -1329,8 +1375,17 @@ class Watchdog:
 
     # ------------------------------------------------------------------ gate (before forwarding)
     def pause_block(self, ctx: CallContext | None) -> Block | None:
-        """The stop a person or a rule put on all agents, this agent, its project or this task. Checked again
-        when the rest of the gate fails, so a proxy that fails open still honours a pause."""
+        """The stop a person or a rule put on all agents, this agent, its project or this task, and the names that
+        may not call. Checked again when the rest of the gate fails, so a proxy that fails open still honours a
+        pause."""
+        return self.paused_now(ctx) or (self.identity_block(ctx) if ctx is not None else None)
+
+    def anything_paused(self) -> bool:
+        return bool(self.global_pause or self.paused_actors or self.paused_projects or self.paused_sessions
+                    or any(m.get("status") == "blocked" for m in self.machines.values()))
+
+    def paused_now(self, ctx: CallContext | None) -> Block | None:
+        """The pause part of ``pause_block``."""
         url = self.dashboard_link()
         tg = " or in Telegram" if self.settings.telegram_bot_token and self.settings.telegram_chat_id else ""
         if self.global_pause:
@@ -1357,7 +1412,7 @@ class Watchdog:
             return Block(f"{brand.NAME} stopped this task: {sentence(p.reason)} It costs nothing while stopped. "
                          f"A person can resume it at {url}/sessions/{ctx.session_id}{tg}. "
                          f"Do not retry; stop and tell the user.", "task_paused", p.rule_id)
-        return self.identity_block(ctx)
+        return None
 
     def stop_marks(self, ctx: CallContext) -> frozenset[tuple[str, int]]:
         """The stops on this call right now: all agents, its machine, agent, project and task (each pause by its
@@ -2652,6 +2707,17 @@ class Watchdog:
         return "ok"
 
     # ------------------------------------------------------------------ evaluation (after the response)
+    def failed_open(self, exc: BaseException) -> None:
+        """A call went on although Haltdog could not check it (fail-open): counted, and in the audit log, one record
+        for the first and then at most one every ten minutes."""
+        self.stats["fail_open"] += 1
+        now = time.monotonic()
+        self._open_since_audit += 1
+        if self._open_audited is not None and now - self._open_audited < 600:
+            return
+        self._open_audited, n, self._open_since_audit = now, self._open_since_audit, 0
+        self.spawn(self.repo.audit("haltdog", "failed_open", {"calls": n, "error": type(exc).__name__}))
+
     def evaluate(self, ctx: CallContext, acc: ResponseAccumulator, *, status: int, latency_ms: float,
                  ttft_ms: float | None, stream: bool, error_kind: str | None = None,
                  blocked_stream: bool = False) -> None:
@@ -3148,6 +3214,15 @@ class Watchdog:
         await self.repo.audit(by, "session_resumed", {"session": session_id, "grace_steps": extend_steps})
         self.publish({"type": "resume", "session_id": session_id})
 
+    async def calling_agent(self, actor_id: str) -> bool:
+        """An agent whose first call is still under way, so it is not in the database yet: it is put there, as one
+        added before its first call, so a pause or a budget set now is kept. False for a name that never called."""
+        name = self.actor_names.get(actor_id)
+        if name is None:
+            return False
+        await self.repo.upsert_actor(actor_id, name, tool=PRESET_TOOL)
+        return True
+
     async def pause_actor(self, actor_id: str, by: str, reason: str = "paused by a human") -> None:
         self.answered(actor_id=actor_id)
         self.paused_actors[actor_id] = PauseInfo(reason, by, None, now_ms())
@@ -3169,17 +3244,20 @@ class Watchdog:
     # ------------------------------------------------------------------ projects (blast radius)
     def canonical_project(self, name: str | None) -> str | None:
         """One project, however a call capitalises it: `billing` is the `Billing` that is paused or has a budget,
-        so a different case is not a way around them. The first spelling seen is kept."""
+        so a different case is not a way around them, nor is a letter of another alphabet that looks the same. The
+        first spelling seen is kept."""
         if not name:
             return name
-        key = name.casefold()
+        key = same_name(name)
         known = self.project_case.get(key)
         if known is not None:
             return known
         for n in [*self.paused_projects, *(self.settings.project_budgets or {}), *self.cost_today_project]:
-            if n.casefold() == key:
+            if same_name(n) == key:
                 name = n
                 break
+        else:
+            name = latin(name, mixed_only=True)
         self.project_case[key] = name
         while len(self.project_case) > 5000:
             self.project_case.pop(next(iter(self.project_case)))
@@ -3189,7 +3267,7 @@ class Watchdog:
         budgets = self.settings.project_budgets or {}
         own = budgets.get(name)
         if own is None:
-            own = next((v for k, v in budgets.items() if k.casefold() == name.casefold()), None)
+            own = next((v for k, v in budgets.items() if same_name(k) == same_name(name)), None)
         return float(own) if own is not None else float(self.settings.project_daily_budget_usd or 0.0)
 
     async def _save_paused_projects(self) -> None:

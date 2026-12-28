@@ -76,6 +76,10 @@ _BSB_ACCOUNT = re.compile(r"(?i)(?<![\d-])(\d{3}[- ]?\d{3})[ \t,/]{1,3}(?:(?:acc
                           r"[:#\s]{0,3})?(\d{4}[ ]?\d{2,6})(?![\d-])")
 # D4B2-P2-03: a TFN typed across two or three lines ("TFN: 123 456\n782"); counted only right after its label
 _TFN_LINES = re.compile(r"(?<![\d-])\d{3}[ \t]*(?:-|\r?\n)?[ \t]*\d{3}[ \t]*(?:-|\r?\n)?[ \t]*\d{3}(?![\d-])")
+# Any other way to split one ("123.456.782", "12 34 56 78 2", "123 / 456 / 782"): counted only right after its label
+_ODD_SEP = r"(?:[ \t]{0,3}[-./_|,:·•*][ \t]{0,3}|[ \t]{1,4})?"
+_TFN_ODD = re.compile(r"(?<!\d)(?<!\d[-./_ ])\d(?:" + _ODD_SEP + r"\d){8}(?![-./_]?\d)")
+_MEDICARE_ODD = re.compile(r"(?<!\d)(?<!\d[-./_ ])[2-6](?:" + _ODD_SEP + r"\d){9,10}(?![-./_]?\d)")
 _BANK_LABELLED = [
     ("bsb", re.compile(r"(?i)(?<![A-Za-z0-9_])BSB(?: number| no\.?)?[:#\s]{0,3}\d{3}[- ]?\d{3}(?!\d)")),
     ("sort_code", re.compile(r"(?i)(?<![A-Za-z0-9_])sort[ -]?code[:#\s]{0,3}\d{2}[- ]?\d{2}[- ]?\d{2}(?!\d)")),
@@ -264,6 +268,7 @@ _A = r"(?<![A-Za-z0-9_])"  # a word starts here, also right after Chinese, Japan
 _Z = r"(?![A-Za-z0-9_])"
 _TFN_LABEL = re.compile(r"(?i)" + _A + r"(tfn|tax file)|稅號|税号|報稅號|报税号|稅務檔案|税务档案")
 _MEDICARE_LABEL = re.compile(r"(?i)" + _A + r"medicare")
+_AU_LABEL = re.compile(_TFN_LABEL.pattern + "|" + _MEDICARE_LABEL.pattern.removeprefix("(?i)"))
 _NINO_LABEL = re.compile(r"(?i)" + _A + r"(nino|ni (number|no)|national insurance)")
 _HKID_LABEL = re.compile(r"(?i)(" + _A + r"hkid|identity card|" + _A + r"ID card|身份證|身份证)")
 _BANK_CONTEXT = re.compile(r"(?i)(" + _A + r"bsb" + _Z + r"|sort[ -]?code|" + _A + r"bank|" + _A + r"iban" + _Z
@@ -322,12 +327,24 @@ def _tfn_lines_found(text: str, m: re.Match[str]) -> bool:
         and bool(_TFN_LABEL.search(text, max(0, m.start() - 40), m.start())) and not _company_number(text, m)
 
 
+def _odd_found(text: str, m: re.Match[str]) -> bool:
+    """An Australian number split in an unusual way: a valid check digit, and its label just before it."""
+    d = _digits(m.group(0))
+    near = max(0, m.start() - 40), m.start()
+    if len(d) == 9:
+        return _tfn_ok(d) and bool(_TFN_LABEL.search(text, *near)) and not _company_number(text, m)
+    return _medicare_ok(d) and bool(_MEDICARE_LABEL.search(text, *near))
+
+
 def _near_bank(text: str, m: re.Match[str]) -> bool:
     return bool(_BANK_CONTEXT.search(text, max(0, m.start() - 80), m.end() + 80))
 
 
 def _mask_tfn8(text: str) -> str:
     text = _TFN_LINES.sub(lambda m: "[tfn]" if _tfn_lines_found(text, m) else m.group(0), text)
+    if _AU_LABEL.search(text):
+        for rx, label in ((_TFN_ODD, "[tfn]"), (_MEDICARE_ODD, "[medicare]")):
+            text = rx.sub(lambda m, t=text, to=label: to if _odd_found(t, m) else m.group(0), text)
     return _TFN8.sub(lambda m: "[tfn]" if _tfn8_found(text, m) else m.group(0), text)
 
 
@@ -353,7 +370,8 @@ def _card_like(d: str) -> bool:
 
 # Every identifier X09 looks for holds six digits close together (spaces or dashes between them), or starts
 # like an IBAN. Only the text around such spots is scanned in full: most prompts and code have few of them.
-_ID_CANDIDATE = re.compile(r"\d[ -]?\d[ -]?\d(?:[ -]|[ \t]*\r?\n[ \t]*)?\d[ -]?\d[ -]?\d|[A-Za-z]{2}\d{2} ?[A-Za-z0-9]{4}")
+_ID_CANDIDATE = re.compile(r"\d[ -]?\d[ -]?\d(?:[ -]|[ \t]*\r?\n[ \t]*)?\d[ -]?\d[ -]?\d"
+                           r"|\d(?:" + _ODD_SEP + r"\d){8}|[A-Za-z]{2}\d{2} ?[A-Za-z0-9]{4}")
 _ID_MARGIN = 160  # covers the longest identifier (an IBAN) and the label or bank words looked for around it
 ID_KINDS = ("tax file number", "Medicare number", "Individual Healthcare Identifier", "IBAN", "card number",
             "UK National Insurance number", "HKID number", "bank account details")
@@ -448,11 +466,13 @@ def _scan_ids(text: str) -> list[str]:
 
     if seen(_TFN, lambda m: _tfn_ok(_digits(m.group(0))) and _labelled(text, m, _TFN_LABEL)
             and not _company_number(text, m)) or seen(_TFN8, lambda m: _tfn8_found(text, m)) \
-            or seen(_TFN_LINES, lambda m: _tfn_lines_found(text, m)):
+            or seen(_TFN_LINES, lambda m: _tfn_lines_found(text, m)) \
+            or _TFN_LABEL.search(text) and seen(_TFN_ODD, lambda m: _odd_found(text, m)):
         found.append("tax file number")
     if seen(_IHI, lambda m: _ihi_ok(_digits(m.group(0)))):
         found.append("Individual Healthcare Identifier")
-    if seen(_MEDICARE, lambda m: _medicare_ok(_digits(m.group(0))) and _labelled(text, m, _MEDICARE_LABEL)):
+    if seen(_MEDICARE, lambda m: _medicare_ok(_digits(m.group(0))) and _labelled(text, m, _MEDICARE_LABEL)) \
+            or _MEDICARE_LABEL.search(text) and seen(_MEDICARE_ODD, lambda m: _odd_found(text, m)):
         found.append("Medicare number")
     ibans = [m.span() for m in _IBAN.finditer(text) if _iban_ok(m.group(0))]
     if ibans:
@@ -492,6 +512,9 @@ def personal_id_spans(text: str, limit: int = _MAX_SCAN) -> list[tuple[int, int,
     for m in _TFN_LINES.finditer(text):
         if _tfn_lines_found(text, m):
             found.append((m.start(), m.end(), "TFN"))
+    if _AU_LABEL.search(text):
+        found += [(m.start(), m.end(), code) for rx, code in ((_TFN_ODD, "TFN"), (_MEDICARE_ODD, "MEDICARE"))
+                  for m in rx.finditer(text) if _odd_found(text, m)]
     for m in _BSB_ACCOUNT.finditer(text):
         if _near_bank(text, m):
             found += [(m.start(1), m.end(1), "BSB"), (m.start(2), m.end(2), "ACCOUNT")]

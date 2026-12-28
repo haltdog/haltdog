@@ -599,7 +599,7 @@ class RuleEngine:
             self.delegations.pop(key, None)
         if actor_id is not None:  # a project's crew queue keeps the other agents' hand-offs
             for key, q in self.delegations.items():
-                if key[0] == "" and any(e[4] == actor_id for e in q):
+                if key[0] in ("", _ONE_CONVERSATION) and any(e[4] == actor_id for e in q):
                     self.delegations[key] = deque((e for e in q if e[4] != actor_id), maxlen=q.maxlen)
 
     def grant_grace(self, session_id: str, steps: int = 10) -> None:
@@ -1099,10 +1099,21 @@ class RuleEngine:
         calls = [c for c in step.tool_calls if _DELEGATE_TOOL.search(c.name or "")]
         if not calls:
             return
-        now = step.ts
         # D4B2-P0-04 (a): agents of one project are one crew, even with an agent name each (two actor ids
         # handing the same work to each other); without a project, each agent on its own
         key = ("", step.project) if step.project else (step.actor_id, "")
+        where = f" in project '{step.project}'" if step.project else ""
+        if self._bounced(step, calls, key, where, "project" if step.project else "actor", fire) or step.project:
+            return
+        # agents without a project that pass one conversation around: they all carry the message it began with
+        opening = step.request.first_user_text.strip()
+        if len(opening) >= DELEGATE_OPENING:
+            self._bounced(step, calls, (_ONE_CONVERSATION, hashlib.sha256(opening[:2000].encode("utf-8", "replace")).hexdigest()), "", "session", fire)
+
+    def _bounced(self, step: StepInput, calls: list[ToolCall], key: tuple[str, str], where: str, scope: str,
+                 fire: Any) -> bool:
+        now = step.ts
+        together = key[0] == _ONE_CONVERSATION
         q = self.delegations.get(key)
         if q is None:
             q = self.delegations[key] = deque(maxlen=64)
@@ -1110,14 +1121,14 @@ class RuleEngine:
                 self.delegations.popitem(last=False)
         else:
             self.delegations.move_to_end(key)
-        where = f" in project '{step.project}'" if step.project else ""
-        scope = "project" if step.project else "actor"
         for c in calls:
             to, task = _delegation(c)
             h = simhash(task) if len(task) >= 12 else None
             handoff = bool(_HANDOFF_TOOL.search(c.name or ""))
             q.append((now, step.session_id, to, h, step.actor_id, handoff))
             recent = [e for e in q if now - e[0] <= DELEGATE_WINDOW_S]
+            if together and len({e[4] for e in recent}) < 2:
+                continue  # one agent: counted above
             if h is not None:
                 same = [e for e in recent if e[3] is not None and similar(h, e[3])]
                 n = len(same)
@@ -1126,31 +1137,34 @@ class RuleEngine:
                     fire("C1", sev, f"The same task was handed between agents {n} times within 10 minutes{where}, "
                                     f"last to {to or 'a coworker'}", mask(task, limit=160),
                          scope=scope if sev == CRITICAL else "session")
-                    return
-            # two agents transferring to each other with nothing to do: A, B, A, B ... (a manager handing out
-            # different tasks to two coworkers in turn is fine: tasks are counted above). D4B2-P0-04 (b): a hand-off
-            # (transfer_to_x, handoff_to_x) passes the conversation itself, so in one conversation a new message
-            # each time does not make it new work; hand-offs of other conversations (one support bot, many
-            # customers) and a manager's delegations with a task each still end the run
-            run = 0
-            pair: set[str] = set()
-            prev = None
+                    return True
+            # agents transferring to each other with nothing to do: A, B, A, B ... or round a ring, A, B, C, A ...
+            # (a manager handing out different tasks to two coworkers in turn is fine: tasks are counted above).
+            # D4B2-P0-04 (b): a hand-off (transfer_to_x, handoff_to_x) passes the conversation itself, so in one
+            # conversation a new message each time does not make it new work; hand-offs of other conversations (one
+            # support bot, many customers) and a manager's delegations with a task each still end the run
+            chain: list[str] = []  # who got it, the last one first
             for e in reversed(recent):
-                if not e[2] or e[2] == prev:
+                if not e[2] or chain and e[2] == chain[-1]:
                     break
-                if e[3] is not None and not (e[5] and e[1] == step.session_id and e[4] == step.actor_id):
+                if e[3] is not None and not (e[5] and (together or e[1] == step.session_id
+                                                       and e[4] == step.actor_id)):
                     break
-                pair.add(e[2])
-                if len(pair) > 2:
+                chain.append(e[2])
+            for ring in range(2, DELEGATE_RING + 1):
+                if len(set(chain[:ring])) < ring:
                     break
-                run += 1
-                prev = e[2]
-            if len(pair) == 2 and run >= DELEGATE_BOUNCE_WARN:
-                sev = CRITICAL if run >= DELEGATE_BOUNCE_STOP else WARN
-                a, b = sorted(pair)
-                fire("C1", sev, f"{run} hand-offs back and forth between {a} and {b} within 10 minutes{where}",
-                     f"last to {to}", scope=scope if sev == CRITICAL else "session")
-                return
+                run = next((i for i in range(ring, len(chain)) if chain[i] != chain[i - ring]), len(chain))
+                warn, stop = ((DELEGATE_BOUNCE_WARN, DELEGATE_BOUNCE_STOP) if ring == 2 else (3 * ring, 5 * ring))
+                if run >= warn:
+                    sev = CRITICAL if run >= stop else WARN
+                    names = sorted(chain[:ring])
+                    how = "back and forth" if ring == 2 else "round and round"
+                    fire("C1", sev, f"{run} hand-offs {how} between {', '.join(names[:-1])} and {names[-1]} within "
+                                    f"10 minutes{where}",
+                         f"last to {to}", scope=scope if sev == CRITICAL else "session")
+                    return True
+        return False
 
     @staticmethod
     def _loop_evidence(st: SessionState) -> str:
@@ -1167,11 +1181,16 @@ DELEGATE_SAME_WARN = 4  # the same task handed over this many times: alert
 DELEGATE_SAME_STOP = 6  # ... and stop the crew
 DELEGATE_BOUNCE_WARN = 6  # transfers back and forth between the same two agents
 DELEGATE_BOUNCE_STOP = 10
+DELEGATE_RING = 6  # the most agents in a ring that passes work round
+DELEGATE_OPENING = 40  # characters of a first message that tell one conversation from another
+_ONE_CONVERSATION = "\0conversation"  # no agent's id
 # CrewAI "Delegate work to coworker" / "Ask question to coworker", OpenAI Agents SDK, Swarm, AutoGen and LangGraph
 # handoffs (transfer_to_billing, transfer_back_to_supervisor), delegate_task, handoff_to_x
 _DELEGATE_TOOL = re.compile(r"(?i)(?:^|__|\.)(?:delegate[ _]work[ _]to[ _]co-?worker|ask[ _]question[ _]to[ _]co-?worker"
-                            r"|delegate(?:_task|_work|_to_\w+)?|transfer_(?:back_)?to_\w+|hand_?off_to_\w+)$")
-_HANDOFF_TOOL = re.compile(r"(?i)(?:^|__|\.)(?:transfer_(?:back_)?to_\w+|hand_?off_to_\w+)$")
+                            r"|delegate(?:_task|_work|_to_\w+)?|transfer_(?:back_)?to_\w+|(?:agent_)?hand_?off(?:_to_\w+)?"
+                            r"|(?:route|assign|escalate)_to_\w+|(?:ask|call|switch_to|talk_to|message)_agent)$")
+_HANDOFF_TOOL = re.compile(r"(?i)(?:^|__|\.)(?:transfer_(?:back_)?to_\w+|(?:agent_)?hand_?off(?:_to_\w+)?"
+                           r"|(?:route|assign|escalate)_to_\w+|switch_to_agent)$")
 _DELEGATE_TARGET_KEYS = ("coworker", "co_worker", "agent", "agent_name", "to", "assignee", "recipient", "target")
 _DELEGATE_TASK_KEYS = ("task", "question", "message", "instructions", "instruction", "input", "request", "query")
 

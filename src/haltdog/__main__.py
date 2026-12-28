@@ -412,6 +412,11 @@ def _setup(args: argparse.Namespace) -> None:
                          "Composer model traffic goes from Cursor's servers, not through Haltdog, so budgets and "
                          "loop stops don't cover it. `haltdog doctor` shows the full coverage map.")
         lines += _cut_off(base, settings)
+    if args.no_service and _boot(base) is None:
+        up = False
+        lines.insert(0, f"Not running yet, and it won't start at login (--no-service). Start it now and keep it "
+                        f"running: {brand.command('run')}" + ("" if args.no_agents else ". Until then the agents "
+                        "connected to it can't reach their models."))
     if args.lan:
         from .lan import LanAccess, lan_addresses
         addrs = ", ".join(f"http://{ip}:{settings.port}" for ip in lan_addresses())
@@ -419,7 +424,7 @@ def _setup(args: argparse.Namespace) -> None:
         lines.append(f"Dashboard password for other computers: {LanAccess(settings.data_dir).password}")
     lines.append(f"See your agents: {brand.command('open')}   ·   undo all: {brand.command('setup --undo')}")
     _report(f"{brand.NAME} is set up on this computer.", lines)
-    if first and not args.no_open and _at_the_screen():
+    if first and up and not args.no_open and _at_the_screen():  # the page only opens while it runs
         import contextlib
         import webbrowser
 
