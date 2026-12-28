@@ -50,6 +50,8 @@
 - **Claude at Google (Vertex AI) and at Amazon (Bedrock's `invoke`) is read** when a provider of yours points there: the path does
   not say `messages`, so its tool calls went by unread. Bedrock's `converse` and its streams have a form of their own that
   Haltdog does not read; it now says so once a day for each agent instead of looking protected.
+- Tool calls in answers of an unusual shape are read: a gateway that sends a whole message in one stream event, a plain JSON answer
+  labelled as a stream, `function_call` in a Gemini answer, and Ollama's own API behind a provider of another kind.
 - **OpenTofu and Terragrunt are read like Terraform, Podman and nerdctl like Docker, OpenShift's `oc` like kubectl:**
   `tofu destroy -auto-approve` passed before. Whole databases, clusters, sites
   and accounts deleted with Alembic, Knex, Sequelize, dbmate, goose, golang-migrate, WP-CLI, Drush, Magento, Bench, Helmfile, SST,

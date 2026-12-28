@@ -494,8 +494,8 @@ def _deep_call(text: str | bytes) -> ToolCall:
 
 
 def _gemini_calls(data: dict[str, Any]) -> list[dict[str, Any]]:
-    return [p["functionCall"] for c in _dicts(data.get("candidates"))
-            for p in _dicts(_dict(c.get("content")).get("parts")) if isinstance(p.get("functionCall"), dict)]
+    parts = [p for c in _dicts(data.get("candidates")) for p in _dicts(_dict(c.get("content")).get("parts"))]
+    return [fc for p in parts if isinstance(fc := p.get("functionCall") or p.get("function_call"), dict)]
 
 
 MAX_EVENT_BYTES = 32 * 1024 * 1024  # one stream event, held tool call or line: more cannot be checked in memory
@@ -530,7 +530,7 @@ class _ToolHold:
                 self.active = True
         elif self.protocol == "openai":
             for ch in _dicts(data.get("choices")):
-                delta = _dict(ch.get("delta"))
+                delta = _dict(ch.get("delta") or ch.get("message"))
                 if delta.get("tool_calls") or delta.get("function_call"):
                     self.active = True
         elif self.protocol == "gemini":
@@ -1009,7 +1009,11 @@ class Forwarder:
                                 yield _cut_event(ctx, acc, block, sent)
                                 return
                         before = len(acc.tool_calls)
-                        if data not in (None, "[DONE]"):
+                        if data is None and raw.lstrip(b"\xef\xbb\xbf \t\r\n")[:1] in (b"{", b"["):
+                            data = _read_loosely(raw)  # a whole answer that only calls itself a stream
+                            if data is not None:
+                                acc.on_body(data)
+                        elif data not in (None, "[DONE]"):
                             acc.on_event(event, data)
                         if ttft is None and acc.content_started:
                             ttft = (time.perf_counter() - t_start) * 1000

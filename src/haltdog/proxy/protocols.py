@@ -220,7 +220,7 @@ def effective_protocol(protocol: str, path: str) -> str:
         return "anthropic"
     if ":generatecontent" in p or ":streamgeneratecontent" in p:
         return "gemini"
-    if protocol == "openai" and _ollama_native(path):
+    if _ollama_native(path):
         return "ollama"  # Ollama's own API, not its OpenAI-compatible /v1
     return protocol
 
@@ -773,7 +773,7 @@ class ResponseAccumulator:
             self.model = data.get("model") or self.model
             self.usage.tier = _str(data.get("service_tier")) or self.usage.tier
             for ch in _dicts(data.get("choices")):
-                d = _dict(ch.get("delta"))
+                d = _dict(ch.get("delta") or ch.get("message"))  # some gateways send a whole message in one event
                 if d.get("reasoning_content") or d.get("reasoning"):
                     self.content_started = True  # alive and thinking; not part of the answer
                 if d.get("content"):
@@ -870,9 +870,9 @@ class ResponseAccumulator:
                 if "text" in part and not part.get("thought"):
                     self.content_started = True
                     self.text_parts.append(_text_of(part["text"]))
-                if isinstance(part.get("functionCall"), dict):
+                fc = part.get("functionCall") or part.get("function_call")
+                if isinstance(fc, dict):
                     self.content_started = True
-                    fc = part["functionCall"]
                     if "partialArgs" in fc or fc.get("willContinue") or self._gm_call is not None:
                         self._gemini_partial(fc)
                     else:

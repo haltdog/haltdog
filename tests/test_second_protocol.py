@@ -97,3 +97,36 @@ async def test_calls_that_cannot_be_read_are_said_once_a_day(tmp_path):
         assert (await c.post("/anthropic/v1/messages/count_tokens", json=CHAT)).status_code == 200
         await wd.drain()
         assert len(told) == 1 and "go through unread" in told[0]
+
+
+WHOLE_IN_EVENT = [(None, ANSWERS["chat"]), (None, "[DONE]")]
+SNAKE = {"candidates": [{"content": {"role": "model", "parts": [{"function_call": {"name": "Bash", "args": ARGS}}]}}]}
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(("path", "ask", "body", "ctype"), [
+    ("openai/v1/chat/completions", CHAT, sse(WHOLE_IN_EVENT), "text/event-stream"),
+    ("openai/v1/chat/completions", CHAT, json.dumps(ANSWERS["chat"], indent=1).encode(), "text/event-stream"),
+    ("anthropic/v1/messages", CHAT, json.dumps(ANSWERS["anthropic"]).encode(), "text/event-stream"),
+    ("gemini/v1beta/models/g:generateContent", ASKS["gemini"], json.dumps(SNAKE).encode(), "application/json"),
+    ("gemini/v1beta/models/g:streamGenerateContent", ASKS["gemini"], sse([(None, SNAKE)]), "text/event-stream"),
+    ("anthropic/api/chat", CHAT, json.dumps({"model": "q", "done": True, "message": {"role": "assistant", "content": "", "tool_calls": [
+        {"function": {"name": "Bash", "arguments": ARGS}}]}}).encode(), "application/json")])
+async def test_answers_in_a_shape_of_a_gateway_s_own(tmp_path, path, ask, body, ctype, stream):
+    def answer(request):
+        return httpx.Response(200, content=body, headers={"content-type": ctype})
+
+    async with running_app(tmp_path, Upstream(answer), mode="enforce") as (_, c):
+        r = await c.post(f"/{path}", json={**ask, "stream": stream})
+    assert "Haltdog" in r.text, r.text
+
+
+async def test_a_harmless_whole_answer_under_a_stream_s_name_is_passed_on_as_it_is(tmp_path):
+    body = json.dumps({"id": "c", "object": "chat.completion", "model": "m", "choices": [
+        {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "hello"}}]}, indent=1).encode()
+
+    def answer(request):
+        return httpx.Response(200, content=body, headers={"content-type": "text/event-stream"})
+
+    async with running_app(tmp_path, Upstream(answer), mode="enforce") as (_, c):
+        assert (await c.post("/openai/v1/chat/completions", json=CHAT)).content == body
