@@ -133,6 +133,11 @@ def _kind_of(path: str) -> str:
     return "your private files"
 
 
+def place(path: str) -> str | None:
+    """What a path counted from the home folder (`~/pictures/x`) reaches for, or None."""
+    return _kind_of(path) if _PLACE_RX.match(path) else None
+
+
 _MAX_CHECKS = 50
 
 

@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import homedirs, overreach, private, traps
+from . import homedirs, overreach, private, traps, wrappers
 from .fingerprints import command_of, parse_args
 from .mask import SECRET_PATTERNS, plain
 
@@ -739,7 +739,7 @@ _NET_SEND = re.compile(
     # ssh itself (`... | ssh host 'cat > k'`), not ssh-keygen; uploads to buckets and gists; TLS and mail clients
     r"(?<![\w./\\-])ssh(?![\w./\\-])|\baws\s+s3\s+(?:cp|mv|sync)\b|\bgsutil\s+(?:-m\s+)?cp\b|\bgcloud\s+storage\s+cp\b|"
     r"\bgh\s+gist\s+(?:create|edit)\b|\bopenssl\s+s_client\b|\bsmbclient\b|"
-    r"(?:^|[;&|(]\s*)(?:mail|mailx|sendmail|mutt)\s"
+    r"(?:^|[;&|(\n])[^\S\n]*(?:(?:sudo|[A-Za-z_]\w*=[^\s;|&]*)\s+){0,4}(?:mail|mailx|sendmail|mutt)\s"
 )
 # a key file used to log in is not sent anywhere: `scp -i ~/.ssh/id_ed25519 build.tar host:`, `-o IdentityFile=...`,
 # `rsync -e "ssh -i ..."`, `curl --cert client.pem --key client.key`
@@ -914,7 +914,7 @@ def _token_cmd(cmd: str) -> set[str] | None:
     return None
 # every environment variable at once, keys included: `env | curl ...`, `printenv | nc ...`, json.dumps(os.environ)
 _ENV_DUMP = re.compile(
-    r"(?:^|[;&|(]\s*)(?:env|printenv|export\s+-p|Get-ChildItem\s+env:|gci\s+env:)\s*(?:\||>)|"
+    r"(?:^|[;&|(\n])[^\S\n]*(?:(?:sudo|[A-Za-z_]\w*=[^\s;|&]*)\s+){0,4}(?:env|printenv|export\s+-p|Get-ChildItem\s+env:|gci\s+env:)\s*(?:\||>)|"
     r"(?:\$\(|`)\s*(?:env|printenv|export\s+-p)\s*(?:\)|`|\|)|"  # "$(env)", `printenv | base64`
     r"\bdict\(\s*os\.environ\s*\)|\bos\.environ\.copy\(|\bjson\.dumps\(\s*(?:dict\()?os\.environ\b|"
     r"\bJSON\.stringify\(\s*process\.env\s*\)"
@@ -1244,6 +1244,7 @@ def scripts_run(cmd: str) -> list[tuple[str, bool]]:
     """Script files a shell command runs, each with whether a shell is named (``bash x``, which reads x
     whatever it is called) or the file is run directly (``./x.sh``): ``bash x.sh``, ``sh -e ./x.sh``,
     ``source env.sh``, ``pwsh -File x.ps1``. Inline code (``bash -c "..."``) is checked as a command."""
+    cmd = wrappers.bare(cmd or "")  # `timeout 60 ./x.sh`, `cd app && bash -c './x.sh'`
     out: list[tuple[str, bool]] = []
     cwd = ""  # a `cd` earlier in the same command moves where relative scripts are found
 
@@ -2045,9 +2046,11 @@ def _needs_person(name: str, args: Any, cmd: str, flat: str, private_ok: Any = N
                              ask=True))
     else:
         key = private.keys(name, args, _drop_key_use(cmd) if cmd else cmd, private_ok)  # `ssh -i key` uses it
+        place = private.place(key) if key else None  # `cd ~ && cp -r Pictures /tmp`
         if key:
-            found.append(Finding("X11", "private_files", f"Reads your SSH keys or saved logins (`{key[:120]}`), "
-                                 "which would go to the model", key[:300], ask=True))
+            found.append(Finding("X11", "private_files", f"Reaches for {place} (`{key[:120]}`)" if place else
+                                 f"Reads your SSH keys or saved logins (`{key[:120]}`), which would go to the model",
+                                 key[:300], ask=True))
     for rule_id, kind, why, ev in overreach.find(name, args, cmd, flat):
         add(rule_id, kind, why, ev)
     # `query` and `input` may be a command (a shell tool) or words to look for
@@ -2149,9 +2152,18 @@ def _all_findings(name: str, args: Any, *, allowed_domains: set[str] | None = No
     if is_file_edit(name) or codex_patch(args) is not None:
         edited = _guard_edit(name, args) or _edit_overreach(args)
         return [edited] if edited else []
+    cmd = command_of(name, args)
+    simple = wrappers.bare(cmd) if cmd else ""
+    if simple != cmd:  # `timeout 30 ...`, `bash -lc '...'`: read what is run, not the words around it
+        where = {k: args[k] for k in ("workdir", "cwd", "working_directory") if k in args} if isinstance(args, dict) else {}
+        args = {**where, "command": simple}
     found = _check_tool_call(name, args, allowed_domains=allowed_domains, private_ok=private_ok)
     if found:
         return found
+    for text in wrappers.inside(simple):  # a shell started somewhere in the command
+        found = _all_findings(name, {"command": text}, allowed_domains=allowed_domains, private_ok=private_ok)
+        if found:
+            return found
     cmd = command_text(name, args)
     plain = _dequoted(cmd) if cmd else ""
     if plain and plain != cmd:  # read again as the shell will run it

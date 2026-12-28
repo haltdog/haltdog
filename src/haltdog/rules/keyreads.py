@@ -34,7 +34,9 @@ _FOLDERS = (".ssh", ".aws", ".gnupg", ".azure", ".kube", ".docker", ".config/gcl
             "library/keychains")
 _NOT_SECRET = ("config", "config.d", "known_hosts", "authorized_keys", "environment", "rc")  # in ~/.ssh
 _WORTH_READING = re.compile(r"(?i)\.(?:ssh|aws|gnupg|azure|kube|docker|config|netrc|npmrc|pypirc|git-cred|claude|codex|"
-                            r"terraform|password-store)|\s-i?name\s|_netrc|keychains|(?:^|[\s/\\])\.[\w.-]{0,20}[*?\[{]")
+                            r"terraform|password-store)|\s-i?name\s|_netrc|keychains|(?:^|[\s/\\])\.[\w.-]{0,20}[*?\[{]|"
+                            r"(?:\b(?:cd|pushd|chdir|set-location)\s+|\s-[a-z]{0,8}C\s*|--directory[=\s]\s*)['\"]?"
+                            r"(?:~|/Users/|/home/|/root|\$\{?HOME|\$env:|%USERPROFILE|[a-z]:)")
 
 _SEARCH = {"grep", "egrep", "fgrep", "zgrep", "rg", "ag", "ack"}
 _SCRIPT_FIRST = _SEARCH | {"sed", "awk", "gawk", "mawk", "jq"}  # their first word is a pattern or a program
@@ -176,10 +178,14 @@ class _Walk:
         m = _VAR.match(word)
         if m and m.group(1) in self.held:
             return self.held[m.group(1)]
-        rel = from_home(word, self.cwd)
-        if not secret(rel, whole) or private.allowed(f"~/{rel}", self.allow):
+        return self.kept(from_home(word, self.cwd), whole)
+
+    def kept(self, rel: str | None, whole: bool) -> str | None:
+        """The path when it names a key, or a private place reached from the folder it stands in (`cd ~ && cp -r
+        Pictures /tmp`; one written out is seen by private.find), and the person did not allow it."""
+        if not (secret(rel, whole) or rel and self.cwd is not None and private.place(f"~/{rel}")):
             return None
-        return f"~/{rel}"
+        return None if private.allowed(f"~/{rel}", self.allow) else f"~/{rel}"
 
     def command(self, words: list[str], piped: bool) -> str | None:
         """What one command reads, or None. It also follows `cd` and notes what a list or a variable holds."""
@@ -290,19 +296,31 @@ class _Walk:
         return next((g for g in (self.hit(a, whole) for a in plain) if g), None)
 
     def packs(self, args: list[str]) -> str | None:
-        """`tar`, which changes folder on the way: `tar czf - -C ~ .ssh`."""
-        cwd, into = self.cwd, False
-        if args and re.match(r"-?[A-Za-z]+$", args[0]):  # `czf out.tgz`: the letters, and the archive it makes
-            args = args[2 if "f" in args[0] else 1:]
-        for a in args:
-            if into or a.startswith("--directory="):
-                cwd, into = from_home(a.removeprefix("--directory="), cwd), False
-            elif a in ("-C", "--directory"):
-                into = True
-            elif a[:1] != "-":
-                rel = from_home(a, cwd)
-                if secret(rel, True) and not private.allowed(f"~/{rel}", self.allow):
-                    return f"~/{rel}"
+        """`tar`, which changes folder on the way: `tar czf - -C ~ .ssh`, `tar -C ~ -czf out.tgz .ssh`."""
+        start, takes = self.cwd, ""  # the letters of the options whose values come next
+        try:
+            for n, a in enumerate(args):
+                letters = re.match(r"-?([A-Za-z]+)$" if n == 0 else r"-([A-Za-z]+)$", a)
+                if takes:
+                    if takes[0] == "C":
+                        self.cwd = from_home(a, self.cwd)
+                    takes = takes[1:]
+                elif a.startswith("--directory="):
+                    self.cwd = from_home(a.removeprefix("--directory="), self.cwd)
+                elif a in ("--directory", "--cd"):
+                    takes = "C"
+                elif a in ("--file", "--exclude", "--exclude-from", "--files-from", "--transform"):
+                    takes = "f"
+                elif letters and a != "-C":
+                    takes = "".join(c for c in letters.group(1) if c in "CfTXbIsK")
+                elif a.startswith("-C"):  # `-C ~`, `-C~/x`
+                    self.cwd, takes = (from_home(a[2:], self.cwd), "") if a[2:] else (self.cwd, "C")
+                elif a[:1] != "-":
+                    got = self.kept(from_home(a, self.cwd), True)
+                    if got:
+                        return got
+        finally:
+            self.cwd = start
         return None
 
     def run(self, cmd: str) -> str | None:

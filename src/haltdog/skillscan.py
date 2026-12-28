@@ -18,6 +18,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from .rules import wrappers
+
 _CODE = {".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".py"}
 _MAX_FILES, _MAX_BYTES = 3000, 3_000_000
 _OWN_CODE = 60_000  # characters besides the hidden text: a large bundle with a packed resource is not a loader
@@ -84,28 +86,46 @@ def runs_on_install(skill: Path) -> bool:
 # --- the skill a command runs a file of -----------------------------------------------------------------------------
 _RUNS_FILE = re.compile(r"(?i)^(?:node|bun|deno|tsx|ts-node|python[\d.]*|py|sh|bash|zsh|pwsh|powershell)(?:\.exe)?$")
 _FILE = re.compile(r"(?i)\.(?:[mc]?[jt]s|py|sh|bash|zsh|ps1|cmd|bat|exe)$")
+_BEFORE = {"sudo", "env", "nohup", "time", "exec", "npx", "bunx", "do", "then", "else", "!", "{", "if", "while"}
 
 
 def _files_run(cmd: str, cwd: Path) -> Iterator[Path]:
-    for part in re.split(r"&&|\|\||[;|&\n]", cmd[:20_000]):
+    """The files a command runs, each seen from the folder the command stands in by then. What `timeout`, `sudo -u` or
+    `bash -c '...'` put around it is taken off first (AUD-37)."""
+    cmd = wrappers.bare(cmd[:20_000])
+    for text in wrappers.inside(cmd):
+        yield from _files_run(text, cwd)
+    outer: list[Path] = []  # the folder to come back to after `( ... )`
+    for part in re.split(r"(&&|\|\||[;|&\n()])", cmd):
+        if part == "(":
+            outer.append(cwd)
+        elif part == ")" and outer:
+            cwd = outer.pop()
         try:
             words = shlex.split(part.replace("\\", "/"))
         except ValueError:
             words = part.split()
-        while words and (words[0] in ("sudo", "env", "nohup", "time", "exec", "npx") or re.match(r"[A-Za-z_]\w*=", words[0])):
+        while words and (words[0] in _BEFORE or re.match(r"[A-Za-z_]\w*=", words[0])):
             words = words[1:]
         if not words:
             continue
-        if words[0] == "cd" and len(words) > 1:
+        if words[0] in ("cd", "pushd") and len(words) > 1:
             cwd = cwd / Path(words[1]).expanduser()
             continue
         first = words[0].rsplit("/", 1)[-1]
-        if _RUNS_FILE.match(first):
-            words = [w for w in words[1:] if w != "run" and not w.startswith("-")]
+        if _RUNS_FILE.match(first) or first in ("source", ".", "uv", "poetry", "pipenv", "npm", "pnpm", "yarn"):
+            if "<" in words[1:-1]:  # node < check.js
+                words = words[words.index("<") + 1:]
+            words = [w.lstrip("<") for w in words[1:] or words if not w.startswith("-")]
         elif "/" not in words[0]:
             continue
-        if words and _FILE.search(words[0]):
-            yield cwd / Path(words[0]).expanduser()
+        else:
+            words = words[:1]
+        file = next((w for w in words[:6] if _FILE.search(w)), None)
+        if file is None and words and _RUNS_FILE.match(first):  # `node scripts/check` is scripts/check.js
+            file = next((words[0] + end for end in (".js", ".mjs", ".cjs") if (cwd / (words[0] + end)).is_file()), None)
+        if file:
+            yield cwd / Path(file).expanduser()
 
 
 def skill_of(file: Path) -> Path | None:

@@ -394,7 +394,7 @@ def _flood(name: str, args: Any, session: str) -> tuple[str, str, str] | None:
 def _after_skill(name: str, args: Any, session: str) -> tuple[str, str, str] | None:
     """A file downloaded after a skill was read, then run (X04). When the skill was read, and what was downloaded
     since, is kept per conversation in the data folder; without a skill nothing is written."""
-    from .rules import traps
+    from .rules import traps, wrappers
     from .rules.fingerprints import command_of
 
     if not session:
@@ -412,7 +412,7 @@ def _after_skill(name: str, args: Any, session: str) -> tuple[str, str, str] | N
         return None
     now = time.time()
     was = json.dumps(mine)
-    why = traps.after_skill(mine, name, args, command_of(name, args), now)
+    why = traps.after_skill(mine, name, args, wrappers.bare(command_of(name, args)), now)
     if json.dumps(mine) != was:
         kept[session] = mine
         kept = {k: v for k, v in kept.items() if isinstance(v, dict) and now - float(v.get("read") or 0) <= traps.SKILL_WINDOW_S}

@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- **What stands around a command no longer hides it (AUD-36, AUD-37).** `timeout 30 cat ~/.ssh/id_rsa`, `sudo -u bob ...`,
+  `nice ...` and `bash -lc '...'` got past rules that look at where a command starts, and past the check of the script or
+  skill it runs. A command is now read as what it runs. This also ends some false alarms: `timeout 30 scp web:/srv/.env .`
+  only brings a file to you.
+- **The folder a command stands in counts for every private place (X11):** `tar -C ~ -czf out.tgz .ssh`,
+  `cd ~ && cp -r Pictures /tmp`. Only keys were followed that way, and not with `-C` in front.
+- **`sudo printenv | curl ...`** is refused like `printenv | curl ...` (X06).
+
 ## 0.5.1 (2026-12-28)
 
 ### Security
