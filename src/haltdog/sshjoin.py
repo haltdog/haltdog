@@ -67,11 +67,12 @@ def script(windows: bool, url: str, code: str) -> str:
     spec = f"{brand.SLUG}@{__version__}"
     pip = f"{brand.SLUG}=={__version__}"
     if windows:
-        return (f"$ErrorActionPreference = 'Continue'\n"
-                f"if (Get-Command npx -ErrorAction SilentlyContinue) {{ npx -y {spec} join {url} --invite {code} }}\n"
+        # on one line: PowerShell runs what it reads from there line by line, so an "elseif" on the next one is an error
+        return (f"$ErrorActionPreference = 'Continue'; "
+                f"if (Get-Command npx -ErrorAction SilentlyContinue) {{ npx -y {spec} join {url} --invite {code} }} "
                 f"elseif (Get-Command uv -ErrorAction SilentlyContinue) {{ uv tool install --quiet --force {pip}; "
-                f"& (Join-Path (uv tool dir --bin) '{brand.SLUG}.exe') join {url} --invite {code} }}\n"
-                f"else {{ Write-Output 'haltdog-needs-npx'; exit 3 }}\nexit $LASTEXITCODE\n")
+                f"& (Join-Path (uv tool dir --bin) '{brand.SLUG}.exe') join {url} --invite {code} }} "
+                f"else {{ Write-Output 'haltdog-needs-npx'; exit 3 }}; exit $LASTEXITCODE\n")
     return (f'PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.volta/bin"; export PATH\n'
             f'for d in "$HOME"/.nvm/versions/node/*/bin; do [ -d "$d" ] && PATH="$PATH:$d"; done\n'
             f"if command -v npx >/dev/null 2>&1; then npx -y {spec} join {url} --invite {code} </dev/null\n"

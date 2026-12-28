@@ -168,11 +168,41 @@ def test_start_at_login(tmp_path, platform):
         assert "-m haltdog run --lan" in unit and "Restart=always" in unit
         assert ["systemctl", "--user", "enable", "haltdog.service"] in calls
     else:
-        assert calls[0][:2] == ["schtasks", "/Create"] and "ONLOGON" in calls[0]
+        assert any(c[:2] == ["schtasks", "/Create"] and "/XML" in c for c in calls)
+        assert not any("ONLOGON" in c for c in calls)
     assert service.installed(tmp_path, run=run, platform=platform)
     service.uninstall(tmp_path, run=run, platform=platform)
     if platform != "windows":
         assert not service.installed(tmp_path, run=run, platform=platform)
+
+
+def test_the_windows_task_has_no_end_and_runs_on_a_battery(tmp_path):
+    """schtasks' own tasks are ended after 72 hours, and agents that go through Haltdog would lose their models."""
+    import xml.etree.ElementTree as ET
+
+    seen, calls = [], []
+
+    def run(cmd):
+        calls.append(cmd)
+        if cmd == ["whoami"]:
+            return 0, "nitro5\\luke & co\r\n"
+        if "/XML" in cmd:
+            seen.append(Path(cmd[-1]).read_text(encoding="utf-16"))
+            return refuse, ""
+        return 0, ""
+
+    refuse = 0
+    assert service.install(tmp_path, tmp_path / "d", ["--lan"], run=run, platform="windows").startswith("Starts")
+    root = ET.fromstring(seen[0].encode("utf-16"))
+    ns = "{http://schemas.microsoft.com/windows/2004/02/mit/task}"
+    say = {e.tag.removeprefix(ns): e.text for e in root.iter()}
+    assert say["ExecutionTimeLimit"] == "PT0S" and say["UserId"] == "nitro5\\luke & co"
+    assert say["DisallowStartIfOnBatteries"] == say["StopIfGoingOnBatteries"] == "false"
+    assert say["Arguments"] == "-m haltdog run --lan --service"
+    assert not list((tmp_path / "d").iterdir())
+    refuse = 1  # a Windows that does not take it gets the plain one
+    assert service.install(tmp_path, tmp_path / "d", [], run=run, platform="windows").startswith("Starts")
+    assert any("ONLOGON" in c for c in calls)
 
 
 def test_a_hook_left_by_an_older_install_is_pointed_at_this_one(tmp_path):

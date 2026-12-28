@@ -117,6 +117,53 @@ WantedBy=default.target
 """
 
 
+def windows_task(cmd: list[str], user: str) -> str:
+    """The logon task in full. What `schtasks /Create` leaves out of one it makes itself: Windows ends such a task after
+    72 hours, and does not start it on a laptop that runs on its battery. Agents would lose their models then."""
+    return f"""<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Triggers>
+    <LogonTrigger><Enabled>true</Enabled><UserId>{escape(user)}</UserId></LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>{escape(user)}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>5</Priority>
+    <RestartOnFailure><Interval>PT1M</Interval><Count>255</Count></RestartOnFailure>
+  </Settings>
+  <Actions Context="Author">
+    <Exec><Command>{escape(cmd[0])}</Command><Arguments>{escape(subprocess.list2cmdline(cmd[1:]))}</Arguments></Exec>
+  </Actions>
+</Task>
+"""
+
+
+def _add_windows_task(cmd: list[str], data_dir: Path, task: str, run: Runner) -> tuple[int, str]:
+    code, user = run(["whoami"])  # not %USERDOMAIN%, which is wrong in an SSH session
+    if code != 0 or "\\" not in user:
+        user = f"{os.environ.get('USERDOMAIN', '')}\\{os.environ.get('USERNAME', '')}"
+    data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path = data_dir / "logon-task.xml"
+    path.write_text(windows_task(cmd, user.strip()), encoding="utf-16")
+    try:
+        code, out = run(["schtasks", "/Create", "/F", "/TN", task, "/XML", str(path)])
+    finally:
+        path.unlink(missing_ok=True)
+    if code == 0:
+        return code, out
+    return run(["schtasks", "/Create", "/F", "/SC", "ONLOGON", "/RL", "LIMITED", "/TN", task, "/TR",
+                subprocess.list2cmdline(cmd)])
+
+
 def install(home: Path, data_dir: Path, extra: list[str], *, run: Runner = _run, platform: str | None = None,
             sleep: Sleeper = time.sleep, helper: bool = False) -> str:
     """Install and start the service; returns what was done, in one sentence."""
@@ -171,8 +218,7 @@ def install(home: Path, data_dir: Path, extra: list[str], *, run: Runner = _run,
         run(["loginctl", "enable-linger", os.environ.get("USER", "")])  # keep running after logout, if allowed
         return f"Starts with your login and restarts if it stops (systemd user service {path.name})."
     if platform == "windows":
-        tr = subprocess.list2cmdline(cmd if helper else [*cmd, "--service"])
-        code, out = run(["schtasks", "/Create", "/F", "/SC", "ONLOGON", "/RL", "LIMITED", "/TN", task, "/TR", tr])
+        code, out = _add_windows_task(cmd if helper else [*cmd, "--service"], data_dir, task, run)
         if code != 0:
             return f"Windows did not add the logon task: {out[:200]}"
         run(["schtasks", "/End", "/TN", task])  # /Run does nothing while an older copy runs

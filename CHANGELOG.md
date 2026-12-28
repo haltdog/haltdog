@@ -38,6 +38,12 @@
 - **Agents with their settings in another folder** (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `OPENCLAW_STATE_DIR`,
   `COPILOT_HOME`, `CODEBUDDY_CONFIG_DIR`, `HERMES_HOME`) are found and connected there, a second account included.
 
+### Fixed
+
+- **On Windows, Haltdog no longer stops after three days.** Windows ends a task that `schtasks` made after 72 hours and
+  does not start it on battery power, and agents that go through Haltdog could not reach their models then. The logon
+  task now has neither limit. Run `npx haltdog setup` once more on a Windows computer to get the new task.
+
 ## 0.5.2 (2026-12-28)
 
 ### Security

@@ -295,6 +295,13 @@ def test_the_name_that_answered_says_what_is_wrong(tmp_path):
     assert not ok and "never logged in there" in words
 
 
+def test_the_windows_script_is_one_line():
+    """PowerShell runs what comes over standard input line by line: an "elseif" on a line of its own is an error there
+    (seen with PowerShell 7.4), and npx would read the lines after it."""
+    text = sshjoin.script(True, "http://h:1", "HD-A")
+    assert text.count("\n") == 1 and text.endswith("exit $LASTEXITCODE\n")
+
+
 def test_the_script_runs_in_a_real_shell(tmp_path):
     """With a stand-in npx: the line that joins is the one a person would type."""
     npx = tmp_path / "npx"

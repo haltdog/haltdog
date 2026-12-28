@@ -98,6 +98,8 @@ def parse(text: str, kind: str) -> dict[str, Any] | None:
         elif kind == "yaml":
             import yaml  # noqa: PLC0415
 
+            if any(isinstance(e, yaml.AliasEvent) for e in yaml.parse(text)):
+                return None  # a few lines that repeat each other can stand for millions of places
             data = yaml.safe_load(text) or {}
         elif kind == "env":
             data = {m[1]: next((g for g in m.groups()[1:] if g is not None), "") for m in _ENV_LINE.finditer(text)}
@@ -139,6 +141,8 @@ def write_value(text: str, kind: str, path: tuple[Any, ...], value: str) -> str 
     elif old:  # the one line that says it; the comparison below catches a wrong one
         lines = text.split("\n")
         at = [i for i, ln in enumerate(lines) if re.search(rf"""(?<![\w.-])["']?{re.escape(key)}["']?[ \t]*[:=]""", ln) and old in ln]
+        if len(at) > 20:
+            return None
         news = [t for i in at if parse(t := "\n".join([*lines[:i], lines[i].replace(old, value), *lines[i + 1:]]), kind) == want]
         new = news[0] if len(news) == 1 else None
     elif len(path) == 1 and old is None:
