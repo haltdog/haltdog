@@ -18,7 +18,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import __version__, adapt, apikey, auditlog, brand, discover, entitlements, net, pricing, selfcheck
+from . import __version__, adapt, apikey, auditlog, brand, discover, entitlements, net, pricing, selfcheck, wire
 from .alerts.channels import Alert, TelegramChannel
 from .config import LIMITS, check_limit
 from .core import SETTING_KEYS, Watchdog, clean_name, masked_url, slug
@@ -376,9 +376,10 @@ async def ai_help(request: Request) -> dict[str, Any]:
     known = adapt.state(Path(wd.settings.data_dir))
     here = await asyncio.to_thread(discover.others, wd.selfcheck_home or Path.home())
     names = [n for n, _ in here if n in adapt.FILES]
+    hooked = set(selfcheck._manifest(Path(wd.settings.data_dir))) & set(wire.HOOK_EVENTS)  # noqa: SLF001
     return {"this_computer": True, "mode": wd.settings.ai_help, "model": found[0] if found else "",
             "busy": bool(wd._adapting and wd._adapting.is_alive()),  # noqa: SLF001
-            "tools": [{"tool": n, **{k: (known.get(n) or {}).get(k) or "" for k in ("state", "by", "why", "model", "at_ms")}}
+            "tools": [{"tool": n, "commands": n in hooked, **{k: (known.get(n) or {}).get(k) or "" for k in ("state", "by", "why", "model", "at_ms")}}
                       for n in names]}
 
 
@@ -461,8 +462,6 @@ async def connect_agent(body: ConnectIn, request: Request) -> dict[str, Any]:
     """Connect an agent tool on this computer to Haltdog from the dashboard, as `haltdog setup` does: its settings
     file is changed (a copy kept in the data folder) and `haltdog setup --undo` puts it back. For Claude Code,
     ``model_calls`` false keeps its commands checked and lets its model calls go direct, so Remote Control works."""
-    from . import selfcheck, wire
-
     if not is_this_computer(request.client.host if request.client else None):
         raise HTTPException(403, "connect agents on the computer Haltdog runs on")
     if body.model_calls is not None and body.tool != "Claude Code":
@@ -558,7 +557,7 @@ async def pro_install(body: ProKeyIn, request: Request) -> dict[str, Any]:
 
 async def _update_state(request: Request, version: str | None) -> dict[str, Any]:
     """What Settings > Updates shows: the newest version found, and whether Haltdog can put it in by itself."""
-    from . import proinstall, updates, wire
+    from . import proinstall, updates
 
     new = version if version and updates.newer(version, __version__) else None
     hand = ""

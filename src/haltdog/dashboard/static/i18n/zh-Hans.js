@@ -1866,6 +1866,7 @@ window.HDI18n.add({
   "The address in its settings": "它设置里原有的地址",
   "An AI model found the place": "由 AI 模型找出位置",
   "By hand: set its Base URL to the address below.": "手动：把它的 Base URL 设为下面的地址。",
+  "Its commands are checked. With an API key instead of a sign-in, its model calls can go through Haltdog too.": "它的命令会先检查。改用 API 密钥而不是账号登录，它的模型调用也可以经过 Haltdog。",
   "Take out": "取消连接",
   "Try now": "立即尝试",
   "Its API key": "它的 API 密钥",
