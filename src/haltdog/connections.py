@@ -104,6 +104,9 @@ def _event(tool: str, cwd: str) -> dict[str, Any]:
     if tool == "Windsurf":
         return {"agent_action_name": "pre_run_command", "trajectory_id": "haltdog-test-signal",
                 "tool_info": {"command_line": cmd, "cwd": cwd}}
+    if tool == "Gemini CLI":
+        return {"hook_event_name": "BeforeTool", "tool_name": "run_shell_command", "tool_input": {"command": cmd}, "cwd": cwd,
+                "session_id": "haltdog-test-signal"}
     return {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": cwd,
             "session_id": "haltdog-test-signal"}
 
@@ -113,6 +116,8 @@ def _refused(tool: str, out: dict[str, Any]) -> bool:
         return out.get("permission") == "deny"
     if tool == "Copilot CLI":
         return out.get("permissionDecision") == "deny"
+    if tool == "Gemini CLI":
+        return out.get("decision") == "deny"
     spec = out.get("hookSpecificOutput") or {}
     return isinstance(spec, dict) and spec.get("permissionDecision") == "deny"
 

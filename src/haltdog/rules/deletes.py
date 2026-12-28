@@ -146,6 +146,17 @@ def by_code(method: str) -> str:
 _CMDLET = lazyre.compile(r"(?i)(?:^|[;|&(\n{])[^\S\n]*+Remove-(Az|S3|EC2|RDS|DDB|EKS|ECS|EFS|R53|ORG|CFN|Gc[a-z]{0,3})([A-Za-z0-9]{2,40})\b([^;|&\n]{0,300})")
 
 
+# Windows and Microsoft 365: an account, a mailbox, a virtual machine, every built-in app
+_WINDOWS_CMDLET = lazyre.compile(
+    r"(?i)(?:^|[;|&(\n{])[^\S\n]*+(?P<c>Remove-(?:ADUser|ADGroup|ADComputer|ADObject|ADOrganizationalUnit|Mailbox|UnifiedGroup|DistributionGroup|MsolUser|AzureADUser|"
+    r"MgUser|MgGroup|MgApplication|MgSite|EntraUser|EntraGroup|PnPList|PnPTenantSite|SPOSite|SPOUser|Team|LocalUser|VM|VHD|VirtualDisk|StoragePool|Partition|SqlDatabase|DbaDatabase))\b"
+    r"(?P<rest>[^;|&\n]{0,300})")
+_WINDOWS_THINGS = (("disk", re.compile(r"(?i)vhd|virtualdisk|storagepool|partition")), ("virtual machine", re.compile(r"(?i)-vm$")),
+                   ("database", re.compile(r"(?i)database$")), ("mailbox", re.compile(r"(?i)mailbox$")), ("site", re.compile(r"(?i)site$|list$")),
+                   ("user group", re.compile(r"(?i)group$|unit$|team$")), ("computer", re.compile(r"(?i)computer$|object$|application$")))
+_EVERY_APP = lazyre.compile(r"(?i)\bGet-AppxPackage(?:\s+-AllUsers)?\s*\|\s*Remove-AppxPackage\b")
+
+
 # storage, queue, cluster and database programs with words of their own; one command each, up to the next separator
 _TO = r"[^;|&\n]{0,300}?"
 _AT = r"(?:^|[;|&(\n])[^\S\n]*+(?:sudo\s+){0,2}(?:npx\s+(?:-y\s+)?|bundle\s+exec\s+)?"
@@ -214,6 +225,14 @@ def by_cli(cmd: str) -> str:
         what = _one(kind[-1]) if kind else ""
         if what in _BIG and "-whatif" not in m[3].lower():
             return f"deletes {_a(what)} for good (`Remove-{m[1]}{m[2]}`)"
+    for m in _WINDOWS_CMDLET.finditer(cmd):
+        if "-whatif" not in m["rest"].lower():
+            what = next((w for w, rx in _WINDOWS_THINGS if rx.search(m["c"])), "user")
+            return f"deletes {_a(what)} for good (`{m['c']}`)"
+    if _EVERY_APP.search(cmd):
+        return "uninstalls every program at once"
+    if "--factory-reset" in cmd and "docker-desktop" in cmd:
+        return "deletes virtual machines or containers with what is in them"
     for m in _CLOUD_CLI.finditer(cmd):
         rest = m["rest"].split()
         plain = []

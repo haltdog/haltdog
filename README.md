@@ -59,8 +59,8 @@ npx haltdog setup --lan       # the same, and lets the other computers on your n
 
 `setup` starts Haltdog at login (launchd on macOS, a systemd user service on Linux, a logon task on Windows),
 waits until it answers, then points every agent it finds at it: Claude Code (its address, and the hook that
-checks commands before they run), Codex CLI, OpenClaw, Cursor, Copilot CLI, Windsurf, CodeBuddy, WorkBuddy and
-Hermes Agent. One you install later is found within 10 minutes and connected the same way (`auto_connect: false` in
+checks commands before they run), Codex CLI, OpenClaw, Cursor, Copilot CLI, Windsurf, CodeBuddy, WorkBuddy,
+Gemini CLI, Qwen Code (their commands, also when signed in with an account) and Hermes Agent. One you install later is found within 10 minutes and connected the same way (`auto_connect: false` in
 `haltdog.yaml`, or the switch on the Connect page, turns that off). Your own settings in those files
 are kept, a copy of each file is saved first, and running it again changes nothing. The first time, it opens the
 dashboard at the end (`--no-open` leaves that out). `haltdog setup --undo` puts
@@ -304,7 +304,15 @@ exits with 2 and Cascade shows the agent why; Windsurf cannot ask, so a call tha
 
 CodeBuddy and WorkBuddy take Claude Code's format, in `~/.codebuddy/settings.json` and `~/.workbuddy/settings.json`.
 
-`haltdog setup` writes all of these itself. Cline is not wired by setup: point its Base URL at Haltdog by hand.
+Gemini CLI, in `~/.gemini/settings.json` (its time limit is in milliseconds), and Qwen Code, in `~/.qwen/settings.json`
+(Claude Code's format). Gemini CLI cannot ask, so a call that needs a person is blocked:
+
+```json
+{"hooks": {"BeforeTool": [{"matcher": ".*", "hooks": [{"type": "command", "command": "haltdog hook", "timeout": 10000}]}]}}
+```
+
+`haltdog setup` writes all of these itself. Codex CLI is sent through Haltdog by its address, which needs no hook; if you
+want one as well, `~/.codex/hooks.json` takes Claude Code's format, and Codex runs it once you approve it with `/hooks`. Cline is not wired by setup: point its Base URL at Haltdog by hand.
 
 On Windows, use the full path that `where haltdog` prints if the tool does not find `haltdog`. `haltdog doctor`
 says which of these tools run the hook, and, inside WSL, how Windows apps reach Haltdog.

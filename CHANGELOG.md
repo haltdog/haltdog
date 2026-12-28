@@ -45,8 +45,17 @@
   pass on a key without telling you. It is an alert, not a stop; what the agent does next is judged by the other rules. It
   reads what comes through the proxy, not what only the command hook sees.
 
+- **Gemini CLI and Qwen Code have their commands checked also when you are signed in with an account** and their model calls
+  can't be sent another way: setup adds the hook, and the coverage map says what is covered. Tried with the real programs.
+  `haltdog hook` reads Codex's hooks too, where a call that needs a person is blocked, as Codex can't ask there.
+
 ### Security
 
+- **On Windows, a command with a Chinese letter, an accent or an emoji in it could pass the hook unchecked.** Python read
+  the event in the computer's old code page, could not, and an event that can't be read passes. It is read as UTF-8 now.
+- **A whole folder of yours leaving this computer asks first (X11):** your home folder, Documents, Desktop or Downloads packed
+  and uploaded, or copied with `scp`, `rsync`, `aws s3`, `gsutil` or `rclone`. A project inside them passes.
+- Windows and Microsoft 365: deleting a user, a group, a mailbox, a site, a virtual machine or a disk with PowerShell asks.
 - **Claude at Google (Vertex AI) and at Amazon (Bedrock's `invoke`) is read** when a provider of yours points there: the path does
   not say `messages`, so its tool calls went by unread. Bedrock's `converse` and its streams have a form of their own that
   Haltdog does not read; it now says so once a day for each agent instead of looking protected.

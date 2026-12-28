@@ -15,6 +15,8 @@ tool is also told to reach Haltdog directly (NO_PROXY): the proxy can't reach th
 * Windsurf: ``~/.codeium/windsurf/hooks.json``: the hook for commands, files it reads and MCP calls (Cascade hooks).
 * CodeBuddy and WorkBuddy (Tencent): ``settings.json`` in ``~/.codebuddy`` and ``~/.workbuddy``: the hook, in Claude
   Code's format; ``models.json`` there: the address of each model the person added with a key of their own.
+* Gemini CLI and Qwen Code: ``~/.gemini/settings.json`` and ``~/.qwen/settings.json``: the hook. Where their model calls
+  can take another address (an API key), adapt.py writes it.
 * Hermes Agent: ``~/.hermes/config.yaml``: ``model.base_url``, when it names one. Its shell hooks ask the person to
   approve each program, so Haltdog doesn't add itself there.
 
@@ -52,11 +54,16 @@ SMALL_CLAUDE = "claude-haiku-5-5"  # what Claude Code uses for it by itself (its
 DIRECT_FILE = "claude-direct.json"  # settings for one Claude Code session that talks to Anthropic directly
 ANTHROPIC = "https://api.anthropic.com"
 BUDDIES = {"codebuddy": ("CodeBuddy", ".codebuddy"), "workbuddy": ("WorkBuddy", ".workbuddy")}
+# tool -> (its name, the event before a tool runs, what "ten seconds" is there, the files that say it is set up)
+HOOK_TOOLS = {"gemini": ("Gemini CLI", "BeforeTool", 10_000, ("settings.json", "oauth_creds.json")),
+              "qwen": ("Qwen Code", "PreToolUse", 10, ("settings.json", "oauth_creds.json"))}
+HOOK_EVENTS = {name: event for name, event, _, _ in HOOK_TOOLS.values()}
 # tool -> (its folder under the home folder, the variable that names another one)
 FOLDERS = {"claude-code": (".claude", "CLAUDE_CONFIG_DIR"), "codex": (".codex", "CODEX_HOME"),
            "openclaw": (".openclaw", "OPENCLAW_STATE_DIR"), "cursor": (".cursor", ""), "copilot": (".copilot", "COPILOT_HOME"),
            "windsurf": (".codeium/windsurf", ""), "codebuddy": (".codebuddy", "CODEBUDDY_CONFIG_DIR"),
-           "workbuddy": (".workbuddy", ""), "hermes": (".hermes", "HERMES_HOME")}
+           "workbuddy": (".workbuddy", ""), "hermes": (".hermes", "HERMES_HOME"),
+           "gemini": (".gemini", ""), "qwen": (".qwen", "")}
 BUDDY_NAMES = tuple(name for name, _ in BUDDIES.values())
 # Hermes takes no other address for these than their own (it ignores model.base_url, or signs in by itself)
 _HERMES_FIXED = {"openrouter", "nous", "openai-codex", "xai-oauth", "copilot", "bedrock", "vertex"}
@@ -107,7 +114,9 @@ def folder_of(tool: str, home: Path) -> Path:
 
 def detect(home: Path) -> list[str]:
     """The agent tools installed for this user."""
-    found = [tool for tool in FOLDERS if tool != "hermes" and folder_of(tool, home).is_dir()]
+    found = [tool for tool in FOLDERS if tool not in ("hermes", *HOOK_TOOLS) and folder_of(tool, home).is_dir()]
+    # other programs keep things in ~/.gemini too (Antigravity)
+    found += [tool for tool, (_, _, _, files) in HOOK_TOOLS.items() if any((home / FOLDERS[tool][0] / f).is_file() for f in files)]
     if (folder_of("hermes", home) / "config.yaml").is_file():
         found.append("hermes")
     if (home / ".ollama").is_dir() or shutil.which("ollama"):
@@ -404,6 +413,24 @@ class Wiring:
         data = {"version": 1, "hooks": {"preToolUse": [{"type": "command", "command": hook_command(), "timeoutSec": 10}]}}
         self._write("Copilot CLI", path, json.dumps(data, indent=2) + "\n", "tool calls are checked")
 
+    def tool_hook(self, slug: str) -> None:
+        """Gemini CLI or Qwen Code: the hook before each tool. With a sign-in instead of a key their model calls can't be
+        sent another way, and this checks their commands all the same; an address of theirs is adapt.py's work."""
+        name, event, wait, _ = HOOK_TOOLS[slug]
+        path = self.folder(slug) / "settings.json"
+        data = self._json(path)
+        if data is None:
+            return
+        hooks = data.setdefault("hooks", {})
+        before = hooks.setdefault(event, []) if isinstance(hooks, dict) else None
+        if not isinstance(before, list):
+            self.notes.append(f"{path}: 'hooks' is not in the form {name} reads, so it was left as it is.")
+            return
+        if not _refresh_hooks(before, hook_command()):
+            before.append({"matcher": ".*", "hooks": [{"type": "command", "name": brand.SLUG, "command": hook_command(), "timeout": wait}]})
+        self._write(name, path, json.dumps(data, indent=2, ensure_ascii=False) + "\n",
+                    "its commands are checked before they run (from the next time you start it)")
+
     def buddy(self, slug: str) -> None:
         """CodeBuddy or WorkBuddy: the hook, and the models the person added with their own key. The models that come with
         them are Tencent's, reached through its own servers."""
@@ -493,7 +520,7 @@ class Wiring:
         steps = {"claude-code": self.claude_code, "codex": self.codex, "openclaw": self.openclaw,
                  "cursor": self.cursor, "copilot": self.copilot, "windsurf": self.windsurf,
                  "codebuddy": lambda: self.buddy("codebuddy"), "workbuddy": lambda: self.buddy("workbuddy"),
-                 "hermes": self.hermes}
+                 "hermes": self.hermes, "gemini": lambda: self.tool_hook("gemini"), "qwen": lambda: self.tool_hook("qwen")}
         for tool in tools:
             step = steps.get(tool)
             if step is None:
@@ -1071,7 +1098,9 @@ def _take_out(tool: str, target: Path, current: str, before: str | None, bases: 
     if tool == "Hermes Agent":
         was = _went_to(hermes_address(current)[1], bases, data_dir)
         return _hermes_set(current, was) if was else current
-    if tool in ("Claude Code", "Cursor", "Windsurf", *BUDDY_NAMES):
+    if tool in HOOK_EVENTS and target.name != "settings.json":
+        return _adapted_out(tool, target, current, before, bases)
+    if tool in ("Claude Code", "Cursor", "Windsurf", *BUDDY_NAMES, *HOOK_EVENTS):
         data = json.loads(current)
         old = json.loads(before) if before else {}
         if not isinstance(data, dict):
@@ -1083,6 +1112,8 @@ def _take_out(tool: str, target: Path, current: str, before: str | None, bases: 
         elif tool in BUDDY_NAMES:
             _env_out(data, old, bases, wrote)
             events = ["PreToolUse"]
+        elif tool in HOOK_EVENTS:
+            events = [HOOK_EVENTS[tool]]
         else:
             events = list(CURSOR_EVENTS if tool == "Cursor" else WINDSURF_EVENTS)
         hooks, old_hooks = data.get("hooks"), old.get("hooks") if isinstance(old.get("hooks"), dict) else {}
@@ -1107,10 +1138,10 @@ def _take_out(tool: str, target: Path, current: str, before: str | None, bases: 
                     hooks.pop(event, None)
             if not hooks and "hooks" not in old:
                 data.pop("hooks", None)
-        if tool in ("Cursor", "Windsurf", *BUDDY_NAMES) and set(data) <= {"version"} and not before:
+        if tool in ("Cursor", "Windsurf", *BUDDY_NAMES, *HOOK_EVENTS) and set(data) <= {"version"} and not before:
             return ""
-        indent = 2
-        return json.dumps(data, indent=indent, ensure_ascii=False) + "\n"
+        text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+        return _adapted_out(tool, target, text, before, bases) if tool in HOOK_EVENTS else text
     if tool == "Codex CLI":
         then = codex_addresses(before or "")[0]
         for name, url in codex_addresses(current)[0].items():
@@ -1134,6 +1165,10 @@ def _take_out(tool: str, target: Path, current: str, before: str | None, bases: 
             out.append(line)
         text = "".join(out)
         return "" if not text.strip() and not before else text
+    return _adapted_out(tool, target, current, before, bases)
+
+
+def _adapted_out(tool: str, target: Path, current: str, before: str | None, bases: set[str]) -> str | None:
     from . import adapt  # noqa: PLC0415 - it imports this file
 
     return adapt.take_out(target, current, before, bases) if tool in adapt.FILES else None

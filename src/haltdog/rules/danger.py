@@ -2258,6 +2258,9 @@ def _needs_person(name: str, args: Any, cmd: str, flat: str, private_ok: Any = N
             found.append(Finding("X11", "private_files", f"Reaches for {place} (`{key[:120]}`)" if place else
                                  f"Reads your SSH keys or saved logins (`{key[:120]}`), which would go to the model",
                                  key[:300], ask=True))
+        elif (gone := roundabout.sends_folder(cmd)) and not private.allowed(gone, private_ok):
+            found.append(Finding("X11", "private_files", f"Sends a whole folder of yours off this computer (`{gone[:120]}`)",
+                                 cmd[:300], ask=True))
     for rule_id, kind, why, ev in overreach.find(name, args, cmd, flat):
         add(rule_id, kind, why, ev)
     # `query` and `input` may be a command (a shell tool) or words to look for

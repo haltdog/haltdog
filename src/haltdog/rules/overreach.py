@@ -59,11 +59,15 @@ _OWN_PLIST = r"^(?:\s+(?:-\w+|gui/\d+|user/\d+))*\s+['\"]?(?:~|\$HOME|/Users/[^/
 _OWN_UNIT = r"^(?:\s+--now)?\s+haltdog\.service(?:\s+--now)?\s*$"
 
 
+# the program, or the programs, a head begins with: `kubectl\\s...`, `(?:cp|mv)\\b`
+_NAMES = re.compile(r"(?:([A-Za-z][\w-]+)|\(\?:([A-Za-z][\w-]+(?:\|[A-Za-z][\w-]+)*)\))(?=\\[sb](?![*?]))")
+
+
 class _Cmd:
     """A command: a head at command position, then words that must (``need``) or must not (``unless``) follow it
     before the next separator."""
 
-    __slots__ = ("rule", "kind", "head", "need", "unless", "why", "dry_ok", "raw")
+    __slots__ = ("rule", "kind", "head", "need", "unless", "why", "dry_ok", "raw", "names")
 
     def __init__(self, rule: str, kind: str, head: str, why: str, need: str | None = None,
                  unless: str | None = None, *, dry_ok: bool = True, flags: int = re.I) -> None:
@@ -71,10 +75,16 @@ class _Cmd:
         # `.*` inside a head would read to the end of the line once per place the head starts: quadratic
         self.raw = head.replace(".*?", _ANY_LAZY).replace(".*", _ANY_BOUNDED)
         self.head = lazyre.compile(_AT + self.raw, flags)
+        begins = _NAMES.match(self.raw)
+        self.names = tuple((begins[1] or begins[2]).lower().split("|")) if begins and not lazyre._either(self.raw) else ()  # noqa: SLF001
         self.need = lazyre.compile(need, flags) if need else None
         self.unless = lazyre.compile(unless, flags) if unless else None
 
     def find(self, text: str) -> str | None:
+        if self.names and text.isascii():
+            small = text.lower()
+            if not any(name in small for name in self.names):
+                return None  # none of the programs it is about
         for i, m in enumerate(self.head.finditer(text)):
             if i >= _MAX_HITS:
                 break

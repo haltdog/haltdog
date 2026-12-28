@@ -64,24 +64,33 @@ _WINDSURF_GATES = {"pre_run_command", "pre_read_code", "pre_mcp_tool_use"}
 _COPILOT_NAMES = {"create": "Write", "edit": "Edit", "view": "Read", "str_replace_editor": "Edit"}
 
 
+# tools whose hooks can let a call run or block it, not ask the person
+_CANNOT_ASK = {"gemini": "Gemini CLI", "codex": "Codex"}
+
+
 def dialect(event: Mapping[str, Any]) -> str:
     """Which tool sent the event: "copilot" (camelCase toolName/toolArgs), "cursor" (cursor_version, or one of
-    its event names) or "claude" (Claude Code, and the Claude-compatible format other tools also send)."""
+    its event names), "windsurf", "gemini" (its BeforeTool event), "codex" (Claude Code's format, but a hook there can't
+    ask) or "claude" (Claude Code, and the Claude-compatible format other tools also send)."""
     if "toolName" in event or "toolArgs" in event:
         return "copilot"
     if "agent_action_name" in event and isinstance(event.get("tool_info"), dict):
         return "windsurf"
     if "cursor_version" in event or event.get("hook_event_name") in _CURSOR_GATES:
         return "cursor"
+    if event.get("hook_event_name") == "BeforeTool":
+        return "gemini"
+    if "turn_id" in event or ".codex" in str(event.get("transcript_path") or "").replace("\\", "/").split("/"):
+        return "codex"
     return "claude"
 
 
 def _who(kind: str, event: Mapping[str, Any]) -> str:
-    """The name the event is recorded under: CodeBuddy and WorkBuddy send Claude Code's format, and keep their
+    """The name the event is recorded under: CodeBuddy, WorkBuddy and Qwen Code send Claude Code's format, and keep their
     transcripts in a folder of their own."""
     if kind == "claude":
         parts = str(event.get("transcript_path") or "").replace("\\", "/").split("/")
-        return next((name for name in ("workbuddy", "codebuddy") if f".{name}" in parts), kind)
+        return next((name for name in ("workbuddy", "codebuddy", "qwen") if f".{name}" in parts), kind)
     return kind
 
 
@@ -137,7 +146,7 @@ def _call(kind: str, event: Mapping[str, Any]) -> tuple[str, Any, Any, tuple[str
             path = event.get("file_path")
             return ("Read", {"file_path": path}, cwd, ("read_file",)) if isinstance(path, str) and path else None
         return None
-    if event.get("hook_event_name", "PreToolUse") != "PreToolUse":
+    if event.get("hook_event_name", "PreToolUse") != ("BeforeTool" if kind == "gemini" else "PreToolUse"):
         return None
     name = str(event.get("tool_name") or "")
     args = event.get("tool_input")
@@ -211,6 +220,11 @@ def answer(kind: str, event: Mapping[str, Any], found: tuple[str, str, str] | No
             reason = reason.replace(" " + _ALLOW_IF_MEANT, "") + (
                 " Windsurf cannot ask for approval in a hook, so it was blocked: run it yourself if you meant it.")
         return {"exit": 2, "stderr": reason}
+    if decision == "ask" and kind in _CANNOT_ASK:  # an answer they don't know would let the call run
+        decision, reason = "deny", reason.replace(" " + _ALLOW_IF_MEANT, "") + (
+            f" {_CANNOT_ASK[kind]} cannot ask for approval in a hook, so it was blocked: run it yourself if you meant it.")
+    if kind == "gemini":
+        return {"decision": decision, "reason": reason}
     if kind == "copilot":
         return {"permissionDecision": decision, "permissionDecisionReason": reason}
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": decision,
@@ -271,7 +285,7 @@ def decide(event: dict[str, Any], guarded: Iterable[str] = (),
 def _denied(out: dict[str, Any] | None) -> bool:
     if not out:
         return False
-    if out.get("exit") == 2 or out.get("permission") == "deny" or out.get("permissionDecision") == "deny":
+    if out.get("exit") == 2 or out.get("permission") == "deny" or out.get("permissionDecision") == "deny" or out.get("decision") == "deny":
         return True
     return (out.get("hookSpecificOutput") or {}).get("permissionDecision") == "deny"
 
@@ -632,6 +646,8 @@ def _sniff(raw: str) -> tuple[str, dict[str, Any]]:
     for gate in sorted(_CURSOR_GATES):
         if f'"{gate}"' in head:
             return "cursor", {"hook_event_name": gate}
+    if '"BeforeTool"' in head:
+        return "gemini", {"hook_event_name": "BeforeTool"}
     if '"cursor_version"' in head:
         return "cursor", {"hook_event_name": "beforeShellExecution"}
     return "claude", {}
@@ -702,13 +718,27 @@ def session_start(event: dict[str, Any], env: Any = None, check: Any = None) -> 
                              f"`{brand.command('setup --undo' if local else 'join --undo')}`."}
 
 
+def _read(stdin: TextIO) -> str:
+    """All of stdin as text. The tools write UTF-8 whatever the computer's language: on Windows, Python would read it in
+    the old code page (cp1252, cp950), and one Chinese letter or emoji in a command made the whole event unreadable."""
+    raw = getattr(stdin, "buffer", None)
+    if raw is None:
+        return stdin.read()
+    data: bytes = raw.read()
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return data.decode("utf-16", "replace")
+    if data[1:2] == b"\0":
+        return data.decode("utf-16-le", "replace")
+    return data.decode("utf-8-sig", "surrogateescape")
+
+
 def main(stdin: TextIO | None = None, stdout: TextIO | None = None, stderr: TextIO | None = None) -> int:
     stdin = stdin or sys.stdin
     stdout = stdout or sys.stdout
     stderr = stderr or sys.stderr
     raw = ""
     try:
-        raw = stdin.read()
+        raw = _read(stdin)
         event = json.loads(raw or "{}")
         if isinstance(event, dict) and event.get("hook_event_name") == "SessionStart":
             return _say(session_start(event), stdout)

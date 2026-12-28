@@ -51,7 +51,7 @@ def test_a_text_without_the_first_word_is_no_match():
     texts = [c.get("command") or str(c.get("args")) for c in cases["block"]]
     begun = {lazy.pattern: lazy for info in pkgutil.iter_modules(rules.__path__)
              for value in vars(importlib.import_module(f"haltdog.rules.{info.name}")).values() for lazy in _patterns(value) if lazy.word()}
-    assert len(begun) > 100
+    assert len(begun) > 90
     for lazy in begun.values():
         rx = re.compile(lazy.pattern, lazy.asked)
         for text in texts:

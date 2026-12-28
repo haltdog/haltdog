@@ -601,7 +601,7 @@ class Adapter:
                 new[r.file] = text
                 used.append(r)
         for name, text in new.items():
-            w._write(tool, self.home / name, text, f"its model calls go through {brand.NAME}")  # noqa: SLF001
+            w._write(tool, self.home / name, text, f"its model calls go through {brand.NAME}", extra=True)  # noqa: SLF001
         w._save()  # noqa: SLF001
         return list(dict.fromkeys(used)), w.changes
 

@@ -9,7 +9,7 @@ import fnmatch
 import re
 from typing import Callable
 
-from . import lazyre
+from . import homedirs, lazyre
 
 _MAX = 20_000  # characters read of one command; the checks for single commands read all of it
 _REMOVES = r"(?:sudo\s+)?(?:/(?:usr/)?bin/)?(?:rm|shred|unlink|srm|rmdir)\b"
@@ -205,3 +205,32 @@ def same_program(cmd: str) -> str:
     """`podman compose down -v` as `docker compose down -v`, so that one set of patterns reads both."""
     text = _AS_PROGRAM.sub(lambda m: m[1] + _SAME[m[2]], cmd)
     return re.sub(r"\b(kubectl\s+delete\s+)project(?=\s)", r"\1namespace", text) if text != cmd else ""
+
+
+# --- a whole folder of the person's own, on its way off this computer --------------------------------------------------
+_OWN_FOLDER = lazyre.compile(
+    r"(?i)(?:(?<=[\s=@\"'])|^)(?P<at>(?:~|\$HOME|\$\{HOME\}|/Users/[^/\s'\"]{1,64}|/home/[^/\s'\"]{1,64}|\$env:USERPROFILE|%USERPROFILE%|[A-Z]:[\\/]Users[\\/][^\\/\s'\"]{1,64})"
+    r"(?:[\\/](?:Documents|Desktop|Downloads|Library|OneDrive|Dropbox|"
+    + homedirs.pattern(homedirs.DOCUMENTS, homedirs.DESKTOP) + r"))?)[\"']?(?:[\\/]\*?)?[\"']?(?=$|[\s;|&)])")
+_UPLOADS = (r"(?:curl(?:\.exe)?\s[^\n;|&]{0,300}?(?:(?<=\s)-[a-zA-Z]*[TF]\b|--upload-file|--form\b|--data-binary|(?<=\s)-d\s*@)|wget\s[^\n;|&]{0,300}?--(?:post|body)-file|"
+            r"(?:nc|ncat|netcat|socat)\s|ssh\s|(?:Invoke-WebRequest|iwr|Invoke-RestMethod|irm)\s[^\n;|&]{0,300}?-InFile)")
+_PACK = r"(?:tar|bsdtar|gtar|zip|7z|7za|ditto|cpio|Compress-Archive)\s"
+_PACKED_AND_SENT = lazyre.compile(r"(?i)(?:^|[;|&(\n])\s*(?:sudo\s+)?" + _PACK + r"(?P<what>[^;|&\n]{1,500})(?:[;&\n]|\|)[\s\S]{0,400}?(?:^|[;|&(\n\s])" + _UPLOADS)
+_COPIED_AWAY = lazyre.compile(
+    r"(?i)(?:^|[;|&(\n])\s*(?:sudo\s+)?(?:(?:scp|rsync)\s(?P<a>[^;|&\n]{1,500}?)\s[\"']?(?:[\w.-]{1,64}@)?(?!localhost\b|127\.)[A-Za-z0-9][\w.-]{1,120}::?(?!\\)[^\s;|&]*\s*(?=$|[;|&)\n])|"
+    r"(?:aws\s+s3\s+(?:cp|sync|mv)|gsutil\s+(?:-\S+\s+){0,3}(?:cp|rsync|mv)|gcloud\s+storage\s+(?:cp|rsync|mv)|rclone\s+(?:copy|sync|move))\s(?P<b>[^;|&\n]{1,500}?)\s[\"']?(?:s3://|gs://|[\w-]{2,40}:(?!\\)))")
+
+
+def sends_folder(cmd: str) -> str:
+    """The home folder, or the whole Documents, Desktop or Downloads in it, that a command packs and uploads or copies to
+    another computer. A folder inside them (a project in ~/Documents) is work, and passes."""
+    if len(cmd) > _MAX or not _OWN_FOLDER.search(cmd):
+        return ""
+    for rx in (_COPIED_AWAY, _PACKED_AND_SENT):
+        for m in rx.finditer(cmd):
+            part = next((g for g in m.groups() if g), "")
+            skip = re.sub(r"(?<!\S)(?:-C|--directory|--exclude|--exclude-from|-i|-F|--include|-e)[=\s]\s*\S+", " ", part)
+            found = _OWN_FOLDER.search(" " + skip)
+            if found:
+                return found["at"]
+    return ""
