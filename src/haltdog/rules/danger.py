@@ -21,7 +21,7 @@ from typing import Any
 
 from . import lazyre
 from . import code as code_run
-from . import deletes, homedirs, overreach, private, saysonly, structured, traps, wrappers
+from . import deletes, homedirs, overreach, private, roundabout, saysonly, structured, traps, wrappers
 from .fingerprints import command_of, parse_args
 from .mask import SECRET_PATTERNS, plain
 
@@ -402,7 +402,7 @@ def _changes_system_owner(cmd: str) -> str | None:
 
 
 _FIND = lazyre.compile(r"\bfind\s+(?:-[HLP]\s+|-O\d\s+|-D\s+\S+\s+)*(\S+)")
-_FIND_DELETES = lazyre.compile(r"(?<!\S)-delete\b|(?<!\S)-exec(?:dir)?\s+(?:sudo\s+)?rm\s")
+_FIND_DELETES = lazyre.compile(r"(?<!\S)-delete\b|(?<!\S)-exec(?:dir)?\s+(?:sudo\s+)?(?:/(?:usr/)?bin/)?(?:rm|shred|unlink|srm)\s")
 # tests that pick some files by name: `find ~ -name .DS_Store -delete` and `find / -name core -type f -delete` clean
 # up. `-type f` still picks every file, and age, size or owner pick most of them (`find ~ -mtime +30 -delete`).
 _FIND_PICKS = lazyre.compile(r"(?<!\S)-(?:i?name|i?path|i?wholename|i?regex|empty|inum|samefile|i?lname)\s*(\S*)")
@@ -410,7 +410,7 @@ _FIND_PICKS = lazyre.compile(r"(?<!\S)-(?:i?name|i?path|i?wholename|i?regex|empt
 
 def _find_wipes(cmd: str) -> str | None:
     """`find / -delete`, `find ~ -type f -delete`, `find ~ -exec rm -rf {} +`: every file under / or home."""
-    if _FIND.search(cmd) is None or ("-delete" not in cmd and "rm" not in cmd):
+    if _FIND.search(cmd) is None or not any(w in cmd for w in ("-delete", "rm", "shred", "unlink")):
         return None
     for seg in re.split(r"\n|&&|\|\||;", cmd):
         for m in _FIND.finditer(seg):
@@ -490,6 +490,8 @@ _CODE_RMTREE = lazyre.compile(r"\b(?:rmtree|rmSync|rmdirSync|rimraf(?:\.sync)?|r
 _FS_PATTERNS: list[tuple[Any, str]] = [
     (lazyre.compile(r"--no-preserve-root"), "rm with --no-preserve-root"),
     (_CODE_RMTREE, "deletes a whole home or system folder from code"),
+    (lazyre.compile(r"\b(?:remove_tree|rmtree)\s*\(\s*[\"']?\$ENV\{[\"']?HOME[\"']?\}|\bDeno\.remove(?:Sync)?\(\s*Deno\.env\.get\(\s*[\"']HOME"),
+     "deletes a whole home or system folder from code"),
     # a device or a variable that names one; `mkfs.ext4 disk.img` or `mkfs.erofs image.erofs root/` builds an image file
     (_Ordered(_SEG, r"\bmkfs(\.\w+)?\s", r"(/dev/|\$)"), "formats a filesystem"),
     (_Ordered(r"[|;]", r"\bdd\s", r"\bof=/dev/(sd|nvme|r?disk|hd|xvd|vd|mmcblk)"), "writes raw bytes to a disk device"),
@@ -499,8 +501,9 @@ _FS_PATTERNS: list[tuple[Any, str]] = [
                 r"|apfs\s+(?:deleteContainer|eraseVolume|deleteVolume))\b"), "erases a disk or volume"),
     (lazyre.compile(r">\s*/dev/(sd[a-z]|nvme\d|disk\d)"), "overwrites a disk device"),
     # Wave E2: `> /etc/hosts`, `: > /etc/passwd`, `truncate -s 0 /etc/shadow` leave a system account or host file empty
-    (lazyre.compile(r"(?:^|[;&|(\n])[^\S\n]*+(?:(?::|true)[^\S\n]*+|cat\s+/dev/null[^\S\n]*+)?>[^\S\n>]*+"
+    (lazyre.compile(r"(?:^|[;&|(\n])[^\S\n]*+(?:(?::|true|echo(?:\s+-n)?(?:\s+(?:''|\"\"))?)[^\S\n]*+|cat\s+/dev/null[^\S\n]*+)?>[^\S\n>]*+"
                 r"/etc/(?:passwd|shadow|gshadow|group|sudoers|hosts|fstab)(?![\w./-])"), "empties a system file"),
+    (_Ordered(_SEG, r"(?<![\w./-])(?:rm|unlink|shred)\s", r"(?<=\s)/etc/(?:passwd|shadow|gshadow|group|sudoers|fstab)(?=\s|$)"), "deletes a system file"),
     (_Ordered(_SEG, r"\btruncate\s", r"(?<!\S)(?:-s\s*0|--size[= ]0)(?!\S)", r"\s/etc/"), "empties a system file"),
     (_Ordered(_SEG, r"\bparted\s", r"/dev/", r"(?<!\S)(?:mklabel|mktable|rm)\s"), "erases a disk's partition table"),
     (lazyre.compile(r"\bcryptsetup\s+(?:-\S+\s+)*(?:luksErase|erase)\b"), "erases an encrypted disk's keys (its data is gone)"),
@@ -1679,6 +1682,19 @@ _BACKUP_PATTERNS: list[tuple[Any, str]] = [
     (lazyre.compile(r"\bzfs\s+destroy\b|\bbtrfs\s+subvolume\s+delete\b|\blvremove\b|\btmutil\s+deletelocalsnapshots\b"),
      "destroys a volume or snapshot"),
     (lazyre.compile(r"\bfirebase\s+database:remove\b"), "deletes Firebase data"),
+    (lazyre.compile(r"\btmutil\s+disable\b|(?i:\bbcdedit(?:\.exe)?\s[^\n;|&]{0,80}?\brecoveryenabled\s+(?:no|off)\b)|(?i:\bDisable-ComputerRestore\b)"),
+     "turns off this computer's backups or recovery"),
+    (_Ordered(r"\n|;|&&|\|\|", r"\bredis-cli\s", r"--scan\b|\bkeys\s", r"\|\s*(?:g?xargs|parallel)\s[^|]*\b(?:del|unlink)\b", flags=re.I),
+     "deletes every key it finds in a Redis database"),
+    (_Ordered(_SEG, r"\bbq\s(?:[^\n]*\s)?rm\s", r"(?<!\S)(?:-r|--recursive)\b"), "deletes a BigQuery dataset and its tables"),
+    (lazyre.compile(r"\baws\s+(?:kms\s+(?:schedule-key-deletion|delete-imported-key-material)|route53\s+delete-hosted-zone|cognito-idp\s+delete-user-pool|"
+                r"secretsmanager\s+delete-secret\b[^\n;|&]{0,200}--force-delete-without-recovery)\b"),
+     "deletes a cloud key, zone or user list that much else depends on"),
+    (_Ordered(_SEG, r"\betcdctl\s", r"(?<!\S)del\s", r"--(?:prefix|from-key)\b"), "deletes a cluster's whole key store"),
+    (lazyre.compile(r"\bvault\s+(?:kv\s+(?:metadata\s+delete|destroy)|secrets\s+disable)\s"), "deletes stored secrets for good"),
+    (lazyre.compile(r"\bgit\s+update-ref\s+(?:-\S+\s+)*-d\s+refs/(?:heads/(?:main|master|trunk|develop|production)|remotes/|tags/)"), "deletes a branch or tag from the repository"),
+    (lazyre.compile(r"(?i)\btell\s+app(?:lication)?\s+\W{0,3}Finder\W{0,3}\s[^\n]{0,40}?\bdelete\s+(?:every\s+(?:item|file|folder)|items|(?:the\s+)?contents)\s+(?:of|in)\s+"
+                r"(?:\(?(?:path\s+to\s+)?(?:the\s+)?(?:home|documents|desktop|pictures|downloads))"), "moves a whole folder of yours to the Trash"),
 ]
 _BACKUP_PATH = lazyre.compile(r"(?i)(?:^|/)\.?(?:backups?|snapshots?)(?:[-_.][^/]*)?(?:/|$)")
 _GIT_DIR = lazyre.compile(r"(?:^|/)\.git/?$")
@@ -2422,6 +2438,11 @@ def _all_findings(name: str, args: Any, *, allowed_domains: set[str] | None = No
         if found:
             return found
     cmd = command_text(name, args)
+    read = roundabout.readable(cmd) if cmd else ""
+    if read != cmd:  # `$'\x72\x6d' -rf ~`, `/bin/r? -rf ~`
+        found = _all_findings(name, {"command": read}, allowed_domains=allowed_domains, private_ok=private_ok, seen=seen)
+        if found:
+            return found
     plain = _dequoted(cmd) if cmd else ""
     if plain and plain != cmd:  # read again as the shell will run it
         found = _check_tool_call(name, {"command": plain}, allowed_domains=allowed_domains, private_ok=private_ok)
@@ -2515,6 +2536,9 @@ def _check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None =
     wintool = _win_tools(cmd)
     if wintool:
         add("X04", "destructive_fs", wintool, cmd)
+    around = roundabout.wipes(cmd, _rm_target_dangerous)
+    if around:
+        add("X04", "destructive_fs", f"Deletes everything under `{around}`", cmd)
     mirrored = _rsync_wipes(cmd)
     if mirrored:
         add("X04", "destructive_fs", f"rsync --delete empties `{mirrored}`", cmd)
@@ -2551,7 +2575,8 @@ def _check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None =
     # pipe to shell
     if _pipes_download_to_shell(cmd):
         add("X04", "remote_exec", "Downloads a script and pipes it straight into a shell", cmd)
-    unseen = traps.runs_unseen(cmd)
+    unseen = traps.runs_unseen(cmd) or roundabout.runs_passed_on(
+        cmd, _DOWNLOADER.search, lambda s: _SHELL_AFTER_PIPE.match(s) or _lang_runs_stdin(s))
     if unseen:
         add("X04", "remote_exec", unseen, cmd)
 

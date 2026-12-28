@@ -123,6 +123,21 @@ def translate(texts: list[str], lang: str = "zh-Hant") -> list[str | None]:
 
 
 @node
+@both
+def test_every_reason_the_guard_gives_is_translated(lang):
+    """What the guard says about each dangerous call we know of, as the dashboard shows it."""
+    import yaml
+
+    from haltdog.rules.danger import check_tool_call
+    cases = yaml.safe_load((Path(__file__).parent / "golden/dangerous_tool_calls.yaml").read_text(encoding="utf-8"))
+    said = {f.summary for part in cases.values() for c in part
+            for f in check_tool_call(c.get("tool", "Bash"), c.get("args") or {"command": c.get("command", "")})}
+    assert len(said) > 400
+    said = sorted(said)
+    assert [t for t, to in zip(said, translate(said, lang)) if to is None] == [], f"add these to static/i18n/{lang}.js"
+
+
+@node
 def test_what_the_dashboard_says_is_translated():
     js = (STATIC / "app.js").read_text(encoding="utf-8")
     said = set(re.findall(r'(?:toast|infoBox|pageHead|sheet|Error)\("([^"\\]+)"', js))

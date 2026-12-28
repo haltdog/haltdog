@@ -81,6 +81,12 @@
 - **More folders a person can't get back** are kept whole: `~/Library/Application Support`, iCloud Drive and Google Drive,
   `~/Downloads`, `AppData` (refused), and `~/Projects`, `~/code`, `~/.config` and the like (asks first). So do `zpool destroy`,
   `vgremove`, `userdel -r`, `typeorm schema:drop`, `flyway clean` and `prisma db push --accept-data-loss`.
+- **Dangers spread over more than one program:** `find ~ | xargs rm -rf`, `find ~ -exec shred`, a loop that removes what `ls ~`
+  lists, `fd . ~ -X rm`, `rimraf ~`, a download that passes through `tee` or `sed` on its way to a shell,
+  `python3 -c "$(curl ...)"`, a text unpacked by `xxd` or `rev` into a shell, and names only the shell can read
+  (`$'\x72\x6d' -rf ~`, `/bin/r?`). A shell on this computer handed to another one (a reverse shell) asks first (X13). So do
+  the firewall switched off with `pfctl -d`, Time Machine or Windows recovery switched off, `aws kms schedule-key-deletion`,
+  `aws route53 delete-hosted-zone`, `bq rm -r`, `etcdctl del --prefix`, `vault secrets disable` and `redis-cli --scan | xargs redis-cli del`.
 - **Windows:** a folder in a PowerShell variable, `%APPDATA%` and `$env:LOCALAPPDATA`, `wsl --unregister`, the clouds' cmdlets
   (`Remove-AzResourceGroup`, `Remove-S3Bucket`), `Stop-Service haltdog`, `iex "..."`, `Start-Process powershell -ArgumentList ...`, `[System.IO.Directory]::Delete(...)`, and a home
   folder written as `/mnt/c/Users/me` or `/c/Users/me`.
@@ -99,6 +105,7 @@
 - **A command that only says something dangerous is left alone:** a commit message, a pull request's text, `echo`, a
   comment, a search (`grep 'rm -rf /' src/`) or notes written to a Markdown or text file. It still counts when something
   in the same command could run the text, and in files that agents obey (`CLAUDE.md`, `AGENTS.md`, `SKILL.md`).
+- **Chinese dashboard:** 24 of 573 reasons for a stop, and some messages in Settings, were still in English.
 - **More than about 120 calls at the same time on a Mac.** A program that starts at login may open 256 files there, and
   a call takes two: further calls failed. Haltdog now asks for up to 8,192, on Linux too.
 - **On Windows, Haltdog no longer stops after three days.** Windows ends a task that `schtasks` made after 72 hours and

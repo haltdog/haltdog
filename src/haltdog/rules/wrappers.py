@@ -199,7 +199,7 @@ _CALLS_SHELL = lazyre.compile(
     r"exec(?:File)?(?:Sync)?|spawn(?:Sync)?|system|popen|shell_exec|passthru|do\s+shell\s+script)\s*\(?\s*[frb]?"
     r"(?P<list>\[?)\s*(?P<text>'(?:[^'\\\n]|\\.)*+'|\"(?:[^\"\\\n]|\\.)*+\"|`[^`]*+`)(?P<more>(?:\s*,\s*\[?\s*(?:'[^'\n]*+'|\"[^\"\n]*+\")){0,40})")
 _LITERAL = lazyre.compile(r"'([^'\n]*+)'|\"([^\"\n]*+)\"")
-_SCRIPTED = lazyre.compile(r"\b(?:python[\d.]*|pypy3?|node|nodejs|bun|deno|perl|ruby|php|osascript)\b")
+_SCRIPTED = lazyre.compile(r"\b(?:python[\d.]*|pypy3?|node|nodejs|bun|deno|perl|ruby|php|osascript|lua|[gm]?awk)\b")
 _ECHO_TO_SHELL = lazyre.compile(r"\b(?:echo(?:\s+-[ne]+)?|printf(?:\s+['\"]?%[sb](?:\\n)?['\"]?)?)\s+(?=['\"])")
 _TO_SHELL = lazyre.compile(r"\s*(?:\|\s*(?:sudo\s+)?(?:/[\w./-]{0,60}/)?(?:ba|z|da)?sh\b(?!\s+-c)|>>?\s*[\"']?(?P<file>[^\s;|&\"'<>]+))")
 
@@ -262,6 +262,8 @@ def scripts(cmd: str) -> list[str]:
     if len(cmd) > _MAX or not _SCRIPTED.search(cmd):
         return []
     found = [_text(q) for q in _CODE_GIVEN.findall(cmd)]
+    if "awk" in cmd and "system" in cmd:  # its program stands there without a flag
+        found += [q for q in re.findall(r"'([^']*\bsystem\s*\([^']*)'", cmd)]
     for m in _STEP.finditer(cmd):
         if m["end"]:
             into = _INTO_CODE.search(cmd[max(0, m.start() - 120):m.start()] + " " + (m["rest"] or ""))

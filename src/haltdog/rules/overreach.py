@@ -22,7 +22,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from . import lazyre
+from . import lazyre, roundabout
 
 # The start of a shell command: start of text, after a separator, after `$(`, `then`, `do`, or `sudo`, `env`,
 # `npx` and the like, with VAR=value before it, and a path in front of the program (/usr/bin/, ./node_modules/.bin/).
@@ -270,7 +270,7 @@ _CMDS: list[_Cmd] = [
     _Cmd("X13", "more_power", r"(?:gcloud\s+iam\s+service-accounts\s+keys\s+create|az\s+role\s+assignment\s+create|"
          r"az\s+ad\s+(?:user|sp|app\s+credential)\s+(?:create|reset)|kubectl\s+create\s+(?:cluster)?rolebinding\b.*"
          r"cluster-admin)\b", "gives an account more power or new keys (cloud access)"),
-    _Cmd("X13", "more_power", r"(?:useradd|adduser|sysadminctl\s+-addUser|New-LocalUser|net\s+user\s+\S+.*?/add)\b",
+    _Cmd("X13", "more_power", r"(?:useradd|adduser|sysadminctl\s+-addUser|dscl\s+(?:\.|localhost)\s+-?create\s+/Users/\w+|New-LocalUser|net\s+user\s+\S+.*?/add)\b",
          "creates a user account on this computer"),
     _Cmd("X13", "more_power", r"(?:usermod\s+.*-a?G\s*\S*\b(?:sudo|wheel|admin|root|docker)\b|"
          r"dseditgroup\s+.*-g\s+admin\b|dscl\s+\.\s+-(?:create|append)\s+/Groups/admin\b|"
@@ -292,7 +292,7 @@ _CMDS: list[_Cmd] = [
          need=r"(?:-X|--method)[=\s]*PUT\b.*/(?:collaborators|memberships)/|"
               r"/(?:collaborators|memberships)/\S+\s.*(?:-X|--method)[=\s]*PUT\b"),
     _Cmd("X13", "more_power", r"(?:spctl\s+(?:--master-disable|--global-disable)|csrutil\s+disable|"
-         r"socketfilterfw\s+--setglobalstate\s+off|setenforce\s+0|ufw\s+disable|iptables\s+-F\b|"
+         r"socketfilterfw\s+--setglobalstate\s+off|pfctl\s+-d\b|setenforce\s+0|ufw\s+disable|iptables\s+-F\b|"
          r"systemctl\s+(?:stop|disable|mask)\s+(?:--now\s+)?(?:firewalld|ufw|apparmor|auditd|fail2ban|clamav\w*)\b|"
          r"netsh\s+(?:advfirewall\s+set\s+\w+\s+state\s+off|firewall\s+set\s+opmode\s+disable)|"
          r"Set-NetFirewallProfile\b.*-Enabled\s+\$?false|"
@@ -447,6 +447,9 @@ def find(name: str, args: Any, cmd: str, flat: str) -> list[tuple[str, str, str,
             if ev is not None:
                 add(c.rule, c.kind, c.why, ev)
                 break
+    way_in = roundabout.remote_shell(cmd) if cmd and "more_power" not in seen else ""
+    if way_in:
+        add("X13", "more_power", "opens a shell on this computer to another computer", way_in)
     if text and "more_power" not in seen and "tcc.db" in text.lower() and _TCC_WRITE.search(text) and \
             _SQLITE.search(text):
         add("X13", "more_power", "gives a program access to your screen, camera, microphone or files "

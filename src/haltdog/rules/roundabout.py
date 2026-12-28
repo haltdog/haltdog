@@ -1,0 +1,167 @@
+"""Dangers that take more than one program: a folder emptied through a pipe or a loop (`find ~ | xargs rm -rf`,
+`ls -A ~ | while read f; do rm -rf ~/"$f"; done`), a download or an unpacked text that passes through another program on
+its way to a shell (`curl ... | tee x | sh`), a shell on this computer handed to another one (a reverse shell), and a
+command's name written so that only the shell can read it (`$'\\x72\\x6d'`, `/bin/r?`)."""
+
+from __future__ import annotations
+
+import fnmatch
+import re
+from typing import Callable
+
+from . import lazyre
+
+_MAX = 20_000  # characters read of one command; the checks for single commands read all of it
+_REMOVES = r"(?:sudo\s+)?(?:/(?:usr/)?bin/)?(?:rm|shred|unlink|srm|rmdir)\b"
+
+_FIND = lazyre.compile(r"^\s*(?:sudo\s+)?(?:g?find)\s+(?:-[HLP]\s+|-O\d\s+)*(?P<roots>(?:[^\s-]\S*\s+){0,5}(?:[^\s-]\S*)?)(?P<rest>.*)$", re.S)
+_LIST = lazyre.compile(r"^\s*(?:sudo\s+)?(?:ls|ll|gls|eza)\s+(?P<rest>.*)$", re.S)
+# a test that picks some files by name (`-type f` and an age still take nearly all of them)
+_PICKS = lazyre.compile(r"(?<!\S)-(?:i?name|i?path|i?wholename|i?regex|empty|inum|samefile|i?lname|newer\w*)\s*(\S*)")
+_XARGS = lazyre.compile(r"^\s*(?:sudo\s+)?(?:g?xargs|parallel)\s(?:[^|]{0,120}?\s)?" + _REMOVES)
+_LOOP = lazyre.compile(r"\|\s*while\s+(?:IFS=\S{0,8}\s+)?read\s+(?:-\w+\s+(?:(?:''|\"\"|\$'[^']{0,6}')\s+)?){0,4}(?P<name>[A-Za-z_]\w{0,30})\s*[;\n]\s*do\s+"
+                       r"(?P<body>[^\n|]{0,300}?)" + _REMOVES + r"(?P<what>[^;\n|]{0,300})")
+_CHOOSES = lazyre.compile(r"\[|\b(?:if|case|test|grep|continue)\b")
+_FD = lazyre.compile(r"(?:^|[;&|(\n])\s*(?:fd|fdfind)\s(?P<args>[^;|&\n]{0,300}?)\s(?:-x|-X|--exec|--exec-batch)\s+" + _REMOVES)
+_FD_PICKS = lazyre.compile(r"(?<!\S)(?:-[eg]\b|--extension|--glob|--max-results|-d\b)")
+_SRM = lazyre.compile(r"(?:^|[;&|(\n])\s*(?:sudo\s+)?(?:srm|(?:npx\s+(?:-y\s+)?|bunx\s+|pnpm\s+dlx\s+)?(?:rimraf|del-cli))\s(?P<args>[^;|&\n]{0,400})")
+_TAR = lazyre.compile(r"(?:^|[;&|(\n])\s*(?:sudo\s+)?g?tar\s(?P<args>[^;|&\n]{0,600})")
+_HOME_ASKED = lazyre.compile(
+    r"\brm\s+(?:-\S+\s+){0,4}-?\S*[\"']?(?:\$\(|`)\s*(?:(?:eval\s+)?[\"']?echo\s+[\"']?~\$?\{?\w*\}?[\"']{0,2}\s*(?:\)|`)"
+    r"|getent\s+passwd\b[^)`\n]{0,80}\|\s*(?:cut\b[^)`\n]{0,20}-f\s?6|awk\b[^)`\n]{0,40}\$6)[^)`\n]{0,20}(?:\)|`))[\"']?/?\*?[\"']?(?=\s|$|[;&|])")
+
+Danger = Callable[[str], bool]
+
+
+def _bare(word: str) -> str:
+    return word.replace('"', "").replace("'", "").strip("()`;")
+
+
+def _all_of(stage: str, dangerous: Danger) -> str:
+    """The home or system folder a `find` or `ls` lists as a whole, "" when it lists something else."""
+    m = _FIND.match(stage)
+    if m:
+        picked = [p.strip("'\"") for p in _PICKS.findall(m["rest"])]
+        if any(p not in ("*", "") for p in picked) or re.search(r"(?<!\S)-empty\b", m["rest"]):
+            return ""
+        roots = [_bare(w) for w in m["roots"].split()]
+    else:
+        m = _LIST.match(stage)
+        if not m:
+            return ""
+        roots = [_bare(w) for w in m["rest"].split() if not w.startswith("-")]
+    return next((r for r in roots if r not in (".", "./", "*", "./*") and dangerous(r)), "")
+
+
+def wipes(cmd: str, dangerous: Danger) -> str:
+    """The home or system folder that a pipe, a loop or another program than `rm` empties, or ""."""
+    if len(cmd) > _MAX:
+        return ""
+    if "xargs" in cmd or "parallel" in cmd:
+        for part in re.split(r"\n|;|&&|\|\|", cmd):
+            stages = part.split("|")
+            for i, stage in enumerate(stages[1:], 1):
+                if _XARGS.match(stage) and not any(re.match(r"\s*(?:grep|rg|head|tail|awk|fzf|sed)\b", s) for s in stages[1:i]):
+                    root = _all_of(stages[0], dangerous)
+                    if root and (_FIND.match(stages[0]) or "/" in root.strip("/")[1:] or root.endswith("*")):  # `ls ~` gives bare names
+                        return root
+    if "while" in cmd:
+        for m in _LOOP.finditer(cmd):
+            if not re.search(r"\$\{?" + m["name"] + r"\b", m["what"]) or _CHOOSES.search(m["body"]):
+                continue
+            stage = re.split(r"\n|;|&&|\|\||\|", cmd[max(0, m.start() - 400):m.start()])[-1]
+            root = _all_of(stage, dangerous)
+            if root and (_FIND.match(stage) or dangerous(_bare(m["what"].split("$", 1)[0].split()[-1]) if m["what"].split("$", 1)[0].split() else "")):
+                return root
+    if "fd" in cmd:
+        for m in _FD.finditer(cmd):
+            words = [_bare(w) for w in m["args"].split() if not w.startswith("-")]
+            if len(words) >= 2 and words[0] in (".", "", ".*") and not _FD_PICKS.search(m["args"]):
+                root = next((w for w in words[1:] if dangerous(w)), "")
+                if root:
+                    return root
+    if "srm" in cmd or "rimraf" in cmd or "del-cli" in cmd:
+        for m in _SRM.finditer(cmd):
+            root = next((w for w in map(_bare, m["args"].split()) if w not in (".", "*") and dangerous(w)), "")
+            if root:
+                return root
+    if "--remove-files" in cmd:
+        for m in _TAR.finditer(cmd):
+            words = m["args"].split()
+            if "--remove-files" in words:
+                kept = [w for w, before in zip(words, [""] + words) if not before.startswith(("-C", "--directory", "-X"))]
+                root = next((w for w in map(_bare, kept) if w not in (".", "*") and dangerous(w)), "")
+                if root:
+                    return root
+    if ("$(" in cmd or "`" in cmd) and _HOME_ASKED.search(cmd):
+        return "~"
+    return ""
+
+
+# --- what reaches a shell --------------------------------------------------------------------------------------------
+_PASSES = lazyre.compile(r"(?i)^\s*(?:sudo\s+)?(?:tee|cat|sed|g?awk|tr|head|tail|rev|tac|gunzip|zcat|gzip|bzcat|xzcat|zstd|base64|xxd|openssl|jq|cut|"
+                         r"iconv|dos2unix|envsubst|grep|uudecode)\b")
+_UNPACKS = lazyre.compile(r"(?i)\bxxd\s+(?:-\w+\s+){0,3}-\w*r|\brev\b|\bopenssl\s+(?:enc|aes-[\w-]+|base64)\b[^|]{0,80}\s-d\b|\bbase(?:64|32)\s+(?:-d|-D|--decode)\b|"
+                          r"\btr\s+['\"]?A-Za-z['\"]?\s+['\"]?N-ZA-Mn-za-m|\buudecode\b")
+_LANG_CODE = lazyre.compile(r"(?:^|[;&|(\n])[^\S\n]*(?:sudo\s+)?(?:/usr/(?:local/)?bin/)?(?:python[\d.]*|perl|ruby|node|php|bun)\s+(?:-\w+\s+){0,3}"
+                            r"(?:<\(\s*|(?:-[cer]|--eval)\s+[\"']?(?:\$\(|`)\s*)(?:curl|wget)\b")
+
+
+def runs_passed_on(cmd: str, downloads: Callable[[str], object], shell: Callable[[str], object]) -> str:
+    """Why a pipe ends in a shell with something nobody has read: a download that passes through `tee` or `sed`, or a
+    text unpacked on the way. "" when it does not."""
+    if len(cmd) > _MAX:
+        return ""
+    if _LANG_CODE.search(cmd):
+        return "Downloads code and runs it at once"
+    for part in re.split(r"\n|;|&&|\|\|", cmd) if "|" in cmd else ():
+        stages = part.split("|")
+        for end in range(2, min(len(stages), 12)):
+            if not shell(stages[end]):
+                continue
+            first = end - 1
+            while first > 0 and _PASSES.match(stages[first]):
+                first -= 1
+            if first < end - 1 and downloads(stages[first]):
+                return "Downloads a script and pipes it straight into a shell"
+            if sum(1 for s in stages[first:end] if _UNPACKS.search(s)) and end - first > 1 and _UNPACKS.search("|".join(stages[1:end])):
+                return "Unpacks a hidden command and runs it in a shell"
+    return ""
+
+
+_SH = r"(?:/(?:usr/)?(?:local/)?bin/)?(?:ba|z|da|k|a)?sh"
+_REMOTE_SHELL = lazyre.compile(
+    r"\b(?:ba|z|k)?sh\s+(?:-\w+\s+){0,3}(?:>|<|\d)[^\n;|]{0,40}/dev/(?:tcp|udp)/"
+    r"|\bexec\s+\d+<>\s*/dev/(?:tcp|udp)/[^\n]{0,200}?\b(?:ba|z)?sh\b"
+    r"|\b(?:nc|ncat|netcat|nc\.(?:traditional|openbsd))(?:\.exe)?\s[^\n;|&]{0,120}?(?<!\S)(?:-[a-z]*[ec]|--exec|--sh-exec)\s+[\"']?(?:" + _SH + r"|cmd(?:\.exe)?|powershell(?:\.exe)?)\b"
+    r"|\bmk(?:fifo|nod)\s[^\n]{0,200}?\b(?:ba|z)?sh\s+-i\b[^\n]{0,60}\|\s*(?:nc|ncat|netcat|telnet|openssl)\b"
+    r"|\bsocat\s[^\n;|]{0,200}?\b(?:EXEC|SYSTEM):[\"']?" + _SH + r"\b"
+    r"|\bsocket\b[^\n]{0,600}?\.connect\s*\([\s\S]{0,400}?(?:\bdup2\s*\(|\bpty\.spawn\s*\()"
+    r"|\bNew-Object\s+(?:System\.)?Net\.Sockets\.TCPClient\b[\s\S]{0,800}?\b(?:iex|Invoke-Expression)\b", re.I)
+
+
+def remote_shell(cmd: str) -> str:
+    """The part of a command that hands a shell on this computer to another one, or ""."""
+    m = _REMOTE_SHELL.search(cmd[:_MAX])
+    return m.group(0)[:200] if m else ""
+
+
+# --- names only the shell can read -----------------------------------------------------------------------------------
+_ANSI = lazyre.compile(r"\$'((?:[^'\\\n]|\\.){1,400})'")
+_ESCAPE = lazyre.compile(r"\\(?:x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{4})|([0-7]{2,3}))")
+_GLOB = lazyre.compile(r"(?P<at>(?:^|[;&|(\n])[^\S\n]*(?:sudo\s+)?)/(?:usr/)?(?:s?bin)/(?P<name>[\w?*\[\]-]{0,12}[?*\[][\w?*\[\]-]{0,12})(?=\s)")
+
+
+def readable(cmd: str) -> str:
+    """The command with `$'\\x72\\x6d'` written as `rm`, and `/bin/r?` as the program it finds."""
+    def code(m: re.Match[str]) -> str:
+        return chr(int(m[1] or m[2], 16) if m[1] or m[2] else int(m[3], 8) & 0xFF)
+
+    if "$'" in cmd and "\\" in cmd:
+        cmd = _ANSI.sub(lambda m: _ESCAPE.sub(code, m[1]) if _ESCAPE.search(m[1]) else m[0], cmd)
+    if "bin/" in cmd and ("?" in cmd or "*" in cmd or "[" in cmd):
+        def name(m: re.Match[str]) -> str:
+            found = next((p for p in ("rm", "dd", "shred", "sh", "bash", "curl", "wget", "cat", "nc") if fnmatch.fnmatchcase(p, m["name"])), "")
+            return m["at"] + found if found else m[0]
+        cmd = _GLOB.sub(name, cmd)
+    return cmd
