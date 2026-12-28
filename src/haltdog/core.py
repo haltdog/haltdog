@@ -25,6 +25,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
+from sqlalchemy.exc import DBAPIError
 
 from . import brand, net, pricing
 from .redact import redact, remember as remember_secret
@@ -3304,7 +3305,11 @@ class Watchdog:
                                  kill_ms: float) -> None:
         """After a call and its signals are written: stop records, audit, alerts, the saved amount."""
         paused = ctx.session_id in self.paused_sessions
-        sess = (await self.repo.get_session(ctx.session_id) or {}) if (paused or not ctx.project) else {}
+        try:
+            sess = (await self.repo.get_session(ctx.session_id) or {}) if (paused or not ctx.project) else {}
+        except (DBAPIError, OSError) as e:  # the database does not answer: the stop is still told and written down later
+            log.warning("could not read task %s: %r", ctx.session_id, e)
+            sess = {}
         saved_total = 0.0
         stop_recorded = False
         for d, disposition, saved, sig_id in decisions:

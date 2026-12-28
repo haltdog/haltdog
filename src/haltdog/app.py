@@ -18,6 +18,7 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
+from sqlalchemy.exc import DBAPIError
 
 from . import __version__, apikey, brand, net, redact
 from .config import ProviderConfig, Settings, load_settings, own_data_dir
@@ -357,6 +358,14 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
         """What is wrong with a request, without sending back what was in it: that may be a password or a key."""
         return JSONResponse({"detail": [{k: e[k] for k in ("type", "loc", "msg") if k in e} for e in exc.errors()]},
                             status_code=422)
+
+    @app.exception_handler(DBAPIError)
+    @app.exception_handler(ConnectionError)
+    async def no_database(_request: Request, exc: Exception) -> JSONResponse:
+        """The history can't be read now (a Postgres server that is down). The proxy does not need it for a call."""
+        log.warning("a page could not read the database: %s", str(getattr(exc, "orig", None) or exc)[:200])
+        return JSONResponse({"detail": f"{brand.NAME} can't reach its database. Limits, stops and alerts keep working."},
+                            status_code=503, headers={"retry-after": "5"})
 
     def _next(value: str) -> str:
         return value if value.startswith("/") and not value.startswith("//") and "\\" not in value else "/"

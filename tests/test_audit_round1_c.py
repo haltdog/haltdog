@@ -144,7 +144,7 @@ def test_aud11_postgres_writers_take_turns():
 
     from haltdog.store.repository import SqlRepository as R
 
-    assert "pg_advisory_xact_lock" in inspect.getsource(R.audit)
+    assert "pg_advisory_xact_lock" in inspect.getsource(R._write_audit)
 
 
 async def test_aud11_record_level_2_masks_identifiers_in_tool_arguments(tmp_path):

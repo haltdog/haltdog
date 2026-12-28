@@ -88,6 +88,8 @@
   Arguments a model made into JSON twice, and arguments given as text, are read like the object they hold.
 - **Windows commands as other programs start them:** `cmd /c "sc stop WinDefend"`, `powershell Stop-Service WinDefend` without
   quotes, `@netsh ...` in a batch file, `C:\Windows\System32\format.exe`, `& { ... }` and `try { ... }`.
+- **A Postgres server that is down** no longer loses the alert and the record of a stop made meanwhile, and a page of the
+  dashboard says why it is empty (503) instead of failing with an error. Tried with a real Postgres 16.
 - Deleting saved passwords (1Password, Bitwarden, LastPass, pass), virtual machines of seven more programs and Hugging
   Face repositories asks first (X04).
 - **`make clean`, `just clean`, `npm run clean`, `pytest` and `pip install .` are read as what they run:** a line in the

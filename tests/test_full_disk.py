@@ -183,3 +183,37 @@ async def test_a_mistake_in_a_write_is_still_an_error(tmp_path):
         await repo.add_signal({"session_id": "s", "id": "1"})
     assert repo.trouble is None and not repo.unwritten
     await repo.close()
+
+
+async def test_a_database_server_that_is_down_stops_no_call_and_loses_no_alert(tmp_path, monkeypatch):
+    """Postgres refuses the connection: limits hold, the alert goes out, a page says why, and all of it is written after."""
+    async with running_app(tmp_path, Upstream(_reply)) as (app, client):
+        wd, sent = app.state.wd, []
+
+        async def send_alert(alert, **_kw):
+            sent.append(alert.kind)
+
+        monkeypatch.setattr(wd, "send_alert", send_alert)
+        assert (await _ask(client, 0)).status_code == 200
+        await wd.drain()
+        engine = wd.repo.engine
+
+        class Down:
+            dialect = engine.dialect
+
+            def connect(self, *_a, **_k):
+                raise ConnectionRefusedError(111, "Connect call failed")
+
+            begin = connect
+
+        wd.repo.engine = Down()
+        codes = [(await _ask(client, 0)).status_code for _ in range(12)]
+        await wd.drain()
+        assert codes[0] == 200 and codes[-1] == 403 and "paused" in sent
+        page = await client.get("/api/v1/sessions")
+        assert page.status_code == 503 and "can't reach its database" in page.json()["detail"]
+        wd.repo.engine = engine
+        assert await wd.repo.catch_up(force=True) and not wd.repo.unwritten
+        assert await wd.repo.verify_audit_chain()
+        actions = (await client.get("/api/v1/sessions/t")).json()
+        assert "pause" in str(actions)

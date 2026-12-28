@@ -1029,6 +1029,7 @@ window.HDI18n.add({
   "deletes a keychain with its saved passwords": "刪除鑰匙圈和裡面儲存的密碼",
   "empties the Trash for good": "清空垃圾桶，無法復原",
   "deletes a system file": "刪除系統檔案",
+  "Haltdog can't reach its database. Limits, stops and alerts keep working.": "Haltdog 暫時連不上資料庫。上限、停止和提醒照常運作。",
   "deletes saved passwords": "刪除已儲存的密碼",
   "lets a coding agent work without ever asking you": "讓寫程式的代理永遠不用問你就能做事",
   "makes a command run by itself when a folder is opened": "令一個指令在資料夾打開時自動執行",
