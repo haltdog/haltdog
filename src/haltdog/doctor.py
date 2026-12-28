@@ -234,9 +234,22 @@ def _service_installed() -> bool:
 
 
 def _server(settings, env: Mapping[str, str] | None = None) -> list[Check]:
+    from .helper import joined
+    from .join import probe
+
     host = "127.0.0.1" if settings.host in ("0.0.0.0", "::", "") else settings.host
     out: list[Check] = []
+    hub = {} if _service_installed() else joined(Path(settings.data_dir))
     state = _probe(host, settings.port)
+    if hub and not isinstance(state, dict):  # this computer needs none of its own
+        there = probe(hub["hub"], timeout=3.0)
+        if there is None:
+            out.append(Check("Server", FAIL, f"the {brand.NAME} this computer joined, {hub['hub']}, does not answer: its "
+                                             f"agents can't reach their AI provider until it does",
+                             f"Start that computer, or let agents here go direct: {brand.command('join --undo', env)}"))
+        else:
+            out.append(Check("Server", OK, f"the {brand.NAME} this computer joined answers at {hub['hub']}"))
+        return out
     if isinstance(state, dict):
         out.append(Check("Server", OK, f"{brand.NAME} {state.get('version', '?')} is running on {host}:{settings.port}"))
     elif state == "busy":

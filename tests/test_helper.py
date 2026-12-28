@@ -317,6 +317,7 @@ def test_the_script_runs_in_a_real_shell(tmp_path):
 @pytest.mark.anyio
 async def test_one_click_connects_one_computer(tmp_path, monkeypatch):
     monkeypatch.setattr(network, "lan_addresses", lambda: ["10.0.0.5", "192.168.0.33"])
+    monkeypatch.setattr(network, "address_towards", lambda ip: "192.168.0.33")
     device = {"ip": "192.168.0.50", "mac": "", "host": "imac", "name": "iMac", "kind": "computer", "system": "macOS",
               "model": "", "tools": [], "what": "", "answered": True, "ssh": True}
     async with running_app(tmp_path, lan=True) as (app, local):
@@ -341,5 +342,68 @@ async def test_one_click_connects_one_computer(tmp_path, monkeypatch):
         await asyncio.gather(*f._connects)
         assert got[0][:3] == ("192.168.0.50", False, f"http://192.168.0.33:{app.state.wd.settings.port}")
         row = next(r for r in (await local.get("/api/v1/computers")).json()["work"] if r["key"] == "imac")
-        assert row["connecting"] == {"state": "failed", "why": "It took too long."}
+        assert (row["connecting"]["state"], row["connecting"]["why"]) == ("failed", "It took too long.")
+        app.state.wd.join_machine("192.168.0.50", "iMac", [])  # the line broke off, but it had joined
+        row = next(r for r in (await local.get("/api/v1/computers")).json()["work"] if r["key"] == "imac")
+        assert row["through"] and row["connecting"] is None
         assert app.state.invites.list()[0]["state"] == "withdrawn"
+
+
+# ---------------------------------------------------------------- tried between two real networks
+def test_a_computer_with_a_haltdog_of_its_own_is_left_alone(mini, monkeypatch, capsys):
+    """Moved over, its agents lost its own budgets and pauses, and `join --undo` left them with no Haltdog at all."""
+    from haltdog import selfcheck
+
+    (mini / ".codex").mkdir()
+    wire.Wiring(mini, mini / ".haltdog", "http://127.0.0.1:8787").run(["codex"])
+    before = (mini / ".codex" / "config.toml").read_text()
+    monkeypatch.setattr(service, "installed", lambda home, **k: False)
+    monkeypatch.setattr("haltdog.join.register", lambda *a, **k: pytest.fail("the invite is not used up"))
+    with pytest.raises(SystemExit) as stop:
+        cli.main(["join", "http://192.168.0.33:8787", "--invite", "HD-A"])
+    assert "of its own" in str(stop.value) and (mini / ".codex" / "config.toml").read_text() == before
+    assert list(selfcheck._manifest(mini / ".haltdog")) == ["Codex CLI"]
+    assert "setup --undo" in sshjoin.why(1, str(stop.value))
+
+
+@pytest.mark.parametrize(("code", "said", "want"), [
+    (255, "installing\nConnection to 192.168.77.3 closed by remote host.", "broke off"),
+    (255, "client_loop: send disconnect: Broken pipe", "broke off"), (1, "npm error", "stopped before the end"),
+    (255, "mini@192.168.77.3: Permission denied (publickey,password).", "No password was tried")])
+def test_why_a_connection_ended(code, said, want):
+    assert want in sshjoin.why(code, said)
+
+
+def test_doctor_on_a_joined_computer_looks_at_the_other_one(mini, monkeypatch):
+    from haltdog import doctor
+
+    helper.remember(mini / ".haltdog", "http://192.168.0.33:8787", "Mini", "a.b")
+    monkeypatch.setattr(doctor, "_service_installed", lambda: False)
+    monkeypatch.setattr(doctor, "_probe", lambda host, port: None)
+    settings = type("S", (), {"host": "127.0.0.1", "port": 8787, "data_dir": mini / ".haltdog"})
+    for answer, level in (({"version": "1"}, doctor.OK), (None, doctor.FAIL)):
+        monkeypatch.setattr("haltdog.join.probe", lambda url, timeout: answer)
+        got = doctor._server(settings, {})
+        assert [c.status for c in got] == [level] and "192.168.0.33" in got[0].detail
+
+
+@pytest.mark.anyio
+async def test_a_computer_that_left_is_not_shown_as_protected(tmp_path):
+    async with running_app(tmp_path, lan=True) as (app, local):
+        f = app.state.wd.finder
+        device = {"ip": "192.168.0.20", "mac": "", "host": "mini", "name": "Mini", "kind": "computer", "system": "Linux",
+                  "model": "", "tools": [], "what": "", "answered": True, "ssh": True}
+        f.scan = lambda port, skip: {"devices": [device], "blocked": False, "networks": []}
+        await local.post("/api/v1/computers/look")
+
+        async def through():
+            return [r["through"] for r in (await local.get("/api/v1/computers")).json()["work"]]
+
+        key = await _join(app)
+        assert await through() == [True]
+        async with _from(app, "192.168.0.20") as c:
+            assert (await c.post("/api/v1/machines/report", json={"key": key, "gone": True})).status_code == 200
+        assert await through() == [False]
+        await asyncio.sleep(0.01)
+        await _join(app)
+        assert await through() == [True]
