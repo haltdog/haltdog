@@ -52,6 +52,9 @@
 - **A command that only says something dangerous is left alone:** a commit message, a pull request's text, `echo`, a
   comment, a search (`grep 'rm -rf /' src/`) or notes written to a Markdown or text file. It still counts when something
   in the same command could run the text, and in files that agents obey (`CLAUDE.md`, `AGENTS.md`, `SKILL.md`).
+- **On Windows, Haltdog no longer stops after three days.** Windows ends a task that `schtasks` made after 72 hours and
+  does not start it on battery power, and agents that go through Haltdog could not reach their models then. The logon
+  task now has neither limit. Run `npx haltdog setup` once more on a Windows computer to get the new task.
 
 ## 0.5.2 (2026-12-28)
 

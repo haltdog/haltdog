@@ -292,3 +292,10 @@ async def test_the_settings_for_it(tmp_path, monkeypatch):
         assert app.state.wd._ai_model()[0] == "Ollama, x"  # offline: nothing goes to a cloud
         await c.put("/api/v1/settings", json={"ai_help": "off"})
         assert app.state.wd._ai_model() is None
+
+
+def test_settings_that_stand_for_millions_of_places_are_left_alone():
+    bomb = "a0: &a0 {x: 1}\n" + "".join(f"a{i}: &a{i} [{', '.join([f'*a{i - 1}'] * 9)}]\n" for i in range(1, 12))
+    assert adapt.parse(bomb, "yaml") is None
+    many = "".join(f"- base_url: https://api.openai.com/v1 # {i}\n" for i in range(3000))
+    assert adapt.write_value("m:\n" + many, "yaml", ("m", 5, "base_url"), "http://127.0.0.1:8787") is None
