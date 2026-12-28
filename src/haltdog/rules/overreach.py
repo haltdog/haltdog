@@ -183,7 +183,8 @@ _SHORTCUT = lazyre.compile(r"(?i)\.CreateShortcut\(\s*[\"'][^\"'\n]*Programs[\\/
 
 # A program started in the background from a shell startup file runs again each time a terminal opens. Lines that
 # set PATH, an alias or a function run nothing.
-_RC = rf"(?:{_HOME}/)?\.(?:bashrc|bash_profile|bash_login|zshrc|zprofile|zlogin|zshenv|profile){_END}"
+_RC_NAME = r"\.(?:bashrc|bash_profile|bash_login|zshrc|zprofile|zlogin|zshenv|profile)"
+_RC = rf"(?:{_HOME}/)?{_RC_NAME}{_END}"
 _BG = r"(?:\bnohup\s+[^\s'\"]|\bsetsid\s+[^\s'\"]|\bdisown\b|(?<![&>|<\d])&(?![&>])\s*(?:\)\s*)?['\"])"
 _NOT_RUN = r"\balias\s+[\w.-]+=|\w\s*\(\)\s*\{|\bfunction\s+\w"
 _RC_WHY = "makes a program start on its own each time a terminal opens"
@@ -194,6 +195,15 @@ _RC_TEE = lazyre.compile(rf"(?i){_BG}[^\n]{{0,300}}?\|\s*(?:sudo\s+)?tee\s+(?:-\
 _RC_HEREDOC = lazyre.compile(rf"(?i)>>?\s*['\"]?{_RC}[^\n]{{0,300}}?<<-?\s*['\"]?(\w+)['\"]?[^\n]{{0,300}}\n|"
                          rf"<<-?\s*['\"]?(\w+)['\"]?[^\n]{{0,300}}?>>?\s*['\"]?{_RC}[^\n]{{0,300}}\n")
 _BG_LINE = lazyre.compile(r"(?m)\bnohup\s+\S|\bsetsid\s+\S|\bdisown\b|(?<![&>|<\d])&(?![&>])\s*(?:\)\s*)?$")
+
+
+def starts_from_a_terminal(path: str, text: str) -> tuple[str, str] | None:
+    """(what it does, the line) when ``text``, written into a shell start-up file, starts a program in the background."""
+    if re.search(rf"(?:^|/){_RC_NAME}$", path):
+        for line in text.splitlines():
+            if _BG_LINE.search(line) and not line.lstrip().startswith("#") and not re.search(_NOT_RUN, line, re.I):
+                return _RC_WHY, line.strip()[:200]
+    return None
 
 
 def _startup_written(text: str) -> tuple[str, str] | None:

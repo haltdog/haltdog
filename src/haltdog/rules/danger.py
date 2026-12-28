@@ -21,7 +21,7 @@ from typing import Any
 
 from . import lazyre
 from . import code as code_run
-from . import connectors, deletes, homedirs, overreach, private, roundabout, saysonly, structured, traps, wrappers
+from . import connectors, deletes, homedirs, lasting, overreach, private, roundabout, saysonly, structured, tasks, traps, wrappers
 from .fingerprints import command_of, parse_args
 from .mask import SECRET_PATTERNS, plain
 
@@ -1409,6 +1409,10 @@ def scripts_run(cmd: str) -> list[tuple[str, bool]]:
                 if _CODE_EXT.search(word) and not word.startswith("-"):
                     out.append((at(word), False))
                     break
+        elif shell in ("pytest", "py.test"):  # reads and runs conftest.py first
+            out.append((at("conftest.py"), False))
+        elif shell in ("pip", "pip3") and words[i + 1:i + 2] == ["install"] and "." in words[i + 2:i + 8]:
+            out.append((at("setup.py"), False))
         elif "/" in head or "\\" in head or _SCRIPT_EXT.search(head) or _CODE_EXT.search(head):
             out.append((at(head), False))
     return out[:8]
@@ -1466,7 +1470,7 @@ def _patch_scripts(patch: str) -> list[tuple[str, str, str, bool]]:
     for path, new, old, kind in files:
         text = "\n".join(new)
         whole = kind != "Update"
-        if is_shell_script(path, text if whole else "") or is_code_file(path, text if whole else ""):
+        if is_shell_script(path, text if whole else "") or is_code_file(path, text if whole else "") or tasks.is_task_file(path):
             out.append((path, text, "\n".join(old), whole))
     return out
 
@@ -1512,7 +1516,7 @@ def script_written(name: str, args: Any) -> tuple[str, str, str, bool] | None:
                 into.append(edit[key])
     if not path or (whole is None and not new):
         return None
-    if not is_shell_script(path, whole or "") and not is_code_file(path, whole or ""):
+    if not is_shell_script(path, whole or "") and not is_code_file(path, whole or "") and not tasks.is_task_file(path):
         return None
     if whole is not None:
         return path, whole, "", True
@@ -2277,6 +2281,8 @@ def _needs_person(name: str, args: Any, cmd: str, flat: str, private_ok: Any = N
         add(rule_id, kind, why, ev)
     # `query` and `input` may be a command (a shell tool) or words to look for
     is_command = bool(command_of(name, args)) and not _LOOKS_UP.search(name or "")
+    if is_command and (kept := lasting.by_command(cmd)):
+        add(*kept)
     if isinstance(args, str):
         try:
             args = parse_args(args)
@@ -2296,7 +2302,7 @@ _LOOKS_UP = lazyre.compile(r"(?i)search|lookup|grep")
 
 # files whose content a program runs without being told to: shell start-up files, git hooks, an editor's tasks, npm's
 _RUNS_LATER = lazyre.compile(r"(?i)(?:^|/)(?:\.(?:zshrc|zshenv|zprofile|zlogin|bashrc|bash_profile|bash_login|profile|envrc)|config\.fish|\.git/hooks/[\w-]+|\.husky/[\w-]+|"
-                             r"\.vscode/tasks\.json|package\.json|conftest\.py|\.devcontainer/devcontainer\.json)$")
+                             r"\.vscode/tasks\.json|(?:Microsoft\.\w+_)?profile\.ps1|\.?mcp\.json|claude_desktop_config\.json|package\.json|conftest\.py|\.devcontainer/devcontainer\.json)$")
 
 
 def _new_text(args: Any) -> list[str]:
@@ -2329,6 +2335,10 @@ def _edit_overreach(args: Any) -> Finding | None:
         hit = overreach.edit_finding(path.strip())
         if not hit and text and _RUNS_LATER.search(path.strip().replace("\\", "/")) and _pipes_download_to_shell(text.replace('"', "\n").replace("'", "\n")):
             hit = ("X14", "runs_on_its_own", "writes a download that runs by itself later")
+        if not hit and (kept := lasting.written(path, "\n".join(re.findall(r"(?m)^\+(.*)$", patch)) if patch else text)):
+            return Finding(kept[0], kept[1], f"{kept[2][0].upper()}{kept[2][1:]} (`{path.strip()[:120]}`)", kept[3], ask=True)
+        if not hit and text and (late := overreach.starts_from_a_terminal(path.strip(), text)):
+            hit = ("X14", "runs_on_its_own", late[0])
         if hit:
             return Finding(hit[0], hit[1], f"{hit[2][0].upper()}{hit[2][1:]} (`{path.strip()[:120]}`)",
                            path.strip()[:300], ask=True)

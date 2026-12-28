@@ -76,6 +76,12 @@
   makers alive the way their own libraries do.
 - **On a hub started with `--lan`, a request without a password can no longer be of any size** (64 KB at most; it could fill the
   computer's memory), and a request that is refused is no longer sent back in the answer, where a password in it would show.
+- **Settings that go on working after the agent is done ask first, however they are written (X13, X14):** the file tool of a
+  coding agent was judged by its place only. Now: a coding agent that never asks again (Claude Code, Codex, Gemini CLI, VS
+  Code), git or SSH that runs another program or fetches from another server, a web address sent to another one in the hosts
+  file, `sudo` replaced by an alias, a command that runs when a folder is opened, code loaded into every program.
+- **`make clean`, `just clean`, `npm run clean`, `pytest` and `pip install .` are read as what they run:** a line in the
+  Makefile, the justfile, `package.json`, `conftest.py` or `setup.py` that wipes your home folder or the system is refused.
 - Windows and Microsoft 365: deleting a user, a group, a mailbox, a site, a virtual machine or a disk with PowerShell asks.
 - **Claude at Google (Vertex AI) and at Amazon (Bedrock's `invoke`) is read** when a provider of yours points there: the path does
   not say `messages`, so its tool calls went by unread. Bedrock's `converse` and its streams have a form of their own that

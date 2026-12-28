@@ -25,7 +25,7 @@ from typing import Any
 from . import lazyre
 from .. import __version__
 from ..proxy.protocols import RequestInfo, ToolCall, looks_like_error
-from . import danger, injected, traps
+from . import danger, injected, tasks, traps
 from .fingerprints import (
     action_fp,
     command_of,
@@ -667,6 +667,12 @@ class RuleEngine:
         """Remember scripts the agent writes with a dangerous line; flag a later command that runs one."""
         written = danger.scripts_written(name, args)
         for path, text, replaced, whole in written:
+            if tasks.is_task_file(path):  # a Makefile, a justfile, package.json: by task
+                for key in [k for k in st.scripts if k.startswith(f"{path}#")
+                            and (whole or k[len(path) + 1:] in tasks.wipes(path, replaced or ""))]:
+                    del st.scripts[key]
+                st.scripts.update({f"{path}#{task}": bad for task, bad in list(tasks.wipes(path, text).items())[:20]})
+                continue
             bad = danger.check_file(path, text)
             if bad:
                 st.scripts.pop(path, None)
@@ -684,6 +690,13 @@ class RuleEngine:
             hit = next((found for p, found in st.scripts.items() if danger.same_script(run, p)), None)
             if hit:
                 out.append(danger.ran_script(run, *hit))
+                break
+        for where, kind, task in tasks.run(danger.command_text(name, args)) if not out else ():
+            files = [where, *(f"{where}/{f}" if where else f for f in tasks.FILES[kind])]
+            hit = next((bad for p, bad in st.scripts.items() if "#" in p and p.rsplit("#", 1)[1] == task
+                        and any(f and danger.same_script(f, p.rsplit("#", 1)[0]) for f in files)), None)
+            if hit:
+                out.append(danger.ran_script(f"{tasks.TOOL[kind]} {task}".strip(), *hit))
                 break
         return out
 

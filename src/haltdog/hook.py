@@ -51,7 +51,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from . import brand
-from .rules import danger
+from .rules import danger, tasks
 from .rules.mask import sentence
 
 
@@ -508,6 +508,17 @@ def _script_findings(name: str, args: Any, cwd: Any) -> list[danger.Finding]:
         bad = danger.check_script(text) if by_shell else danger.check_file(run, text)
         if bad:
             return [danger.ran_script(run, bad[0].rule_id, bad[0].summary)]
+    for where, kind, task in tasks.run(cmd):
+        base = Path(cwd if isinstance(cwd, str) and cwd else os.getcwd()) / Path(where).expanduser()
+        try:
+            path = base if base.is_file() else next((base / f for f in tasks.FILES[kind] if (base / f).is_file()), None)
+            if path is None or path.stat().st_size > 4 * danger.SCRIPT_TEXT_LIMIT:
+                continue
+            bad_task = tasks.wiped_by(str(path), path.read_text(encoding="utf-8", errors="replace"), task)
+        except (OSError, ValueError):
+            continue
+        if bad_task:
+            return [danger.ran_script(f"{tasks.TOOL[kind]} {task}".strip(), *bad_task)]
     from . import skillscan
 
     hides = skillscan.ran_by(cmd, cwd if isinstance(cwd, str) else None) if cmd else None
