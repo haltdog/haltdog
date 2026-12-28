@@ -577,7 +577,41 @@ async def office_view(request: Request) -> dict[str, Any]:
     """The agent office: each agent's desk on its machine, and what it is doing now."""
     out = await office(wd_of(request))
     out["coverage"] = _coverage(request)
+    await wd_of(request).finder.look_here()
+    out["found"] = wd_of(request).finder.view()
     return out
+
+
+@router.get("/computers")
+async def computers(request: Request) -> dict[str, Any]:
+    """The AI agents running on this computer (here), and the computers found on the local network (--lan): the work
+    computers, whether their agents go through this Haltdog, and the other devices."""
+    await wd_of(request).finder.look_here()
+    return wd_of(request).finder.view()
+
+
+@router.post("/computers/look")
+async def look_for_computers(request: Request) -> dict[str, Any]:
+    """Look round the local network now, instead of waiting for the next half hour (10 to 20 seconds)."""
+    finder = wd_of(request).finder
+    if not finder.on:
+        raise HTTPException(400, f"This {brand.NAME} does not look for computers: it needs --lan and find_computers on.")
+    await finder.look()
+    return finder.view()
+
+
+class ComputerIn(BaseModel):
+    mark: str = ""  # work | other | "" (what the look says)
+
+
+@router.put("/computers/{key}")
+async def mark_computer(key: str, body: ComputerIn, request: Request) -> dict[str, Any]:
+    """Say that a found device is a work computer (work), is not (other), or leave it to Haltdog (empty)."""
+    if body.mark not in ("", "work", "other"):
+        raise HTTPException(400, "mark must be work, other or empty")
+    if not await wd_of(request).finder.mark(key, body.mark):
+        raise HTTPException(404, "no such computer")
+    return {"ok": True}
 
 
 ACTIVE_S = 3600  # a computer that called within the hour counts as active

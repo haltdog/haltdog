@@ -15,7 +15,7 @@ SECTIONS = [
     ("Alerts", ("alerts",)),
     ("Reports, audit and export", ("reports", "audit", "export")),
     ("Agents on this computer", ("connections", "coverage", "selfcheck")),
-    ("Other computers", ("lan", "machines", "invites", "hello", "join")),
+    ("Other computers", ("lan", "computers", "machines", "invites", "hello", "join")),
     ("Updates, Pro and the demo", ("updates", "pro", "addons", "demo")),
 ]
 COLORS = {"GET": "blue", "POST": "green", "PUT": "orange", "DELETE": "red"}

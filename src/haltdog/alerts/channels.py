@@ -90,13 +90,15 @@ class Alert:
             "approval": f"✋ {brand.NAME} needs your OK",
             "refused": f"🔒 {brand.NAME} kept personal data from a model",
             "machine": "🖥 A new machine is using your agents' guard",
+            "computers": "🖥 Computers found on your network",
             "selfcheck": f"🩺 {brand.NAME}'s self-check found a problem",
             "weekly": f"📊 {brand.NAME} weekly agent health",
         }.get(self.kind, brand.NAME)
 
     def as_dict(self) -> dict[str, Any]:
         return {
-            "event": {"machine": "machine.new", "selfcheck": "selfcheck.problem",
+            "event": {"machine": "machine.new", "computers": "computers.found",
+                      "selfcheck": "selfcheck.problem",
                       "weekly": "report.weekly"}.get(self.kind, f"signal.{self.kind}"),
             "agent": self.agent,
             "signal": self.label,
@@ -173,6 +175,12 @@ class TelegramChannel:
         if alert.kind == "machine":
             lines = [f"<b>{e(alert.title)}</b>", "", e(alert.summary), f"First agent: <b>{e(alert.agent)}</b>", "",
                      "It works as usual. If you do not know this machine, block it in the agent office."]
+            if alert.dashboard_url.startswith("https://"):
+                lines.append(f'<a href="{e(alert.dashboard_url)}">Open the agent office</a>')
+            return "\n".join(lines), None
+        if alert.kind == "computers":
+            lines = [f"<b>{e(alert.title)}</b>", "", e(alert.summary), "",
+                     "Nothing was changed on them. The agent office has the line that connects each one."]
             if alert.dashboard_url.startswith("https://"):
                 lines.append(f'<a href="{e(alert.dashboard_url)}">Open the agent office</a>')
             return "\n".join(lines), None

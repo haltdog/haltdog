@@ -27,6 +27,7 @@ import httpx
 
 from . import brand, net, pricing
 from .redact import redact, remember as remember_secret
+from . import network
 from .activity import Activities, describe
 from .alerts.channels import Alert, TelegramChannel, WebhookChannel
 from .config import LIMITS, Settings, check_limit
@@ -72,7 +73,7 @@ SETTING_KEYS = {
     "webhook_url", "webhook_secret", "public_url", "offline", "retention_days", "global_pause", "language", "currency",
     "aud_per_usd", "approval_wait_s", "project_daily_budget_usd", "customer_daily_budget_usd", "global_daily_budget_usd", "project_budgets", "guarded_tools", "private_folders_ok",
     "allowed_domains", "personal_id_action", "personal_id_media", "allowed_agents", "allowed_projects", "alert_timeout_min",
-    "share_hide_words", "weekly_report", "auto_connect", "timezone", "upstream_breaker", "breaker_failures", "fallback_models",
+    "share_hide_words", "weekly_report", "auto_connect", "find_computers", "timezone", "upstream_breaker", "breaker_failures", "fallback_models",
 }
 
 
@@ -309,6 +310,7 @@ class Watchdog:
         self.cost_today_customer: dict[tuple[str, str], float] = {}  # (agent, hashed end user) -> US$ today
         self.selfcheck_home: Path | None = None  # whose agent settings to check (tests set it)
         self._checker: asyncio.Task | None = None
+        self.finder = network.Finder(self)  # work computers on the local network (--lan)
         self._subscribers: set[asyncio.Queue] = set()
         self.stopping = False  # Haltdog is shutting down: live streams end
         self._alert_times: deque = deque(maxlen=60)
@@ -426,6 +428,7 @@ class Watchdog:
         self._janitor = asyncio.create_task(self._retention_loop())
         self._checker = asyncio.create_task(self._selfcheck_loop())
         self._weekly = asyncio.create_task(self._weekly_loop())
+        self.finder.start()
         self._hook_reader = asyncio.create_task(self._hook_shadow_loop())
 
     async def stop(self) -> None:
@@ -436,6 +439,7 @@ class Watchdog:
         if self._checker:
             self._checker.cancel()
             await asyncio.gather(self._checker, return_exceptions=True)
+        await self.finder.stop()
         if getattr(self, "_weekly", None):
             self._weekly.cancel()
             await asyncio.gather(self._weekly, return_exceptions=True)
@@ -602,6 +606,9 @@ class Watchdog:
                     if isinstance(m, dict) and k != "local":
                         self.machines[k] = {**self._machine_row(k, m.get("name") or k, m.get("ip") or "", False),
                                             **{f: m[f] for f in ("status", "first_seen_ms", "last_seen_ms") if f in m}}
+                continue
+            if key == network.SETTING:
+                self.finder.load(value)
                 continue
             if key == "instructions":
                 self._load_instructions(value)

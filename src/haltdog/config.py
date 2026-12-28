@@ -92,6 +92,9 @@ class Settings(BaseModel):
     timezone: str = ""
     # connect an agent tool installed after `haltdog setup`, and models added to one, without being asked
     auto_connect: bool = True
+    # with --lan: look every half hour which computers are on the local network and show those that work with agents
+    # or could, also when nobody ran anything on them (network.py)
+    find_computers: bool = True
     weekly_report: bool = True  # Mondays from 09:00 local time: last week's agent health to the alert channels
     # X09 (personal IDs, opt-in): "refuse" the call, or "replace" each ID with a placeholder such as [TFN_1]
     # before it is sent and put the real value back in the answer. The table stays in memory only.

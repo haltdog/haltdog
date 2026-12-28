@@ -868,8 +868,61 @@
     else if (e.key === "-") office3d.zoom(1 / 1.3);
     else if (e.key === "0") office3d.reset();
   });
+  // Computers found on the local network (network.py): the work computers, and whether their agents come through here.
+  let netShown = "", netOpen = false, netJumped = false;
+  function netCard(f) {
+    if (!f) return "";
+    const from = (r) => [r.name || r.machine ? `<span class="mono">${esc(r.ip)}</span>` : "", r.system || r.what ? `<span>${esc(r.system || r.what)}</span>` : "", r.tools.length ? `<span translate="no">${esc(r.tools.join(", "))}</span>` : ""].filter(Boolean).join(" · ");
+    const name = (r) => `<b translate="no">${esc(r.machine || r.name || r.ip)}</b>`;
+    const state = (r) => r.through ? status("green", "Connected") : r.tools.includes(window.HD.brand) ? status("green", "Has its own Haltdog") : status(r.kind === "agents" ? "orange" : "blue", "Not connected");
+    const work = f.work.map((r) => `<div class="quiet-row">${icon("grid")}<span class="grow">${name(r)} ${state(r)}<br><span class="sub">${from(r)}</span></span>${r.through ? "" : `<button class="btn sm primary" type="button" data-netjoin="${esc(r.name || r.ip)}">Connect</button><button class="link-btn" type="button" data-netmark="other" data-key="${esc(r.key)}">Not a work computer</button>`}</div>`).join("");
+    const others = f.other.length ? `<details id="net-other"><summary><span class="t"><b>Other devices</b><small>${num(f.other.length)} that Haltdog did not take for a work computer: phones, printers, TVs, the router</small></span>${icon("chevron", "chev")}</summary><div class="acc-body">${f.other.map((r) => `<div class="quiet-row"><span class="grow">${name(r)}<br><span class="sub">${from(r)}</span></span><button class="link-btn" type="button" data-netmark="work" data-key="${esc(r.key)}">It is a work computer</button></div>`).join("")}</div></details>` : "";
+    const here = `<div class="quiet-row">${icon("office")}<span class="grow"><b>This computer</b> ${f.here.agents ? status("green", `${plural(f.here.agents, "AI agent")} running`) : status("grey", "No AI agent running")}<br><span class="sub" translate="no">${esc(f.here.tools.map((t) => t.count > 1 ? `${t.name} × ${t.count}` : t.name).join(" · "))}</span></span></div>`;
+    const note = !f.lan ? "To see the other computers on your network too, run npx haltdog setup --lan here once." : !f.on ? "Haltdog is not looking for computers now." : f.mac_permission ? "This Mac keeps Haltdog from seeing the network. Allow it in System Settings > Privacy & Security > Local Network, then look again."
+      : f.error ? "The last look failed. Haltdog tries again within half an hour." : f.work.length ? "" : f.at_ms ? "No other work computer found on your network yet." : "Haltdog looks round your network soon after it starts.";
+    return `<section id="computers"><div class="section-head machine-head"><h2>${icon("grid")} <span>Work computers</span></h2><span class="aside">${f.at_ms ? ago(f.at_ms) : ""}</span>${f.on ? `<button class="btn sm" type="button" id="net-look"${f.looking ? " disabled" : ""}>${f.looking ? "Looking…" : "Look now"}</button>` : ""}</div>
+      <div class="acc">${here}${note ? `<div class="quiet-row"><span class="grow muted">${esc(note)}</span></div>` : ""}${work}${others}
+      ${!f.lan ? "" : `<div class="field-row" style="margin:0 22px"><div class="t"><b>Find computers by itself</b><small>Every half hour Haltdog looks which computers are on your local network. Nothing on them is changed and nothing leaves your network.</small></div><label class="switch"><input type="checkbox" role="switch" id="net-on" aria-label="Find computers by itself"${f.on ? " checked" : ""}><span class="track"></span></label></div>`}</div></section>`;
+  }
+  function drawNet(f) {
+    let el = $("#of-net");
+    if (!el) { root.insertAdjacentHTML("beforeend", `<div id="of-net"></div>`); el = $("#of-net"); netShown = ""; }
+    const html = netCard(f);
+    if (html === netShown) return;
+    el.innerHTML = html;
+    netShown = html;
+    const other = $("#net-other");
+    if (other) { other.open = netOpen; other.ontoggle = () => { if (other.isConnected) netOpen = other.open; }; }
+    if (!netJumped && location.hash === "#computers" && $("#computers")) $("#computers").scrollIntoView();
+    netJumped = true;
+    if ($("#net-look")) $("#net-look").onclick = async (e) => {
+      e.target.disabled = true; e.target.textContent = "Looking…";
+      try { const got = await api("/computers/look", { body: {} }); toast(`Found ${plural(got.work.length, "work computer")}.`); } catch (err) { toast(err.message); }
+      netShown = " "; render(true);
+    };
+    if ($("#net-on")) $("#net-on").onchange = async (e) => {
+      try { await api("/settings", { method: "PUT", body: { find_computers: e.target.checked } }); toast(e.target.checked ? "Haltdog looks for computers by itself." : "Haltdog no longer looks for computers."); } catch (err) { toast(err.message); }
+      netShown = " "; render(true);
+    };
+    $$("[data-netmark]", el).forEach((b) => b.onclick = async () => {
+      try { await api(`/computers/${encodeURIComponent(b.dataset.key)}`, { method: "PUT", body: { mark: b.dataset.netmark } }); toast("Saved."); } catch (err) { toast(err.message); }
+      render(true);
+    });
+    $$("[data-netjoin]", el).forEach((b) => b.onclick = async () => {
+      b.disabled = true;
+      try {
+        const lan = await api("/lan"), inv = await api("/invites", { body: { label: b.dataset.netjoin, seats: 1, days: 2 } });
+        const line = ["npx -y haltdog join", lan.addresses[0], "--invite", inv.code].filter(Boolean).join(" ");
+        infoBox("Connect this computer", "Run this line once in a terminal on that computer. It finds the agents there and connects them, with nothing else to type. The code in it works for one computer, for two days.", `<div class="wrap-code">${codeBlock("Terminal", line)}</div>`);
+      } catch (err) { toast(err.message); }
+      b.disabled = false;
+    });
+  }
   PAGES.office = async () => {
     const d = await api("/office");
+    try { await officePage(d); } finally { if (view === "office") drawNet(d.found); }
+  };
+  const officePage = async (d) => {
     const in3d = officeMode() === "3d" && await officeStage();
     if (!in3d && office3d) officeEnd();
     root.closest(".content").classList.toggle("wide", in3d);

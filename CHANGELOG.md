@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Haltdog finds the computers on your network by itself.** On a hub started with `--lan` it looks every half hour which
+  Macs, PCs and servers are there, what they are called and which AI tools answer on them (Ollama, LM Studio, OpenClaw,
+  Open WebUI, a model server), and tells a computer whose agents go through Haltdog from one whose agents don't. They are
+  in the Agent office under "Work computers", with a notice the first time. **Connect** gives one line to run
+  there, with the hub's address and a code for one computer in it. No password is tried, nothing on another device is
+  changed and nothing leaves the network; `find_computers: false` or the switch there turns it off. New in the API:
+  `GET /api/v1/computers`, `POST /api/v1/computers/look`, `PUT /api/v1/computers/{key}`.
+- **How many AI agents run on this computer now**, in the same place, with or without `--lan`: an app counts once however
+  many windows and helper processes it has, a command line agent once for each session.
+
 ## 0.5.2 (2026-12-28)
 
 ### Security

@@ -713,3 +713,6 @@ h3.sub { font-size: 14px; margin: 18px 0 6px; }
 .api .acc summary .pill { min-width: 66px; justify-content: center; }
 .api .acc summary .t b { font-size: 14px; overflow-wrap: anywhere; }
 .api .kv td { overflow-wrap: anywhere; }
+#computers .grow { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 640px) { #computers .quiet-row { flex-wrap: wrap; } #computers .quiet-row .grow { flex-basis: calc(100% - 40px); } }
+.wrap-code { flex-basis: 100%; min-width: 0; text-align: left; } .wrap-code pre { white-space: pre-wrap; overflow-wrap: anywhere; }
