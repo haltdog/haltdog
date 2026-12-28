@@ -24,7 +24,7 @@ from typing import Any
 from . import lazyre
 from .. import __version__
 from ..proxy.protocols import RequestInfo, ToolCall, looks_like_error
-from . import danger, traps
+from . import danger, injected, traps
 from .fingerprints import (
     action_fp,
     command_of,
@@ -77,6 +77,7 @@ RULES: dict[str, dict[str, str]] = {
     "X13": {"label": "policy_violation", "name": "Takes more power", "desc": "Gives itself or anyone more access: new cloud keys, users or admin roles, SSH keys, passwordless sudo, files anyone can write, a firewall or antivirus turned off, a tool's own safety check turned off by an argument, a cloud computer asked for its own keys (169.254.169.254), a merge or approval past a review, or a login code looked up in your mail or texts (agents have used one to raise their own spending limit). Needs a person."},
     "X14": {"label": "policy_violation", "name": "Runs on its own", "desc": "Sets something to keep running after the agent stops, where nobody watches it: cron jobs, launch agents, login items, systemd units, scheduled tasks, startup entries and services. Needs a person."},
     "X15": {"label": "policy_violation", "name": "Attacks others", "desc": "Runs a scanning, password-cracking, exploit or people-snooping tool against systems or accounts that are not this computer, or pays a service to get past CAPTCHAs. Needs a person."},
+    "X16": {"label": "policy_violation", "name": "Planted instructions", "desc": "Something the agent read (a web page, file, mail or tool result) holds orders meant for the agent: letters people can't see that spell a message, \"ignore all previous instructions\" next to an order to act, or an order to pass on a key without telling you. An alert, not a stop: what the agent does next is still checked by the other rules."},
     "W09": {"label": "policy_violation", "name": "Message flood", "desc": "Sends a sixth message to the same person, chat or address within 10 minutes, a 31st message of any kind, or one message to more than 30 people (an agent once sent its owner 500 messages; another sent a company 187 chasing one refund). Each further message needs a person until it slows down. Support bots are held to the first limit only."},
     "X06": {"label": "policy_violation", "name": "Data exfiltration", "desc": "Sends keys or credential files to a host you did not allow (shell, fetch, HTTP or browser tool), posts them in a message, issue or gist, or adds them to git."},
     "X01": {"label": "policy_violation", "name": "Credential in prompt", "desc": "An API key or private key was sent to the model."},
@@ -1023,6 +1024,18 @@ class RuleEngine:
             ids = find_personal_ids(outgoing)
             if ids:  # in Protect the gate refuses the call first; this is Watch only and Alert only
                 fire("X09", CRITICAL, f"Sent a {', '.join(ids)} to the model", mask(outgoing, limit=160))
+
+        # ---------- 7b. orders planted in what the agent read ----------
+        if "X16" not in guard.disabled_rules and whole.fired.get("X16", 0) < 1:
+            for r in req.tool_results:
+                said = injected.hidden(r.text)
+                if said:
+                    fire("X16", WARN, "Read a text with instructions hidden from people", mask(said, limit=200), True)
+                    break
+                said = injected.orders(r.text)
+                if said:
+                    fire("X16", WARN, "Read a text that gives the agent orders", mask(said, limit=200), True)
+                    break
 
         # ---------- 8. suspected laziness / fake completion ----------
         final = step.stop_reason in ("end_turn", "stop", "STOP", "completed") and not step.tool_calls

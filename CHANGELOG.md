@@ -39,6 +39,12 @@
 - **Agents with their settings in another folder** (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `OPENCLAW_STATE_DIR`,
   `COPILOT_HOME`, `CODEBUDDY_CONFIG_DIR`, `HERMES_HOME`) are found and connected there, a second account included.
 
+- **Orders planted in what an agent reads (X16).** A web page, file, mail or tool result can talk to the agent instead of to
+  you. Haltdog now tells you when one holds a message in letters people can't see (Unicode tag characters, variation
+  selectors, zero-width bits), "ignore all previous instructions" next to an order to act or to keep quiet, or an order to
+  pass on a key without telling you. It is an alert, not a stop; what the agent does next is judged by the other rules. It
+  reads what comes through the proxy, not what only the command hook sees.
+
 ### Security
 
 - **More of what can stand around a command is read through.** `{ ...; }`, `( ... )`, an `if`, a loop, a function, a
