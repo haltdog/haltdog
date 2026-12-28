@@ -829,6 +829,7 @@ window.HDI18n.add({
   "Deletes {t} for good (`{x}`)": "永久删除整个{t}（`{x}`）",
   "Makes something public with the `{x}` tool": "用 `{x}` 工具把内容公开",
   "Posts {l} to GitHub": "把{l}贴到 GitHub",
+  "Sends the login cookies of the page to {x}": "把页面的登录 Cookie 发送到 {x}",
   "Downloads code and runs it unseen": "下载代码并直接执行，没有人看过",
   "Decodes hidden code and runs it": "解开隐藏的代码并执行",
   "Drops every table in the database": "删除数据库内的所有数据表",

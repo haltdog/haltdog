@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from . import code as code_run
-from . import deletes, homedirs, overreach, private, traps, wrappers
+from . import deletes, homedirs, overreach, private, saysonly, structured, traps, wrappers
 from .fingerprints import command_of, parse_args
 from .mask import SECRET_PATTERNS, plain
 
@@ -2306,6 +2306,15 @@ def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = 
     """``private_ok``: the private folders agents may read (Settings), ``*`` for all of them. What a call does with a
     key (sends it away, deletes it) is told before the fact that it reads one (X11)."""
     found = _all_findings(name, args, allowed_domains=allowed_domains, private_ok=private_ok)
+    kind = saysonly.kind(name, given := _parsed(args)) if found else ""
+    if kind:  # a to-do list, an issue, a web search: its words are read, not run
+        keep = {"X06", "X12"} | ({"X13"} if kind == "searches" else set())
+        by_itself = _all_findings(name, saysonly.without_words(given), allowed_domains=allowed_domains, private_ok=private_ok)
+        found = [f for f in found if f.rule_id in keep] + [f for f in by_itself if f.rule_id not in keep]
+        if not any(f.rule_id == "X06" for f in found):  # another finding may have ended the reading before the leak
+            leak = _check_tool_call(name, args, allowed_domains=allowed_domains, private_ok=private_ok)
+            found += [f for f in leak if f.rule_id == "X06"]
+        return sorted(found, key=lambda f: f.rule_id == "X11")
     if any(f.rule_id != "X06" for f in found):
         cmd = command_of(name, args) or ""
         cmd = cmd if _CODE_TOOL.search(name or "") else wrappers.bare(cmd)
@@ -2318,8 +2327,13 @@ def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = 
     return sorted(found, key=lambda f: f.rule_id == "X11")
 
 
-_CODE_TOOL = re.compile(r"(?i)python|javascript|node|jupyter|notebook|ipython|repl|(?:run|exec\w*|eval\w*)_?-?(?:code|script|cell)|code_?(?:exec|run|interp)|^code$")
+_CODE_TOOL = re.compile(r"(?i)python|(?:browser|page|puppeteer)_eval|javascript|node|jupyter|notebook|ipython|repl|(?:run|exec\w*|eval\w*)_?-?(?:code|script|cell)|code_?(?:exec|run|interp)|^code$")
 _MAX_INSIDE = 40  # texts read out of one command, however they are nested
+
+
+def _page_code(args: Any) -> str:
+    """The JavaScript a browser tool runs in a page: ``browser_evaluate(function="() => ...")``."""
+    return next((args[k] for k in ("function", "expression", "javascript", "js", "text") if isinstance(args.get(k), str)), "") if isinstance(args, dict) else ""
 
 
 def _all_findings(name: str, args: Any, *, allowed_domains: set[str] | None = None,
@@ -2329,7 +2343,7 @@ def _all_findings(name: str, args: Any, *, allowed_domains: set[str] | None = No
         return [edited] if edited else []
     cmd = command_of(name, args)
     simple = wrappers.bare(cmd) if cmd else ""
-    code = cmd if cmd and _CODE_TOOL.search(name or "") else ""  # as written: `if` and `for` mean something else there
+    code = cmd or _page_code(args) if _CODE_TOOL.search(name or "") else ""  # as written: `if` and `for` mean something else there
     if simple != cmd:  # `timeout 30 ...`, `bash -lc '...'`: read what is run, not the words around it
         where = {k: args[k] for k in ("workdir", "cwd", "working_directory") if k in args} if isinstance(args, dict) else {}
         args = {**where, "command": simple}
@@ -2337,6 +2351,17 @@ def _all_findings(name: str, args: Any, *, allowed_domains: set[str] | None = No
     if found:
         return found
     seen = set() if seen is None else seen
+    given = _parsed(args)
+    whole = structured.command(name, given)  # `git_push(force=True)`, `run(program="rm", args=[...])`
+    calls = ([("Bash", {"command": whole})] if whole else []) + structured.nested(given)
+    for other, its in calls:  # a call in pieces, or several in one
+        key = f"{other} {its}"
+        if key in seen or len(seen) >= _MAX_INSIDE or sum(map(len, seen)) > 200_000:
+            continue
+        seen.add(key)
+        found = _all_findings(other, its, allowed_domains=allowed_domains, private_ok=private_ok, seen=seen)
+        if found:
+            return found
     inner = wrappers.inside(simple)
     if code:  # a tool that runs Python or JavaScript, not a shell
         inner += [t for t in wrappers.called(simple) if t not in inner][:20]
@@ -2386,7 +2411,7 @@ def _code_findings(text: str, *, allowed_domains: set[str] | None = None, privat
                  if not kinds or f.category in kinds]
         if found:
             return [Finding(f.rule_id, f.category, f.summary, text[:300], f.ask) for f in found]
-    return [Finding("X04", category, why[0].upper() + why[1:], text[:300], ask=ask) for category, why, ask in code_run.dangers(text)
+    return [Finding("X06" if category == "exfiltration" else "X04", category, why[0].upper() + why[1:], text[:300], ask=ask) for category, why, ask in code_run.dangers(text)
             if not kinds or category in kinds][:1]
 
 
@@ -2532,6 +2557,9 @@ def _check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None =
         kinds = _secret_kinds(flat)
         if kinds:
             add("X06", "exfiltration", f"Posts {_key_names(kinds)} with `{name}`", flat)
+
+    if not any(f.category == "exfiltration" for f in found) and private.file_sent(name, _parsed(args)):
+        add("X06", "exfiltration", f"Posts a credentials file with `{name}`", flat)
 
     committed = _git_adds_secret(cmd)
     if committed:

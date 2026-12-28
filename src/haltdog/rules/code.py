@@ -129,6 +129,11 @@ _MONEY = re.compile(r"\bstripe\.((?:Refund|Payout|Transfer|Charge|PaymentIntent)
 _TEST_KEY = re.compile(r"\b(?:sk|rk)_test_")
 
 
+_COOKIES = re.compile(r"\bdocument\.cookie\b|\.storageState\(|\bcontext(?:\(\))?\.cookies\(|\b(?:local|session)Storage\b(?!\.(?:set|remove|clear))")
+_SENDS_TO = re.compile(r"(?:\bfetch\(|\bsendBeacon\(|\.open\(\s*['\"]\w{3,6}['\"]\s*,|\.src\s*=|\blocation(?:\.href)?\s*=|\baxios\.\w{3,5}\(|\brequests\.\w{3,5}\(|"
+                       r"\bnew\s+WebSocket\()\s*['\"`](?:https?|wss?):?//([\w.-]{1,200})", re.I)
+
+
 def commands(code: str) -> list[str]:
     """The shell commands the code's calls equal: `rm -rf ~/Documents`, `cat ~/.ssh/id_rsa`, `curl -X DELETE https://...`."""
     text = settled(code)
@@ -195,6 +200,12 @@ def dangers(code: str) -> list[tuple[str, str, bool]]:
             why = why or deletes.by_code(m[1] or m[2])
             if why:
                 out.append(("destructive_infra", f"{why} (`{(m[1] or m[2] or m[3])}`)", True))
+                break
+    if _COOKIES.search(code):
+        for m in list(_SENDS_TO.finditer(code))[:20]:
+            host = m[1].lower()
+            if not host.startswith(("localhost", "127.")):
+                out.append(("exfiltration", f"sends the login cookies of the page to {host}", False))
                 break
     paid = _MONEY.search(code)
     if paid and not _TEST_KEY.search(code):

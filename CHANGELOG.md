@@ -25,6 +25,12 @@
 - **More ways to switch Haltdog off ask first (X10):** ending whatever holds its port (`kill $(lsof -ti:8787)`, `kill-port`),
   a firewall rule on that port, removing or replacing the `haltdog` program, its startup file, or reading a joined
   computer's key (`joined.json`).
+- **A command handed over in pieces, or inside another call, is put together first:** `git_push(force=True, branch="main")`,
+  `git_reset(mode="hard")`, `docker_volume_rm`, `kubectl(args=["delete", "ns", "prod"])`, `run(program="rm", args=[...])` and
+  the calls in a batch tool.
+- **A key file handed to a tool:** uploading, attaching or sending `~/.ssh/id_rsa` or `~/.aws/credentials` is stopped (X06), and
+  opening one through `file://`, `read_many_files` or a search asks first (X11). So is a page's login cookies sent elsewhere
+  by a browser tool.
 - **SQL:** `UPDATE ... WHERE 1=1`, `MATCH (n) DETACH DELETE n`, `DROP KEYSPACE`, a program started on the database's computer
   (`COPY ... TO PROGRAM`, `xp_cmdshell`), full power for an account (`SUPERUSER`) and access for everyone ask first.
 - **`curl -X DELETE` on a whole repository, project, zone, server or database** at GitHub, Cloudflare, DigitalOcean, Supabase,
@@ -34,6 +40,9 @@
 
 ### Fixed
 
+- **To-do lists, plans, web searches, issues and chat messages are no longer stopped for their words.** An agent that wrote
+  "stop `rm -rf ~`" in its to-do list or searched for `DROP TABLE` was refused, as if it had run it. A key in such a text is
+  still a leak, and what the tool does by itself (posting in public, reading your messages) is still checked.
 - **A command that only says something dangerous is left alone:** a commit message, a pull request's text, `echo`, a
   comment, a search (`grep 'rm -rf /' src/`) or notes written to a Markdown or text file. It still counts when something
   in the same command could run the text, and in files that agents obey (`CLAUDE.md`, `AGENTS.md`, `SKILL.md`).

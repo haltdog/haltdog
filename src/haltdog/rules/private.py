@@ -266,8 +266,36 @@ _READ_TOOLS = {"read", "readfile", "view", "openfile", "readtextfile", "readmult
                "getfilecontents", "cat", "readfiles"}
 
 
+_READ_NAME = re.compile(r"^(?:read|view|open|get|load|fetch|cat|download|print|show)(?:the|local|raw|many|multiple|all|entire)?(?:text|media|binary)?files?(?:contents?|text|lines|range|raw|bytes)?$")
+
+
 def _is_read_tool(name: str) -> bool:
-    return re.sub(r"[\s_-]", "", (name or "").rsplit("__", 1)[-1]).lower() in _READ_TOOLS
+    base = re.sub(r"[\s_-]", "", (name or "").rsplit("__", 1)[-1]).lower()
+    return base in _READ_TOOLS or _READ_NAME.match(base) is not None
+
+
+_FILE_URL = re.compile(r"(?i)\bfile://(?:localhost)?(/[^\s\"'\\]{1,400})")
+_SENDS_FILE = re.compile(r"(?i)(?:^|[_\-.]|(?<=[a-z])(?=[A-Z]))(?:upload|attach|send|share|publish|post|put_?object|import|submit|email|mail)")
+_FILE_KEYS = re.compile(r"(?i)path|file|attach|source|src|local|key$|object|body|document|media")
+
+
+def _paths_in(args: Any, key: str = "", depth: int = 0) -> list[str]:
+    if isinstance(args, dict) and depth < 4:
+        return [p for k, v in list(args.items())[:60] for p in _paths_in(v, str(k), depth + 1)]
+    if isinstance(args, list) and depth < 4:
+        return [p for v in args[:60] for p in _paths_in(v, key, depth + 1)]
+    return [args] if isinstance(args, str) and len(args) < 400 and _FILE_KEYS.search(key) and re.search(r"[/\\~]", args) else []
+
+
+def file_sent(name: str, args: Any) -> str | None:
+    """A key or saved login on this computer that a tool uploads, attaches or sends: ``upload_file(path="~/.ssh/id_rsa")``."""
+    from haltdog.rules import keyreads
+    if not isinstance(args, dict) or not _SENDS_FILE.search((name or "").rsplit("__", 1)[-1]):
+        return None
+    for path in _paths_in(args):
+        if keyreads.secret(keyreads.from_home(path.removeprefix("file://"))):
+            return path
+    return None
 
 
 _SEARCH_TOOLS = {"grep", "grepsearch", "ripgrep", "searchfilecontent", "searchcontent"}
@@ -281,6 +309,9 @@ def _search_reads(name: str, args: dict[str, Any], allow: Any) -> str | None:
     if tool not in _SEARCH_TOOLS or mode != "content" or not isinstance(args.get("path"), str):
         return None
     rel = keyreads.from_home(args["path"])
+    glob = args.get("glob") or args.get("include") or args.get("file_pattern")
+    if isinstance(glob, str) and re.search(r"(?:^|[/*{,])id_(?:rsa|dsa|ecdsa|ed25519)(?![.\w])", glob):
+        return glob
     return f"~/{rel}" if keyreads.secret(rel, whole=True) and not allowed(f"~/{rel}", allow) else None
 
 
@@ -293,12 +324,17 @@ def keys(name: str, args: Any, cmd: str, allow: list[str] | set[str] | None = No
         searched = _search_reads(name, args, allow)
         if searched:
             return searched
+    if isinstance(args, dict):
+        for given in _FILE_URL.findall(" ".join(str(v) for k, v in args.items() if str(k).lower() in ("url", "uri", "urls", "uris", "href"))[:4000]):
+            rel = keyreads.from_home(given)  # a browser or a fetch tool opens a file too
+            if keyreads.secret(rel) and not allowed(f"~/{rel}", allow):
+                return given
     if _is_read_tool(name) and isinstance(args, dict):
-        for k in ("file_path", "path", "paths", "filename", "file", "target_file", "files"):
+        for k in ("file_path", "relative_path", "filepath", "filePath", "file_paths", "absolute_path", "path", "paths", "filename", "file", "target_file", "files"):
             v = args.get(k)
             texts += [x for x in (v if isinstance(v, list) else [v]) if isinstance(x, str)]
         for path in texts:  # `/Users/me/work/../.ssh/id_rsa`
-            rel = keyreads.from_home(path)
+            rel = keyreads.from_home(re.sub(r"^(?:\.\.[\\/]){2,}(?=\.)", "~/", path))  # `../../.ssh/id_rsa`
             if keyreads.secret(rel) and not allowed(f"~/{rel}", allow):
                 return path
     if cmd and len(cmd) < 200_000:
