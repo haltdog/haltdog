@@ -3,7 +3,7 @@ import test, { afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { createHmac, webcrypto } from "node:crypto";
 import { verifyLicense, GRACE_DAYS, ONE_TIME_DAYS } from "../functions/api/pro.js";
-import { orderFromStripe, stripePrices, verifyStripeSignature } from "../functions/api/stripe.js";
+import { CHECKOUTS_PER_MINUTE, orderFromStripe, stripePrices, tooManyCheckouts, verifyStripeSignature } from "../functions/api/stripe.js";
 import worker from "../_worker.js";
 
 const SECRET = "whsec_test_secret";
@@ -207,4 +207,76 @@ test("the live prices are three different ones", () => {
   const ids = Object.values(stripePrices({}));
   assert.equal(new Set(ids).size, 3);
   for (const id of ids) assert.match(id, /^price_[A-Za-z0-9]{14,}$/);
+});
+
+const refund = (extra = {}, id = "evt_refund1", created = Math.floor(Date.now() / 1000)) => ({ id, type: "charge.refunded", created,
+  data: { object: { id: "ch_1", object: "charge", customer: "cus_1", refunded: true, ...extra } } });
+
+test("a full refund ends the key and gives the founder seat back, once", async () => {
+  for (const [price, extra] of [["price_fm", { subscription: "sub_1" }], ["price_fy", {}]]) {
+    const { kv, env, mail } = await setup();
+    assert.equal((await deliver(paid(price, extra), env)).status, 200);
+    const key = await kv.get(`lic:${CS}`);
+    await kv.put("pro-wheel-name", "haltdog_pro-0.1.0-py3-none-any.whl");
+    await kv.put("pro-wheel", Buffer.from("wheel").toString("base64"));
+    await kv.put("founder_count", "7");
+    assert.equal((await post("/api/pro/download", { key }, env)).status, 200);
+    assert.deepEqual(await (await deliver(refund(), env)).json(), { ok: true, type: "charge.refunded", ended: true, seat: true });
+    assert.equal(await kv.get("founder_count"), "6");
+    const no = await post("/api/pro/download", { key }, env);
+    assert.equal(no.status, 403);
+    assert.match((await no.json()).error, /refunded/);
+    assert.equal((await post("/api/pro/renew", { key }, env)).status, 403);
+    assert.equal((await post("/api/pro/key", { txn: CS, nonce: NONCE }, env)).status, 403);
+    const sent = mail.length;
+    assert.equal((await post("/api/pro/resend", { txn: CS, email: "buyer@example.com" }, env)).status, 200);
+    assert.equal(mail.length, sent);
+    assert.equal((await (await deliver(refund({}, "evt_refund2"), env)).json()).seat, false);
+    assert.equal(await kv.get("founder_count"), "6");
+  }
+});
+
+test("a part refund, a stranger's refund and a forged refund change nothing", async () => {
+  const { kv, env } = await setup();
+  await deliver(paid("price_fm", { subscription: "sub_1" }), env);
+  const key = await kv.get(`lic:${CS}`);
+  assert.equal((await (await deliver(refund({ refunded: false, amount_refunded: 100 }), env)).json()).ignored, true);
+  assert.equal((await (await deliver(refund({ customer: "cus_other" }), env)).json()).ignored, true);
+  assert.equal((await (await deliver(refund({ customer: null }), env)).json()).ignored, true);
+  assert.equal((await deliver(refund(), env, { secret: "whsec_wrong" })).status, 401);
+  assert.equal(await kv.get("founder_count"), "1");
+  assert.equal((await post("/api/pro/renew", { key }, env)).status, 200);
+});
+
+test("a month paid after a refunded month works again, and keeps its seat", async () => {
+  const { kv, env } = await setup();
+  const now = Math.floor(Date.now() / 1000);
+  await deliver(paid("price_fm", { subscription: "sub_1" }), env);
+  await deliver(renewal("sub_1", "price_fm", now + 30 * DAY), env);
+  const second = await kv.get("lic-sub:sub_1");
+  assert.deepEqual(await (await deliver(refund({}, "evt_r1", now), env)).json(), { ok: true, type: "charge.refunded", ended: true, seat: false });
+  assert.equal((await post("/api/pro/renew", { key: second }, env)).status, 403);
+  // the refund was a month before the next payment
+  const { payload } = await verifyLicense(second, env);
+  await kv.put(`lic-off:${payload.id}`, String(now - 30 * DAY));
+  await deliver(renewal("sub_1", "price_fm", now + 60 * DAY, "in_renewal0002"), env);
+  const r = await post("/api/pro/renew", { key: second }, env);
+  assert.equal(r.status, 200);
+  assert.equal((await r.json()).key, await kv.get("lic-sub:sub_1"));
+});
+
+test("one network can't open checkouts without end", async () => {
+  const { kv, env } = await setup();
+  const calls = fakeStripe();
+  const buy = (ip) => post("/api/checkout", { plan: "proMonthly" }, env, { "cf-connecting-ip": ip });
+  for (let i = 0; i < CHECKOUTS_PER_MINUTE; i++) assert.equal((await buy("203.0.113.5")).status, 200);
+  const no = await buy("203.0.113.5");
+  assert.equal(no.status, 429);
+  assert.match((await no.json()).error, /Wait a minute/);
+  assert.equal((await buy("203.0.113.6")).status, 200);
+  assert.equal(calls.length, CHECKOUTS_PER_MINUTE + 1);
+  assert.equal(kv.m.size, 0); // a flood uses up no KV writes
+  for (let i = 0; i < CHECKOUTS_PER_MINUTE; i++) assert.equal(tooManyCheckouts(`2001:db8:1:2::${i}`, 1000), false);
+  assert.equal(tooManyCheckouts("2001:db8:1:2:9:9:9:9", 1000), true);
+  assert.equal(tooManyCheckouts("2001:db8:1:2:9:9:9:9", 62_000), false);
 });
