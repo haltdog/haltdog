@@ -875,9 +875,14 @@
     const from = (r) => [r.name || r.machine ? `<span class="mono">${esc(r.ip)}</span>` : "", r.system || r.what ? `<span>${esc(r.system || r.what)}</span>` : "", r.tools.length ? `<span translate="no">${esc(r.tools.join(", "))}</span>` : ""].filter(Boolean).join(" · ");
     const name = (r) => `<b translate="no">${esc(r.machine || r.name || r.ip)}</b>`;
     const state = (r) => r.through ? status("green", "Connected") : r.tools.includes(window.HD.brand) ? status("green", "Has its own Haltdog") : status(r.kind === "agents" ? "orange" : "blue", "Not connected");
-    const work = f.work.map((r) => `<div class="quiet-row">${icon("grid")}<span class="grow">${name(r)} ${state(r)}<br><span class="sub">${from(r)}</span></span>${r.through ? "" : `<button class="btn sm primary" type="button" data-netjoin="${esc(r.name || r.ip)}">Connect</button><button class="link-btn" type="button" data-netmark="other" data-key="${esc(r.key)}">Not a work computer</button>`}</div>`).join("");
+    const listOf = (tools) => tools.map((t) => t.count > 1 ? `${t.name} × ${t.count}` : t.name).join(" · ");
+    const count = (n) => n ? status("green", `${plural(n, "AI agent")} running`) : status("grey", "No AI agent running");
+    // what a computer that joined says about itself every ten minutes
+    const said = (r) => !r.said ? "" : r.said.fresh ? `<br>${count(r.said.agents)} <span class="sub" translate="no">${esc(listOf(r.said.tools))}</span>` : `<br><span class="sub"><span>Last word from it:</span> <span>${ago(r.said.at_ms)}</span></span>`;
+    const going = (r) => !r.connecting ? "" : r.connecting.state === "running" ? `<br><span class="sub">Connecting over SSH… this can take a few minutes.</span>` : `<br><span class="sub">${esc(r.connecting.why)}</span>`;
+    const work = f.work.map((r) => `<div class="quiet-row">${icon("grid")}<span class="grow">${name(r)} ${state(r)}<br><span class="sub">${from(r)}</span>${said(r)}${r.through ? "" : going(r)}</span>${r.through || (r.connecting || {}).state === "running" ? "" : `<button class="btn sm primary" type="button" data-netjoin="${esc(r.name || r.ip)}"${r.ssh ? ` data-ssh="${esc(r.key)}"` : ""}>Connect</button><button class="link-btn" type="button" data-netmark="other" data-key="${esc(r.key)}">Not a work computer</button>`}</div>`).join("");
     const others = f.other.length ? `<details id="net-other"><summary><span class="t"><b>Other devices</b><small>${num(f.other.length)} that Haltdog did not take for a work computer: phones, printers, TVs, the router</small></span>${icon("chevron", "chev")}</summary><div class="acc-body">${f.other.map((r) => `<div class="quiet-row"><span class="grow">${name(r)}<br><span class="sub">${from(r)}</span></span><button class="link-btn" type="button" data-netmark="work" data-key="${esc(r.key)}">It is a work computer</button></div>`).join("")}</div></details>` : "";
-    const here = `<div class="quiet-row">${icon("office")}<span class="grow"><b>This computer</b> ${f.here.agents ? status("green", `${plural(f.here.agents, "AI agent")} running`) : status("grey", "No AI agent running")}<br><span class="sub" translate="no">${esc(f.here.tools.map((t) => t.count > 1 ? `${t.name} × ${t.count}` : t.name).join(" · "))}</span></span></div>`;
+    const here = `<div class="quiet-row">${icon("office")}<span class="grow"><b>This computer</b> ${count(f.here.agents)}<br><span class="sub" translate="no">${esc(listOf(f.here.tools))}</span></span></div>`;
     const boxes = (f.here.boxes || []).map((b) => `<div class="quiet-row">${icon("cube")}<span class="grow"><b translate="no">${esc(b.name)}</b> ${b.running ? status("green", "Running") : status("grey", "Off")}<br><span class="sub">${b.kind === "wsl" ? "Linux on Windows (WSL)" : `Docker <span translate="no">${esc(b.image)}</span>`} · <span>Only listed. Haltdog changes nothing in it.</span></span></span></div>`).join("");
     const note = !f.lan ? "To see the other computers on your network too, run npx haltdog setup --lan here once." : !f.on ? "Haltdog is not looking for computers now." : f.mac_permission ? "This Mac keeps Haltdog from seeing the network. Allow it in System Settings > Privacy & Security > Local Network, then look again."
       : f.error ? "The last look failed. Haltdog tries again within half an hour." : f.work.length ? "" : f.at_ms ? "No other work computer found on your network yet." : "Haltdog looks round your network soon after it starts.";
@@ -914,7 +919,12 @@
       try {
         const lan = await api("/lan"), inv = await api("/invites", { body: { label: b.dataset.netjoin, seats: 1, days: 2 } });
         const line = ["npx -y haltdog join", lan.addresses[0], "--invite", inv.code].filter(Boolean).join(" ");
-        infoBox("Connect this computer", "Run this line once in a terminal on that computer. It finds the agents there and connects them, with nothing else to type. The code in it works for one computer, for two days.", `<div class="wrap-code">${codeBlock("Terminal", line)}</div>`);
+        infoBox("Connect this computer", "Run this line once in a terminal on that computer. It finds the agents there and connects them, also those installed later, with nothing else to type. The code in it works for one computer, for two days.", `<div class="wrap-code">${codeBlock("Terminal", line)}</div>${b.dataset.ssh ? `<div class="row" style="margin-top:14px"><button class="btn" type="button" id="net-ssh">Do it for me over SSH</button></div><p class="hint">Works when this computer can already log in there with an SSH key. No password is tried and nothing else is done there.</p>` : ""}`);
+        if ($("#net-ssh")) $("#net-ssh").onclick = async (e) => {
+          e.target.disabled = true;
+          try { await api(`/computers/${encodeURIComponent(b.dataset.ssh)}/connect`, { body: {} }); api(`/invites/${inv.invite.id}`, { method: "DELETE" }).catch(() => {}); toast("Connecting over SSH."); e.target.closest("dialog").close(); } catch (err) { toast(err.message); }
+          netShown = " "; render(true);
+        };
       } catch (err) { toast(err.message); }
       b.disabled = false;
     });

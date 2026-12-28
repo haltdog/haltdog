@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from . import __version__, apikey, auditlog, brand, entitlements, net, pricing, selfcheck
 from .alerts.channels import Alert, TelegramChannel
@@ -291,7 +291,58 @@ async def join(body: JoinIn, request: Request) -> dict[str, Any]:
                                      "Settings > Other computers. Run join again with --password, or with the "
                                      "invite code your team sent you.")
     key = wd.join_machine(client, body.machine, [str(a)[:40] for a in body.agents[:20]])
-    return {"ok": True, "machine": key, "name": this_computer(), "office": f"{wd.dashboard_link()}/office"}
+    own = "" if is_this_computer(client) else await wd.helpers.welcome(client, body.machine)
+    return {"ok": True, "machine": key, **({"key": own} if own else {}), "name": this_computer(), "office": f"{wd.dashboard_link()}/office"}
+
+
+class ToolCountIn(BaseModel):
+    name: str = Field(max_length=80)
+    count: int = Field(ge=0, le=9999)
+
+
+class ReportIn(BaseModel):
+    key: str = Field(max_length=200)
+    agents: int = Field(0, ge=0, le=9999)
+    tools: list[ToolCountIn] = Field([], max_length=60)
+    connected: list[str] = Field([], max_length=40)
+    new: list[str] = Field([], max_length=40)
+    version: str = Field("", max_length=40)
+    gone: bool = False
+
+
+@router.post("/machines/report")
+async def machine_report(body: ReportIn, request: Request) -> dict[str, Any]:
+    """A computer that joined says which AI agents run on it (names and numbers), with the key it got when it joined.
+    The answer is only ok: a hub never tells another computer to do something."""
+    wd = wd_of(request)
+    client = request.client.host if request.client else ""
+    got = wd.helpers.find(body.key)
+    if got is None:
+        raise HTTPException(401, "This key is not known here. Run `haltdog join` on that computer again.")
+    kid, row = got
+    if any(m.get("status") == "blocked" for m in wd.helpers.machines(row)):
+        raise HTTPException(403, "This computer is blocked here.")
+    if body.gone:
+        await wd.helpers.gone(kid)
+    else:
+        await wd.helpers.heard(kid, client, body.model_dump())
+    return {"ok": True}
+
+
+class ProveIn(BaseModel):
+    id: str = Field(max_length=40)
+    nonce: str = Field(min_length=16, max_length=100)
+    host: str = Field(max_length=100)
+
+
+@router.post("/machines/prove")
+async def prove_hub(body: ProveIn, request: Request) -> dict[str, Any]:
+    """This is the Haltdog a computer joined, shown by the key it got then: asked before its agents are pointed at a
+    new address of this one."""
+    got = wd_of(request).helpers.prove(body.id, body.nonce, body.host, lan_addresses())
+    if got is None:
+        raise HTTPException(404, "not the one you joined")
+    return {"proof": got}
 
 
 @router.get("/lan")
@@ -598,6 +649,22 @@ async def look_for_computers(request: Request) -> dict[str, Any]:
         raise HTTPException(400, f"This {brand.NAME} does not look for computers: it needs --lan and find_computers on.")
     await finder.look()
     return finder.view()
+
+
+@router.post("/computers/{key}/connect")
+async def connect_computer(key: str, request: Request) -> dict[str, Any]:
+    """Log in to a found computer with this computer's own SSH key and run `haltdog join` there, because a person asked
+    for that one. It goes on by itself: `connecting` in GET /computers says how it went."""
+    wd = wd_of(request)
+    invites = getattr(request.app.state, "invites", None)
+    if not wd.finder.on or invites is None:
+        raise HTTPException(400, f"Other computers can join only a {brand.NAME} started with --lan.")
+    row = wd.finder.rows.get(key)
+    if row is None or not row.get("ip") or not row.get("ssh"):
+        raise HTTPException(404, "That computer is not on the network now, or does not let anyone log in over SSH.")
+    if not wd.finder.connect(key, invites):
+        raise HTTPException(409, "It is being connected already.")
+    return {"ok": True}
 
 
 class ComputerIn(BaseModel):

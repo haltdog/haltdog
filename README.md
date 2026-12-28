@@ -101,9 +101,14 @@ finds Haltdog on the local network by itself, gives the computer a desk in the *
 name, and connects its agents to that address. Nothing to type and nothing to approve: a new computer is
 shown in the office with a notice (and on Telegram), and **Block** there refuses it.
 
+After that nobody needs to go back to it: a small helper that starts at login connects agents installed later, every 10
+minutes, tells the office how many AI agents run there (names and numbers, never a command line), and finds this Haltdog
+again when its address changes. `haltdog join --no-service` leaves no helper.
+
 You needn't know which computers there are. With `--lan`, Haltdog looks every half hour who is on your local network (the
 /24 around its own address) and lists the Macs, PCs and servers in the Agent office, the AI tools that answer on them,
-and whether their agents go through Haltdog; **Connect** gives the line to run there. It asks for names and opens a few
+and whether their agents go through Haltdog; **Connect** gives the line to run there, and does it for you over SSH where this computer can log
+in with a key already. It asks for names and opens a few
 ports, tries no password and changes nothing on them. An agent tool that only talks to the internet, such as Claude Code,
 can't be seen from outside: its computer is listed, the tool isn't. `find_computers: false` turns it off, for a network
 whose owner doesn't want that.

@@ -19,6 +19,14 @@
   A script, a container, an SSH session, or a start with a port, a host or `HALTDOG_*` settings of its own is as before.
 - **Every agent that setup, join or Haltdog itself connects is tested at once,** and one that fails gets its settings back
   on the spot; the others stay connected.
+- **`haltdog join` is typed once and never again.** A small helper stays on that computer (it starts at login, listens on
+  no port): every 10 minutes it connects agents installed since, tells the hub how many AI agents run there (names and
+  numbers only), and finds the hub again when the router gave it another address. The hub first proves that it is the one
+  that was joined, and it can't tell the other computer to do anything. `join --undo` removes all of it; `join
+  --no-service` leaves no helper. New: `haltdog helper --once`, `POST /api/v1/machines/report` and `/machines/prove`.
+- **Connect another computer with one click, over SSH**, where this computer can log in with a key already
+  (`POST /api/v1/computers/{key}/connect`). Only for the computer whose button was pressed; no password is tried and an
+  unknown host key is refused.
 - **Agents with their settings in another folder** (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `OPENCLAW_STATE_DIR`,
   `COPILOT_HOME`, `CODEBUDDY_CONFIG_DIR`, `HERMES_HOME`) are found and connected there, a second account included.
 

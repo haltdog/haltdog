@@ -830,6 +830,28 @@ def other_folders(home: Path) -> dict[str, list[Path]]:
     return out
 
 
+def second_folders(data_dir: Path, home: Path) -> list[tuple[str, Path]]:
+    """The settings folders besides the main one that were connected here before (other_folders)."""
+    from .selfcheck import NAME_OF  # noqa: PLC0415 - it imports this file
+
+    try:
+        rows = json.loads((data_dir / MANIFEST).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    slugs = {name: slug for slug, name in NAME_OF.items()}
+    out = []
+    for r in rows if isinstance(rows, list) else []:
+        slug = slugs.get(r.get("tool", "")) if isinstance(r, dict) and r.get("extra") else None
+        if slug not in FOLDERS:
+            continue
+        folder = Path(r["file"]).parent
+        folder = folder.parent if slug == "copilot" else folder
+        if folder.is_dir() and os.path.realpath(folder) != os.path.realpath(folder_of(slug, home)) and (
+                slug, folder) not in out:
+            out.append((slug, folder))
+    return out
+
+
 def revert(data_dir: Path, changes: list[Change]) -> list[str]:
     """Take back ``changes`` just made: each file as it was the moment before. One somebody has changed since is left
     to `undo`. Returns the files put back."""

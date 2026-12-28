@@ -31,7 +31,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from . import brand, running
+from . import brand, running, sshjoin
 from .lan import lan_addresses
 
 log = logging.getLogger(__name__)
@@ -464,7 +464,7 @@ def scan(haltdog_port: int = 8787, skip: dict[str, str] | None = None) -> dict[s
             if name:
                 facts.setdefault(ip, {"services": set()})["host"] = name
     for ip in todo:
-        result["devices"].append({"ip": ip, "mac": here[ip],
+        result["devices"].append({"ip": ip, "mac": here[ip], "ssh": _SSH in looks[ip]["ports"],
                                   "host": (netbios.get(ip) or facts.get(ip, {}).get("host") or "").lower(),
                                   **classify(looks[ip], facts.get(ip, {}), netbios.get(ip, ""))})
     result["devices"] += [{"ip": ip, "mac": here[ip], "skipped": True} for ip in sorted(skipped)]
@@ -490,6 +490,9 @@ class Finder:
         self.scan = scan
         self.running: asyncio.Task | None = None
         self._loop_task: asyncio.Task | None = None
+        self.connecting: dict[str, dict[str, str]] = {}  # row -> {"state": running | failed, "why"}: over SSH, asked for
+        self._connects: set[asyncio.Task] = set()
+        self.join_over_ssh = sshjoin.connect
         self._here: tuple[float, dict[str, Any]] = (0.0, {"agents": 0, "tools": []})
 
     @property
@@ -505,7 +508,7 @@ class Finder:
             self._loop_task = asyncio.create_task(self._loop())
 
     async def stop(self) -> None:
-        for t in (self._loop_task, self.running):
+        for t in (self._loop_task, self.running, *self._connects):
             if t:
                 t.cancel()
                 await asyncio.gather(t, return_exceptions=True)
@@ -566,7 +569,7 @@ class Finder:
                 r = self.rows[key] = {"first_seen_ms": now, "last_seen_ms": now}
             if r.get("kind") in WORK and not d.get("answered"):
                 continue  # asleep: the address table still lists it, but nothing there answers
-            r.update(ip=d["ip"], mac=d.get("mac") or "", looked_ms=now, last_seen_ms=now, kind=d["kind"],
+            r.update(ip=d["ip"], mac=d.get("mac") or "", looked_ms=now, last_seen_ms=now, kind=d["kind"], ssh=bool(d.get("ssh")),
                      system=d.get("system") or r.get("system") or "", model=clean_name(d.get("model") or "")[:60],
                      tools=[clean_name(t)[:40] for t in d.get("tools") or []][:10], what=d.get("what") or "",
                      name=clean_name(d.get("name") or "")[:80] or r.get("name") or "")
@@ -643,6 +646,38 @@ class Finder:
             except Exception as e:  # noqa: BLE001 - the office opens without it
                 log.warning("reading the process list failed: %r", e)
 
+    def connect(self, key: str, invites: Any) -> bool:
+        """Start connecting one computer over SSH (sshjoin.py). False while that is going on already."""
+        if self.connecting.get(key, {}).get("state") == "running":
+            return False
+        self.connecting[key] = {"state": "running", "why": ""}
+        t = asyncio.create_task(self._connect(key, dict(self.rows[key]), invites))
+        self._connects.add(t)
+        t.add_done_callback(self._connects.discard)
+        return True
+
+    async def _connect(self, key: str, r: dict[str, Any], invites: Any) -> None:
+        name, port = r.get("name") or r["ip"], self.wd.settings.port
+        code, invite, ok, why = "", None, False, "Something went wrong here; the log says what."
+        try:
+            own = lan_addresses()  # the address of this computer on the network that one is on
+            here = next((a for a in own if a.rpartition(".")[0] == r["ip"].rpartition(".")[0]), own[0])
+            code, invite = invites.create(name[:80], 1, 1)
+            await self.wd.repo.audit("dashboard", "computer_connect", {"computer": name, "address": r["ip"]})
+            ok, why = await asyncio.to_thread(self.join_over_ssh, r["ip"], r.get("name") or "", r.get("system") == "Windows",
+                                              f"http://{here}:{port}", code, Path.home())
+        except Exception as e:  # noqa: BLE001 - said on the page
+            log.warning("connecting a computer failed: %r", e)
+        finally:
+            if invite and not ok:
+                invites.revoke(invite["id"])
+        if ok:
+            self.connecting.pop(key, None)
+        else:
+            self.connecting[key] = {"state": "failed", "why": why}
+        self._bind(self.rows.get(key, r), int(time.time() * 1000))
+        self.wd.publish({"type": "computers"})
+
     def view(self) -> dict[str, Any]:
         """For the office: work computers first those not going through Haltdog, then the rest of the network."""
         work, other = [], []
@@ -652,8 +687,18 @@ class Finder:
             m = self._machine(r)
             row = {"key": key, **{k: r.get(k) or "" for k in ("ip", "name", "kind", "system", "model", "what", "mark")},
                    "tools": r.get("tools") or [], "last_seen_ms": r.get("last_seen_ms"),
-                   "through": bool(m and m.get("status") != "blocked"), "machine": m["name"] if m else ""}
+                   "through": bool(m and m.get("status") != "blocked"), "machine": m["name"] if m else "",
+                   "ssh": bool(r.get("ssh") and r.get("ip")), "said": self.wd.helpers.of(m),
+                   "connecting": self.connecting.get(key)}
             (work if self._is_work(r) or m else other).append(row)
+        listed = {id(self._machine(r)) for r in self.rows.values()}
+        for kid, r in self.wd.helpers.rows.items():  # it reports, and no look has found it: another network, or asleep
+            places = self.wd.helpers.machines(r)
+            if r["at_ms"] and places and not any(id(m) in listed for m in places):
+                work.append({"key": f"helper:{kid}", "ip": r["ip"], "name": r["name"], "kind": "computer", "system": "",
+                             "model": "", "what": "", "mark": "", "tools": [], "last_seen_ms": r["at_ms"],
+                             "through": all(m.get("status") != "blocked" for m in places), "machine": places[0]["name"],
+                             "ssh": False, "said": self.wd.helpers.public(r), "connecting": None})
         work.sort(key=lambda r: (r["through"], r["kind"] != "agents", r["name"].lower() or "~", r["ip"]))
         other.sort(key=lambda r: (r["name"].lower() or "~", r["ip"]))
         return {"on": self.on, "lan": bool(self.wd.settings.lan), "looking": bool(self.running and not self.running.done()),

@@ -498,12 +498,17 @@ def _none_found(platform: str) -> str:
 
 def _join(args: argparse.Namespace) -> None:
     """Another computer: find the Haltdog on the network and send this computer's agents through it."""
-    from . import join, wire
+    from . import helper, join, service, wire
     from .config import load_settings
 
     settings = load_settings()
     if args.undo:
-        _report("This computer's agents go direct again.", wire.undo(settings.data_dir) or ["nothing to put back"])
+        lines = []
+        if service.installed(Path.home(), helper=True):
+            service.uninstall(Path.home(), helper=True)
+            lines.append("The helper that stayed here is gone: it no longer starts when you log in.")
+        helper.leave(settings.data_dir)
+        _report("This computer's agents go direct again.", lines + (wire.undo(settings.data_dir) or ["nothing to put back"]))
         return
     url = (args.url or "").rstrip("/")
     if url and "://" not in url:
@@ -553,9 +558,18 @@ def _join(args: argparse.Namespace) -> None:
     changes = w.run(tools)
     failed = _tested(settings.data_dir, home, changes, url)
     lines = [f"{c.tool}: {c.what}" for c in changes if c.tool not in failed] + _put_back(failed) + w.notes + w.tips
+    helper.remember(settings.data_dir, url, name, str(reply.get("key") or ""))
+    stays = False
+    if not args.no_service and not wire.temporary_install():
+        extra = [] if settings.data_dir == load_settings(env={}).data_dir else ["--data-dir", str(settings.data_dir)]
+        said = service.install(home, settings.data_dir, extra, helper=True)
+        stays = said.startswith("Starts")
+        lines.append("From now on this works by itself: every 10 minutes a small helper here connects agents installed "
+                     "since and tells that computer how many run here (names and numbers only)." if stays else
+                     f"The helper that connects agents installed later could not start by itself. {said}")
     if not tools:
-        lines.append("No agent found here yet. Run this again after installing one, or point it at "
-                     f"{url}/anthropic or {url}/openai/v1.")
+        lines.append("No agent found here yet." + ("" if stays else " Run this again after installing one, or point it "
+                     f"at {url}/anthropic or {url}/openai/v1."))
     lines.append(f"Watch them in the agent office: {reply.get('office') or url + '/office'} "
                  f"(on {reply.get('name') or 'that computer'})")
     lines.append(f"While that computer is off or asleep, agents here cannot reach their models. "
@@ -619,7 +633,7 @@ def _update(args: argparse.Namespace) -> None:
                  f"for a moment, or install the package by hand.")
     home = Path.home()
     own = service.installed(home)
-    python = (service.python(home) if own else None) or sys.executable
+    python = (service.python(home) if own else service.python(home, helper=True)) or sys.executable
     current = updates.version_of(python) or __version__
     try:
         version = updates.latest()
@@ -636,6 +650,8 @@ def _update(args: argparse.Namespace) -> None:
         updates.install(version, python=python, current=current)
     except updates.UpdateError as exc:
         sys.exit(str(exc))
+    if service.installed(home, helper=True):
+        service.restart(home, helper=True)
     if not own:
         print(f"{brand.NAME} {version} is installed. If `{brand.SLUG} run` is open somewhere, stop it and start it again.")
         return
@@ -702,7 +718,12 @@ def main(argv: list[str] | None = None) -> None:
                     "(Settings > Other computers); asked for when needed")
     jo.add_argument("--invite", default="", help="a team invite code (HD-XXXX-XXXX-XXXX) instead of the password")
     jo.add_argument("--port", type=int, default=8787)
+    jo.add_argument("--no-service", action="store_true", help="leave no helper here that connects agents installed later")
     jo.add_argument("--undo", action="store_true", help="agents here go direct again")
+    he = sub.add_parser("helper", help="on a computer that joined: connect new agents and report how many run here "
+                                       "(join starts it by itself)")
+    he.add_argument("--once", action="store_true", help="one round, then stop")
+    he.add_argument("--data-dir", help=argparse.SUPPRESS)
     sv = sub.add_parser("service", help="start Haltdog at login (launchd, systemd or Task Scheduler)")
     sv.add_argument("action", choices=["install", "uninstall", "status"])
     sv.add_argument("--lan", action="store_true")
@@ -810,6 +831,12 @@ def main(argv: list[str] | None = None) -> None:
     if args.cmd in ("setup", "join", "service", "pro", "update"):
         {"setup": _setup, "join": _join, "service": _service, "pro": _pro, "update": _update}[args.cmd](args)
         return
+    if args.cmd == "helper":
+        from .config import load_settings_for_service
+        from .helper import main as helper_main
+
+        settings = load_settings_for_service(**({"data_dir": Path(args.data_dir)} if args.data_dir else {}))
+        sys.exit(helper_main(Path(settings.data_dir), auto_connect=settings.auto_connect, once=args.once))
     if args.cmd == "hook":
         from .hook import main as hook_main
 

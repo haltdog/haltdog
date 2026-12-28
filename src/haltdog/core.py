@@ -27,7 +27,7 @@ import httpx
 
 from . import brand, net, pricing
 from .redact import redact, remember as remember_secret
-from . import network
+from . import helper, network
 from .activity import Activities, describe
 from .alerts.channels import Alert, TelegramChannel, WebhookChannel
 from .config import LIMITS, Settings, check_limit
@@ -310,6 +310,7 @@ class Watchdog:
         self.cost_today_customer: dict[tuple[str, str], float] = {}  # (agent, hashed end user) -> US$ today
         self.selfcheck_home: Path | None = None  # whose agent settings to check (tests set it)
         self._checker: asyncio.Task | None = None
+        self.helpers = helper.Helpers(self)  # what the computers that joined say runs on them
         self.finder = network.Finder(self)  # work computers on the local network (--lan)
         self._subscribers: set[asyncio.Queue] = set()
         self.stopping = False  # Haltdog is shutting down: live streams end
@@ -606,6 +607,9 @@ class Watchdog:
                     if isinstance(m, dict) and k != "local":
                         self.machines[k] = {**self._machine_row(k, m.get("name") or k, m.get("ip") or "", False),
                                             **{f: m[f] for f in ("status", "first_seen_ms", "last_seen_ms") if f in m}}
+                continue
+            if key == helper.SETTING:
+                self.helpers.load(value)
                 continue
             if key == network.SETTING:
                 self.finder.load(value)

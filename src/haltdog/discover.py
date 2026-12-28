@@ -56,9 +56,9 @@ def _tried(data_dir: Path) -> set[str]:
     return {str(x) for x in data} if isinstance(data, list) else set()
 
 
-def _new_tools(data_dir: Path, home: Path, base: str) -> list[str]:
+def _new_tools(data_dir: Path, home: Path, base: str, asked: bool = False) -> list[str]:
     manifest = selfcheck._manifest(data_dir)  # noqa: SLF001
-    if not any(base in rec["bases"] for rec in manifest.values()):
+    if not asked and not any(base in rec["bases"] for rec in manifest.values()):
         return []  # setup connected nothing to this Haltdog, so the person hasn't asked for that
     if wire.temporary_install() or not selfcheck._runnable(wire.hook_command()):  # noqa: SLF001
         return []
@@ -99,14 +99,16 @@ def pending(data_dir: Path, home: Path, base: str) -> bool:
     return bool(_new_tools(data_dir, home, base) or _new_models(data_dir, home) or _new_folders(data_dir, home))
 
 
-def connect(data_dir: Path, home: Path, base: str, providers: dict[str, Any] | None = None) -> dict[str, str]:
-    """Connect what is new. Returns {tool: what was done, in one sentence}."""
+def connect(data_dir: Path, home: Path, base: str, providers: dict[str, Any] | None = None, *, machine: str = "",
+            asked: bool = False) -> dict[str, str]:
+    """Connect what is new. Returns {tool: what was done, in one sentence}. ``machine``: the name this computer joined
+    another one's Haltdog under. ``asked``: it did join, so it wants this also when it had no agent then."""
     done: dict[str, str] = {}
     tried = _tried(data_dir)
     before = set(tried)
     models = _new_models(data_dir, home)
-    for slug in _new_tools(data_dir, home, base):
-        w = wire.Wiring(home, data_dir, base, providers=providers)
+    for slug in _new_tools(data_dir, home, base, asked):
+        w = wire.Wiring(home, data_dir, base, providers=providers, machine=machine)
         w.auto = True
         tried.add(slug)
         if w.run([slug]):
@@ -116,13 +118,13 @@ def connect(data_dir: Path, home: Path, base: str, providers: dict[str, Any] | N
                                              f"{brand.NAME} found it on this computer and connected it by itself. Start "
                                              f"a new session of it to use it.")
     for slug, folder in _new_folders(data_dir, home):
-        w = wire.Wiring(home, data_dir, base, providers=providers)
+        w = wire.Wiring(home, data_dir, base, providers=providers, machine=machine)
         w.auto = True
         tried.add(f"{slug}@{folder}")
         if w.connect_folder(slug, folder):
             done.setdefault(selfcheck.NAME_OF[slug], f"Its settings in {folder} go through {brand.NAME} too.")
     for slug in models:
-        w = wire.Wiring(home, data_dir, base, providers=providers)
+        w = wire.Wiring(home, data_dir, base, providers=providers, machine=machine)
         w.auto = True
         w.buddy_models(slug)
         w._save()  # noqa: SLF001

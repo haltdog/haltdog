@@ -17,6 +17,7 @@ from xml.sax.saxutils import escape
 from . import brand
 
 LABEL = f"com.{brand.SLUG}.agent"
+HELPER = f"com.{brand.SLUG}.helper"  # on a computer that joined another one's Haltdog (helper.py): an entry of its own
 Runner = Callable[[list[str]], tuple[int, str]]
 Sleeper = Callable[[float], None]
 
@@ -29,9 +30,15 @@ def _run(cmd: list[str]) -> tuple[int, str]:
         return 1, str(exc)
 
 
-def command(extra: list[str]) -> list[str]:
+def command(extra: list[str], helper: bool = False) -> list[str]:
     """This Python running `haltdog run`: works the same for pip, pipx, uv and npx installs."""
-    return [sys.executable, "-m", brand.SLUG, "run", *extra]
+    return [sys.executable, "-m", brand.SLUG, "helper" if helper else "run", *extra]
+
+
+def _names(helper: bool) -> tuple[str, str, str]:
+    """What the entry is called: for launchd, for systemd, for Windows' Task Scheduler."""
+    return ((HELPER, f"{brand.SLUG}-helper.service", f"{brand.NAME} helper") if helper else
+            (LABEL, f"{brand.SLUG}.service", brand.NAME))
 
 
 def _platform() -> str:
@@ -60,15 +67,15 @@ def _wsl() -> bool:
     return hasattr(os, "uname") and "microsoft" in os.uname().release.lower()
 
 
-def launchd_plist(cmd: list[str], data_dir: Path) -> str:
+def launchd_plist(cmd: list[str], data_dir: Path, helper: bool = False) -> str:
     args = "".join(f"\n    <string>{escape(a)}</string>" for a in cmd)
-    log = escape(str(data_dir / "haltdog.log"))
+    log = escape(str(data_dir / ("helper.log" if helper else "haltdog.log")))
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>{LABEL}</string>
+  <string>{_names(helper)[0]}</string>
   <key>ProgramArguments</key>
   <array>{args}
   </array>
@@ -111,18 +118,19 @@ WantedBy=default.target
 
 
 def install(home: Path, data_dir: Path, extra: list[str], *, run: Runner = _run, platform: str | None = None,
-            sleep: Sleeper = time.sleep) -> str:
+            sleep: Sleeper = time.sleep, helper: bool = False) -> str:
     """Install and start the service; returns what was done, in one sentence."""
     platform = platform or _platform()
-    cmd = command(extra)
+    label, unit, task = _names(helper)
+    cmd = command(extra, helper)
     if platform == "macos":
-        path = home / "Library" / "LaunchAgents" / f"{LABEL}.plist"
+        path = home / "Library" / "LaunchAgents" / f"{label}.plist"
         path.parent.mkdir(parents=True, exist_ok=True)
         data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         uid = str(os.getuid()) if hasattr(os, "getuid") else "501"
         domain = f"gui/{uid}"
-        target = f"{domain}/{LABEL}"
-        path.write_text(launchd_plist(cmd, data_dir), encoding="utf-8")
+        target = f"{domain}/{label}"
+        path.write_text(launchd_plist(cmd, data_dir, helper), encoding="utf-8")
         code, out, tried = 1, "", False
         for attempt in range(5):
             if attempt:
@@ -147,76 +155,79 @@ def install(home: Path, data_dir: Path, extra: list[str], *, run: Runner = _run,
                     f"launchctl bootstrap {domain} {path}")
         return f"Starts when you log in and restarts if it stops (launchd: {path.name})."
     if platform == "linux":
-        path = home / ".config" / "systemd" / "user" / f"{brand.SLUG}.service"
+        path = home / ".config" / "systemd" / "user" / unit
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(systemd_unit(cmd), encoding="utf-8")
         # restart, not `enable --now`: that leaves a copy already running as it was (an old version, without --lan)
         for step in (["systemctl", "--user", "daemon-reload"],
-                     ["systemctl", "--user", "enable", f"{brand.SLUG}.service"],
-                     ["systemctl", "--user", "restart", f"{brand.SLUG}.service"]):
+                     ["systemctl", "--user", "enable", unit],
+                     ["systemctl", "--user", "restart", unit]):
             code, out = run(step)
             if code != 0:
                 wsl = (" On WSL, systemd starts it for you: put `[boot]` and `systemd=true` in /etc/wsl.conf, run "
                        "`wsl --shutdown` in Windows, then run setup again." if _wsl() else "")
                 return (f"Wrote {path}, but systemd did not start it ({out[:160]}). Without systemd, start it with "
-                        f"`{brand.command('run')}`.{wsl}")
+                        f"`{brand.command('helper' if helper else 'run')}`.{wsl}")
         run(["loginctl", "enable-linger", os.environ.get("USER", "")])  # keep running after logout, if allowed
         return f"Starts with your login and restarts if it stops (systemd user service {path.name})."
     if platform == "windows":
-        tr = subprocess.list2cmdline([*cmd, "--service"])
-        code, out = run(["schtasks", "/Create", "/F", "/SC", "ONLOGON", "/RL", "LIMITED", "/TN", brand.NAME, "/TR", tr])
+        tr = subprocess.list2cmdline(cmd if helper else [*cmd, "--service"])
+        code, out = run(["schtasks", "/Create", "/F", "/SC", "ONLOGON", "/RL", "LIMITED", "/TN", task, "/TR", tr])
         if code != 0:
             return f"Windows did not add the logon task: {out[:200]}"
-        run(["schtasks", "/End", "/TN", brand.NAME])  # /Run does nothing while an older copy runs
-        run(["schtasks", "/Run", "/TN", brand.NAME])
-        return f"Starts when you sign in to Windows (Task Scheduler: {brand.NAME})."
+        run(["schtasks", "/End", "/TN", task])  # /Run does nothing while an older copy runs
+        run(["schtasks", "/Run", "/TN", task])
+        return f"Starts when you sign in to Windows (Task Scheduler: {task})."
     return f"This system has no service manager {brand.NAME} knows; start it with `{brand.command('run')}`."
 
 
-def uninstall(home: Path, *, run: Runner = _run, platform: str | None = None) -> str:
+def uninstall(home: Path, *, run: Runner = _run, platform: str | None = None, helper: bool = False) -> str:
     platform = platform or _platform()
+    label, unit, task = _names(helper)
     if platform == "macos":
-        path = home / "Library" / "LaunchAgents" / f"{LABEL}.plist"
+        path = home / "Library" / "LaunchAgents" / f"{label}.plist"
         uid = str(os.getuid()) if hasattr(os, "getuid") else "501"
-        run(["launchctl", "bootout", f"gui/{uid}/{LABEL}"])
+        run(["launchctl", "bootout", f"gui/{uid}/{label}"])
         path.unlink(missing_ok=True)
         return "Removed: it no longer starts when you log in."
     if platform == "linux":
-        run(["systemctl", "--user", "disable", "--now", f"{brand.SLUG}.service"])
-        (home / ".config" / "systemd" / "user" / f"{brand.SLUG}.service").unlink(missing_ok=True)
+        run(["systemctl", "--user", "disable", "--now", unit])
+        (home / ".config" / "systemd" / "user" / unit).unlink(missing_ok=True)
         run(["systemctl", "--user", "daemon-reload"])
         return "Removed: it no longer starts with your login."
     if platform == "windows":
-        run(["schtasks", "/End", "/TN", brand.NAME])
-        run(["schtasks", "/Delete", "/F", "/TN", brand.NAME])
+        run(["schtasks", "/End", "/TN", task])
+        run(["schtasks", "/Delete", "/F", "/TN", task])
         return "Removed: it no longer starts when you sign in."
     return "Nothing to remove."
 
 
-def has_lan(home: Path, *, platform: str | None = None) -> bool:
+def has_lan(home: Path, *, platform: str | None = None, helper: bool = False) -> bool:
     """The start-at-login entry already runs with --lan (so installing it again without the flag keeps it)."""
     platform = platform or _platform()
+    label, unit, task = _names(helper)
     try:
         if platform == "macos":
-            text = (home / "Library" / "LaunchAgents" / f"{LABEL}.plist").read_text(encoding="utf-8")
+            text = (home / "Library" / "LaunchAgents" / f"{label}.plist").read_text(encoding="utf-8")
             return "<string>--lan</string>" in text
         if platform == "linux":
-            text = (home / ".config" / "systemd" / "user" / f"{brand.SLUG}.service").read_text(encoding="utf-8")
+            text = (home / ".config" / "systemd" / "user" / unit).read_text(encoding="utf-8")
             return any(ln.startswith("ExecStart=") and " --lan" in ln for ln in text.splitlines())
     except OSError:
         return False
     return False
 
 
-def python(home: Path, *, platform: str | None = None) -> str | None:
+def python(home: Path, *, platform: str | None = None, helper: bool = False) -> str | None:
     """The Python the start-at-login entry runs Haltdog with: the copy an update has to change."""
     platform = platform or _platform()
+    label, unit, task = _names(helper)
     try:
         if platform == "macos":
-            path = home / "Library" / "LaunchAgents" / f"{LABEL}.plist"
+            path = home / "Library" / "LaunchAgents" / f"{label}.plist"
             words = plistlib.loads(path.read_bytes()).get("ProgramArguments") or []
         elif platform == "linux":
-            text = (home / ".config" / "systemd" / "user" / f"{brand.SLUG}.service").read_text(encoding="utf-8")
+            text = (home / ".config" / "systemd" / "user" / unit).read_text(encoding="utf-8")
             line = next((ln for ln in text.splitlines() if ln.startswith("ExecStart=")), "")
             words = shlex.split(line.removeprefix("ExecStart="))
         else:
@@ -226,29 +237,31 @@ def python(home: Path, *, platform: str | None = None) -> str | None:
     return str(words[0]) if words and Path(str(words[0])).is_file() else None
 
 
-def restart(home: Path, *, run: Runner = _run, platform: str | None = None) -> bool:
+def restart(home: Path, *, run: Runner = _run, platform: str | None = None, helper: bool = False) -> bool:
     """Stop the running copy and start it again from the same entry, for a new version in the same place."""
     platform = platform or _platform()
+    label, unit, task = _names(helper)
     if platform == "macos":
         domain = f"gui/{os.getuid() if hasattr(os, 'getuid') else 501}"
-        if run(["launchctl", "kickstart", "-k", f"{domain}/{LABEL}"])[0] == 0:
+        if run(["launchctl", "kickstart", "-k", f"{domain}/{label}"])[0] == 0:
             return True
-        path = home / "Library" / "LaunchAgents" / f"{LABEL}.plist"  # not loaded: start it
+        path = home / "Library" / "LaunchAgents" / f"{label}.plist"  # not loaded: start it
         return run(["launchctl", "bootstrap", domain, str(path)])[0] == 0
     if platform == "linux":
-        return run(["systemctl", "--user", "restart", f"{brand.SLUG}.service"])[0] == 0
+        return run(["systemctl", "--user", "restart", unit])[0] == 0
     if platform == "windows":
-        run(["schtasks", "/End", "/TN", brand.NAME])
-        return run(["schtasks", "/Run", "/TN", brand.NAME])[0] == 0
+        run(["schtasks", "/End", "/TN", task])
+        return run(["schtasks", "/Run", "/TN", task])[0] == 0
     return False
 
 
-def installed(home: Path, *, run: Runner = _run, platform: str | None = None) -> bool:
+def installed(home: Path, *, run: Runner = _run, platform: str | None = None, helper: bool = False) -> bool:
     platform = platform or _platform()
+    label, unit, task = _names(helper)
     if platform == "macos":
-        return (home / "Library" / "LaunchAgents" / f"{LABEL}.plist").exists()
+        return (home / "Library" / "LaunchAgents" / f"{label}.plist").exists()
     if platform == "linux":
-        return (home / ".config" / "systemd" / "user" / f"{brand.SLUG}.service").exists()
+        return (home / ".config" / "systemd" / "user" / unit).exists()
     if platform == "windows":
-        return run(["schtasks", "/Query", "/TN", brand.NAME])[0] == 0
+        return run(["schtasks", "/Query", "/TN", task])[0] == 0
     return False
