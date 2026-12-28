@@ -2,6 +2,42 @@
 
 ## Unreleased
 
+### Added
+
+- **Haltdog finds the computers on your network by itself.** On a hub started with `--lan` it looks every half hour which
+  Macs, PCs and servers are there, what they are called and which AI tools answer on them (Ollama, LM Studio, OpenClaw,
+  Open WebUI, a model server), and tells a computer whose agents go through Haltdog from one whose agents don't. They are
+  in the Agent office under "Work computers", with a notice the first time. **Connect** gives one line to run
+  there, with the hub's address and a code for one computer in it. No password is tried, nothing on another device is
+  changed and nothing leaves the network; `find_computers: false` or the switch there turns it off. New in the API:
+  `GET /api/v1/computers`, `POST /api/v1/computers/look`, `PUT /api/v1/computers/{key}`.
+- **How many AI agents run on this computer now**, in the same place, with or without `--lan`: an app counts once however
+  many windows and helper processes it has, a command line agent once for each session. AI containers in Docker and the
+  Linux systems in WSL are listed there; Haltdog changes nothing in them.
+- **The first start does the whole setup.** `npx haltdog`, typed at a computer where Haltdog has never run, now starts it
+  at login, connects the agents it finds and opens the dashboard. `haltdog run --no-setup` only runs it in the window.
+  A script, a container, an SSH session, or a start with a port, a host or `HALTDOG_*` settings of its own is as before.
+- **Every agent that setup, join or Haltdog itself connects is tested at once,** and one that fails gets its settings back
+  on the spot; the others stay connected.
+- **`haltdog join` is typed once and never again.** A small helper stays on that computer (it starts at login, listens on
+  no port): every 10 minutes it connects agents installed since, tells the hub how many AI agents run there (names and
+  numbers only), and finds the hub again when the router gave it another address. The hub first proves that it is the one
+  that was joined, and it can't tell the other computer to do anything. `join --undo` removes all of it; `join
+  --no-service` leaves no helper. New: `haltdog helper --once`, `POST /api/v1/machines/report` and `/machines/prove`.
+- **Connect another computer with one click, over SSH**, where this computer can log in with a key already
+  (`POST /api/v1/computers/{key}/connect`). Only for the computer whose button was pressed; no password is tried and an
+  unknown host key is refused.
+- **AI tools Haltdog has no code for are connected by themselves too:** Gemini CLI, Qwen Code, OpenCode, Goose, Aider,
+  Continue, Docker Agent, AingDesk and Enconvo, where their settings take an address. In this order: what worked here
+  before, a recipe of Haltdog's own, an address of a known model maker in the settings, and last **an AI model of yours**
+  that points at the place. The model runs on this computer (Ollama, LM Studio) unless you choose a cloud one and give a
+  key (`ai_help: local | cloud | off`). It sees the names in a settings file, never a value or a key, and only picks a
+  numbered line; Haltdog writes its own address there and checks that nothing else changed. The tool's own calls decide:
+  the first one answered makes it a rule for next time, three that fail put the file back. The rules that stop an agent
+  use no AI. New: `GET /api/v1/ai-help`, `POST /api/v1/ai-help/{tool}/connect` and `/undo`.
+- **Agents with their settings in another folder** (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `OPENCLAW_STATE_DIR`,
+  `COPILOT_HOME`, `CODEBUDDY_CONFIG_DIR`, `HERMES_HOME`) are found and connected there, a second account included.
+
 ### Security
 
 - **More of what can stand around a command is read through.** `{ ...; }`, `( ... )`, an `if`, a loop, a function, a
@@ -46,6 +82,9 @@
 - **A command that only says something dangerous is left alone:** a commit message, a pull request's text, `echo`, a
   comment, a search (`grep 'rm -rf /' src/`) or notes written to a Markdown or text file. It still counts when something
   in the same command could run the text, and in files that agents obey (`CLAUDE.md`, `AGENTS.md`, `SKILL.md`).
+- **On Windows, Haltdog no longer stops after three days.** Windows ends a task that `schtasks` made after 72 hours and
+  does not start it on battery power, and agents that go through Haltdog could not reach their models then. The logon
+  task now has neither limit. Run `npx haltdog setup` once more on a Windows computer to get the new task.
 
 ## 0.5.2 (2026-12-28)
 

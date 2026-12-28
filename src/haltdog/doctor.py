@@ -24,7 +24,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from urllib.parse import quote, urlparse
 
-from . import __version__, brand, net, upstreams
+from . import __version__, brand, net, upstreams, wire
 
 OK, WARN, FAIL, INFO = "ok", "warn", "fail", "info"
 _LOOPBACK = {"127.0.0.1", "localhost", "::1"}
@@ -423,10 +423,10 @@ def _selfcheck(settings, env: dict[str, str]) -> list[Check]:
 def _claude_hook(env: dict[str, str]) -> Check | None:
     """Whether Claude Code runs `haltdog hook` (optional: it also checks tool calls that never pass the proxy)."""
     home = env.get("HOME") or env.get("USERPROFILE")
-    if not home or not (Path(home) / ".claude").is_dir():
+    if not home or not (folder := wire.folder_of("claude-code", Path(home))).is_dir():
         return None
     found: tuple[Path, str] | None = None
-    for f in (Path(home) / ".claude" / "settings.json", Path.cwd() / ".claude" / "settings.json",
+    for f in (folder / "settings.json", Path.cwd() / ".claude" / "settings.json",
               Path.cwd() / ".claude" / "settings.local.json"):
         try:
             data = json.loads(f.read_text(encoding="utf-8"))
@@ -477,10 +477,11 @@ def _tool_hooks(env: dict[str, str]) -> list[Check]:
     if not home:
         return []
     out: list[Check] = []
+    copilot = wire.folder_of("copilot", Path(home))
     tools = (("Cursor hook", Path(home) / ".cursor", [Path(home) / ".cursor" / "hooks.json",
                                                       Path.cwd() / ".cursor" / "hooks.json"]),
-             ("Copilot CLI hook", Path(home) / ".copilot",
-              [*sorted((Path(home) / ".copilot" / "hooks").glob("*.json")), Path(home) / ".copilot" / "settings.json",
+             ("Copilot CLI hook", copilot,
+              [*sorted((copilot / "hooks").glob("*.json")), copilot / "settings.json",
                *sorted((Path.cwd() / ".github" / "hooks").glob("*.json"))]))
     for label, folder, files in tools:
         if not folder.is_dir():

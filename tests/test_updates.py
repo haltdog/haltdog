@@ -106,7 +106,7 @@ def test_when_the_old_version_cannot_be_put_back_it_says_so():
 def on_a_mac(tmp_path, monkeypatch):
     env, log = Env(), []
     monkeypatch.setenv("HALTDOG_DATA_DIR", str(tmp_path))
-    monkeypatch.setattr(service, "installed", lambda home: True)
+    monkeypatch.setattr(service, "installed", lambda home, helper=False: not helper)
     monkeypatch.setattr(service, "python", lambda home: PY)
     monkeypatch.setattr(service, "restart", lambda home: log.append(f"restart {env.installed}") or True)
     monkeypatch.setattr(updates, "latest", lambda: "0.3.4")

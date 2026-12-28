@@ -526,6 +526,37 @@
       reload();
     }));
   }
+  // Tools setup has no code for (adapt.py): how Haltdog connected them by itself, and the AI model that may help
+  async function loadHelped() {
+    const slot = $("#helped-slot");
+    if (!slot) return;
+    let h, s;
+    try { [h, s] = await Promise.all([api("/ai-help"), api("/settings")]); } catch (e) { return; }
+    if (!h.this_computer) { slot.innerHTML = ""; return; }
+    const label = { works: ["green", "Connected"], waiting: ["blue", "Waiting for its first call"], failed: ["orange", "Its first calls failed, so its settings are as they were"], nothing: ["grey", "Not connected"], out: ["grey", "Taken out"], "": ["grey", "Not tried yet"] };
+    const by = { "what worked here before": "What worked here before", "a recipe that comes with Haltdog": "A recipe that comes with Haltdog", "the address in its settings": "The address in its settings", "an AI model": "An AI model found the place" };
+    const on = (t) => t.state === "works" || t.state === "waiting";
+    const how = (t) => on(t) ? `<span>${esc(by[t.by] || "")}</span>${t.model ? ` · <span translate="no">${esc(t.model)}</span>` : ""}` : `<span>By hand: set its Base URL to the address below.</span>`;
+    const act = (t) => on(t) ? `<button class="link-btn" type="button" data-help-do="undo" data-tool="${esc(t.tool)}">Take out</button>` : `<button class="btn sm" type="button" data-help-do="connect" data-tool="${esc(t.tool)}"${h.busy ? " disabled" : ""}>${h.busy ? "Working…" : "Try now"}</button>`;
+    const row = (t) => `<div class="quiet-row"><span class="grow"><b translate="no">${esc(t.tool)}</b> ${status(...label[t.state])}<br><span class="sub">${how(t)}</span></span>${act(t)}</div>`;
+    const cloud = h.mode === "cloud" ? `<form id="help-cloud" class="grid g2" style="padding:0 22px 16px"><div><label class="f" for="hc-key">Its API key</label><input id="hc-key" type="password" name="ai_help_secret" value="${esc(s.ai_help_secret)}" autocomplete="off"></div><div><label class="f" for="hc-url">Address, if it isn't Anthropic's</label><input id="hc-url" name="ai_help_url" value="${esc(s.ai_help_url)}" placeholder="https://api.example.com/v1"></div><div><label class="f" for="hc-model">Model</label><input id="hc-model" name="ai_help_model" value="${esc(s.ai_help_model)}" placeholder="claude-haiku-5-5"></div><div style="align-self:end"><button class="btn primary" type="submit">Save</button></div></form>` : "";
+    const sees = h.mode === "off" ? "Off: only known addresses and recipes are used."
+      : h.model ? `<span>It sees the names in a settings file, never a value or a key, and only picks a line. Used now:</span> <span translate="no">${esc(h.model)}</span>`
+      : h.mode === "cloud" ? "It sees the names in a settings file, never a value or a key, and only picks a line. It needs a key."
+      : "No model runs on this computer now (Ollama or LM Studio). Known addresses and recipes work without one.";
+    const modes = [["local", "Only on this computer"], ["cloud", "A cloud model"], ["off", "Off"]].map(([v, t]) => `<option value="${v}"${h.mode === v ? " selected" : ""}>${t}</option>`).join("");
+    slot.innerHTML = `<div class="card flush"><div class="card-head" style="padding:20px 22px 0;margin:0"><h2>Other AI tools here</h2></div>
+      ${h.tools.map(row).join("") || `<div class="quiet-row"><span class="grow muted">No other AI tool that takes an address was found.</span></div>`}
+      <div class="field-row" style="margin:0 22px;flex-wrap:wrap"><div class="t" style="flex:1 1 220px"><b>An AI model may help find the place</b><small>${sees}</small></div><select id="help-mode" aria-label="An AI model may help find the place" style="width:auto">${modes}</select></div>${cloud}</div>`;
+    const save = async (body) => { try { await api("/settings", { method: "PUT", body }); toast("Saved."); } catch (e) { toast(String(e.message || e)); } loadHelped(); };
+    $("#help-mode").onchange = (e) => save({ ai_help: e.target.value });
+    if ($("#help-cloud")) $("#help-cloud").onsubmit = (e) => { e.preventDefault(); save(Object.fromEntries(new FormData(e.target))); };
+    $$("[data-help-do]", slot).forEach((b) => b.onclick = async () => {
+      b.disabled = true;
+      try { await api(`/ai-help/${encodeURIComponent(b.dataset.tool)}/${b.dataset.helpDo}`, { method: "POST", body: {} }); toast(b.dataset.helpDo === "undo" ? "Its settings are as they were." : "Haltdog looks for the place now. This can take a few minutes."); } catch (e) { toast(String(e.message || e)); }
+      loadHelped();
+    });
+  }
   // ---------------- R1-04: the agent tools on this computer, and a test signal for each that costs nothing
   async function loadConnections(onConnectPage) {
     const slot = $("#conn-slot");
@@ -868,8 +899,72 @@
     else if (e.key === "-") office3d.zoom(1 / 1.3);
     else if (e.key === "0") office3d.reset();
   });
+  // Computers found on the local network (network.py): the work computers, and whether their agents come through here.
+  let netShown = "", netOpen = false, netJumped = false;
+  function netCard(f) {
+    if (!f) return "";
+    const from = (r) => [r.name || r.machine ? `<span class="mono">${esc(r.ip)}</span>` : "", r.system || r.what ? `<span>${esc(r.system || r.what)}</span>` : "", r.tools.length ? `<span translate="no">${esc(r.tools.join(", "))}</span>` : ""].filter(Boolean).join(" · ");
+    const name = (r) => `<b translate="no">${esc(r.machine || r.name || r.ip)}</b>`;
+    const state = (r) => r.through ? status("green", "Connected") : r.tools.includes(window.HD.brand) ? status("green", "Has its own Haltdog") : status(r.kind === "agents" ? "orange" : "blue", "Not connected");
+    const listOf = (tools) => tools.map((t) => t.count > 1 ? `${t.name} × ${t.count}` : t.name).join(" · ");
+    const count = (n) => n ? status("green", `${plural(n, "AI agent")} running`) : status("grey", "No AI agent running");
+    // what a computer that joined says about itself every ten minutes
+    const said = (r) => !r.said ? "" : r.said.fresh ? `<br>${count(r.said.agents)} <span class="sub" translate="no">${esc(listOf(r.said.tools))}</span>` : `<br><span class="sub"><span>Last word from it:</span> <span>${ago(r.said.at_ms)}</span></span>`;
+    const going = (r) => !r.connecting ? "" : r.connecting.state === "running" ? `<br><span class="sub">Connecting over SSH… this can take a few minutes.</span>` : `<br><span class="sub">${esc(r.connecting.why)}</span>`;
+    const work = f.work.map((r) => `<div class="quiet-row">${icon("grid")}<span class="grow">${name(r)} ${state(r)}<br><span class="sub">${from(r)}</span>${said(r)}${r.through ? "" : going(r)}</span>${r.through || (r.connecting || {}).state === "running" ? "" : `<button class="btn sm primary" type="button" data-netjoin="${esc(r.name || r.ip)}"${r.ssh ? ` data-ssh="${esc(r.key)}"` : ""}>Connect</button><button class="link-btn" type="button" data-netmark="other" data-key="${esc(r.key)}">Not a work computer</button>`}</div>`).join("");
+    const others = f.other.length ? `<details id="net-other"><summary><span class="t"><b>Other devices</b><small>${num(f.other.length)} that Haltdog did not take for a work computer: phones, printers, TVs, the router</small></span>${icon("chevron", "chev")}</summary><div class="acc-body">${f.other.map((r) => `<div class="quiet-row"><span class="grow">${name(r)}<br><span class="sub">${from(r)}</span></span><button class="link-btn" type="button" data-netmark="work" data-key="${esc(r.key)}">It is a work computer</button></div>`).join("")}</div></details>` : "";
+    const here = `<div class="quiet-row">${icon("office")}<span class="grow"><b>This computer</b> ${count(f.here.agents)}<br><span class="sub" translate="no">${esc(listOf(f.here.tools))}</span></span></div>`;
+    const boxes = (f.here.boxes || []).map((b) => `<div class="quiet-row">${icon("cube")}<span class="grow"><b translate="no">${esc(b.name)}</b> ${b.running ? status("green", "Running") : status("grey", "Off")}<br><span class="sub">${b.kind === "wsl" ? "Linux on Windows (WSL)" : `Docker <span translate="no">${esc(b.image)}</span>`} · <span>Only listed. Haltdog changes nothing in it.</span></span></span></div>`).join("");
+    const note = !f.lan ? "To see the other computers on your network too, run npx haltdog setup --lan here once." : !f.on ? "Haltdog is not looking for computers now." : f.mac_permission ? "This Mac keeps Haltdog from seeing the network. Allow it in System Settings > Privacy & Security > Local Network, then look again."
+      : f.error ? "The last look failed. Haltdog tries again within half an hour." : f.work.length ? "" : f.at_ms ? "No other work computer found on your network yet." : "Haltdog looks round your network soon after it starts.";
+    return `<section id="computers"><div class="section-head machine-head"><h2>${icon("grid")} <span>Work computers</span></h2><span class="aside">${f.at_ms ? ago(f.at_ms) : ""}</span>${f.on ? `<button class="btn sm" type="button" id="net-look"${f.looking ? " disabled" : ""}>${f.looking ? "Looking…" : "Look now"}</button>` : ""}</div>
+      <div class="acc">${here}${boxes}${note ? `<div class="quiet-row"><span class="grow muted">${esc(note)}</span></div>` : ""}${work}${others}
+      ${!f.lan ? "" : `<div class="field-row" style="margin:0 22px"><div class="t"><b>Find computers by itself</b><small>Every half hour Haltdog looks which computers are on your local network. Nothing on them is changed and nothing leaves your network.</small></div><label class="switch"><input type="checkbox" role="switch" id="net-on" aria-label="Find computers by itself"${f.on ? " checked" : ""}><span class="track"></span></label></div>`}</div></section>`;
+  }
+  function drawNet(f) {
+    let el = $("#of-net");
+    if (!el) { root.insertAdjacentHTML("beforeend", `<div id="of-net"></div>`); el = $("#of-net"); netShown = ""; }
+    const html = netCard(f);
+    if (html === netShown) return;
+    el.innerHTML = html;
+    netShown = html;
+    const other = $("#net-other");
+    if (other) { other.open = netOpen; other.ontoggle = () => { if (other.isConnected) netOpen = other.open; }; }
+    if (!netJumped && location.hash === "#computers" && $("#computers")) $("#computers").scrollIntoView();
+    netJumped = true;
+    if ($("#net-look")) $("#net-look").onclick = async (e) => {
+      e.target.disabled = true; e.target.textContent = "Looking…";
+      try { const got = await api("/computers/look", { body: {} }); toast(`Found ${plural(got.work.length, "work computer")}.`); } catch (err) { toast(err.message); }
+      netShown = " "; render(true);
+    };
+    if ($("#net-on")) $("#net-on").onchange = async (e) => {
+      try { await api("/settings", { method: "PUT", body: { find_computers: e.target.checked } }); toast(e.target.checked ? "Haltdog looks for computers by itself." : "Haltdog no longer looks for computers."); } catch (err) { toast(err.message); }
+      netShown = " "; render(true);
+    };
+    $$("[data-netmark]", el).forEach((b) => b.onclick = async () => {
+      try { await api(`/computers/${encodeURIComponent(b.dataset.key)}`, { method: "PUT", body: { mark: b.dataset.netmark } }); toast("Saved."); } catch (err) { toast(err.message); }
+      render(true);
+    });
+    $$("[data-netjoin]", el).forEach((b) => b.onclick = async () => {
+      b.disabled = true;
+      try {
+        const lan = await api("/lan"), inv = await api("/invites", { body: { label: b.dataset.netjoin, seats: 1, days: 2 } });
+        const line = ["npx -y haltdog join", lan.addresses[0], "--invite", inv.code].filter(Boolean).join(" ");
+        infoBox("Connect this computer", "Run this line once in a terminal on that computer. It finds the agents there and connects them, also those installed later, with nothing else to type. The code in it works for one computer, for two days.", `<div class="wrap-code">${codeBlock("Terminal", line)}</div>${b.dataset.ssh ? `<div class="row" style="margin-top:14px"><button class="btn" type="button" id="net-ssh">Do it for me over SSH</button></div><p class="hint">Works when this computer can already log in there with an SSH key. No password is tried and nothing else is done there.</p>` : ""}`);
+        if ($("#net-ssh")) $("#net-ssh").onclick = async (e) => {
+          e.target.disabled = true;
+          try { await api(`/computers/${encodeURIComponent(b.dataset.ssh)}/connect`, { body: {} }); api(`/invites/${inv.invite.id}`, { method: "DELETE" }).catch(() => {}); toast("Connecting over SSH."); e.target.closest("dialog").close(); } catch (err) { toast(err.message); }
+          netShown = " "; render(true);
+        };
+      } catch (err) { toast(err.message); }
+      b.disabled = false;
+    });
+  }
   PAGES.office = async () => {
     const d = await api("/office");
+    try { await officePage(d); } finally { if (view === "office") drawNet(d.found); }
+  };
+  const officePage = async (d) => {
     const in3d = officeMode() === "3d" && await officeStage();
     if (!in3d && office3d) officeEnd();
     root.closest(".content").classList.toggle("wide", in3d);
@@ -1314,7 +1409,7 @@ ${rulePackCard(pk)}
     const seen = ov.today.requests > 0;
     root.innerHTML = pageHead(seen ? `${window.HD.brand} is receiving traffic.` : "Waiting for the first request.", "Point your agent's base URL at Haltdog. Your API key goes to the provider.",
       `<div style="padding-top:14px">${seen ? status("green", `${plural(ov.today.requests, "call")} today`) : status("orange", "No calls yet")}</div>`) +
-      `<div id="conn-slot"></div><div class="card"><h2 style="margin-bottom:18px">Choose your tool</h2>
+      `<div id="conn-slot"></div><div id="helped-slot"></div><div class="card"><h2 style="margin-bottom:18px">Choose your tool</h2>
         <div class="seg tools" role="group" aria-label="Tool">${Object.entries(T).map(([k, v]) => `<button type="button" data-tab="${k}" aria-pressed="${k === connTab}">${v[0]}</button>`).join("")}</div>
         <div style="margin-top:18px">${codeBlock(T[connTab][0], T[connTab][1])}</div><p class="hint" style="margin-top:12px">${withCode(T[connTab][2])}</p>
         <p class="hint" style="margin-top:6px">Agents on another computer: turn on <a href="/settings#computers">Other computers</a>, then run <code>npx haltdog join</code> there. It connects all of them.</p></div>
@@ -1332,6 +1427,7 @@ ${rulePackCard(pk)}
         <tr><td>Ollama</td><td class="mono">${esc(base)}/ollama/v1/chat/completions</td></tr></tbody></table>`)}</div>`;
     $$("[data-tab]").forEach((b) => b.onclick = () => { connTab = b.dataset.tab; render(); });
     loadConnections(true);
+    loadHelped();
   };
 
   // ---------------- plan

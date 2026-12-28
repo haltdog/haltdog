@@ -7,7 +7,7 @@ and dangerous tool calls before they cost you. This npm package runs it with one
 npx haltdog setup        # starts at login and connects every agent on this computer
 npx haltdog setup --lan  # the same, and other computers on your network may use it
 npx haltdog join         # on another computer (a Mac mini for agents): finds it and connects its agents
-npx haltdog run          # or just run it: dashboard at http://127.0.0.1:8787
+npx haltdog              # the first time the same as setup, later just run it (`run --no-setup` never sets up)
 ```
 
 Haltdog itself is a Python program ([PyPI](https://pypi.org/project/haltdog/)). The launcher runs the matching

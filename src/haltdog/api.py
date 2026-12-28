@@ -16,9 +16,9 @@ from urllib.parse import urlsplit
 import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from . import __version__, apikey, auditlog, brand, entitlements, net, pricing, selfcheck
+from . import __version__, adapt, apikey, auditlog, brand, discover, entitlements, net, pricing, selfcheck
 from .alerts.channels import Alert, TelegramChannel
 from .config import LIMITS, check_limit
 from .core import SETTING_KEYS, Watchdog, clean_name, masked_url, slug
@@ -291,7 +291,58 @@ async def join(body: JoinIn, request: Request) -> dict[str, Any]:
                                      "Settings > Other computers. Run join again with --password, or with the "
                                      "invite code your team sent you.")
     key = wd.join_machine(client, body.machine, [str(a)[:40] for a in body.agents[:20]])
-    return {"ok": True, "machine": key, "name": this_computer(), "office": f"{wd.dashboard_link()}/office"}
+    own = "" if is_this_computer(client) else await wd.helpers.welcome(client, body.machine)
+    return {"ok": True, "machine": key, **({"key": own} if own else {}), "name": this_computer(), "office": f"{wd.dashboard_link()}/office"}
+
+
+class ToolCountIn(BaseModel):
+    name: str = Field(max_length=80)
+    count: int = Field(ge=0, le=9999)
+
+
+class ReportIn(BaseModel):
+    key: str = Field(max_length=200)
+    agents: int = Field(0, ge=0, le=9999)
+    tools: list[ToolCountIn] = Field([], max_length=60)
+    connected: list[str] = Field([], max_length=40)
+    new: list[str] = Field([], max_length=40)
+    version: str = Field("", max_length=40)
+    gone: bool = False
+
+
+@router.post("/machines/report")
+async def machine_report(body: ReportIn, request: Request) -> dict[str, Any]:
+    """A computer that joined says which AI agents run on it (names and numbers), with the key it got when it joined.
+    The answer is only ok: a hub never tells another computer to do something."""
+    wd = wd_of(request)
+    client = request.client.host if request.client else ""
+    got = wd.helpers.find(body.key)
+    if got is None:
+        raise HTTPException(401, "This key is not known here. Run `haltdog join` on that computer again.")
+    kid, row = got
+    if any(m.get("status") == "blocked" for m in wd.helpers.machines(row)):
+        raise HTTPException(403, "This computer is blocked here.")
+    if body.gone:
+        await wd.helpers.gone(kid)
+    else:
+        await wd.helpers.heard(kid, client, body.model_dump())
+    return {"ok": True}
+
+
+class ProveIn(BaseModel):
+    id: str = Field(max_length=40)
+    nonce: str = Field(min_length=16, max_length=100)
+    host: str = Field(max_length=100)
+
+
+@router.post("/machines/prove")
+async def prove_hub(body: ProveIn, request: Request) -> dict[str, Any]:
+    """This is the Haltdog a computer joined, shown by the key it got then: asked before its agents are pointed at a
+    new address of this one."""
+    got = wd_of(request).helpers.prove(body.id, body.nonce, body.host, lan_addresses())
+    if got is None:
+        raise HTTPException(404, "not the one you joined")
+    return {"proof": got}
 
 
 @router.get("/lan")
@@ -312,6 +363,40 @@ async def get_selfcheck(request: Request) -> dict[str, Any]:
     wd = wd_of(request)
     report = wd.selfcheck or await wd.run_selfcheck()
     return report.public()
+
+
+@router.get("/ai-help")
+async def ai_help(request: Request) -> dict[str, Any]:
+    """The tools on this computer that Haltdog connected without code for them, how, and the AI model that may help."""
+    wd = wd_of(request)
+    if not is_this_computer(request.client.host if request.client else None):
+        return {"this_computer": False, "tools": []}
+    found = await asyncio.to_thread(wd._ai_model)  # noqa: SLF001
+    known = adapt.state(Path(wd.settings.data_dir))
+    here = await asyncio.to_thread(discover.others, wd.selfcheck_home or Path.home())
+    names = [n for n, _ in here if n in adapt.FILES]
+    return {"this_computer": True, "mode": wd.settings.ai_help, "model": found[0] if found else "",
+            "busy": bool(wd._adapting and wd._adapting.is_alive()),  # noqa: SLF001
+            "tools": [{"tool": n, **{k: (known.get(n) or {}).get(k) or "" for k in ("state", "by", "why", "model", "at_ms")}}
+                      for n in names]}
+
+
+@router.post("/ai-help/{tool}/{do}")
+async def ai_help_tool(tool: str, do: str, request: Request) -> dict[str, Any]:
+    """Take one of these tools out again (undo), or try it now (connect)."""
+    wd = wd_of(request)
+    if tool not in adapt.FILES or do not in ("undo", "connect"):
+        raise HTTPException(404, "no such tool")
+    if do == "undo":
+        wd.adapt_watch.waiting.pop(tool, None)
+        if not await asyncio.to_thread(adapt.put_back, Path(wd.settings.data_dir), tool, "out"):
+            raise HTTPException(409, f"{tool} is not connected.")
+        await wd.repo.audit("dashboard", "tool_adapted", {"tool": tool, "state": "out"})
+    elif (adapt.state(Path(wd.settings.data_dir)).get(tool) or {}).get("state") in ("waiting", "works"):
+        raise HTTPException(409, f"{tool} is connected already.")
+    elif not wd.adapt_tools(tool):
+        raise HTTPException(409, "Another tool is being connected now. Try again in a few minutes.")
+    return {"ok": True}
 
 
 @router.get("/coverage")
@@ -577,7 +662,57 @@ async def office_view(request: Request) -> dict[str, Any]:
     """The agent office: each agent's desk on its machine, and what it is doing now."""
     out = await office(wd_of(request))
     out["coverage"] = _coverage(request)
+    await wd_of(request).finder.look_here()
+    out["found"] = wd_of(request).finder.view()
     return out
+
+
+@router.get("/computers")
+async def computers(request: Request) -> dict[str, Any]:
+    """The AI agents running on this computer (here), and the computers found on the local network (--lan): the work
+    computers, whether their agents go through this Haltdog, and the other devices."""
+    await wd_of(request).finder.look_here()
+    return wd_of(request).finder.view()
+
+
+@router.post("/computers/look")
+async def look_for_computers(request: Request) -> dict[str, Any]:
+    """Look round the local network now, instead of waiting for the next half hour (10 to 20 seconds)."""
+    finder = wd_of(request).finder
+    if not finder.on:
+        raise HTTPException(400, f"This {brand.NAME} does not look for computers: it needs --lan and find_computers on.")
+    await finder.look()
+    return finder.view()
+
+
+@router.post("/computers/{key}/connect")
+async def connect_computer(key: str, request: Request) -> dict[str, Any]:
+    """Log in to a found computer with this computer's own SSH key and run `haltdog join` there, because a person asked
+    for that one. It goes on by itself: `connecting` in GET /computers says how it went."""
+    wd = wd_of(request)
+    invites = getattr(request.app.state, "invites", None)
+    if not wd.finder.on or invites is None:
+        raise HTTPException(400, f"Other computers can join only a {brand.NAME} started with --lan.")
+    row = wd.finder.rows.get(key)
+    if row is None or not row.get("ip") or not row.get("ssh"):
+        raise HTTPException(404, "That computer is not on the network now, or does not let anyone log in over SSH.")
+    if not wd.finder.connect(key, invites):
+        raise HTTPException(409, "It is being connected already.")
+    return {"ok": True}
+
+
+class ComputerIn(BaseModel):
+    mark: str = ""  # work | other | "" (what the look says)
+
+
+@router.put("/computers/{key}")
+async def mark_computer(key: str, body: ComputerIn, request: Request) -> dict[str, Any]:
+    """Say that a found device is a work computer (work), is not (other), or leave it to Haltdog (empty)."""
+    if body.mark not in ("", "work", "other"):
+        raise HTTPException(400, "mark must be work, other or empty")
+    if not await wd_of(request).finder.mark(key, body.mark):
+        raise HTTPException(404, "no such computer")
+    return {"ok": True}
 
 
 ACTIVE_S = 3600  # a computer that called within the hour counts as active
@@ -1081,6 +1216,7 @@ def _settings_view(wd: Watchdog) -> dict[str, Any]:
     out = {k: getattr(s, k) for k in SETTING_KEYS if hasattr(s, k)}
     out["telegram_bot_token"] = ("•••" + s.telegram_bot_token[-4:]) if s.telegram_bot_token else ""
     out["webhook_secret"] = "•••" if s.webhook_secret else ""
+    out["ai_help_secret"] = "•••" if s.ai_help_secret else ""
     out["webhook_url"] = masked_url(s.webhook_url)
     out["database"] = "postgres" if s.resolved_database_url.startswith("postgresql") else "sqlite"
     out["data_dir"] = str(s.data_dir)
@@ -1116,7 +1252,7 @@ async def put_settings(body: dict[str, Any], request: Request) -> dict[str, Any]
             v = v if isinstance(v, bool) else str(v).lower() in ("1", "true", "on", "yes")
         elif k in LIMITS:
             v = _number(k, v)
-        elif k in ("public_url", "webhook_url"):
+        elif k in ("public_url", "webhook_url", "ai_help_url"):
             v = _url(k, v)
         elif isinstance(current, str):
             v = "" if v is None else str(v).strip()
@@ -1125,6 +1261,8 @@ async def put_settings(body: dict[str, Any], request: Request) -> dict[str, Any]
         raise HTTPException(400, "mode must be shadow or enforce")
     if "language" in clean and clean["language"] not in LANGUAGES:
         raise HTTPException(400, "language must be auto, en, zh-Hant or zh-Hans")
+    if "ai_help" in clean and clean["ai_help"] not in ("local", "cloud", "off"):
+        raise HTTPException(400, "ai_help must be local, cloud or off")
     if "currency" in clean and clean["currency"] not in ("USD", "AUD"):
         raise HTTPException(400, "currency must be USD or AUD")
     if clean.get("timezone"):

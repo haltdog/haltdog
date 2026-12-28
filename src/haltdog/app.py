@@ -69,7 +69,7 @@ class RedactSecretsInLogs(logging.Filter):
 def _redact_logs(settings: Settings | None = None) -> None:
     redact.install()  # every logger, haltdog.core and add-ons too, and tracebacks (D3B-P1-01)
     if settings is not None:
-        redact.remember(settings.telegram_bot_token, settings.webhook_url, settings.webhook_secret)
+        redact.remember(settings.telegram_bot_token, settings.webhook_url, settings.webhook_secret, settings.ai_help_secret)
     f = RedactSecretsInLogs()
     for name in ("httpx", "httpcore", "uvicorn.access", "uvicorn.error", "haltdog"):
         lg = logging.getLogger(name)
@@ -410,7 +410,9 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
         if not any(k == name for k, _ in request.scope["headers"]):
             request.scope["headers"] = [*request.scope["headers"], (name, agent[:100].encode("utf-8", "replace"))]
             request.__dict__.pop("_headers", None)  # Starlette keeps the headers it already read
-        return await proxy(provider, path, request)
+        answer = await proxy(provider, path, request)
+        request.app.state.wd.tool_called(agent, answer.status_code)
+        return answer
 
     @app.api_route("/{provider}/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
                    include_in_schema=False)

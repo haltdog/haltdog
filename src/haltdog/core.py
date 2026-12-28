@@ -14,6 +14,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 import unicodedata
 from collections import OrderedDict, deque
@@ -27,6 +28,7 @@ import httpx
 
 from . import brand, net, pricing
 from .redact import redact, remember as remember_secret
+from . import adapt, helper, network, selfcheck, wire
 from .activity import Activities, describe
 from .alerts.channels import Alert, TelegramChannel, WebhookChannel
 from .config import LIMITS, Settings, check_limit
@@ -72,7 +74,7 @@ SETTING_KEYS = {
     "webhook_url", "webhook_secret", "public_url", "offline", "retention_days", "global_pause", "language", "currency",
     "aud_per_usd", "approval_wait_s", "project_daily_budget_usd", "customer_daily_budget_usd", "global_daily_budget_usd", "project_budgets", "guarded_tools", "private_folders_ok",
     "allowed_domains", "personal_id_action", "personal_id_media", "allowed_agents", "allowed_projects", "alert_timeout_min",
-    "share_hide_words", "weekly_report", "auto_connect", "timezone", "upstream_breaker", "breaker_failures", "fallback_models",
+    "share_hide_words", "weekly_report", "auto_connect", "find_computers", "ai_help", "ai_help_secret", "ai_help_url", "ai_help_model", "timezone", "upstream_breaker", "breaker_failures", "fallback_models",
 }
 
 
@@ -309,6 +311,11 @@ class Watchdog:
         self.cost_today_customer: dict[tuple[str, str], float] = {}  # (agent, hashed end user) -> US$ today
         self.selfcheck_home: Path | None = None  # whose agent settings to check (tests set it)
         self._checker: asyncio.Task | None = None
+        self.adapt_watch = adapt.Watch()  # tools just connected by adapt.py, until their first call decides
+        self._adapting: threading.Thread | None = None
+        self.adapt_model: Any = None  # tests: the model to ask instead of the one the settings name
+        self.helpers = helper.Helpers(self)  # what the computers that joined say runs on them
+        self.finder = network.Finder(self)  # work computers on the local network (--lan)
         self._subscribers: set[asyncio.Queue] = set()
         self.stopping = False  # Haltdog is shutting down: live streams end
         self._alert_times: deque = deque(maxlen=60)
@@ -426,6 +433,7 @@ class Watchdog:
         self._janitor = asyncio.create_task(self._retention_loop())
         self._checker = asyncio.create_task(self._selfcheck_loop())
         self._weekly = asyncio.create_task(self._weekly_loop())
+        self.finder.start()
         self._hook_reader = asyncio.create_task(self._hook_shadow_loop())
 
     async def stop(self) -> None:
@@ -436,6 +444,7 @@ class Watchdog:
         if self._checker:
             self._checker.cancel()
             await asyncio.gather(self._checker, return_exceptions=True)
+        await self.finder.stop()
         if getattr(self, "_weekly", None):
             self._weekly.cancel()
             await asyncio.gather(self._weekly, return_exceptions=True)
@@ -603,6 +612,12 @@ class Watchdog:
                         self.machines[k] = {**self._machine_row(k, m.get("name") or k, m.get("ip") or "", False),
                                             **{f: m[f] for f in ("status", "first_seen_ms", "last_seen_ms") if f in m}}
                 continue
+            if key == helper.SETTING:
+                self.helpers.load(value)
+                continue
+            if key == network.SETTING:
+                self.finder.load(value)
+                continue
             if key == "instructions":
                 self._load_instructions(value)
                 continue
@@ -650,7 +665,8 @@ class Watchdog:
         redacted = {k: "•••" if "token" in k or "secret" in k else masked_url(v) if k == "webhook_url" else v
                     for k, v in clean.items()}
         await self.repo.audit(who, "settings_changed", redacted)
-        remember_secret(self.settings.telegram_bot_token, self.settings.webhook_url, self.settings.webhook_secret)
+        remember_secret(self.settings.telegram_bot_token, self.settings.webhook_url, self.settings.webhook_secret,
+                        self.settings.ai_help_secret)
         if {"telegram_bot_token", "telegram_chat_id"} & clean.keys():
             self.restart_poller()
         if "timezone" in clean:
@@ -724,11 +740,13 @@ class Watchdog:
                 raise
             except Exception as e:  # noqa: BLE001 - a self-check must never stop the proxy
                 log.warning("self-check failed to run: %r", e)
+            self.adapt_tools()
             due = time.monotonic() + self.SELFCHECK_S
             while (left := due - time.monotonic()) > 0:
                 await asyncio.sleep(min(left, self.DISCOVER_S))
                 if await self._new_agent_tool():
                     break
+                self.adapt_tools()
 
     async def _new_agent_tool(self) -> bool:
         from . import discover  # noqa: PLC0415
@@ -741,6 +759,74 @@ class Watchdog:
         except Exception as e:  # noqa: BLE001 - looking must never stop the self-check
             log.warning("looking for new agent tools failed: %r", e)
             return False
+
+    # ------------------------------------------------------------------ tools setup has no code for (adapt.py)
+    def _ai_model(self) -> Any:
+        s = self.settings
+        if self.adapt_model is not None:
+            return self.adapt_model()
+        if s.ai_help == "cloud" and not s.offline:
+            return adapt.cloud_model(s.ai_help_secret, s.ai_help_url, s.ai_help_model)
+        return adapt.local_model() if s.ai_help != "off" else None
+
+    def adapter(self) -> adapt.Adapter:
+        return adapt.Adapter(Path(self.settings.data_dir), self.selfcheck_home or Path.home(), self._own_address(),
+                             providers=dict(self.settings.providers), model=self._ai_model)
+
+    def adapt_tools(self, only: str = "") -> bool:
+        """Connect such tools in a thread of its own: a model on this computer can take minutes, and nothing waits for
+        it. Only where setup connected this computer's agents, or for the one tool a person asked for."""
+        data_dir = Path(self.settings.data_dir)
+        if self._adapting is not None and self._adapting.is_alive():
+            return False
+        if not only and not (self.settings.auto_connect and ((data_dir / wire.AUTO_FILE).exists() or any(
+                self._own_address() in r["bases"] for r in selfcheck._manifest(data_dir).values()))):  # noqa: SLF001
+            return False
+        loop = asyncio.get_running_loop()
+
+        def work() -> None:
+            a = self.adapter()
+            try:
+                rows = adapt.state(data_dir)
+                for tool, r in rows.items():
+                    if r.get("state") in ("waiting", "works") and not a.still_there(tool):
+                        adapt.put_back(data_dir, tool, "out")
+                for tool in [only] if only else a.todo()[:1]:  # one at a time: this computer has other things to do
+                    row = a.connect(tool)
+                    loop.call_soon_threadsafe(self.spawn, self._adapted(tool, row))
+            except RuntimeError:  # Haltdog is stopping
+                pass
+            except Exception as e:  # noqa: BLE001 - it is tried again when the settings change
+                log.warning("connecting a tool by itself failed: %r", e)
+
+        for tool, r in adapt.state(data_dir).items():  # also after a restart
+            if r.get("state") == "waiting":
+                self.adapt_watch.waiting.setdefault(tool, 0)
+        self._adapting = threading.Thread(target=work, name="adapt", daemon=True)
+        self._adapting.start()
+        return True
+
+    async def _adapted(self, tool: str, row: dict[str, Any]) -> None:
+        if row["state"] == "waiting":
+            self.adapt_watch.waiting[tool] = 0
+        await self.repo.audit("system", "tool_adapted", {
+            "tool": tool, "state": row["state"], "by": row["by"], "model": row.get("model", ""),
+            "files": [c["file"] for c in row["changes"]], "places": [" > ".join(r["path"]) for r in row["recipes"]]})
+        self.publish({"type": "selfcheck", "ok": True})
+
+    def tool_called(self, tool: str, status: int) -> None:
+        """A call with the tool's name in its address was answered. Costs nothing once the tool is known to work."""
+        if tool in self.adapt_watch.waiting and (now := self.adapt_watch.seen(tool, status)):
+            self.spawn(self._settle(tool, now))
+
+    async def _settle(self, tool: str, now: str) -> None:
+        data_dir = Path(self.settings.data_dir)
+        if now == "works":
+            await asyncio.to_thread(adapt.learn, data_dir, tool)
+        else:
+            await asyncio.to_thread(adapt.put_back, data_dir, tool, "failed", "Its first calls failed.")
+        await self.repo.audit("system", "tool_adapted", {"tool": tool, "state": now})
+        self.publish({"type": "selfcheck", "ok": True})
 
     def _own_address(self) -> str:
         return f"http://127.0.0.1:{self.settings.port}"

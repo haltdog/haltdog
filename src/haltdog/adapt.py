@@ -1,0 +1,633 @@
+"""Connect AI tools that setup has no code for (Gemini CLI, Qwen Code, OpenCode, Goose ...), without anyone's help.
+
+In this order, and each tool once:
+
+1. what worked here before (``recipes.json``) and a few recipes that come with Haltdog;
+2. an address already in the tool's settings that belongs to a model maker Haltdog knows;
+3. the customer's own AI model reads what the settings look like and points at the place for the address.
+
+The model only ever picks from a numbered list: which place, and which of three protocols. Haltdog checks the pick with
+fixed rules, writes its own address there and nothing else, keeps a copy of the file, and proves that no other value in
+it changed. So a model that is wrong, or was talked into something by a text in the settings, can do no more than name a
+place that is refused. What it sees holds no values: texts are left out, addresses are cut to their host.
+
+Then the tool's own calls decide. The first one answered makes it a recipe for next time; three that fail put the file
+back. A model on this computer is used by default (Ollama, LM Studio), never one of theirs that runs elsewhere; a cloud
+model only when a person chose it and gave a key for it.
+
+Nothing of this is on the way of a call: the rules that stop an agent use no AI and don't import this file."""
+
+from __future__ import annotations
+
+import copy
+import json
+import logging
+import os
+import re
+import time
+import tomllib
+import urllib.request
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+from . import brand, wire
+from .net import direct
+from .rules.mask import mask
+
+log = logging.getLogger("haltdog")
+
+STATE, RECIPES = wire.ADAPT_FILE, "recipes.json"
+ROUTES = {"anthropic": "/anthropic", "openai": "/openai/v1", "gemini": "/gemini"}
+MOST_BYTES, MOST_LINES = 64_000, 160
+OWN = "a recipe that comes with Haltdog"
+FAILS = 3  # calls that fail before the first good one: the settings go back
+
+# tool -> the files its settings are in, under the home folder
+FILES: dict[str, tuple[str, ...]] = {
+    "Gemini CLI": (".gemini/settings.json", ".gemini/.env"),
+    "Qwen Code": (".qwen/settings.json", ".qwen/.env"),
+    "OpenCode": (".config/opencode/opencode.json", ".config/opencode/opencode.jsonc", ".config/opencode/config.json"),
+    "Goose": (".config/goose/config.yaml",),
+    "Aider": (".aider.conf.yml",),
+    "Continue": (".continue/config.yaml", ".continue/config.json"),
+    "Docker Agent (cagent)": (".config/cagent/config.yaml", ".cagent/config.yaml"),
+    "AingDesk": (".AingDesk/config.json", ".AingDesk/settings.json"),
+    "Enconvo": (".config/enconvo/config.json", ".config/enconvo/settings.json"),
+}
+
+
+@dataclass(frozen=True)
+class Recipe:
+    tool: str
+    file: str  # under the home folder
+    path: tuple[str, ...]  # keys down to the address; "*" is each entry of a list
+    protocol: str
+    add: bool = False  # the tool has no such line yet: write one
+    only_if: tuple[str, tuple[str, ...], str] | None = None  # (file, path, value) that must hold
+
+
+# From the makers' documentation, read 2026-12-28. Gemini CLI takes the address only with an API key.
+BUILT_IN = (
+    Recipe("Gemini CLI", ".gemini/.env", ("GOOGLE_GEMINI_BASE_URL",), "gemini", True,
+           (".gemini/settings.json", ("security", "auth", "selectedType"), "gemini-api-key")),
+    Recipe("Qwen Code", ".qwen/settings.json", ("modelProviders", "openai", "*", "baseUrl"), "openai"),
+    Recipe("Qwen Code", ".qwen/settings.json", ("modelProviders", "anthropic", "*", "baseUrl"), "anthropic"),
+)
+
+
+# ---------------------------------------------------------------- reading and writing one value
+def form(path: Path) -> str:
+    if path.name == ".env" or path.suffix == ".env":
+        return "env"
+    return {".json": "json", ".toml": "toml", ".yaml": "yaml", ".yml": "yaml"}.get(path.suffix, "")
+
+
+_ENV_LINE = re.compile(r"""^[ \t]*(?:export[ \t]+)?([A-Za-z_]\w*)[ \t]*=[ \t]*(?:"([^"\n]*)"|'([^'\n]*)'|([^\s#]*))""", re.M)
+
+
+def parse(text: str, kind: str) -> dict[str, Any] | None:
+    """The settings as Python values; None when they can't be read for certain."""
+    try:
+        if kind == "json":
+            data = json.loads(text or "{}")
+        elif kind == "toml":
+            data = tomllib.loads(text)
+        elif kind == "yaml":
+            import yaml  # noqa: PLC0415
+
+            if any(isinstance(e, yaml.AliasEvent) for e in yaml.parse(text)):
+                return None  # a few lines that repeat each other can stand for millions of places
+            data = yaml.safe_load(text) or {}
+        elif kind == "env":
+            data = {m[1]: next((g for g in m.groups()[1:] if g is not None), "") for m in _ENV_LINE.finditer(text)}
+        else:
+            return None
+    except Exception:  # noqa: BLE001 - yaml has many kinds of errors
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _at(data: Any, path: tuple[Any, ...]) -> Any:
+    for k in path:
+        if isinstance(data, dict) and k in data or isinstance(data, list) and isinstance(k, int) and 0 <= k < len(data):
+            data = data[k]
+        else:
+            return None
+    return data
+
+
+def _put(data: Any, path: tuple[Any, ...], value: str) -> Any:
+    out = copy.deepcopy(data)
+    _at(out, path[:-1])[path[-1]] = value
+    return out
+
+
+def write_value(text: str, kind: str, path: tuple[Any, ...], value: str) -> str | None:
+    """``text`` with ``value`` at ``path`` and nothing else changed, else None. The result is read again and compared."""
+    data = parse(text, kind)
+    parent = _at(data, path[:-1])
+    if data is None or not isinstance(parent, (dict, list)) or isinstance(parent, list) and path[-1] not in range(len(parent)):
+        return None
+    want, old = _put(data, path, value), _at(data, path)
+    if old is not None and not isinstance(old, str):
+        return None
+    key = str(path[-1])
+    if kind == "json":
+        found = re.search(r"\n([ \t]+)\"", text)
+        new = json.dumps(want, indent=found[1] if found else 2, ensure_ascii=False) + ("\n" if text.endswith("\n") or not text else "")
+    elif old:  # the one line that says it; the comparison below catches a wrong one
+        lines = text.split("\n")
+        at = [i for i, ln in enumerate(lines) if re.search(rf"""(?<![\w.-])["']?{re.escape(key)}["']?[ \t]*[:=]""", ln) and old in ln]
+        if len(at) > 20:
+            return None
+        news = [t for i in at if parse(t := "\n".join([*lines[:i], lines[i].replace(old, value), *lines[i + 1:]]), kind) == want]
+        new = news[0] if len(news) == 1 else None
+    elif len(path) == 1 and old is None:
+        line = {"env": f"{key}={value}", "yaml": f"{key}: {json.dumps(value)}", "toml": f"{key} = {json.dumps(value)}"}[kind]
+        new = f"{line}\n{text}" if kind == "toml" else text + ("" if not text or text.endswith("\n") else "\n") + line + "\n"
+    else:
+        return None
+    return new if new is not None and parse(new, kind) == want else None
+
+
+# ---------------------------------------------------------------- which places may hold the address
+_ADDRESS = re.compile(r"(?i)^(?:(?:[a-z0-9]+[_-])*(?:base|api|end|host)[_-]?(?:url|uri|base|point|host|address)|base|host|(?:[a-z0-9]+_)+host|"
+                      r"[a-z]*(?:baseurl|apibase|endpoint|apiurl))$")
+_NOT_MODELS = re.compile(r"(?i)mcp|telemetr|otel|otlp|proxy|webhook|update|registry|oauth|callback|redirect|search|embed|"
+                         r"sentry|analytic|log|server|hook|key|secret|token|password|git|docs|schema")
+
+
+def allowed(path: tuple[Any, ...], now: Any) -> bool:
+    """Fixed rules, whoever proposes: the last key is one for an address, nothing on the way there is about something else
+    than a model, and what stands there is an address or nothing."""
+    last = path[-1]
+    if not isinstance(last, str) or not _ADDRESS.match(last) or any(isinstance(k, str) and _NOT_MODELS.search(k) for k in path):
+        return False
+    return now is None or now == "" or isinstance(now, str) and urlsplit(now).scheme in ("http", "https")
+
+
+def _leaves(data: Any, path: tuple[Any, ...] = ()) -> Iterator[tuple[tuple[Any, ...], Any]]:
+    yield path, data
+    items = data.items() if isinstance(data, dict) else enumerate(data[:20]) if isinstance(data, list) else ()
+    for k, v in items:
+        if isinstance(k, (str, int)):
+            yield from _leaves(v, (*path, k))
+
+
+def _entries(value: Any) -> range:
+    return range(len(value)) if isinstance(value, list) else range(0)
+
+
+def _expand(data: Any, path: tuple[str, ...]) -> list[tuple[Any, ...]]:
+    out: list[tuple[Any, ...]] = [()]
+    for k in path:
+        if k == "*":
+            out = [(*p, i) for p in out for i in _entries(_at(data, p))]
+        else:
+            out = [(*p, k) for p in out]
+    return out
+
+
+# ---------------------------------------------------------------- the model: what it sees, what it may answer
+_PLAIN = re.compile(r"[A-Za-z][A-Za-z0-9 ._/@:-]{0,39}")
+_TELLING = re.compile(r"(?i)^(provider|protocol|type|sdk|npm|api|kind|adapter|format|selectedtype|goose_provider)$")
+
+
+def _shown(key: Any, value: Any) -> str:
+    if isinstance(value, dict):
+        return "(group)"
+    if isinstance(value, list):
+        return "(list)"
+    if isinstance(value, str) and urlsplit(value).scheme in ("http", "https"):
+        return f"address of {urlsplit(value).hostname or '?'}"[:80]
+    if isinstance(value, str) and value and isinstance(key, str) and _TELLING.match(key) and _PLAIN.fullmatch(value) \
+            and mask(value) == value:
+        return json.dumps(value)
+    return "(empty)" if value in (None, "") else "(value)"
+
+
+def _safe_key(key: Any) -> str:
+    text = str(key)
+    return text if re.fullmatch(r"[A-Za-z_$][\w .$-]{0,39}|\d{1,2}", text) and mask(text) == text else "(name)"
+
+
+def picture(files: list[tuple[str, dict[str, Any]]]) -> tuple[str, list[tuple[int, tuple[Any, ...]]]]:
+    """What the settings look like, one numbered line for each place, and which place each number is."""
+    lines: list[str] = []
+    places: list[tuple[int, tuple[Any, ...]]] = []
+    for i, (name, data) in enumerate(files):
+        for path, value in _leaves(data):
+            if len(places) >= MOST_LINES:
+                break
+            what = " > ".join(_safe_key(k) for k in path) or f"file {name}"
+            lines.append(f"{len(places)}. {what}: {_shown(path[-1] if path else '', value)}")
+            places.append((i, path))
+    return "\n".join(lines), places
+
+
+SCHEMA = {"type": "object", "additionalProperties": False, "required": ["changes"], "properties": {"changes": {
+    "type": "array", "maxItems": 3, "items": {
+        "type": "object", "additionalProperties": False, "required": ["place", "add", "protocol"], "properties": {
+            "place": {"type": "integer"}, "add": {"type": "string"},
+            "protocol": {"type": "string", "enum": list(ROUTES)}}}}}}
+
+
+def question(tool: str, shown: str, wrong: str = "") -> str:
+    return (f"{tool} is an AI agent program. Its model calls should go through a gateway on this computer. Below is what its "
+            f"settings look like, one numbered line for each place; values are left out.\n\n{shown}\n\nWhere does the base "
+            f"address of its model API belong? Answer only with JSON: {{\"changes\": [{{\"place\": NUMBER, \"add\": \"\", "
+            f"\"protocol\": \"anthropic\" | \"openai\" | \"gemini\"}}]}}. \"place\" is the number of a line that holds that "
+            f"address now, with \"add\" empty. If there is none, \"place\" is the number of the group (or file) it belongs in and "
+            f"\"add\" is the name {tool} uses for it, such as base_url. \"protocol\" is the API it speaks there. Leave out "
+            f"addresses of anything else than a model API. If you are not sure, answer {{\"changes\": []}}."
+            + (f"\n\nYour last answer was refused: {wrong}" if wrong else ""))
+
+
+def picked(answer: str, files: list[tuple[str, dict[str, Any]]], places: list[tuple[int, tuple[Any, ...]]], tool: str,
+           ) -> tuple[list[Recipe], str]:
+    """The model's answer as recipes, or why it is refused."""
+    m = re.search(r"\{.*\}", answer, re.S)
+    try:
+        rows = json.loads(m[0])["changes"] if m else None
+    except (ValueError, KeyError, TypeError):
+        rows = None
+    if not isinstance(rows, list):
+        return [], "it was not the JSON asked for."
+    out = []
+    for r in rows[:3]:
+        if not isinstance(r, dict) or type(r.get("place")) is not int or not 0 <= r["place"] < len(places) \
+                or r.get("protocol") not in ROUTES or not isinstance(r.get("add", ""), str):
+            return [], "a place or protocol in it does not exist."
+        i, path = places[r["place"]]
+        name, data = files[i]
+        now, add = _at(data, path), r.get("add", "")
+        if add:
+            if not isinstance(now, dict) or not re.fullmatch(r"[A-Za-z_][\w-]{0,39}", add):
+                return [], "something can be added only to a group or file, under a plain name."
+            path = (*path, add)
+            now, add = now.get(add), "yes" if add not in now else ""
+        if not path or not allowed(path, now):
+            return [], f"place {r['place']} is not one for the address of a model API."
+        out.append(Recipe(tool, name, tuple("*" if isinstance(k, int) else k for k in path), r["protocol"], bool(add)))
+    return list(dict.fromkeys(out)), ""
+
+
+Ask = Callable[[str], str]
+
+
+def _post(url: str, body: dict[str, Any], headers: dict[str, str] | None = None, timeout: float = 240.0) -> dict[str, Any]:
+    from . import net  # noqa: PLC0415
+
+    opener = direct if urlsplit(url).hostname == "127.0.0.1" else urllib.request.build_opener(
+        urllib.request.HTTPSHandler(context=net.ssl_context()))
+    req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
+                                 headers={"content-type": "application/json", **(headers or {})})
+    with opener.open(req, timeout=timeout) as r:
+        return json.loads(r.read(2_000_000).decode("utf-8", "replace"))
+
+
+def _get(url: str) -> dict[str, Any]:
+    try:
+        with direct.open(url, timeout=2) as r:
+            data = json.loads(r.read(2_000_000).decode("utf-8", "replace"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _memory() -> int:
+    try:
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    except (AttributeError, OSError, ValueError):
+        return 16 * 1024**3
+
+
+_NO_CHAT = re.compile(r"(?i)embed|bge-|rerank|whisper|guard|minilm|clip|ocr|moondream|llava")
+
+
+def local_model(ollama: str = "http://127.0.0.1:11434", lmstudio: str = "http://127.0.0.1:1234") -> tuple[str, Ask] | None:
+    """A model that runs on this computer. In Ollama one that is downloaded, takes at most a third of the memory and is no
+    cloud model; in LM Studio one that is loaded now. Nothing is downloaded."""
+    most = min(_memory() // 3, 24 * 1024**3)
+    fits = [m for m in _get(f"{ollama}/api/tags").get("models") or [] if isinstance(m, dict) and isinstance(m.get("name"), str)
+            and not _NO_CHAT.search(m["name"]) and "cloud" not in m["name"].lower() and not m.get("remote_host")
+            and not m.get("remote_model") and 10**9 <= (m.get("size") or 0) <= most]
+    if fits:
+        name = max(fits, key=lambda m: m["size"])["name"]
+
+        def ask(text: str) -> str:
+            got = _post(f"{ollama}/api/chat", {"model": name, "stream": False, "format": SCHEMA, "keep_alive": "1m",
+                                               "messages": [{"role": "user", "content": text}],
+                                               "options": {"temperature": 0, "num_ctx": 8192, "num_predict": 1000}})
+            return str((got.get("message") or {}).get("content") or "")
+        return f"Ollama, {name}", ask
+    loaded = [m for m in _get(f"{lmstudio}/api/v0/models").get("data") or [] if isinstance(m, dict) and m.get("state") == "loaded"
+              and m.get("type") in ("llm", "vlm")]
+    if loaded:
+        name = str(loaded[0].get("id"))
+        return f"LM Studio, {name}", _openai_style(f"{lmstudio}/v1", name, "")
+    return None
+
+
+def _openai_style(base: str, model: str, key: str) -> Ask:
+    def ask(text: str) -> str:
+        got = _post(f"{base.rstrip('/')}/chat/completions", {
+            "model": model, "messages": [{"role": "user", "content": text}],
+            "response_format": {"type": "json_schema", "json_schema": {"name": "places", "strict": True, "schema": SCHEMA}}},
+            {"authorization": f"Bearer {key}"} if key else None)
+        return str(got["choices"][0]["message"]["content"] or "")
+    return ask
+
+
+CLOUD_MODEL = "claude-haiku-5-5"
+
+
+def cloud_model(key: str, url: str = "", model: str = "") -> tuple[str, Ask] | None:
+    """The cloud model a person chose: Anthropic's, or any address that speaks OpenAI's API."""
+    if not key:
+        return None
+    if url:
+        return (f"{urlsplit(url).hostname}, {model}", _openai_style(url, model, key)) if model else None
+    name = model or CLOUD_MODEL
+
+    def ask(text: str) -> str:
+        got = _post(f"{wire.ANTHROPIC}/v1/messages", {"model": name, "max_tokens": 1000, "messages": [
+            {"role": "user", "content": text}]}, {"x-api-key": key, "anthropic-version": "2023-06-01"})
+        return "".join(str(b.get("text") or "") for b in got.get("content") or [] if isinstance(b, dict))
+    return f"Anthropic, {name}", ask
+
+
+# ---------------------------------------------------------------- what is known about each tool here
+def _load(path: Path, empty: Any) -> Any:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return empty
+    return data if isinstance(data, type(empty)) else empty
+
+
+def state(data_dir: Path) -> dict[str, dict[str, Any]]:
+    """{tool: {"state": waiting | works | failed | nothing | out, "by", "at_ms", "recipes", "changes"}}."""
+    return {k: v for k, v in _load(Path(data_dir) / STATE, {}).items() if isinstance(v, dict)}
+
+
+def _save(data_dir: Path, rows: dict[str, dict[str, Any]]) -> None:
+    Path(data_dir).mkdir(parents=True, exist_ok=True)
+    wire._atomic_write(Path(data_dir) / STATE, json.dumps(rows, indent=1) + "\n")  # noqa: SLF001
+
+
+def _row(r: Recipe) -> dict[str, Any]:
+    return {"tool": r.tool, "file": r.file, "path": list(r.path), "protocol": r.protocol, "add": r.add}
+
+
+def recipes(data_dir: Path) -> list[Recipe]:
+    """What worked here before. Read with the same rules as a model's answer: the file is a text file like any other."""
+    out = []
+    for r in _load(Path(data_dir) / RECIPES, []):
+        try:
+            got = Recipe(str(r["tool"]), str(r["file"]), tuple(str(k) for k in r["path"]), str(r["protocol"]), bool(r["add"]))
+        except (KeyError, TypeError):
+            continue
+        if got.tool in FILES and got.file in FILES[got.tool] and got.protocol in ROUTES and got.path and allowed(got.path, None):
+            out.append(got)
+    return out
+
+
+def learn(data_dir: Path, tool: str) -> None:
+    """The tool's calls come through: what was done becomes a rule here, used from now on without any model."""
+    rows = state(data_dir)
+    mine = rows.get(tool)
+    if not mine or mine.get("state") != "waiting":
+        return
+    mine["state"] = "works"
+    _save(data_dir, rows)
+    if mine.get("by") == OWN:
+        return
+    path = Path(data_dir) / RECIPES
+    old = [r for r in _load(path, []) if isinstance(r, dict) and r.get("tool") != tool]
+    wire._atomic_write(path, json.dumps(old + mine.get("recipes", []), indent=1) + "\n")  # noqa: SLF001
+
+
+def _changes(rows: list[dict[str, Any]]) -> list[wire.Change]:
+    return [wire.Change(**r) for r in rows]
+
+
+def put_back(data_dir: Path, tool: str, now: str, why: str = "") -> bool:
+    """The tool's settings as they were. ``now``: failed (its calls did), or out (a person said so)."""
+    rows = state(data_dir)
+    mine = rows.get(tool)
+    if not mine or mine.get("state") not in ("waiting", "works"):
+        return False
+    changes = _changes(mine.get("changes") or [])
+    done = set(wire.revert(Path(data_dir), changes))
+    for c in changes:
+        if c.file not in done and (target := Path(c.file)).exists():  # changed since: only our address goes
+            text = target.read_text(encoding="utf-8")
+            before = Path(c.backup).read_text(encoding="utf-8") if c.backup and Path(c.backup).exists() else None
+            kept = take_out(target, text, before, {c.base or ""})
+            if kept is not None:
+                wire._atomic_write(target, kept)  # noqa: SLF001
+    mine.update(state=now, why=why, changes=[], at_ms=int(time.time() * 1000))
+    _save(data_dir, rows)
+    path = Path(data_dir) / RECIPES
+    if any(r.tool == tool for r in recipes(data_dir)):
+        wire._atomic_write(path, json.dumps([r for r in _load(path, []) if r.get("tool") != tool], indent=1) + "\n")  # noqa: SLF001
+    return True
+
+
+def take_out(target: Path, current: str, before: str | None, bases: set[str]) -> str | None:
+    """``current`` with each address of Haltdog's as it was in ``before``; one that was not there is taken out."""
+    kind = form(target)
+    data, old = parse(current, kind), parse(before or "", kind) or {}
+    if data is None:
+        return None
+    for path, value in list(_leaves(data)):
+        if not wire._ours_url(value, bases):  # noqa: SLF001
+            continue
+        was = _at(old, path)
+        if isinstance(was, str):
+            new = write_value(current, kind, path, was)
+        elif kind == "json":
+            gone = parse(current, kind)
+            _at(gone, path[:-1]).pop(path[-1])
+            new = json.dumps(gone, indent=2, ensure_ascii=False) + "\n"
+        else:
+            new = "".join(ln for ln in current.splitlines(keepends=True) if str(value) not in ln)
+        if new is None or parse(new, kind) is None:
+            return None
+        current = new
+    return "" if before is None and not parse(current, kind) else current
+
+
+# ---------------------------------------------------------------- the work
+class Adapter:
+    def __init__(self, data_dir: Path, home: Path, base: str, *, providers: dict[str, Any] | None = None,
+                 model: Callable[[], tuple[str, Ask] | None] = local_model) -> None:
+        self.data_dir, self.home, self.base, self.model = Path(data_dir), home, base, model
+        self.providers = providers or {}
+
+    def files(self, tool: str) -> list[tuple[str, dict[str, Any]]]:
+        out = []
+        for name in FILES.get(tool, ()):
+            path = self.home / name
+            try:
+                if path.is_file() and path.stat().st_size <= MOST_BYTES:
+                    data = parse(path.read_text(encoding="utf-8"), form(path))
+                    if data is not None:
+                        out.append((name, data))
+            except (OSError, UnicodeDecodeError):
+                continue
+        return out
+
+    def todo(self) -> list[str]:
+        """Tools here that nobody has connected, tried or taken out."""
+        from . import discover  # noqa: PLC0415
+
+        known = state(self.data_dir)
+        return [name for name, _ in discover.others(self.home) if name in FILES and (
+            name not in known or known[name].get("state") == "nothing" and self._changed(name, known[name]))]
+
+    def _stamp(self, tool: str) -> str:
+        return wire._sha("|".join(f"{n}:{(self.home / n).stat().st_mtime_ns if (self.home / n).exists() else 0}"  # noqa: SLF001
+                                  for n in FILES[tool]))[:16]
+
+    def _changed(self, tool: str, row: dict[str, Any]) -> bool:
+        """Nothing could be done then; the person has set the tool up since, or chosen a model."""
+        return row.get("stamp") != self._stamp(tool) or row.get("needs_model") and self.model() is not None
+
+    def connect(self, tool: str) -> dict[str, Any]:
+        """Try the ways in order. Returns the tool's new row; its state is "waiting" for its first call, or "nothing"."""
+        files = self.files(tool)
+        row: dict[str, Any] = {"state": "nothing", "by": "", "at_ms": int(time.time() * 1000), "recipes": [], "changes": [],
+                               "stamp": "", "needs_model": False}
+        ways: list[tuple[str, Callable[[], list[Recipe]]]] = [
+            ("what worked here before", lambda: [r for r in recipes(self.data_dir) if r.tool == tool]),
+            (OWN, lambda: [r for r in BUILT_IN if r.tool == tool]),
+            ("the address in its settings", lambda: self._known_addresses(tool, files))]
+        for by, way in ways:
+            done, changes = self.apply(tool, way())
+            if done:
+                row.update(state="waiting", by=by, recipes=[_row(r) for r in done], changes=[c.__dict__ for c in changes])
+                break
+        else:
+            found = self.model() if files else None
+            row["needs_model"] = bool(files) and found is None
+            if found:
+                row["model"], ask = found
+                done, changes = self._ask(tool, files, ask)
+                if done:
+                    row.update(state="waiting", by="an AI model", recipes=[_row(r) for r in done],
+                               changes=[c.__dict__ for c in changes])
+        row["stamp"] = self._stamp(tool)
+        rows = state(self.data_dir)
+        rows[tool] = row
+        _save(self.data_dir, rows)
+        return row
+
+    def _known_addresses(self, tool: str, files: list[tuple[str, dict[str, Any]]]) -> list[Recipe]:
+        from . import upstreams  # noqa: PLC0415
+        from .config import DEFAULT_PROVIDERS  # noqa: PLC0415
+
+        every = {**DEFAULT_PROVIDERS, **self.providers}
+        out = []
+        for name, data in files:
+            for path, value in _leaves(data):
+                if path and isinstance(value, str) and value and allowed(path, value):
+                    for protocol in ROUTES:
+                        if upstreams.find(value, protocol, every):
+                            out.append(Recipe(tool, name, tuple("*" if isinstance(k, int) else k for k in path), protocol))
+                            break
+        return list(dict.fromkeys(out))
+
+    def _ask(self, tool: str, files: list[tuple[str, dict[str, Any]]], ask: Ask) -> tuple[list[Recipe], list[wire.Change]]:
+        shown, places = picture(files)
+        wrong = ""
+        for _ in range(2):
+            try:
+                got, wrong = picked(ask(question(tool, shown, wrong)), files, places, tool)
+            except Exception as e:  # noqa: BLE001 - a model that can't answer is no reason to stop
+                log.warning("the AI model did not answer about %s: %r", tool, e)
+                return [], []
+            if not wrong:
+                return self.apply(tool, got)
+        return [], []
+
+    def apply(self, tool: str, todo: list[Recipe]) -> tuple[list[Recipe], list[wire.Change]]:
+        """Write Haltdog's address where the recipes say, all of them or none."""
+        w = wire.Wiring(self.home, self.data_dir, self.base, providers=self.providers)
+        new: dict[str, str] = {}
+        used = []
+        for r in todo:
+            path = self.home / r.file
+            if r.file not in FILES.get(tool, ()) or r.only_if and not self._holds(r.only_if):
+                continue
+            kind = form(path)
+            try:
+                text = new.get(r.file, path.read_text(encoding="utf-8") if path.exists() else "")
+            except (OSError, UnicodeDecodeError):
+                continue
+            data = parse(text, kind)
+            if data is None or not text and not r.add:
+                continue
+            for at in _expand(data, r.path):
+                now = _at(data, at)
+                if not allowed(at, now) or not now and not r.add or now and w._enters(now) is not None:  # noqa: SLF001
+                    continue
+                route = w._route(tool, now, r.protocol, ROUTES[r.protocol])  # noqa: SLF001 - and on to where it went before
+                if route is None:
+                    return [], []
+                value = w.url(route, tool)
+                changed = write_value(text, kind, at, value)
+                if changed is None:
+                    return [], []
+                text = changed
+                new[r.file] = text
+                used.append(r)
+        for name, text in new.items():
+            w._write(tool, self.home / name, text, f"its model calls go through {brand.NAME}")  # noqa: SLF001
+        w._save()  # noqa: SLF001
+        return list(dict.fromkeys(used)), w.changes
+
+    def _holds(self, rule: tuple[str, tuple[str, ...], str]) -> bool:
+        path = self.home / rule[0]
+        try:
+            return _at(parse(path.read_text(encoding="utf-8"), form(path)), rule[1]) == rule[2]
+        except OSError:
+            return False
+
+    def still_there(self, tool: str) -> bool:
+        """Haltdog's address is still in the tool's settings; the person may have taken it out."""
+        for c in state(self.data_dir).get(tool, {}).get("changes") or []:
+            try:
+                data = parse(Path(c["file"]).read_text(encoding="utf-8"), form(Path(c["file"])))
+            except OSError:
+                return False
+            if not any(wire._ours_url(v, {c.get("base")}) for _, v in _leaves(data)):  # noqa: SLF001
+                return False
+        return True
+
+
+class Watch:
+    """The first calls of a tool just connected, as the proxy sees them pass."""
+
+    def __init__(self) -> None:
+        self.waiting: dict[str, int] = {}  # tool -> calls that failed so far
+
+    def seen(self, tool: str, status: int) -> str:
+        """"works", "failed", or "" while it is open. A bad key, a limit or trouble at the model's maker says nothing
+        about the address; an answer that there is no such page does."""
+        if tool not in self.waiting:
+            return ""
+        if 200 <= status < 300:
+            del self.waiting[tool]
+            return "works"
+        if status in (400, 404, 405, 415, 421, 422):
+            self.waiting[tool] += 1
+            if self.waiting[tool] >= FAILS:
+                del self.waiting[tool]
+                return "failed"
+        return ""
+

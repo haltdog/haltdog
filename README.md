@@ -35,7 +35,7 @@ Recorded from the real dashboard; one second stands for one minute.* Try it your
 ```bash
 # Python 3.11+ on Linux, macOS or Windows
 pipx install haltdog          # or: uv tool install haltdog   or: pip install haltdog (in a venv)
-haltdog run                   # dashboard and proxy on http://127.0.0.1:8787
+haltdog run                   # dashboard and proxy on http://127.0.0.1:8787; sets this computer up the first time
 haltdog demo loop             # 20-second terminal demo, no API key needed
 haltdog doctor                # read-only check: settings, data folder, database, port, alerts, upstreams, self-check
 ```
@@ -94,12 +94,33 @@ starts it once to see that it loads on this computer, restarts Haltdog and waits
 doesn't, the version you had is put back. Agents wait a few seconds meanwhile. In Docker, pull the new image. Haltdog
 never looks for updates by itself.
 
+### Tools Haltdog has no code for
+
+Gemini CLI, Qwen Code, OpenCode, Goose, Aider, Continue and a few more are connected by themselves after setup, where
+their settings take an address: from a recipe, from the address they have, or with the help of an AI model on this computer
+(Ollama or LM Studio). The model sees the names in the settings file, never a value or a key, and picks a numbered line;
+Haltdog writes its own address there, keeps a copy of the file and checks that nothing else changed. When the tool's first
+calls fail, the file goes back. Connect page > Other AI tools here shows each one, with **Take out**. `ai_help: off` uses
+no model, `ai_help: cloud` one of your choice with a key you give for it. The rules that stop an agent never use one.
+
 ### Other computers: a Mac mini for agents
 
 On the computer that runs Haltdog: `npx haltdog setup --lan`. On each other computer: `npx haltdog join`. It
 finds Haltdog on the local network by itself, gives the computer a desk in the **Agent office** under its own
 name, and connects its agents to that address. Nothing to type and nothing to approve: a new computer is
 shown in the office with a notice (and on Telegram), and **Block** there refuses it.
+
+After that nobody needs to go back to it: a small helper that starts at login connects agents installed later, every 10
+minutes, tells the office how many AI agents run there (names and numbers, never a command line), and finds this Haltdog
+again when its address changes. `haltdog join --no-service` leaves no helper.
+
+You needn't know which computers there are. With `--lan`, Haltdog looks every half hour who is on your local network (the
+/24 around its own address) and lists the Macs, PCs and servers in the Agent office, the AI tools that answer on them,
+and whether their agents go through Haltdog; **Connect** gives the line to run there, and does it for you over SSH where this computer can log
+in with a key already. It asks for names and opens a few
+ports, tries no password and changes nothing on them. An agent tool that only talks to the internet, such as Claude Code,
+can't be seen from outside: its computer is listed, the tool isn't. `find_computers: false` turns it off, for a network
+whose owner doesn't want that.
 
 With `--lan`, agents on other computers need only the address (they carry their own provider keys). The
 dashboard asks other computers for a password, made for you and shown in Settings > Other computers on the
