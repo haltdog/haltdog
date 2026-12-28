@@ -2410,6 +2410,8 @@ def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = 
                     private_ok: list[str] | set[str] | None = None) -> list[Finding]:
     """``private_ok``: the private folders agents may read (Settings), ``*`` for all of them. What a call does with a
     key (sends it away, deletes it) is told before the fact that it reads one (X11)."""
+    if _longest(args) > _LONG:
+        return _check_long(name, args, allowed_domains, private_ok)
     found = _all_findings(name, args, allowed_domains=allowed_domains, private_ok=private_ok)
     kind = saysonly.kind(name, given := _parsed(args)) if found and not is_file_edit(name) else ""
     if kind:  # a to-do list, an issue, a web search: its words are read, not run
@@ -2430,6 +2432,43 @@ def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = 
                                                                     private_ok=private_ok)}
             found = [f for f in found if f.rule_id == "X06" or (f.rule_id, f.category) in real]
     return sorted(found, key=lambda f: f.rule_id == "X11")
+
+
+# A coding tool waits ten seconds for its hook and then runs the call unchecked, and a megabyte took nearly that long. No
+# command a person or an agent writes is this long, and Linux runs none over 128 KB in one piece.
+_LONG = 300_000
+_ENDS = 100_000
+
+
+def _longest(args: Any, deep: int = 0) -> int:
+    if isinstance(args, str):
+        return len(args)
+    inside = args.values() if isinstance(args, dict) else args if isinstance(args, (list, tuple)) else ()
+    return max((_longest(v, deep + 1) for v in inside), default=0) if deep < 20 else 0
+
+
+def _ends(args: Any, deep: int = 0) -> Any:
+    if isinstance(args, str):
+        return args if len(args) <= _LONG else f"{args[:_ENDS]}\n{args[-_ENDS:]}"
+    if deep >= 20:
+        return args
+    if isinstance(args, dict):
+        return {k: _ends(v, deep + 1) for k, v in args.items()}
+    return [_ends(v, deep + 1) for v in args] if isinstance(args, (list, tuple)) else args
+
+
+def _check_long(name: str, args: Any, allowed_domains: set[str] | None, private_ok: list[str] | set[str] | None) -> list[Finding]:
+    """The beginning and the end are checked; a command with so much between them that nobody could read it asks."""
+    given = _parsed(args)
+    if _longest(given) <= _LONG:  # JSON written as a string: its parts are short enough
+        return check_tool_call(name, given, allowed_domains=allowed_domains, private_ok=private_ok)
+    found = check_tool_call(name, _ends(given), allowed_domains=allowed_domains, private_ok=private_ok)
+    cmd = "" if is_file_edit(name) else command_of(name, given) or ""
+    if found or len(cmd) <= _LONG:
+        return found
+    if looks_destructive(cmd):
+        return [Finding("X04", "destructive", "Hides something destructive in a very long command", cmd[:200])]
+    return [Finding("X04", "too_long", f"Runs a command too long to check in full ({len(cmd):,} characters)", cmd[:200], ask=True)]
 
 
 _CODE_TOOL = lazyre.compile(r"(?i)python|(?:browser|page|puppeteer)_eval|javascript|node|jupyter|notebook|ipython|repl|(?:run|exec\w*|eval\w*)_?-?(?:code|script|cell)|code_?(?:exec|run|interp)|^code$")

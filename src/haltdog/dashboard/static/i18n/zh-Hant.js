@@ -901,6 +901,8 @@ window.HDI18n.add({
   "Presses {x}, which deletes for good (no Trash)": "按下 {x}，會永久刪除（不經垃圾桶）",
   "Reaches for {T} (`{x}`)": "想接觸{T}（`{x}`）",
   "Reads your SSH keys or saved logins (`{x}`), which would go to the model": "讀取你的 SSH 金鑰或已儲存的登入資料（`{x}`），內容會送到模型",
+  "Hides something destructive in a very long command": "在一個極長的指令中藏了破壞性的操作",
+  "Runs a command too long to check in full ({x} characters)": "執行一個長得無法完整檢查的指令（{x} 個字元）",
   "Sends a whole folder of yours off this computer (`{x}`)": "把你整個個人資料夾傳離這部電腦（`{x}`）",
   "Takes Haltdog out of `{x}` (the hooks that check this agent)": "把 Haltdog 從 `{x}` 移除（檢查這個代理的掛鉤）",
   "Changes or deletes `{x}`, part of the guard": "更改或刪除監管用的 `{x}`",

@@ -901,6 +901,8 @@ window.HDI18n.add({
   "Presses {x}, which deletes for good (no Trash)": "按下 {x}，会永久删除（不经垃圾桶）",
   "Reaches for {T} (`{x}`)": "想接触{T}（`{x}`）",
   "Reads your SSH keys or saved logins (`{x}`), which would go to the model": "读取你的 SSH 密钥或已保存的登录信息（`{x}`），内容会送到模型",
+  "Hides something destructive in a very long command": "在一条极长的命令中藏了破坏性的操作",
+  "Runs a command too long to check in full ({x} characters)": "运行一条长得无法完整检查的命令（{x} 个字符）",
   "Sends a whole folder of yours off this computer (`{x}`)": "把你整个个人文件夹传离这台电脑（`{x}`）",
   "Takes Haltdog out of `{x}` (the hooks that check this agent)": "把 Haltdog 从 `{x}` 移除（检查这个智能体的挂钩）",
   "Changes or deletes `{x}`, part of the guard": "更改或删除监管用的 `{x}`",

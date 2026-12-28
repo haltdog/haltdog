@@ -133,7 +133,7 @@ def run_hook(tool: str, command: str, timeout: float = 15.0) -> dict[str, Any]:
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="haltdog-test-") as cwd:
         try:
-            done = subprocess.run(argv, input=json.dumps(_event(tool, cwd)), capture_output=True, text=True,  # noqa: S603
+            done = subprocess.run(argv, input=json.dumps(_event(tool, cwd)), capture_output=True, text=True, errors="replace",  # noqa: S603
                                   timeout=timeout, check=False, env={**os.environ, "HALTDOG_TEST_SIGNAL": "1"})
         except FileNotFoundError:
             return {"check": "hook", "ok": False, "detail": "The hook names a program that is not there, so commands "
