@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 import os
 
 import pytest
@@ -67,11 +68,15 @@ async def test_the_overview_says_what_was_wrong(tmp_path):
 def test_windows_logon_task_runs_in_service_mode(tmp_path):
     from haltdog import service
 
-    calls = []
-    service.install(tmp_path, tmp_path / "data", [], run=lambda c: (calls.append(c), (0, ""))[1], platform="windows")
-    tr = calls[0][calls[0].index("/TR") + 1]
-    assert tr.endswith(" run --service")
+    tasks = []
 
+    def run(cmd):
+        if "/XML" in cmd:
+            tasks.append(Path(cmd[-1]).read_text(encoding="utf-16"))
+        return 0, ""
+
+    service.install(tmp_path, tmp_path / "data", [], run=run, platform="windows")
+    assert " run --service</Arguments>" in tasks[0]
 
 
 def test_run_service_flag_takes_the_service_path(monkeypatch):
