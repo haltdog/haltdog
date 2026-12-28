@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 import httpx
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 
 from . import __version__, apikey, brand, net, redact
@@ -131,6 +132,29 @@ class LocalGuard:
             if origin is not None and (origin == "null" or netloc not in {host.lower(), self.public_origin} - {""}):
                 return f"{brand.NAME} refused a request from another site ({origin})."
         return None
+
+
+OPEN_BODY = 64 * 1024  # what anyone on the network may send without a password (join, sign in, a helper's report)
+API_BODY = 32 * 1024 * 1024
+
+
+class _TooLarge(Exception):
+    pass
+
+
+def _at_most(receive: Any, most: int) -> Any:
+    """``receive`` that ends a body sent in pieces, with no length given, once it is over ``most``."""
+    got = 0
+
+    async def counted() -> Any:
+        nonlocal got
+        message = await receive()
+        got += len(message.get("body") or b"") if message["type"] == "http.request" else 0
+        if got > most:
+            raise _TooLarge
+        return message
+
+    return counted
 
 
 def create_app(settings: Settings | None = None, *, upstream_transport: httpx.AsyncBaseTransport | None = None,
@@ -302,12 +326,37 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
         async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
             if scope["type"] == "http":
                 refused = local_only(Request(scope))
+                most = _body_limit(scope["path"])
+                said = Request(scope).headers.get("content-length") or ""
+                if refused is None and most and said.isdecimal() and int(said) > most:
+                    refused = too_large()
                 if refused is not None:
                     await refused(scope, receive, send)
                     return
+                if most:
+                    try:
+                        await self.inner(scope, _at_most(receive, most), send)
+                    except _TooLarge:
+                        await too_large()(scope, receive, send)
+                    return
             await self.inner(scope, receive, send)
 
+    def too_large() -> Response:
+        return JSONResponse({"detail": "This request is too large."}, status_code=413, headers={"connection": "close"})
+
+    def _body_limit(path: str) -> int:
+        """Bytes a request to Haltdog itself may hold, or 0. Agents' calls (long conversations, pictures) have none."""
+        if path in OPEN_PATHS or path in apikey.OPEN_PATHS:
+            return OPEN_BODY
+        return API_BODY if path.startswith("/api/") else 0
+
     app.add_middleware(LocalOnly)
+
+    @app.exception_handler(RequestValidationError)
+    async def not_as_expected(_request: Request, exc: RequestValidationError) -> JSONResponse:
+        """What is wrong with a request, without sending back what was in it: that may be a password or a key."""
+        return JSONResponse({"detail": [{k: e[k] for k in ("type", "loc", "msg") if k in e} for e in exc.errors()]},
+                            status_code=422)
 
     def _next(value: str) -> str:
         return value if value.startswith("/") and not value.startswith("//") and "\\" not in value else "/"

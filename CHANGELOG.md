@@ -74,6 +74,8 @@
 - **A connection that died while a model was thinking is noticed in about 90 seconds**, not after ten minutes: the laptop slept or
   changed networks, or a router forgot a connection that said nothing for a while. Haltdog now keeps its connections to model
   makers alive the way their own libraries do.
+- **On a hub started with `--lan`, a request without a password can no longer be of any size** (64 KB at most; it could fill the
+  computer's memory), and a request that is refused is no longer sent back in the answer, where a password in it would show.
 - Windows and Microsoft 365: deleting a user, a group, a mailbox, a site, a virtual machine or a disk with PowerShell asks.
 - **Claude at Google (Vertex AI) and at Amazon (Bedrock's `invoke`) is read** when a provider of yours points there: the path does
   not say `messages`, so its tool calls went by unread. Bedrock's `converse` and its streams have a form of their own that
