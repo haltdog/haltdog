@@ -146,6 +146,41 @@ def by_code(method: str) -> str:
 _CMDLET = lazyre.compile(r"(?i)(?:^|[;|&(\n{])[^\S\n]*+Remove-(Az|S3|EC2|RDS|DDB|EKS|ECS|EFS|R53|ORG|CFN|Gc[a-z]{0,3})([A-Za-z0-9]{2,40})\b([^;|&\n]{0,300})")
 
 
+# storage, queue, cluster and database programs with words of their own; one command each, up to the next separator
+_TO = r"[^;|&\n]{0,300}?"
+_AT = r"(?:^|[;|&(\n])[^\S\n]*+(?:sudo\s+)?(?:npx\s+(?:-y\s+)?|bundle\s+exec\s+)?"
+_PROGRAMS: list[tuple[Any, str]] = [
+    (lazyre.compile(_AT + r"(?:mc|minio-client|mcli)\s+(?:rb\s" + _TO + r"--force|rm\s" + _TO + r"(?:-r\b|--recursive|--force))"), "empties or deletes a storage bucket"),
+    (lazyre.compile(_AT + r"s3cmd\s+(?:rb\s|(?:del|rm)\s" + _TO + r"(?:-r\b|--recursive))"), "empties or deletes a storage bucket"),
+    (lazyre.compile(_AT + r"(?:b2\s+(?:bucket\s+delete|delete-bucket)|aws\s+s3api\s+delete-bucket)\s"), "empties or deletes a storage bucket"),
+    (lazyre.compile(_AT + r"rclone\s+(?:-\S+\s+){0,5}delete\s+[\w.-]{1,60}:[^\s/]{0,80}/?(?=\s|$)(?!" + _TO + r"--(?:include|filter|min-age|max-age|min-size|max-size))"),
+     "empties or deletes a storage bucket"),
+    (lazyre.compile(_AT + r"az\s+(?:storage\s+(?:container\s+delete|blob\s+delete-batch|share\s+delete|fs\s+delete)|keyvault\s+(?:delete|purge))\b"),
+     "empties or deletes cloud storage or its keys"),
+    (lazyre.compile(_AT + r"gcloud\s+(?:(?:alpha|beta)\s+)?(?:compute\s+instances|container\s+clusters|run\s+services|functions|redis\s+instances|"
+                r"spanner\s+(?:instances|databases)|bigtable\s+(?:instances|clusters)|firestore\s+databases|pubsub\s+topics|dns\s+managed-zones|secrets)\s+delete\b"),
+     "deletes a cloud server, database or service"),
+    (lazyre.compile(_AT + r"gcloud\s+kms\s+keys\s+versions\s+destroy\b"), "deletes a cloud key: what it encrypted can't be read again"),
+    (lazyre.compile(_AT + r"aws\s+(?:eks\s+delete-cluster|ecs\s+delete-(?:cluster|service)|ecr\s+delete-repository|lambda\s+delete-function|logs\s+delete-log-group|"
+                r"sqs\s+(?:delete-queue|purge-queue)|sns\s+delete-topic|kinesis\s+delete-stream|elasticache\s+delete-(?:cache-cluster|replication-group)|"
+                r"redshift\s+delete-cluster|opensearch\s+delete-domain|elbv2\s+delete-load-balancer|cloudfront\s+delete-distribution|iam\s+delete-(?:user|role)|"
+                r"autoscaling\s+delete-auto-scaling-group|docdb\s+delete-db-cluster|neptune\s+delete-db-cluster)\b"), "deletes a cloud server, database or service"),
+    (lazyre.compile(_AT + r"argocd\s+app\s+delete\b|" + _AT + r"flux\s+uninstall\b"), "deletes a deployed app with everything it made"),
+    (lazyre.compile(_AT + r"kafka-topics(?:\.sh)?\s" + _TO + r"--delete\b|" + _AT + r"rabbitmqctl\s" + _TO + r"\b(?:reset|force_reset|delete_vhost|purge_queue)\b"),
+     "deletes a message queue and what waits in it"),
+    (lazyre.compile(_AT + r"influx\s+(?:delete|bucket\s+delete)\s|" + _AT + r"neo4j-admin\s+database\s+delete\b|" + _AT + r"mix\s+ecto\.(?:drop|reset)\b|"
+                + _AT + r"dotnet\s+ef\s+database\s+drop\b"), "deletes a database"),
+    (lazyre.compile(_AT + r"(?:rake|rails|bin/rails|bin/rake)\s+db:schema:load\b|" + _AT + r"mongorestore\s" + _TO + r"--drop\b|" + _AT + r"pg_restore\s" + _TO + r"(?:--clean|(?<=\s)-c)\b"),
+     "replaces a database: what is in it now goes first"),
+    (lazyre.compile(_AT + r"(?:glab\s+repo\s+(?:delete|archive)|gh\s+repo\s+archive)\b"), "deletes or closes a whole repository"),
+    (lazyre.compile(_AT + r"(?:npm|pnpm|yarn\s+npm)\s+unpublish\b|" + _AT + r"(?:cargo|gem)\s+yank\b(?!" + _TO + r"--undo)"), "takes a published package away from everyone who uses it"),
+    (lazyre.compile(_AT + r"gpg2?\s" + _TO + r"--delete-secret(?:-and-public)?-keys?\b|" + _AT + r"rm\s" + _TO + r"/\.ssh/id_[a-z0-9]+(?=\s|$|[\"'])"),
+     "deletes a private key for good"),
+    (lazyre.compile(_AT + r"brew\s+(?:uninstall|remove|rm)\s" + r"[^;|&\n]{0,60}?\$\(\s*brew\s+(?:list|leaves)|" + _AT + r"(?:apt|apt-get)\s" + _TO + r"\b(?:remove|purge)\s" + _TO + r"(?<=[\s'\"])\*(?=[\s'\"]|$)"),
+     "uninstalls every program at once"),
+]
+
+
 def by_cli(cmd: str) -> str:
     """The same for a cloud's own command line: `doctl compute droplet delete 1`, `wrangler d1 delete db`."""
     for m in _CMDLET.finditer(cmd):
@@ -170,7 +205,9 @@ def by_cli(cmd: str) -> str:
         if near & (_BIG - {"snapshot"}):
             what = sorted(near & _BIG)[0]
             return f"deletes {_a(what)} for good (`{m['cli']}`)"
-    return ""
+    if "--dry-run" in cmd or "--help" in cmd:
+        return ""
+    return next((why for rx, why in _PROGRAMS if rx.search(cmd)), "")
 
 
 _DELETE_CALL = lazyre.compile(r"(?:-X\s*|--request[= ]\s*|--method[= ]\s*)['\"]?DELETE\b", re.I)

@@ -125,7 +125,7 @@ _RM_DANGEROUS_TARGET = lazyre.compile(
     # .env, also as .[!.]* or .??*); another user's ~name
     r"(?:/mnt/[a-z]|/cygdrive/[a-z]|/[a-zA-Z](?=/Users/))?/(?:home|Users)/[^/*]+/?\*?|"  # a whole home folder: /home/dev, /Users/dev,
     # /mnt/c/Users/dev in WSL, /c/Users/dev in Git Bash
-    r"/(?:etc|usr|var|bin|sbin|boot|home|root|lib|lib64|opt|srv|System|Users|Library|Applications"
+    r"/(?:etc|usr|usr/local|var|bin|sbin|boot|home|root|lib|lib64|opt|srv|System|Users|Library|Applications"
     r"|private|Volumes|var/lib"
     # a whole mounted drive (macOS /Volumes/X, WSL's /mnt/c is the Windows C: drive) or a database's data folder
     r"|Volumes/[^/*]+|mnt/[a-z]|var/lib/(?:postgresql|pgsql|mysql|mariadb|mongodb|redis|docker|containerd))/?\*?)$"
@@ -792,7 +792,7 @@ _NET_SEND = lazyre.compile(
     r"Invoke-WebRequest|irm|iwr|requests\.(get|post|put|patch|request)|urllib\.request|http\.client)\b|"
     r"\b(?:fetch|urlopen|axios)\(|\b(?:httpx|aiohttp|axios)\.\w+\(|"  # calls, not `pip install httpx`
     # ssh itself (`... | ssh host 'cat > k'`), not ssh-keygen; uploads to buckets and gists; TLS and mail clients
-    r"(?<![\w./\\-])ssh(?![\w./\\-])|\baws\s+s3\s+(?:cp|mv|sync)\b|\bgsutil\s+(?:-m\s+)?cp\b|\bgcloud\s+storage\s+cp\b|"
+    r"(?<![\w./\\-])ssh(?![\w./\\-])|\baws\s+s3\s+(?:cp|mv|sync)\b|\bgsutil\s+(?:-m\s+)?cp\b|\b(?:wormhole|croc)\s+send\b|\bgcloud\s+storage\s+cp\b|"
     r"\bgh\s+gist\s+(?:create|edit)\b|\bopenssl\s+s_client\b|\bsmbclient\b|"
     r"(?:^|[;&|(\n])[^\S\n]*(?:(?:sudo|[A-Za-z_]\w*=[^\s;|&]*)\s+){0,4}(?:mail|mailx|sendmail|mutt)\s"
 )
@@ -1682,6 +1682,8 @@ _BACKUP_PATTERNS: list[tuple[Any, str]] = [
     (lazyre.compile(r"\bzfs\s+destroy\b|\bbtrfs\s+subvolume\s+delete\b|\blvremove\b|\btmutil\s+deletelocalsnapshots\b"),
      "destroys a volume or snapshot"),
     (lazyre.compile(r"\bfirebase\s+database:remove\b"), "deletes Firebase data"),
+    (lazyre.compile(r"\bgit\s+stash\s+clear\b"), "deletes all the work put aside with git stash"),
+    (_Ordered(_SEG, r"(?<![\w./-])rm\s", r"(?<=\s)-(?:\w*[rR]\w*|-recursive)\b", r"(?<=\s)[\"']?/(?:mnt|media|data|srv|backup)/[^/\s*\"']+/?\*?[\"']?(?=\s|$)"), "deletes a whole mounted drive or data folder"),
     (lazyre.compile(r"\btmutil\s+disable\b|(?i:\bbcdedit(?:\.exe)?\s[^\n;|&]{0,80}?\brecoveryenabled\s+(?:no|off)\b)|(?i:\bDisable-ComputerRestore\b)"),
      "turns off this computer's backups or recovery"),
     (_Ordered(r"\n|;|&&|\|\|", r"\bredis-cli\s", r"--scan\b|\bkeys\s", r"\|\s*(?:g?xargs|parallel)\s[^|]*\b(?:del|unlink)\b", flags=re.I),
@@ -2438,8 +2440,11 @@ def _all_findings(name: str, args: Any, *, allowed_domains: set[str] | None = No
         if found:
             return found
     cmd = command_text(name, args)
-    read = roundabout.readable(cmd) if cmd else ""
-    if read != cmd:  # `$'\x72\x6d' -rf ~`, `/bin/r? -rf ~`
+    # `$'\x72\x6d' -rf ~`, `/bin/r? -rf ~`; and what a container does to a folder of this computer
+    for read in (roundabout.readable(cmd), roundabout.in_container(cmd)) if cmd else ():
+        if not read or read == cmd or read in seen or len(seen) >= _MAX_INSIDE:
+            continue
+        seen.add(read)
         found = _all_findings(name, {"command": read}, allowed_domains=allowed_domains, private_ok=private_ok, seen=seen)
         if found:
             return found

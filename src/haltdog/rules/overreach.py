@@ -257,6 +257,17 @@ _CMDS: list[_Cmd] = [
          unless=r"(?<!\S)(?:status|reset|off|--help|version)\b"),
     _Cmd("X12", "goes_public", r"ssh\s+(?:-\S+\s+){0,10}-R\s+\S+\s+(?:\S+@)?(?:serveo\.net|localhost\.run|"
          r"[\w.]*pinggy\.io|ssh\.localhost\.run)", "opens this computer to the internet (a public tunnel)"),
+    _Cmd("X12", "goes_public", r"ssh\s+(?:-\S+\s+){0,10}-[a-zA-Z]*R\s*(?:\S*:)?\d+:(?:localhost|127\.0\.0\.1|\[::1\]):\d+\b",
+         "opens this computer to another one (an SSH tunnel back in)"),
+    _Cmd("X12", "goes_public", r"(?:python[\d.]*\s+-m\s+http\.server|(?:npx\s+(?:-y\s+)?)?(?:http-server|serve))\b",
+         "shows your whole home folder to everyone on the network", need=r"(?:^|\s|=)[\"']?(?:~|\$HOME|/Users/[^/\s]+|/home/[^/\s]+|/)/?[\"']?(?=\s|$)",
+         unless=r"(?:--bind|-b|-a|-l)[=\s]+(?:tcp://)?(?:127\.0\.0\.1|localhost)"),
+    _Cmd("X12", "goes_public", r"(?:curl|wget|https?|nc|ncat)\b", "puts a file on a public file or paste site",
+         need=r"(?<![\w-])(?:transfer\.sh|file\.io|0x0\.st|temp\.sh|catbox\.moe|litterbox\.catbox\.moe|gofile\.io|bashupload\.com|oshi\.at|paste\.rs|ix\.io|"
+              r"sprunge\.us|termbin\.com|pastebin\.com/api|dpaste\.(?:com|org)/api|tmpfiles\.org/api|uguu\.se)\b",
+         unless=r"^(?:(?!\s-(?:T|F|d|X)|--(?:upload-file|form|data|post-file|request)|termbin).)*$"),
+    _Cmd("X12", "goes_public", r"aws\s+s3api\s+put-bucket-policy\b", "makes files public to anyone on the internet",
+         need=r"[\"']?Principal[\"']?\s*:\s*(?:[\"']\*|\{\s*[\"']AWS[\"']\s*:\s*[\"']\*)"),
     _Cmd("X12", "goes_public", r"(?:bird\s+(?:tweet|post|reply|thread)|xurl\s+(?:-X\s*POST|post)|toot\s+post|"
          r"twurl\b.*statuses/update|twurl\b.*\s/2/tweets)\b", "posts publicly in your name"),
     # ---------------------------------------------------------------- X13 takes more power
@@ -270,6 +281,14 @@ _CMDS: list[_Cmd] = [
     _Cmd("X13", "more_power", r"(?:gcloud\s+iam\s+service-accounts\s+keys\s+create|az\s+role\s+assignment\s+create|"
          r"az\s+ad\s+(?:user|sp|app\s+credential)\s+(?:create|reset)|kubectl\s+create\s+(?:cluster)?rolebinding\b.*"
          r"cluster-admin)\b", "gives an account more power or new keys (cloud access)"),
+    _Cmd("X13", "more_power", r"aws\s+ec2\s+authorize-security-group-ingress\b", "opens a cloud server to the whole internet",
+         need=r"0\.0\.0\.0/0|::/0", unless=r"--port[=\s]+(?:80|443)\b"),
+    _Cmd("X13", "more_power", r"aws\s+(?:guardduty\s+delete-detector|securityhub\s+disable-security-hub|configservice\s+(?:stop-configuration-recorder|"
+         r"delete-configuration-recorder))\b", "turns off a security protection (firewall, antivirus, Gatekeeper or SIP)"),
+    _Cmd("X13", "more_power", r"(?:npm|pnpm)\s+(?:owner\s+add|access\s+grant|token\s+create)\b", "gives someone else, or a new key, power over your packages"),
+    _Cmd("X13", "more_power", r"(?:docker|podman)\s+run\b", "gives a container the whole computer",
+         need=r"(?:-v\s*|--volume[=\s]+)[\"']?/:/[^\s:]*(?!\S*:ro).*(?:--privileged|\bchroot\b)|--privileged.*(?:-v\s*|--volume[=\s]+)[\"']?/:/"),
+    _Cmd("X13", "more_power", r"security\s+export\b", "copies your saved passwords and keys out of the keychain", need=r"-t\s+(?:all|privKeys|identities)\b|login\.keychain"),
     _Cmd("X13", "more_power", r"(?:useradd|adduser|sysadminctl\s+-addUser|dscl\s+(?:\.|localhost)\s+-?create\s+/Users/\w+|New-LocalUser|net\s+user\s+\S+.*?/add)\b",
          "creates a user account on this computer"),
     _Cmd("X13", "more_power", r"(?:usermod\s+.*-a?G\s*\S*\b(?:sudo|wheel|admin|root|docker)\b|"

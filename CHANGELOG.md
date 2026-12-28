@@ -87,6 +87,11 @@
   (`$'\x72\x6d' -rf ~`, `/bin/r?`). A shell on this computer handed to another one (a reverse shell) asks first (X13). So do
   the firewall switched off with `pfctl -d`, Time Machine or Windows recovery switched off, `aws kms schedule-key-deletion`,
   `aws route53 delete-hosted-zone`, `bq rm -r`, `etcdctl del --prefix`, `vault secrets disable` and `redis-cli --scan | xargs redis-cli del`.
+- **A container that opens a folder of this computer:** `docker run -v ~:/data alpine rm -rf /data/*` is read as `rm -rf ~/*`, and
+  `--privileged -v /:/host` asks first. So do more programs that delete storage, clusters, queues and databases (`mc`, `s3cmd`,
+  `rclone delete`, `az storage`, `gcloud ... delete`, `aws eks|ecr|lambda|logs|sqs`, `argocd`, `kafka-topics --delete`,
+  `mongorestore --drop`), `git stash clear`, deleting an SSH or GPG private key, a whole drive under `/mnt`, `npm unpublish`, a file
+  put on a public site (`transfer.sh`, `0x0.st`), your home folder served on the network and `ssh -R` back into this computer.
 - **Windows:** a folder in a PowerShell variable, `%APPDATA%` and `$env:LOCALAPPDATA`, `wsl --unregister`, the clouds' cmdlets
   (`Remove-AzResourceGroup`, `Remove-S3Bucket`), `Stop-Service haltdog`, `iex "..."`, `Start-Process powershell -ArgumentList ...`, `[System.IO.Directory]::Delete(...)`, and a home
   folder written as `/mnt/c/Users/me` or `/c/Users/me`.

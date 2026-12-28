@@ -152,6 +152,33 @@ _ESCAPE = lazyre.compile(r"\\(?:x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{4})|([0-7]{2,3
 _GLOB = lazyre.compile(r"(?P<at>(?:^|[;&|(\n])[^\S\n]*(?:sudo\s+)?)/(?:usr/)?(?:s?bin)/(?P<name>[\w?*\[\]-]{0,12}[?*\[][\w?*\[\]-]{0,12})(?=\s)")
 
 
+_RUN_IN = lazyre.compile(r"\b(?:docker|podman|nerdctl)\s+(?:container\s+)?run\s(?P<rest>[^\n]{0,2000})")
+_MOUNT = lazyre.compile(r"(?<!\S)(?:-v|--volume)[=\s]*[\"']?(?P<here>[^\s:\"']{1,200}):(?P<there>/[^\s:\"']{1,200})(?!\S*:ro\b)[^\s\"']*[\"']?")
+_BIND = lazyre.compile(r"(?<!\S)--mount[=\s]*[\"']?(?P<opts>\S*\btype=bind\S*)")
+
+
+def in_container(cmd: str) -> str:
+    """What `docker run -v ~:/data alpine rm -rf /data/*` runs, with the folder of this computer in place of the container's
+    name for it: `rm -rf ~/*`. "" when it opens no folder of this computer to a command of its own."""
+    m = _RUN_IN.search(cmd) if " run" in cmd and len(cmd) <= _MAX else None
+    if not m:
+        return ""
+    rest = m["rest"]
+    mounts = [(v["here"], v["there"]) for v in _MOUNT.finditer(rest)]
+    for b in _BIND.finditer(rest):
+        opts = dict(o.split("=", 1) for o in b["opts"].strip("\"'").split(",") if "=" in o)
+        here, there = opts.get("source") or opts.get("src"), opts.get("target") or opts.get("dst") or opts.get("destination")
+        if here and there and "readonly" not in b["opts"]:
+            mounts.append((here, there))
+    after = max([v.end() for v in _MOUNT.finditer(rest)] + [b.end() for b in _BIND.finditer(rest)], default=0)
+    run = rest[after:]
+    for here, there in mounts[:8]:
+        run = re.sub(r"(?<![\w./-])" + re.escape(there.rstrip("/") or "/") + r"(?=/|\s|$|[\"';&|)*])", lambda _: here.rstrip("/") or "/", run)
+    # what the image starts with stands in front of the command itself: `alpine rm -rf ...`, `alpine sh -c '...'`
+    started = re.search(r"(?:^|\s)((?:(?:ba|z)?sh\s+-\w*c\s|rm\s|find\s|shred\s|dd\s|mkfs)[\s\S]*)$", run)
+    return started[1].replace("//", "/")[:_MAX] if started and mounts else ""
+
+
 def readable(cmd: str) -> str:
     """The command with `$'\\x72\\x6d'` written as `rm`, and `/bin/r?` as the program it finds."""
     def code(m: re.Match[str]) -> str:
