@@ -434,6 +434,7 @@ class Watchdog:
         self.restart_poller()
         self._janitor = asyncio.create_task(self._retention_loop())
         self._checker = asyncio.create_task(self._selfcheck_loop())
+        self._storage_watch = asyncio.create_task(self._storage_loop())
         self._weekly = asyncio.create_task(self._weekly_loop())
         self.finder.start()
         self._hook_reader = asyncio.create_task(self._hook_shadow_loop())
@@ -447,6 +448,9 @@ class Watchdog:
             self._checker.cancel()
             await asyncio.gather(self._checker, return_exceptions=True)
         await self.finder.stop()
+        if getattr(self, "_storage_watch", None):
+            self._storage_watch.cancel()
+            await asyncio.gather(self._storage_watch, return_exceptions=True)
         if getattr(self, "_weekly", None):
             self._weekly.cancel()
             await asyncio.gather(self._weekly, return_exceptions=True)
@@ -736,6 +740,45 @@ class Watchdog:
             except Exception as e:  # noqa: BLE001 - housekeeping must never stop the proxy
                 log.warning("could not delete old history: %r", e)
             await asyncio.sleep(600)
+
+    # ------------------------------------------------------------------ a database that can't be written
+    STORAGE_LOOK_S = 10.0
+
+    def storage_problem(self) -> str | None:
+        """What to tell the person while the database can't be written: a full disk most of the time."""
+        trouble = getattr(self.repo, "trouble", None)
+        if not trouble:
+            return None
+        if trouble["full"]:
+            return (f"The disk is full, so {brand.NAME} can't write its history. Limits, stops and alerts keep working, and "
+                    "what happens now is written down once there is room. Free some space.")
+        return (f"{brand.NAME} can't write its database ({trouble['error'][:120]}). Limits, stops and alerts keep working, and "
+                "what happens now is written down once it can.")
+
+    async def _storage_loop(self) -> None:
+        """Try again what could not be written, and tell the person when it lasts."""
+        told: dict[str, Any] | None = None
+        while True:
+            await asyncio.sleep(self.STORAGE_LOOK_S)
+            try:
+                trouble = getattr(self.repo, "trouble", None)
+                if trouble and await self.repo.catch_up(force=True) and not told:
+                    continue  # a short hiccup: nothing was lost and nobody needs to know
+                if told and not getattr(self.repo, "trouble", None):
+                    await self.repo.audit("system", "history_caught_up", {"since_ms": told["since_ms"], "calls_lost": told["dropped"]})
+                    told = None
+                    self.publish({"type": "selfcheck", "ok": True})
+                elif trouble and not told:
+                    told = trouble
+                    self.publish({"type": "selfcheck", "ok": False})
+                    await self.send_alert(Alert(
+                        kind="selfcheck", agent="History", label="selfcheck", rule_id="", rule_name="Self-check",
+                        summary=self.storage_problem() or "", session_id="", signal_id=None, spent_usd=0.0, saved_usd=0.0,
+                        kill_ms=None, dashboard_url=f"{self.settings.dashboard_url}/settings#selfcheck"))
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001 - looking must never stop the proxy
+                log.warning("could not look after the database: %r", e)
 
     # ------------------------------------------------------------------ self-check
     SELFCHECK_S = 6 * 3600
@@ -3450,6 +3493,8 @@ class Watchdog:
     async def set_rule(self, rule_id: str, enabled: bool, mode: str, by: str = "dashboard") -> None:
         await self.repo.set_rule_config(rule_id, enabled=enabled, mode=mode)
         self.rule_configs = await self.repo.get_rule_configs()
+        # the switch holds at once, also while the database can't be written
+        self.rule_configs[rule_id] = {**self.rule_configs.get(rule_id, {}), "enabled": enabled, "mode": mode}
         await self.repo.audit(by, "rule_changed", {"rule": rule_id, "enabled": enabled, "mode": mode})
         if rule_pack.decided(self.rule_pack, rule_id, now_ms()):
             rule_pack.save(self.settings.data_dir, self.rule_pack)

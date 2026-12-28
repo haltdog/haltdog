@@ -114,7 +114,7 @@ async def overview_data(wd: Watchdog) -> dict[str, Any]:
         "alerts_configured": bool(wd.channels()),
         "selfcheck_problems": [i.name for i in (wd.selfcheck.items if wd.selfcheck else []) if not i.ok],
         "config_problem": wd.settings.config_problem or None,
-        "storage_problem": (f"{brand.NAME}'s database could not be read when it started (damaged by a power cut or a "
+        "storage_problem": wd.storage_problem() or (f"{brand.NAME}'s database could not be read when it started (damaged by a power cut or a "
                             f"full disk?). It was kept as {kept.name} and a new one was started, so earlier history "
                             f"is not shown here." if (kept := getattr(wd.repo, "recovered_from", None)) else None),
         "proxy_overhead_ms": round(wd.stats["gate_ms_total"] / wd.stats["requests"], 2) if wd.stats["requests"] else None,
@@ -363,7 +363,11 @@ async def get_selfcheck(request: Request) -> dict[str, Any]:
     """The last self-check: the guard, and each agent `haltdog setup` connected on this computer."""
     wd = wd_of(request)
     report = wd.selfcheck or await wd.run_selfcheck()
-    return report.public()
+    out = report.public()
+    if problem := wd.storage_problem():
+        out["ok"] = False
+        out["items"].insert(0, {"name": "History", "ok": False, "detail": problem, "fix": None, "fixed": None})
+    return out
 
 
 @router.get("/ai-help")

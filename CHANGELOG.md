@@ -67,6 +67,10 @@
   an app, runs as administrator, asks for a password in a window of its own or runs code in your open pages, turning off
   XProtect, the firewall or updates, trusting a new certificate, automatic login, remote control, and a DNS server or proxy
   of someone else's.
+- **A full disk no longer gets in the way of a stop.** The Panic button stopped every agent but answered with an error, calls
+  went unrecorded without a word, and after a restart Haltdog did not start at all, which cut every connected agent off from
+  its model. Now stops, pauses and switches hold at once, what can't be written waits in memory (up to 5,000 calls) and is
+  written when there is room, Haltdog starts on a copy in memory, and the dashboard, the self-check and your phone say so.
 - Windows and Microsoft 365: deleting a user, a group, a mailbox, a site, a virtual machine or a disk with PowerShell asks.
 - **Claude at Google (Vertex AI) and at Amazon (Bedrock's `invoke`) is read** when a provider of yours points there: the path does
   not say `messages`, so its tool calls went by unread. Bedrock's `converse` and its streams have a form of their own that

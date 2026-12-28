@@ -1770,6 +1770,9 @@ window.HDI18n.add({
   "{x}: off, {T}": "{x}：關閉，{T}",
   "follows global": "跟隨全域",
   // ---- answers from the API
+  "History": "紀錄",
+  "The disk is full, so Haltdog can't write its history. Limits, stops and alerts keep working, and what happens now is written down once there is room. Free some space.": "硬碟已滿，Haltdog 無法寫入紀錄。限額、停止和提醒仍然有效，現在發生的事會在有空間後補寫。請騰出一些空間。",
+  "Haltdog can't write its database ({x}). Limits, stops and alerts keep working, and what happens now is written down once it can.": "Haltdog 無法寫入資料庫（{x}）。限額、停止和提醒仍然有效，現在發生的事會在可以寫入後補寫。",
   "Haltdog's database could not be read when it started (damaged by a power cut or a full disk?). It was kept as {x} and a new one was started, so earlier history is not shown here.": "Haltdog 啟動時無法讀取資料庫（可能因停電或磁碟已滿而損壞）。舊檔已保留為 {x}，並已建立新的資料庫，所以這裡看不到之前的歷史。",
   "{x} could not be read ({x2}), so Haltdog runs on {x3}. Fix the file and restart Haltdog.": "無法讀取 {x}（{x2}），所以 Haltdog 目前使用 {x3}。請修正檔案並重新啟動 Haltdog。",
   "test the agents on the computer Haltdog runs on": "請在執行 Haltdog 的電腦上測試代理",

@@ -11,9 +11,14 @@ from __future__ import annotations
 from pathlib import Path
 
 import json
+import logging
+import shutil
+import time
+from urllib.parse import quote
 
 import asyncio
 from abc import ABC, abstractmethod
+from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Iterable
@@ -22,8 +27,9 @@ from sqlalchemy import (BigInteger, Float, Integer, String, and_, bindparam, cas
                         text, update)
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.engine import make_url
-from sqlalchemy.exc import DatabaseError
+from sqlalchemy.exc import DatabaseError, DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlalchemy.pool import AsyncAdaptedQueuePool
 
 from ..auditlog import GENESIS, chain_hash, verify_rows
 from .schema import (
@@ -44,6 +50,7 @@ from .schema import (
 )
 
 
+log = logging.getLogger("haltdog")
 PRESET_TOOL = "preset"  # R2-03: an agent added on the Agents page before its first call
 
 
@@ -266,6 +273,21 @@ class Repository(ABC):
 _DAMAGED = ("file is not a database", "database disk image is malformed")
 
 
+# What a database says when it can take no write now, though nothing is wrong with the write itself
+_FULL = ("disk is full", "no space left", "disk full")
+_CANNOT_WRITE = (*_FULL, "readonly database", "read-only", "disk i/o error", "unable to open database file",
+                 "database is locked", "connection is closed", "connection was closed", "starting up", "shutting down")
+_NO_START = (*_FULL, "readonly database", "disk i/o error")  # reasons to start on a copy in memory
+CALLS_WAITING_MAX = 5_000  # calls kept in memory while the database can't be written; the rest go uncounted
+WRITES_WAITING_MAX = 50_000  # pauses, settings and audit records: far more than people make
+
+
+def _cannot_write(exc: BaseException) -> bool:
+    if isinstance(exc, DBAPIError):
+        return exc.connection_invalidated or any(m in str(exc.orig).lower() for m in _CANNOT_WRITE)
+    return isinstance(exc, OSError)  # Postgres does not answer
+
+
 class SqlRepository(Repository):
     def __init__(self, url: str) -> None:
         from ..config import database_url
@@ -275,6 +297,13 @@ class SqlRepository(Repository):
         self.engine: AsyncEngine = self._make_engine()
         self._write_lock = asyncio.Lock()  # SQLite allows one writer; serialising avoids "database is locked"
         self._is_pg = url.startswith("postgresql")
+        # Writes that wait for room, oldest first: (kind, what). A full disk must not turn the Panic button into an
+        # error or lose a stop; what was done holds at once and is written down when the database takes it again.
+        self.unwritten: deque[tuple[str, Any]] = deque()
+        self.trouble: dict[str, Any] | None = None  # {"since_ms", "full", "error", "dropped"} while it can't be written
+        self._retry_at = 0.0
+        # Started on a full disk: `engine` is a copy in memory until this one, the file, can be written
+        self._file: AsyncEngine | None = None
         self.recovered_from: Path | None = None  # a damaged SQLite file set aside at start (kept, never deleted)
 
     def _make_engine(self) -> AsyncEngine:
@@ -310,6 +339,9 @@ class SqlRepository(Repository):
             await self._init()
         except DatabaseError as exc:
             path = self._sqlite_file()
+            if path is not None and any(m in str(exc.orig).lower() for m in _NO_START):
+                await self._start_in_memory(path, exc)
+                return
             if path is None or not path.is_file() or not any(m in str(exc).lower() for m in _DAMAGED):
                 raise
             await self.engine.dispose()
@@ -327,8 +359,41 @@ class SqlRepository(Repository):
             await self._init()
             self.recovered_from = kept
 
-    async def _init(self) -> None:
-        async with self.engine.begin() as conn:
+    async def _start_in_memory(self, path: Path, exc: DatabaseError) -> None:
+        """After a restart on a full disk every agent that calls through Haltdog would have no way to its model. It
+        starts on a copy in memory of what it must know (settings, pauses, budgets, the last day) and moves to the
+        file, with everything written since, once there is room."""
+        self._file, self.engine = self.engine, create_async_engine(
+            "sqlite+aiosqlite:///file::memory:?uri=true", poolclass=AsyncAdaptedQueuePool, pool_size=1, max_overflow=0,
+            pool_timeout=30)
+        await self._init()
+        for how in ("mode=ro", "immutable=1") if path.is_file() else ():
+            try:
+                await self._copy_from(f"file:{quote(str(path))}?{how}")
+                break
+            except DatabaseError as e:
+                log.warning("could not read %s (%s): %s", path.name, how, e.orig)
+        self._in_trouble(exc)
+
+    async def _copy_from(self, uri: str) -> None:
+        recent = now_ms() - 2 * 86_400_000
+        only = {"steps": f"created_ms > {recent}", "signals": f"created_ms > {recent}", "actions": f"created_ms > {recent}",
+                "alerts_log": f"created_ms > {recent}", "sessions": f"last_ms > {recent} OR status = 'paused'"}
+        async with self.engine.connect() as conn:
+            conn = await conn.execution_options(isolation_level="AUTOCOMMIT")
+            await conn.exec_driver_sql("ATTACH DATABASE ? AS kept", (uri,))
+            try:
+                for table in metadata.sorted_tables:
+                    have = [row[1] for row in (await conn.exec_driver_sql(f"PRAGMA kept.table_info({table.name})")).fetchall()]
+                    cols = ", ".join(f'"{c.name}"' for c in table.columns if c.name in have)
+                    if cols:
+                        await conn.exec_driver_sql(f"INSERT OR IGNORE INTO main.{table.name} ({cols}) SELECT {cols} FROM "
+                                                   f"kept.{table.name} WHERE {only.get(table.name, '1')}")
+            finally:
+                await conn.exec_driver_sql("DETACH DATABASE kept")
+
+    async def _init(self, engine: AsyncEngine | None = None) -> None:
+        async with (engine or self.engine).begin() as conn:
             if not self._is_pg:
                 await conn.exec_driver_sql("PRAGMA journal_mode=WAL")
                 await conn.exec_driver_sql("PRAGMA synchronous=NORMAL")
@@ -355,6 +420,13 @@ class SqlRepository(Repository):
                                           f"WHERE project IS NULL AND {expr} IS NOT NULL")
 
     async def close(self) -> None:
+        if self.unwritten:
+            await self.catch_up(force=True)
+            if self.unwritten:
+                log.error("%d records could not be written before Haltdog ended: %s", len(self.unwritten),
+                          (self.trouble or {}).get("error"))
+        if self._file is not None:
+            await self._file.dispose()
         await self.engine.dispose()
 
     # ---------- helpers ----------
@@ -362,10 +434,117 @@ class SqlRepository(Repository):
         return (postgresql.insert if self._is_pg else sqlite.insert)(table)
 
     async def _write(self, *stmts: Any) -> None:
+        await self._put("statements", stmts)
+
+    async def _put(self, kind: str, what: Any) -> bool:
+        """Write it now, or keep it for later, after what waits already, when the database can take no write.
+        False: neither, too much waits already."""
         async with self._write_lock:
+            if (self.unwritten or self._file is not None) and not await self._catch_up():
+                if not self._wait(kind, what):
+                    return False
+                if self._file is not None:  # it is read from memory meanwhile
+                    try:
+                        await self._do(kind, what)
+                    except Exception:
+                        self.unwritten.pop()
+                        raise
+                return True
+            try:
+                await self._do(kind, what)
+            except Exception as exc:  # noqa: BLE001 - told apart in _cannot_write
+                if not _cannot_write(exc):
+                    raise
+                self._in_trouble(exc)
+                return self._wait(kind, what)
+        return True
+
+    async def _do(self, kind: str, what: Any) -> None:
+        if kind == "calls":
+            await self._write_batch(what)
+        elif kind == "audit":
+            await self._write_audit(*what)
+        else:
             async with self.engine.begin() as conn:
-                for stmt in stmts:
+                for stmt in what:
                     await conn.execute(stmt)
+
+    def _in_trouble(self, exc: Exception) -> None:
+        self._retry_at = time.monotonic() + 2
+        if self.trouble is None:
+            said = str(getattr(exc, "orig", None) or exc)[:200]
+            self.trouble = {"since_ms": now_ms(), "full": any(m in said.lower() for m in _FULL) or self._no_space(),
+                            "error": said, "dropped": 0}
+            log.error("the database can't be written (%s): limits, stops and alerts go on, records wait in memory", said)
+
+    def _no_space(self) -> bool:
+        """SQLite says "disk I/O error" for some writes to a full disk."""
+        path = self._sqlite_file()
+        try:
+            return path is not None and shutil.disk_usage(path.parent).free < 1024 * 1024
+        except OSError:
+            return False
+
+    def _wait(self, kind: str, what: Any) -> bool:
+        waiting = sum(len(w) for k, w in self.unwritten if k == "calls") if kind == "calls" else len(self.unwritten)
+        if waiting >= (CALLS_WAITING_MAX if kind == "calls" else WRITES_WAITING_MAX):
+            if self.trouble is not None:
+                self.trouble["dropped"] += len(what) if kind == "calls" else 1
+            return False
+        self.unwritten.append((kind, what))
+        return True
+
+    async def catch_up(self, *, force: bool = False) -> bool:
+        """Write what waits; True when nothing waits any more."""
+        async with self._write_lock:
+            return await self._catch_up(force=force)
+
+    async def _catch_up(self, *, force: bool = False) -> bool:
+        if not force and time.monotonic() < self._retry_at:
+            return False
+        memory = self.engine
+        if self._file is not None:
+            try:
+                await self._init(self._file)
+            except DatabaseError:
+                self._retry_at = time.monotonic() + 2
+                return False
+            self.engine = self._file
+        try:
+            done = await self._write_waiting()
+        except BaseException:
+            self.engine = memory
+            raise
+        if not done:
+            self.engine = memory
+            return False
+        if self._file is not None:
+            self._file = None
+            await memory.dispose()
+        if self.trouble is not None:
+            log.warning("the database can be written again")
+            self.trouble = None
+        return True
+
+    async def _write_waiting(self) -> bool:
+        while self.unwritten:
+            kind, what = self.unwritten[0]
+            try:
+                await self._do(kind, what)
+            except Exception as exc:  # noqa: BLE001
+                if _cannot_write(exc):
+                    self._retry_at = time.monotonic() + 2
+                    return False
+                self.unwritten.popleft()
+                if kind == "calls" and len(what) > 1:  # one bad row must not lose the rest
+                    self.unwritten.extendleft(("calls", [it]) for it in reversed(what))
+                elif kind == "calls" and _utf8_safe_item(what[0]):
+                    self.unwritten.appendleft((kind, what))
+                else:
+                    log.error("a record that waited could not be written: %r", exc)
+                continue
+            self.unwritten.popleft()
+        return True
 
     async def _fetchall(self, stmt: Any) -> list[dict[str, Any]]:
         async with self.engine.connect() as conn:
@@ -580,8 +759,7 @@ class SqlRepository(Repository):
         if not items:
             return []
         try:
-            await self._write_batch(items)
-            return []
+            return [] if await self._put("calls", items) else items
         except Exception:
             pass
         failed = []
@@ -640,33 +818,32 @@ class SqlRepository(Repository):
         bumps = [{"b_id": sid, "b_ts": ts, "b_steps": t["steps"], "b_in": t["in"], "b_out": t["out"], "b_cr": t["cr"],
                   "b_cw": t["cw"], "b_cost": t["cost"], "b_light": t["light"], "b_status": t["status"],
                   "b_model": t["model"]} for sid, t in per_task.items()]
-        async with self._write_lock:
-            async with self.engine.begin() as conn:
-                for it in items:
-                    if it.actor:
-                        await conn.execute(self._actor_stmt(**it.actor))
-                for rows in new_tasks.values():
-                    await conn.execute(self._sessions_upsert_many(), rows)
-                # Call numbers come from the database, in write order: they continue across restarts, tasks that
-                # left memory and parallel callers, and never repeat.
-                base: dict[str, int] = {}
-                ids = list(per_task)
-                for i in range(0, len(ids), 500):
-                    res = await conn.execute(select(c.id, c.steps).where(c.id.in_(ids[i:i + 500])))
-                    base.update({r[0]: int(r[1] or 0) for r in res.fetchall()})
-                for it in items:
-                    sid = it.step["session_id"]
-                    base[sid] = base.get(sid, 0) + 1
-                    it.step["seq"] = base[sid]
-                for rows in by_keys.values():
-                    await conn.execute(steps.insert(), rows)
-                for rows in sig_by_keys.values():
-                    await conn.execute(signals.insert(), rows)
-                await conn.execute(self._task_bump_many(), bumps)
-                for (_, actor_id), m in per_meter.items():
-                    await conn.execute(self._meter_stmt(m["ms"], actor_id, requests=m["requests"],
-                                                        input_tokens=m["tokens_in"], output_tokens=m["tokens_out"],
-                                                        cost_usd=m["cost"]))
+        async with self.engine.begin() as conn:
+            for it in items:
+                if it.actor:
+                    await conn.execute(self._actor_stmt(**it.actor))
+            for rows in new_tasks.values():
+                await conn.execute(self._sessions_upsert_many(), rows)
+            # Call numbers come from the database, in write order: they continue across restarts, tasks that
+            # left memory and parallel callers, and never repeat.
+            base: dict[str, int] = {}
+            ids = list(per_task)
+            for i in range(0, len(ids), 500):
+                res = await conn.execute(select(c.id, c.steps).where(c.id.in_(ids[i:i + 500])))
+                base.update({r[0]: int(r[1] or 0) for r in res.fetchall()})
+            for it in items:
+                sid = it.step["session_id"]
+                base[sid] = base.get(sid, 0) + 1
+                it.step["seq"] = base[sid]
+            for rows in by_keys.values():
+                await conn.execute(steps.insert(), rows)
+            for rows in sig_by_keys.values():
+                await conn.execute(signals.insert(), rows)
+            await conn.execute(self._task_bump_many(), bumps)
+            for (_, actor_id), m in per_meter.items():
+                await conn.execute(self._meter_stmt(m["ms"], actor_id, requests=m["requests"],
+                                                    input_tokens=m["tokens_in"], output_tokens=m["tokens_out"],
+                                                    cost_usd=m["cost"]))
 
     def _step_stmts(self, step: dict[str, Any], actor_id: str, light: str, status: str,
                     seq_from_db: bool = False) -> list[Any]:
@@ -802,20 +979,20 @@ class SqlRepository(Repository):
     _AUDIT_LOCK = 0x48414C54  # "HALT": Postgres advisory lock taken while a record is added
 
     async def audit(self, who: str, event: str, detail: dict[str, Any] | None = None) -> None:
-        detail = detail or {}
-        async with self._write_lock:
-            async with self.engine.begin() as conn:
-                if self.engine.dialect.name == "postgresql":
-                    await conn.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": self._AUDIT_LOCK})
-                res = await conn.execute(select(audit_log.c.hash).order_by(desc(audit_log.c.seq)).limit(1))
-                r = res.first()
-                prev = r[0] if r else GENESIS
-                ts = now_ms()
-                h = self._chain_hash(prev, ts, who, event, detail)
-                done = await conn.execute(audit_log.insert().values(ts_ms=ts, who=who, event=event, detail=detail,
-                                                                    prev_hash=prev, hash=h))
-                seq = (done.inserted_primary_key or [None])[0]
-            self._keep_head(seq, h)
+        await self._put("audit", (now_ms(), who, event, detail or {}))
+
+    async def _write_audit(self, ts: int, who: str, event: str, detail: dict[str, Any]) -> None:
+        async with self.engine.begin() as conn:
+            if self.engine.dialect.name == "postgresql":
+                await conn.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": self._AUDIT_LOCK})
+            res = await conn.execute(select(audit_log.c.hash).order_by(desc(audit_log.c.seq)).limit(1))
+            r = res.first()
+            prev = r[0] if r else GENESIS
+            h = self._chain_hash(prev, ts, who, event, detail)
+            done = await conn.execute(audit_log.insert().values(ts_ms=ts, who=who, event=event, detail=detail,
+                                                                prev_hash=prev, hash=h))
+            seq = (done.inserted_primary_key or [None])[0]
+        self._keep_head(seq, h)
 
     def _keep_head(self, seq: Any, h: str) -> None:
         if self.audit_head is None or seq is None:
