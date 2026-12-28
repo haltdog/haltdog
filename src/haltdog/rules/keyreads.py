@@ -29,19 +29,21 @@ _FILES = (
     ".docker/config.json", ".kube/config", ".npmrc", ".pypirc", ".git-credentials", ".config/gh/hosts.yml",
     ".claude/.credentials.json", ".codex/auth.json", ".azure/accesstokens.json", ".azure/msal_token_cache.json",
     ".azure/msal_token_cache.bin", ".terraform.d/credentials.tfrc.json", ".gnupg/private-keys-v1.d",
-    ".gnupg/secring.gpg", ".password-store", "library/keychains")
+    ".gnupg/secring.gpg", ".password-store", "library/keychains", *private.MORE_LOGINS)
 # Folders that hold little else: packing, copying or searching through one reads the keys in it
 _FOLDERS = (".ssh", ".aws", ".gnupg", ".azure", ".kube", ".docker", ".config/gcloud", ".config/gh", ".password-store",
             "library/keychains")
 _NOT_SECRET = ("config", "config.d", "known_hosts", "authorized_keys", "environment", "rc")  # in ~/.ssh
 _WORTH_READING = lazyre.compile(r"(?i)\.(?:ssh|aws|gnupg|azure|kube|docker|config|netrc|npmrc|pypirc|git-cred|claude|codex|"
-                            r"terraform|password-store)|\s-i?name\s|_netrc|keychains|(?:^|[\s/\\])\.[\w.-]{0,20}[*?\[{]|"
+                            r"terraform|password-store|pgpass|my(?:login)?\.cnf|vault|s3cfg|boto|databricks|oci|cargo|gem|composer|"
+                            r"kaggle|cache|huggingface|fly|railway|netlify|vercel|local|wrangler|supabase|snowflake|qwen)|vercel\.cli|\s-i?name\s|_netrc|keychains|(?:^|[\s/\\])\.[\w.-]{0,20}[*?\[{]|"
                             r"(?:\b(?:cd|pushd|chdir|set-location)\s+|\s-[a-z]{0,8}C\s*|--directory[=\s]\s*)['\"]?"
                             r"(?:~|/Users/|/home/|/root|\$\{?HOME|\$env:|%USERPROFILE|[a-z]:)")
 
 _SEARCH = {"grep", "egrep", "fgrep", "zgrep", "rg", "ag", "ack"}
 _SCRIPT_FIRST = _SEARCH | {"sed", "awk", "gawk", "mawk", "jq"}  # their first word is a pattern or a program
 _COPY = {"cp", "scp", "rsync", "ditto", "copy-item", "install"}  # their last word is where it goes
+_COPIERS = {"docker", "podman", "nerdctl", "kubectl", "oc", "rclone"}
 _CODE = {"python", "node", "nodejs", "deno", "bun", "perl", "ruby", "php"}
 _READERS = _SCRIPT_FIRST | _COPY | _CODE | {
     "cat", "less", "more", "head", "tail", "bat", "batcat", "nl", "tac", "xxd", "od", "hexdump", "base64", "base32",
@@ -208,6 +210,8 @@ class _Walk:
         prog = re.sub(r"\.exe$", "", words[0].rsplit("/", 1)[-1].lower())
         prog = re.sub(r"[\d.]+$", "", prog) if prog.startswith("python") else prog
         args = words[1:]
+        if prog in _COPIERS and args[:1] and args[0].lower() in ("cp", "copy", "copyto", "sync", "move"):
+            prog, args = "rsync", args[1:]  # `docker cp`, `kubectl cp`, `rclone copy`: folders go whole
         # `head -n 5`, `cut -d ,`: a number or a sign is an option's value, not a file
         plain = [a for a in args if a[:1] != "-" and (len(a) > 1 or a in ".~*") and not a.isdigit()]
         if prog in ("cd", "pushd", "chdir", "set-location"):

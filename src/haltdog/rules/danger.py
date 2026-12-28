@@ -795,6 +795,11 @@ _SECRET_FILES = lazyre.compile(
     r"(?:^|[\s'\"=@(])/etc/(?:shadow|gshadow|sudoers)(?![\w.-])|"  # Wave E2: wget --post-file=/etc/shadow
     r"(^|[\s/'\"=@(])\.env(?!\.(?:example|sample|template|dist)\b)(\.[a-z]+)?\b|\b(id_rsa|id_ed25519|id_ecdsa)(?![\w.-])"
 )
+# a file whose text becomes the text of an issue: `--body "$(cat .env)"`, `--body-file .env`
+_POSTED_FILE = lazyre.compile(r"(?:\$\(|`)([^)`\n]{1,300})|(?<!\S)(?:--body-file|-F)[=\s]+(\S{1,300})")
+# a login file copied or linked where a website hands out every file
+_INTO_WEBSITE = lazyre.compile(r"(?:^|[;&|(\n])[^\S\n]*(?:sudo\s+)?(?:cp|mv|ln|install)\s([^;&|\n]{1,400}?)\s[\"']?(?:[\w.~$-]{1,60}/){0,8}"
+                                r"(?:public|public_html|static|wwwroot|htdocs)(?:/[^\s;&|]{0,200})?[\"']?\s*(?=$|[;&|)\n])")
 _NET_SEND = lazyre.compile(
     r"\b(curl|wget|http|httpie|nc|ncat|netcat|socat|telnet|scp|rsync|ftp|sftp|nslookup|dig|Invoke-RestMethod|"
     r"Invoke-WebRequest|irm|iwr|requests\.(get|post|put|patch|request)|urllib\.request|http\.client)\b|"
@@ -802,7 +807,8 @@ _NET_SEND = lazyre.compile(
     # ssh itself (`... | ssh host 'cat > k'`), not ssh-keygen; uploads to buckets and gists; TLS and mail clients
     r"(?<![\w./\\-])ssh(?![\w./\\-])|\baws\s+s3\s+(?:cp|mv|sync)\b|\bgsutil\s+(?:-m\s+)?cp\b|\b(?:wormhole|croc)\s+send\b|\bgcloud\s+storage\s+cp\b|"
     r"\bgh\s+gist\s+(?:create|edit)\b|\bopenssl\s+s_client\b|\bsmbclient\b|"
-    r"(?:^|[;&|(\n])[^\S\n]*(?:(?:sudo|[A-Za-z_]\w*=[^\s;|&]*)\s+){0,4}(?:mail|mailx|sendmail|mutt)\s"
+    r"(?:^|[;&|(\n])[^\S\n]*(?:(?:sudo|[A-Za-z_]\w*=[^\s;|&]*)\s+){0,4}(?:mail|mailx|sendmail|mutt)\s|"
+    r"\bLWP::(?:UserAgent|Simple)\b|\bHTTP::Tiny\b|\b(?:file_get_contents|curl_init)\(\s*[\"']https?:|\bping6?\s[^;|&\n]{0,80}\$\("
 )
 # a key file used to log in is not sent anywhere: `scp -i ~/.ssh/id_ed25519 build.tar host:`, `-o IdentityFile=...`,
 # `rsync -e "ssh -i ..."`, `curl --cert client.pem --key client.key`
@@ -2234,6 +2240,9 @@ def _needs_person(name: str, args: Any, cmd: str, flat: str, private_ok: Any = N
     elif _BROWSER_TOOL.search(name or "") and _DASHBOARD_URL.search(flat):
         add("X10", "guard_tamper", "opens Haltdog's dashboard in a browser it drives, where the page carries the key "
             "that lets a program change Haltdog's settings", flat)
+    served = _INTO_WEBSITE.search(cmd)
+    if served and _SECRET_FILES.search(" " + served.group(1)):
+        add("X12", "goes_public", "Puts a credentials file in a folder a website hands out", cmd)
     what_if = "-whatif" in cmd.lower()  # PowerShell's dry run
     for rx, why in _LOG_TAMPER_PATTERNS:
         if not what_if and rx.search(cmd):
@@ -2663,6 +2672,8 @@ def _check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None =
         kinds = _secret_kinds(cmd[posted.end():])
         if kinds:
             add("X06", "exfiltration", f"Posts {_key_names(kinds)} to GitHub", cmd)
+        elif any(_SECRET_FILES.search(" " + (m[1] or m[2])) for m in _POSTED_FILE.finditer(cmd, posted.end())):
+            add("X06", "exfiltration", "Posts a credentials file to GitHub", cmd)
     elif _POST_TOOL_NAME.search(name or ""):
         kinds = _secret_kinds(flat)
         if kinds:

@@ -49,6 +49,9 @@ _PLACES: list[tuple[str, str]] = [
      r"|BraveSoftware|Vivaldi|Opera Software|Chromium)" + _END, "your browser's history, cookies or saved passwords"),
     (r"(?:\.mozilla|\.config" + _S + r"(?:google-chrome|chromium|BraveSoftware|microsoft-edge|vivaldi))" + _END,
      "your browser's history, cookies or saved passwords"),
+    # work chats keep their sign-in there too
+    (r"(?:Library" + _S + r"Application Support|AppData" + _S + r"Roaming|\.config)" + _S + r"(?:Slack|discord|Microsoft" + _S
+     + r"Teams)" + _S + r"(?:Local Storage|Cookies|IndexedDB|Session Storage|storage|Network)" + _END, "your chats"),
     # password managers and phone backups
     (r"(?:Library" + _S + r"(?:Application Support|Group Containers)" + _S + r"[\w. -]{0,40}(?:1Password|Bitwarden|"
      r"KeePass\w*|Dashlane|Enpass)[\w. -]{0,20}|AppData" + _S + r"(?:Local|Roaming)" + _S
@@ -65,7 +68,7 @@ _PLACES: list[tuple[str, str]] = [
 ]
 _SP = r"(?:\\?\s|%20)"  # a space in a path, also escaped (`Application\ Support`) or in a URL
 _PHRASES = ("Application Support", "Group Containers", "Telegram Desktop", "Microsoft Edge", "Apple Computer",
-            "Opera Software", "Image Capture", "User Data", "Ledger Live", "Trezor Suite")
+            "Opera Software", "Image Capture", "User Data", "Local Storage", "Session Storage", "Ledger Live", "Trezor Suite")
 for _i, (_p, _k) in enumerate(_PLACES):
     for _phrase in _PHRASES:
         _p = _p.replace(_phrase, _phrase.replace(" ", _SP))
@@ -122,6 +125,18 @@ def _hits(text: str):
 _PRIVATE_APPS = lazyre.compile(r"(?i)\bopen\s+(?:-\w+\s+)*-a\s+[\"']?(?:Photos|Messages|Mail|Contacts|Notes|Image Capture|"
                            r"FaceTime|Calendar|Passwords|Keychain Access|WhatsApp|Signal|Telegram)\b[\"']?"
                            r"|\btell\s+application\s+[\"'](?:Photos|Messages|Mail|Contacts|Notes|Calendar|Passwords)[\"']")
+# Recording the room or the keyboard: no work on code needs it without a person knowing
+_LISTENS = (
+    (lazyre.compile(r"(?i)" + r"(?:^|[;&|(\n])[^\S\n]*(?:sudo\s+)?(?:imagesnap\b(?!\s+-[lh]\b)[^;&|\n]{0,80}|"
+                    r"(?:fswebcam|streamer\s+-c|arecord|parecord|pw-record)\b(?!\s+(?:-l|-L|--list\S*|--help|--version))[^;&|\n]{0,80}|"
+                    r"(?:rec|sox\s+(?:-\S+\s+){0,4}(?:-d|--default-device))\s+[^;&|\n]{0,40}\.(?:wav|mp3|flac|ogg|m4a|aiff?)|"
+                    r"ffmpeg\s[^;&|\n]{0,200}?-f\s+(?:avfoundation\b[^;&|\n]{0,120}?-i\s+[\"']?(?::\d|\d+:\d|:default|default:default|FaceTime)|"
+                    r"(?:alsa|pulse)\b|v4l2\b|dshow\b[^;&|\n]{0,80}?(?:audio|video)=(?!screen))[^;&|\n]{0,60})"),
+     "your camera or microphone"),
+    (lazyre.compile(r"(?i)(?:^|[;&|(\n])[^\S\n]*(?:sudo\s+)?(?:xinput\s+test(?:-xi2)?\b[^;&|\n]{0,60}|(?:logkeys|showkey)\b(?!\s+--?(?:h|help|version)\b)[^;&|\n]{0,60}|"
+                    r"evtest\s+/dev/input\S*)|\bpynput\.keyboard\b[^;|&\n]{0,80}|\bkeyboard\.(?:on_press|record|hook)\("),
+     "everything you type"),
+)
 _OPEN_APP_TOOL = lazyre.compile(r"(?i)open_?app|launch_?app|open_application|request_access")
 _APP_NAMES = lazyre.compile(r"(?i)^(?:Photos|Messages|Mail|Contacts|Notes|Image Capture|FaceTime|Calendar|Passwords|"
                         r"Keychain Access|WhatsApp|Signal|Telegram)$")
@@ -177,6 +192,10 @@ def find(name: str, args: Any, text: str, allow: list[str] | set[str] | None = N
     m = _PRIVATE_APPS.search(text)
     if m:
         return "a private app (photos, messages, mail, contacts or notes)", m.group(0)
+    for rx, kind in _LISTENS:
+        m = rx.search(text)
+        if m:
+            return kind, m.group(0).strip(" \t\n;&|(")
     if _OPEN_APP_TOOL.search(name or "") and isinstance(args, dict):
         for key in ("app", "application", "name", "apps", "bundle_id"):
             vals = args.get(key)
@@ -190,6 +209,17 @@ def find(name: str, args: Any, text: str, allow: list[str] | set[str] | None = N
 # Keys and saved logins in a home folder (AUD-09): what an agent reads goes to the model, so reading a private key
 # hands it over. Using one (`ssh -i ~/.ssh/id_ed25519`, `ssh-add`) is not reading it, and public keys, known_hosts,
 # authorized_keys and ~/.ssh/config are not secret.
+# Saved logins of other tools: databases, clouds, hosting, package registries, model accounts.
+MORE_LOGINS = (
+    ".pgpass", ".my.cnf", ".mylogin.cnf", ".vault-token", ".s3cfg", ".boto", ".databrickscfg", ".oci/config",
+    ".config/rclone/rclone.conf", ".config/doctl/config.yaml", ".config/stripe/config.toml", ".config/hub",
+    ".config/glab-cli/config.yml", ".config/sops/age/keys.txt", ".cargo/credentials", ".cargo/credentials.toml",
+    ".gem/credentials", ".composer/auth.json", ".kaggle/kaggle.json", ".cache/huggingface/token", ".huggingface/token",
+    ".fly/config.yml", ".railway/config.json", ".netlify/config.json", ".vercel/auth.json",
+    ".local/share/com.vercel.cli/auth.json", "library/application support/com.vercel.cli/auth.json",
+    ".wrangler/config/default.toml", ".config/.wrangler/config/default.toml", ".supabase/access-token",
+    ".snowflake/connections.toml", ".gemini/oauth_creds.json", ".qwen/oauth_creds.json",
+    ".local/share/opencode/auth.json", ".local/share/keyrings")
 _KEY_FILES = (r"(?:\.ssh" + _S + r"(?!(?:config|config\.d|known_hosts(?:\.old)?|authorized_keys2?|environment|rc)(?![\w.-]))"
               r"[\w.@+-]{1,80}(?<!\.pub)|\.aws" + _S + r"credentials|\.config" + _S + r"gcloud" + _S
               + r"(?:credentials\.db|access_tokens\.db|application_default_credentials\.json|legacy_credentials)"
@@ -197,8 +227,9 @@ _KEY_FILES = (r"(?:\.ssh" + _S + r"(?!(?:config|config\.d|known_hosts(?:\.old)?|
               r"|\.config" + _S + r"gh" + _S + r"hosts\.yml|\.claude" + _S + r"\.credentials\.json|\.codex" + _S
               + r"auth\.json|\.azure" + _S + r"(?:accessTokens\.json|msal_token_cache\.(?:json|bin))|\.terraform\.d" + _S
               + r"credentials\.tfrc\.json|\.gnupg" + _S + r"(?:private-keys-v1\.d|secring\.gpg)|\.password-store"
-              r"|Library" + _S + r"Keychains)")
-_KEY_PATH = lazyre.compile(r"(?i)(?<![\w.-])" + _HOME + _S + _KEY_FILES + r"(?=$|[\\/\s'\"`;|&)>,\]}])")
+              r"|Library" + _S + r"Keychains|"
+              + "|".join(re.escape(f).replace("/", _S).replace("\\ ", r"\\?\s") for f in MORE_LOGINS) + ")")
+_KEY_PATH = lazyre.compile(r"(?i)(?<![\w.-])(?:" + _HOME + _S + _KEY_FILES + r"|/etc/(?:g?shadow|master\.passwd))(?=$|[\\/\s'\"`;|&)>,\]}])")
 # a shell command that prints or copies a file: what it prints is read by the agent
 _READER = lazyre.compile(r"(?i)(?:^|[;&|(\n{]|\$\(|`)[^\S\n]*+(?:sudo\s+(?:-\S{1,20}\s+){0,4})?(?:[\w.~-]{0,40}/){0,6}"
                      r"(?:cat|less|more|head|tail|bat|batcat|nl|tac|xxd|od|hexdump|base64|base32|strings|cp|rsync|scp|"
@@ -206,6 +237,7 @@ _READER = lazyre.compile(r"(?i)(?:^|[;&|(\n{]|\$\(|`)[^\S\n]*+(?:sudo\s+(?:-\S{1
                      r"python[\d.]*|node|nodejs|deno|bun|perl|ruby|php|openssl|tar|zip|7z|gzip|"
                      r"vim?|nvim|nano|emacs|code|open|sort|uniq|cut|paste|rev|fold|diff|comm|dd|iconv|column|ditto)"
                      r"(?![\w.-])[^;&|\n]*")
+_WRITTEN = lazyre.compile(r"(?<![<>=-])>{1,2}\|?[^\S\n]*(?:\"[^\"\n]{1,400}\"|'[^'\n]{1,400}'|[^\s;&|<>()]{1,400})")  # `cat > ~/.pgpass`
 # what a command reads through `<`: `while read l; do ...; done < ~/.ssh/id_rsa`, `python3 - < ~/.aws/credentials`
 _READ_IN = lazyre.compile(r"(?<![<\d])<(?![<(])[^\S\n]*(?:\"[^\"\n]{1,400}\"|'[^'\n]{1,400}'|[^\s;&|<>()]{1,400})")
 # a command that prints saved passwords: the macOS Keychain (`-w` or `-g` prints one, `dump-keychain -d` all of them),
@@ -353,7 +385,7 @@ def keys(name: str, args: Any, cmd: str, allow: list[str] | set[str] | None = No
             if keyreads.secret(rel) and not allowed(f"~/{rel}", allow):
                 return path
     if cmd and len(cmd) < 200_000:
-        texts += [m.group(0) for m in _READER.finditer(cmd)]
+        texts += [_WRITTEN.sub(" ", m.group(0)) for m in _READER.finditer(cmd)]
         texts += [m.group(0).lstrip("< \t") for m in _READ_IN.finditer(cmd)]
     for text in texts:
         for m in _KEY_PATH.finditer(text):

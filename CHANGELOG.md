@@ -47,6 +47,13 @@
 
 ### Security
 
+- **More saved logins are private (X11):** those of rclone, PostgreSQL, MySQL, Vault, Cargo, RubyGems, Composer, Kaggle,
+  Hugging Face, Databricks, Snowflake, Oracle Cloud, DigitalOcean, Fly, Railway, Netlify, Vercel, Wrangler, Supabase, the
+  Stripe CLI, GitLab's, Gemini CLI, Qwen Code, OpenCode, sops and the Linux keyring; `/etc/shadow`; and the sign-in that Slack, Discord
+  and Teams keep. Also with `docker cp`, `kubectl cp` and `rclone copy`. Writing one (`cat > ~/.npmrc`) no longer asks.
+- **Recording the camera, the microphone or the keyboard asks first (X11).**
+- A credentials file posted into a GitHub issue (`--body "$(cat .env)"`), sent by Perl, PHP or inside `ping`, or put in a
+  folder a website hands out (`public/`, `static/`) is found (X06, X12).
 - **More of what can stand around a command is read through.** `{ ...; }`, `( ... )`, an `if`, a loop, a function, a
   command over several lines (`psql \` and `-c 'DROP ...'` on the next), a setting in front (`AWS_PROFILE=prod aws ...`),
   `env -i`, `uv run`, `poetry run`, `op run --`, `strace`, `systemd-run`, `busybox`, and a command handed over as text:
