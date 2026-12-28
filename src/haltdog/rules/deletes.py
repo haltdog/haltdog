@@ -95,6 +95,10 @@ def _dry(args: dict[str, Any]) -> bool:
     return any(args.get(k) in (True, "true", "True", 1) for k in _DRY)
 
 
+_HOSTING = lazyre.compile(r"\b(?:railway|render|fly|koyeb|northflank|zeabur|heroku|digitalocean|vercel|netlify|coolify|dokploy)\b")
+_REMOVED = lazyre.compile(r"^(?:remove_(service|app|volume|site|server|environment|stack)|(service|app|volume|site|server|environment|stack)_remove)$")
+
+
 def by_tool(name: str, args: Any) -> str:
     """Why a connector's call waits for a person, or ""."""
     if not name:
@@ -121,6 +125,8 @@ def by_tool(name: str, args: Any) -> str:
         elif kinds and _one(kinds[-1]) in _BIG:
             return f"deletes {_a(_one(kinds[-1]))} for good with the `{name}` tool"
     what = big(words)
+    if not what and _HOSTING.search(every) and (removed := _REMOVED.match(joined)):  # Railway's `service_remove`
+        what = removed[1] or removed[2]
     if what == "table" and any(_DOC.search(str(k)) for k in args):  # a table on a page
         what = ""
     if what == "group" and not re.search(r"(?i)azure|resource|\baz\b", every):  # a group of tabs or of labels

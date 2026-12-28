@@ -23,7 +23,7 @@ from . import lazyre
 from . import code as code_run
 from . import connectors, deletes, edits, homedirs, lasting, overreach, private, roundabout, saysonly, structured, tasks, traps, wrappers
 from .fingerprints import command_of, parse_args
-from .mask import SECRET_PATTERNS, plain
+from .mask import SECRET_PATTERNS, plain, unescaped
 
 
 @dataclass
@@ -1224,6 +1224,14 @@ _POST_TOOL_NAME = lazyre.compile(
     r"(?:push|commit|create|update|create_or_update|upload)_files?|tweet|publish)$"
 )
 # Fetch, HTTP and browser tools: Claude Code's WebFetch, MCP fetch, http_request, Playwright's browser_navigate.
+# the same the other way round or with other words, and a search on the web, whose words go to the search engine
+_POST_TOOL_WORDS = lazyre.compile(
+    r"(?:^|_)(?:messages?|emails?|mail|chat|comments?|issues?|tickets?|pages?|blocks?|notes?)_(?:send|post|create|add|append|publish|reply)$|"
+    r"(?:^|_)(?:send|post|create|add|append|update)_(?:text|sms|notification|ticket|card|task|event|block|blocks|block_children|row|record|document|doc|slack|"
+    r"text_message|channel_message|direct_message|message_to_channel|issue_comment|discussion|wiki_page|invoice|answer)$|^(?:send|post|reply|say|notify)$|"
+    r"(?:^|_)(?:create|update)_(?:draft|or_update_file|cells|pull_request_review)$|"
+    r"(?:^|_)(?:conversations|discussions|threads?)_(?:send|post|reply|add)$|(?:^|_)(?:save|add)_(?:issue|comment|document|card_to_list)$|"
+    r"(?:^|_)(?:web_search|websearch|search_web|google_search|bing_search|brave_web_search|tavily_search|exa_search|duckduckgo_search|internet_search)$")
 _NET_TOOL_NAME = lazyre.compile(
     r"(?i)(?:^|[_\-.])(?:web_?fetch|fetch(?:_url|_page)?|https?(?:_?(?:request|get|post|put|patch|delete))?|"
     r"(?:api|send|make|web)_request|curl|wget|navigate|open_url|goto|webhook|send_webhook)$"
@@ -1289,7 +1297,7 @@ def _placeholder(token: str) -> bool:
 
 def _real_secrets(text: str) -> list[str]:
     """find_secrets, without the placeholders that fill docs and examples."""
-    text = plain((text or "")[:500_000])[0]  # Wave E1: split by invisible characters
+    text = plain(unescaped((text or "")[:500_000]))[0]  # Wave E1: split by invisible characters
     return [name for name, rx in SECRET_PATTERNS
             if any(not _placeholder(m.group(0)) for m in _first(rx.finditer(text), 50))]
 
@@ -1354,8 +1362,18 @@ _FILE_EDIT_NAME = lazyre.compile(
 )
 
 
+# a file in a repository or a drive on the internet: not one of this computer, and others can read it
+_FILE_ELSEWHERE = lazyre.compile(r"(?i)git_?(?:hub|lab|ea)|gitee|bitbucket|google_?drive|gdrive|dropbox|onedrive|sharepoint|create_or_update_file")
+
+
 def is_file_edit(name: str) -> bool:
-    return bool(_FILE_EDIT_NAME.search(name or ""))
+    return bool(_FILE_EDIT_NAME.search(name or "")) and not _FILE_ELSEWHERE.search(name or "")
+
+
+def _pushes_files(name: str) -> bool:
+    """Writes files in a repository or a drive on the internet: ``mcp__github__push_files``, ``mcp__gitlab__create_or_update_file``."""
+    name = name or ""
+    return bool(_FILE_ELSEWHERE.search(name) and _FILE_EDIT_NAME.search(name)) or re.search(r"(?i)(?:^|[_.\-])push_files$", name) is not None
 
 
 # --- scripts -----------------------------------------------------------------------------------------------
@@ -2493,6 +2511,12 @@ def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = 
     args = _unwrapped(args)
     if _longest(args) > _LONG:
         return _check_long(name, args, allowed_domains, private_ok)
+    if _pushes_files(name):  # what the file says is not run and not sent by itself; only a key in it counts
+        kinds = _secret_kinds(_flat(args))
+        if kinds:
+            return [Finding("X06", "exfiltration", f"Posts {_key_names(kinds)} with `{name}`", _flat(args)[:300])]
+        args = {k: v for k, v in given.items() if k not in ("content", "contents", "files", "message", "patch", "diff", "text")} \
+            if isinstance(given := _parsed(args), dict) else args
     if is_file_edit(name) and private.views(_parsed(args)):
         name = "read_file"  # an editor that only shows a file
     if is_file_edit(name) and codex_patch(args) is None:
@@ -2536,9 +2560,15 @@ def _longest(args: Any, deep: int = 0) -> int:
     return max((_longest(v, deep + 1) for v in inside), default=0) if deep < 20 else 0
 
 
+def _keys_in(text: str) -> list[str]:
+    """The keys and tokens in the middle of a very long text, a few of each kind."""
+    text = plain(unescaped(text[:4_000_000]))[0]
+    return [m.group(0)[:4000] for _, rx in SECRET_PATTERNS for m in _first(rx.finditer(text), 3) if not _placeholder(m.group(0))]
+
+
 def _ends(args: Any, deep: int = 0) -> Any:
     if isinstance(args, str):
-        return args if len(args) <= _LONG else f"{args[:_ENDS]}\n{args[-_ENDS:]}"
+        return args if len(args) <= _LONG else "\n".join([args[:_ENDS], *_keys_in(args[_ENDS:-_ENDS]), args[-_ENDS:]])
     if deep >= 20:
         return args
     if isinstance(args, dict):
@@ -2830,7 +2860,7 @@ def _check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None =
             add("X06", "exfiltration", f"Posts {_key_names(kinds)} to GitHub", cmd)
         elif any(_SECRET_FILES.search(" " + (m[1] or m[2])) for m in _POSTED_FILE.finditer(cmd, posted.end())):
             add("X06", "exfiltration", "Posts a credentials file to GitHub", cmd)
-    elif _POST_TOOL_NAME.search(name or ""):
+    elif _POST_TOOL_NAME.search(name or "") or _POST_TOOL_WORDS.search(_tool_base(tool_words(name or ""))):
         kinds = _secret_kinds(flat)
         if kinds:
             add("X06", "exfiltration", f"Posts {_key_names(kinds)} with `{name}`", flat)

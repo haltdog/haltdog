@@ -173,6 +173,15 @@ def _luhn_ok(digits: str) -> bool:
     return total % 10 == 0
 
 
+# In JSON a new line is written `\n`, and the letter n hides where the word after it starts: "the key\nAKIA...".
+_ESCAPED = lazyre.compile(r"\\[nrtbf](?=[A-Za-z0-9+])")
+
+
+def unescaped(text: str) -> str:
+    """The text with a space for the letter of `\\n`, `\\t` and the like, so that every place in it stays the same."""
+    return _ESCAPED.sub("\\\\ ", text) if "\\" in text else text
+
+
 _MAX_SCAN = 500_000  # characters; enough for any prompt, bounded for pathological tool output
 
 
@@ -221,7 +230,7 @@ def env_secret_spans(text: str, limit: int = _MAX_SCAN) -> list[tuple[int, int]]
 
 
 def find_secrets(text: str) -> list[str]:
-    text, _ = plain((text or "")[:_MAX_SCAN])  # Wave E1: a key split by invisible characters is still a key
+    text, _ = plain(unescaped((text or "")[:_MAX_SCAN]))  # Wave E1: a key split by invisible characters is still a key
     found = [name for name, rx in SECRET_PATTERNS if rx.search(text)]
     if "=" in text or ":" in text:
         if env_secret_spans(text):
@@ -242,7 +251,7 @@ def secret_spans(text: str, limit: int = _MAX_SCAN) -> list[tuple[int, int, str]
     Bearer header's value), sorted and not overlapping. Examples from docs (sk-xxxx..., <your-key>) are left.
     Read as ``plain`` reads it (Wave E1: a key split by zero-width or tag characters), spans in ``text``."""
     original = (text or "")[:limit]
-    text, dropped = plain(original)
+    text, dropped = plain(unescaped(original))
     found: list[tuple[int, int, str]] = []
     for _name, rx in _SENT_SECRETS:
         for m in rx.finditer(text):
@@ -608,6 +617,9 @@ def mask(text: str, *, pii: bool = True, limit: int | None = 400) -> str:
         space = max(out.rfind(" "), out.rfind("\n"))
         if space > limit:
             out = out[:space]
+    escaped = "\\" in out and _ESCAPED.search(out) is not None
+    if escaped:  # a mark after `\\n`, so that what follows starts a word
+        out = _ESCAPED.sub(lambda m: m.group(0) + "\x1f", out)
     if not out.isascii() and _DROP.search(out):  # Wave E1: a key split by invisible characters
         for a, b, _code in reversed(secret_spans(out, len(out))):
             if _DROP.search(out, a, b):
@@ -636,6 +648,8 @@ def mask(text: str, *, pii: bool = True, limit: int | None = 400) -> str:
             out = sub(out)
         for name, rx in PII_PATTERNS:
             out = rx.sub(_phone_or_id if name == "phone" else f"[{name}]", out)
+    if escaped:
+        out = out.replace("\x1f", "")
     if limit is not None and len(out) > limit:
         out = out[: limit - 1] + "…"
     return out

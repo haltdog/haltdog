@@ -123,6 +123,9 @@ def command(name: str, args: Any) -> str:
             return "docker system prune -a --volumes -f"
         if "compose_down" in base and _on(args, "volumes", "remove_volumes"):
             return "docker compose down -v"
+    if "helm" in known and re.search(r"uninstall|delete", base):
+        space = _text(args, "namespace", "ns")
+        return f"helm uninstall {_text(args, 'name', 'release', 'release_name', 'releaseName', 'chart') or 'x'}" + (f" -n {space}" if space else "")
     if "docker" in known and re.search(r"(?:^|_)(?:run|exec|create)", base):  # what runs inside a container stays there
         return ""
     given = _text(args, "command", "action", "subcommand", "verb", "operation")

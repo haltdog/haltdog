@@ -100,6 +100,9 @@
 - **A web request made by a tool is read as the `curl` it equals.** `http_request(method="DELETE", url="https://api.github.com/repos/...")`
   and the like deleted a repository, a cloud project or a DNS zone unseen. Making a repository public through the API
   (`curl`, `gh api`) asks first too.
+- **A key on a line of its own.** In a message, an issue or a file sent by a tool, a key or token right after a new line was not
+  seen, and was kept unmasked in the dashboard's records on your computer. Files written to GitHub or GitLab, Telegram messages
+  and web searches are now read for keys too.
 - **`make clean`, `just clean`, `npm run clean`, `pytest` and `pip install .` are read as what they run:** a line in the
   Makefile, the justfile, `package.json`, `conftest.py` or `setup.py` that wipes your home folder or the system is refused.
 - Windows and Microsoft 365: deleting a user, a group, a mailbox, a site, a virtual machine or a disk with PowerShell asks.
