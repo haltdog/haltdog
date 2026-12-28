@@ -145,11 +145,22 @@ _MAX_CHECKS = 50
 _QUOTE_IN_PATH = lazyre.compile(r"(?<=/)\\?[\"']")  # a quote opening right after a slash (also as JSON writes it)
 
 
+_WIN_ENV = lazyre.compile(r"(?i)(?:%|\$env:|\$\{env:)(LOCALAPPDATA|APPDATA)(?:%|\}|\b)")
+
+
+def _win_env(text: str) -> str:
+    """`$env:LOCALAPPDATA\\Google` written as the folder it is."""
+    if "appdata" not in text.lower():
+        return text
+    return _WIN_ENV.sub(lambda m: "%USERPROFILE%\\AppData\\" + ("Local" if m[1].lower().startswith("local") else "Roaming"), text)
+
+
 def find(name: str, args: Any, text: str, allow: list[str] | set[str] | None = None) -> tuple[str, str] | None:
     """(what it reaches for, the path or app) when a tool call reaches the person's private files, else None.
     ``text`` is the command, or every string in the arguments; ``allow`` the folders agents may read."""
     if not text:
         return None
+    text = _win_env(text)
     if "/'" in text or '/"' in text or "/\\" in text:  # ~/"Pictures": the shell takes the quotes off a part of a word
         text = _QUOTE_IN_PATH.sub("", text)
     checked = 0  # past this many private paths, all in allowed folders, ask anyway rather than check on and on

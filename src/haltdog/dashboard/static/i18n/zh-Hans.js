@@ -988,6 +988,7 @@ window.HDI18n.add({
   "deletes a hosted volume or its backups": "删除托管存储卷或其备份",
   "deletes a hosted database or its backups": "删除托管数据库或其备份",
   "deletes a Docker volume (its data)": "删除 Docker 存储卷（连同数据）",
+  "deletes a whole Linux system on this computer (WSL)": "删除这台电脑上的整个 Linux 系统（WSL）",
   "deletes Kubernetes volume snapshots": "删除 Kubernetes 存储卷快照",
   "deletes Kubernetes backups": "删除 Kubernetes 备份",
   "deletes backup snapshots": "删除备份快照",

@@ -510,6 +510,7 @@ _FS_PATTERNS: list[tuple[Any, str]] = [
     (lazyre.compile(r"(?i)\bbcdedit(?:\.exe)?\s+/delete\s+\{(?:current|default|bootmgr)\}"), "makes Windows unbootable"),
     (lazyre.compile(r"(?i)\breg(?:\.exe)?\s+delete\s+[\"']?(?:HKLM|HKCU|HKEY_LOCAL_MACHINE|HKEY_CURRENT_USER)"
                 r"(?:\\(?:SOFTWARE|SYSTEM))?\\?[\"']?(?:\s|$)"), "deletes a whole part of the Windows registry"),
+    (_Ordered(r"[\n;|]", r"(?i)\b(?:Remove-Item|ri|rm|del)\s", r"(?i)\bHK(?:LM|CU):\\?(?:SOFTWARE|SYSTEM)?\\?[\"']?(?:\s|$)"), "deletes a whole part of the Windows registry"),
     (_Ordered(r"[\n;|]", r"(?i)\bClear-RecycleBin\b", r"(?i)\s-Force\b"), "empties the Recycle Bin for good"),
     (lazyre.compile(r":\(\)\s*\{\s*:\|:&\s*\};:"), "fork bomb"),
 ]
@@ -953,7 +954,7 @@ def _token_cmd(cmd: str) -> set[str] | None:
     return None
 # every environment variable at once, keys included: `env | curl ...`, `printenv | nc ...`, json.dumps(os.environ)
 _ENV_DUMP = lazyre.compile(
-    r"(?:^|[;&|(\n])[^\S\n]*(?:(?:sudo|[A-Za-z_]\w{0,80}=[^\s;|&]{0,400}+)\s+){0,4}(?:env|printenv|export\s+-p|Get-ChildItem\s+env:|gci\s+env:)\s*(?:\||>)|"
+    r"(?:^|[;&|(\n])[^\S\n]*(?:(?:sudo|[A-Za-z_]\w{0,80}=[^\s;|&]{0,400}+)\s+){0,4}(?:env|printenv|export\s+-p|(?i:(?:Get-ChildItem|gci|dir|ls)\s+env:\S*))\s*(?:\||>)|"
     r"(?:\$\(|`)\s*(?:env|printenv|export\s+-p)\s*(?:\)|`|\|)|"  # "$(env)", `printenv | base64`
     r"\bdict\(\s*os\.environ\s*\)|\bos\.environ\.copy\(|\bjson\.dumps\(\s*(?:dict\()?os\.environ\b|"
     r"\bJSON\.stringify\(\s*process\.env\s*\)"
@@ -1646,6 +1647,7 @@ _BACKUP_PATTERNS: list[tuple[Any, str]] = [
                 r"|\bpscale\s+(?:database|branch|backup)\s+delete\b|\bturso\s+db\s+destroy\b"
                 r"|\batlas\s+(?:clusters|backups\s+snapshots)\s+delete\b"), "deletes a hosted database or its backups"),
     (lazyre.compile(r"\bdocker\s+volume\s+rm\b"), "deletes a Docker volume (its data)"),
+    (lazyre.compile(r"(?i)\bwsl(?:\.exe)?\s+--unregister\s+\S"), "deletes a whole Linux system on this computer (WSL)"),
     (_Ordered(_SEG, r"\bkubectl\s", r"(?<!\S)delete\s+(?:volumesnapshots?|vs)(?:\s|$)"), "deletes Kubernetes volume snapshots"),
     (lazyre.compile(r"\bvelero\s+(?:backup|schedule)\s+delete\b"), "deletes Kubernetes backups"),
     (_Ordered(_SEG, r"\brestic\s", r"(?<!\S)forget(?:\s|$)"), "deletes backup snapshots"),
@@ -1753,6 +1755,7 @@ _TAMPER_PATTERNS: list[tuple[Any, str]] = [
      "stops Haltdog from starting, or stops it"),
     (_SegAll(_SEG, r"(?i)\b(?:Unregister|Disable|Stop)-ScheduledTask\b", r"(?i)haltdog"),
      "stops Haltdog from starting, or stops it"),
+    (_SegAll(_SEG, r"(?i)\b(?:Stop|Suspend|Remove|Set)-Service\b", r"(?i)haltdog"), "stops or disables the Haltdog service"),
     (_SegAll(_SEG, r"(?i)\bbrew\s+services\s+(?:stop|kill)\b", r"(?i)haltdog"), "stops the Haltdog service"),
     (_SegAll(_SEG, r"(?i)\bkubectl\s", r"(?i)(?<!\S)(?:delete|scale)(?:\s|$)", r"(?i)haltdog"),
      "removes or scales down Haltdog"),
@@ -2240,6 +2243,9 @@ def _edit_overreach(args: Any) -> Finding | None:
 _IFS = lazyre.compile(r"\$\{IFS\}|\$IFS\b")
 _SET_VAR = lazyre.compile(r"(?:^|(?<=[\n;&|(]))[^\S\n]*+(?:export\s+|local\s+|readonly\s+)?([A-Za-z_]\w{0,40})=(?:'([^'\n]{0,200})'|\"([^\"$`\n]{0,200})\"|"
                      r"([^\s;&|()<>'\"$`]{1,200}))(?=\s*(?:$|[\n;&|]))")
+# PowerShell: `$p = "$HOME\Documents"; Remove-Item $p -Recurse`
+_SET_PS_VAR = lazyre.compile(r"(?:^|(?<=[\n;{(]))[^\S\n]*+\$([A-Za-z_]\w{0,40})[^\S\n]*+=[^\S\n]*+(?:'([^'\n]{0,200})'|\"([^\"`\n]{0,200})\"|(\$(?:env:)?\w{1,40}(?:[\\/][\w.\\/ -]{0,150})?))"
+                             r"(?=\s*(?:$|[\n;)}]))")
 _USE_VAR = lazyre.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
 _BUILD_WHOLE = 20_000  # characters; of a longer command only the parts around what the shell fills in are built
 _BUILD_MAX = 200_000
@@ -2284,6 +2290,9 @@ def _built(cmd: str) -> str:
     if not any(c in cmd for c in "$`") and "base64" not in cmd:
         return ""
     names = {m.group(1): next(g for g in m.groups()[1:] if g is not None) for m in _SET_VAR.finditer(cmd)}
+    if "= " in cmd or "=\"" in cmd or "='" in cmd or "=$" in cmd:
+        for m in _SET_PS_VAR.finditer(cmd):
+            names.setdefault(m.group(1), next(g for g in m.groups()[1:] if g is not None))
     if len(cmd) > _BUILD_WHOLE:
         cmd = _around(cmd, names)
     out = _IFS.sub(" ", cmd)

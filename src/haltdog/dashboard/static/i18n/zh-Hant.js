@@ -988,6 +988,7 @@ window.HDI18n.add({
   "deletes a hosted volume or its backups": "刪除託管儲存區或其備份",
   "deletes a hosted database or its backups": "刪除託管資料庫或其備份",
   "deletes a Docker volume (its data)": "刪除 Docker 儲存區（連同資料）",
+  "deletes a whole Linux system on this computer (WSL)": "刪除這部電腦上整個 Linux 系統（WSL）",
   "deletes Kubernetes volume snapshots": "刪除 Kubernetes 儲存區快照",
   "deletes Kubernetes backups": "刪除 Kubernetes 備份",
   "deletes backup snapshots": "刪除備份快照",

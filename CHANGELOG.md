@@ -72,7 +72,8 @@
   (`COPY ... TO PROGRAM`, `xp_cmdshell`), full power for an account (`SUPERUSER`) and access for everyone ask first.
 - **`curl -X DELETE` on a whole repository, project, zone, server or database** at GitHub, Cloudflare, DigitalOcean, Supabase,
   Vercel and others asks first, as their command lines do.
-- **Windows:** `iex "..."`, `Start-Process powershell -ArgumentList ...`, `[System.IO.Directory]::Delete(...)`, and a home
+- **Windows:** a folder in a PowerShell variable, `%APPDATA%` and `$env:LOCALAPPDATA`, `wsl --unregister`, the clouds' cmdlets
+  (`Remove-AzResourceGroup`, `Remove-S3Bucket`), `Stop-Service haltdog`, `iex "..."`, `Start-Process powershell -ArgumentList ...`, `[System.IO.Directory]::Delete(...)`, and a home
   folder written as `/mnt/c/Users/me` or `/c/Users/me`.
 - **A provider's second API is read too.** DeepSeek, Ollama and many gateways also take Claude's API, and Anthropic and
   Gemini also OpenAI's, at the same address. Calls there were passed on with their dangerous tool calls unread

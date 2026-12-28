@@ -142,8 +142,17 @@ def by_code(method: str) -> str:
     return f"deletes {_a(what)} for good" if what and what != "group" else ""
 
 
+# the clouds' PowerShell commands: Remove-AzResourceGroup, Remove-S3Bucket, Remove-EC2Instance, Remove-GcsBucket
+_CMDLET = lazyre.compile(r"(?i)(?:^|[;|&(\n{])[^\S\n]*+Remove-(Az|S3|EC2|RDS|DDB|EKS|ECS|EFS|R53|ORG|CFN|Gc[a-z]{0,3})([A-Za-z0-9]{2,40})\b([^;|&\n]{0,300})")
+
+
 def by_cli(cmd: str) -> str:
     """The same for a cloud's own command line: `doctl compute droplet delete 1`, `wrangler d1 delete db`."""
+    for m in _CMDLET.finditer(cmd):
+        kind = _words(m[2])
+        what = _one(kind[-1]) if kind else ""
+        if what in _BIG and "-whatif" not in m[3].lower():
+            return f"deletes {_a(what)} for good (`Remove-{m[1]}{m[2]}`)"
     for m in _CLOUD_CLI.finditer(cmd):
         rest = m["rest"].split()
         plain = []
