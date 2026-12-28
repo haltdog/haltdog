@@ -1705,6 +1705,8 @@ window.HDI18n.add({
   "That computer does not accept an SSH key of this computer's user. No password was tried.": "那部電腦不接受這部電腦用戶的 SSH 金鑰。沒有嘗試任何密碼。",
   "It did not answer over SSH. It may be asleep, or remote login is off.": "它沒有回應 SSH。可能在睡眠，或沒有開啟遠端登入。",
   "It took too long.": "等候時間太長。",
+  "That computer has a Haltdog of its own, and its agents go through that one. Nothing was changed. To send them here instead, run `haltdog setup --undo` there first.": "那部電腦有自己的 Haltdog，它的代理都經過那一個。沒有改動任何東西。想改為接到這裡，請先在那邊執行 `haltdog setup --undo`。",
+  "The connection broke off before the end. Press Connect again.": "連線中途斷了。請再按一次「連接」。",
   "The set-up there stopped before the end.": "那裡的設定中途停止了。",
   "Something went wrong here; the log says what.": "這裡出了問題；記錄檔寫明原因。",
   "That computer is not on the network now, or does not let anyone log in over SSH.": "那部電腦現在不在網絡上，或不讓人用 SSH 登入。",

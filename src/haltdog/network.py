@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from . import brand, running, sshjoin
-from .lan import lan_addresses
+from .lan import address_towards, lan_addresses
 
 log = logging.getLogger(__name__)
 
@@ -650,7 +650,7 @@ class Finder:
         """Start connecting one computer over SSH (sshjoin.py). False while that is going on already."""
         if self.connecting.get(key, {}).get("state") == "running":
             return False
-        self.connecting[key] = {"state": "running", "why": ""}
+        self.connecting[key] = {"state": "running", "why": "", "at_ms": int(time.time() * 1000)}
         t = asyncio.create_task(self._connect(key, dict(self.rows[key]), invites))
         self._connects.add(t)
         t.add_done_callback(self._connects.discard)
@@ -660,8 +660,7 @@ class Finder:
         name, port = r.get("name") or r["ip"], self.wd.settings.port
         code, invite, ok, why = "", None, False, "Something went wrong here; the log says what."
         try:
-            own = lan_addresses()  # the address of this computer on the network that one is on
-            here = next((a for a in own if a.rpartition(".")[0] == r["ip"].rpartition(".")[0]), own[0])
+            here = address_towards(r["ip"]) or lan_addresses()[0]  # this computer, as that one can reach it
             code, invite = invites.create(name[:80], 1, 1)
             await self.wd.repo.audit("dashboard", "computer_connect", {"computer": name, "address": r["ip"]})
             ok, why = await asyncio.to_thread(self.join_over_ssh, r["ip"], r.get("name") or "", r.get("system") == "Windows",
@@ -674,7 +673,7 @@ class Finder:
         if ok:
             self.connecting.pop(key, None)
         else:
-            self.connecting[key] = {"state": "failed", "why": why}
+            self.connecting[key] = {**self.connecting.get(key, {"at_ms": 0}), "state": "failed", "why": why}
         self._bind(self.rows.get(key, r), int(time.time() * 1000))
         self.wd.publish({"type": "computers"})
 
@@ -687,9 +686,13 @@ class Finder:
             m = self._machine(r)
             row = {"key": key, **{k: r.get(k) or "" for k in ("ip", "name", "kind", "system", "model", "what", "mark")},
                    "tools": r.get("tools") or [], "last_seen_ms": r.get("last_seen_ms"),
-                   "through": bool(m and m.get("status") != "blocked"), "machine": m["name"] if m else "",
+                   "through": bool(m and m.get("status") != "blocked"
+                                   and (m.get("last_seen_ms") or 0) > (m.get("left_ms") or 0)), "machine": m["name"] if m else "",
                    "ssh": bool(r.get("ssh") and r.get("ip")), "said": self.wd.helpers.of(m),
                    "connecting": self.connecting.get(key)}
+            tried = row["connecting"] or {}
+            if row["through"] and tried.get("state") == "failed" and m["last_seen_ms"] >= tried["at_ms"]:
+                row["connecting"] = None  # the line broke off after it had joined, or a person did it by hand
             (work if self._is_work(r) or m else other).append(row)
         listed = {id(self._machine(r)) for r in self.rows.values()}
         for kid, r in self.wd.helpers.rows.items():  # it reports, and no look has found it: another network, or asleep

@@ -258,6 +258,9 @@ class Helpers:
             self.wd.publish({"type": "computers"})
 
     async def gone(self, kid: str) -> None:
+        for m in self.machines(self.rows[kid]):  # until it is heard of again, it is not shown as going through Haltdog
+            m["left_ms"] = max(int(time.time() * 1000), m.get("last_seen_ms") or 0)
+        await self.wd._save_machines()  # noqa: SLF001
         del self.rows[kid]
         await self.save()
         self.wd.publish({"type": "computers"})

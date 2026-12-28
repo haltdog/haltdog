@@ -86,6 +86,9 @@ def why(code: int, said: str) -> str:
     low = said.lower()
     if "haltdog-needs-npx" in low:
         return "That computer has neither Node.js (npx) nor uv, so nothing could be installed there."
+    if f"has a {brand.NAME} of its own".lower() in low:
+        return (f"That computer has a {brand.NAME} of its own, and its agents go through that one. Nothing was changed. To "
+                f"send them here instead, run `{brand.SLUG} setup --undo` there first.")
     if code == 127:
         return "There is no ssh program on this computer."
     if "host key verification failed" in low or "no matching host key" in low or "host key is known" in low:
@@ -95,6 +98,9 @@ def why(code: int, said: str) -> str:
         return "That computer does not accept an SSH key of this computer's user. No password was tried."
     if any(w in low for w in ("timed out", "refused", "no route", "could not resolve", "unreachable")):
         return NO_ANSWER
+    if any(w in low for w in ("closed by remote host", "connection reset", "broken pipe", "not responding")) or (
+            code == 255 and "connection to" in low and "closed" in low):
+        return "The connection broke off before the end. Press Connect again."
     if code == 124:
         return "It took too long."
     return "The set-up there stopped before the end."
