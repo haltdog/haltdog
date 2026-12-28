@@ -1699,5 +1699,7 @@ window.HDI18n.add({
   "Work computers": "工作機",
   "{n} AI agent(s) running": "正在執行 {n} 個 AI 代理",
   "No AI agent running": "沒有執行中的 AI 代理",
+  "Linux on Windows (WSL)": "Windows 內的 Linux（WSL）",
+  "Only listed. Haltdog changes nothing in it.": "只列出。Haltdog 不會改動裡面任何內容。",
   "To see the other computers on your network too, run npx haltdog setup --lan here once.": "想同時看到網絡上的其他電腦，請在這裡執行一次 npx haltdog setup --lan。"
 });

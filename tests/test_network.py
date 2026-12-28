@@ -286,3 +286,55 @@ def test_names_from_the_network_are_text_in_the_notice():
         kind="computers", agent="", label="", rule_id="", rule_name="", summary="Found: <b>x</b>", session_id="",
         signal_id=None, spent_usd=0.0, saved_usd=0.0, kill_ms=None, dashboard_url="http://x"))
     assert "&lt;b&gt;x" in text
+
+
+def test_a_mac_that_hides_its_address_table(monkeypatch):
+    """macOS 27 prints an empty one (seen 2026-12-29): names and open or refused ports say who is there."""
+    monkeypatch.setattr(network, "lan_addresses", lambda: ["192.168.0.33"])
+    monkeypatch.setattr(network, "wake", lambda hosts: True)
+    monkeypatch.setattr(network, "neighbours",
+                        lambda routes=False: {"192.168.0.63": "8c:16:45:aa:bb:cc"} if routes else {})
+    monkeypatch.setattr(network.time, "sleep", lambda s: None)
+    monkeypatch.setattr(network, "bonjour", lambda own, hosts: {"192.168.0.50": {"services": {"_airplay"}, "model": "iMac21,1",
+                                                                                 "label": "iMac", "host": "iMac"}})
+    monkeypatch.setattr(network, "netbios_names", lambda hosts: {"192.168.0.63": "NITRO5"})
+    monkeypatch.setattr(network, "knock", lambda hosts: {"192.168.0.1"} & set(hosts))
+    monkeypatch.setattr(network, "look", lambda ip, port, pool: _seen([53] if ip.endswith(".1") else []))
+    monkeypatch.setattr(network, "router_name", lambda router, ip: "")
+    got = {d["ip"]: d for d in network.scan()["devices"]}
+    assert {ip: d["kind"] for ip, d in got.items()} == {"192.168.0.1": "other", "192.168.0.50": "computer", "192.168.0.63": "computer"}
+    assert got["192.168.0.63"]["host"] == "nitro5" and got["192.168.0.63"]["mac"] == "8c:16:45:aa:bb:cc"
+    monkeypatch.setattr(network, "bonjour", lambda own, hosts: {})
+    monkeypatch.setattr(network, "netbios_names", lambda hosts: {})
+    monkeypatch.setattr(network, "knock", lambda hosts: set())
+    assert network.scan() == {"devices": [], "blocked": True, "networks": ["192.168.0.0/24"]}
+
+
+def test_what_a_real_network_showed():
+    """2026-12-29: a NAS and a HomePod answer DNS questions like a router, a Mac kept its model to itself."""
+    assert network.classify(_seen([22, 53, 445, 5000], nas="Synology"), {"model": "Xserve"})["what"] == "Synology"
+    pod = network.classify(_seen([53, 5000]), {"model": "AudioAccessory5,1"})
+    assert (pod["what"], pod["kind"]) == ("HomePod", "other")
+    mac = _seen([22, 445, 5900], ssh="SSH-2.0-OpenSSH_10.5")
+    assert network.classify(mac, {}, "MBP")["system"] == "macOS"
+    assert network.classify({**mac, "ports": {22, 445}}, {}, "BOX")["system"] == ""
+
+
+def test_who_refuses_is_there_too():
+    with socket.create_server(("127.0.0.1", 0)) as s:
+        assert network.knock(["127.0.0.1"], (s.getsockname()[1],)) == {"127.0.0.1"}
+        port = s.getsockname()[1]
+    assert network.knock(["127.0.0.1"], (port,)) == {"127.0.0.1"}
+
+
+@pytest.mark.anyio
+async def test_without_hardware_addresses_a_computer_is_known_by_its_name(tmp_path):
+    async with _app(tmp_path) as (app, _):
+        f = app.state.wd.finder
+        bare = {**ACER, "mac": "", "host": "nitro5"}
+        assert f.merge([{**bare, "host": "", "name": ""}], 1000) and list(f.rows) == ["192.168.0.63"]
+        f.rows["192.168.0.63"]["mark"] = "work"
+        assert not f.merge([bare], 2000)  # it says its name now: the same one, told already
+        assert list(f.rows) == ["nitro5"] and f.rows["nitro5"]["mark"] == "work"
+        assert not f.merge([{**bare, "ip": "192.168.0.80"}], 3000) and f.rows["nitro5"]["ip"] == "192.168.0.80"
+        assert not f.merge([{**bare, "ip": "192.168.0.80", "mac": "aa:00:00:00:00:02"}], 4000) and len(f.rows) == 1

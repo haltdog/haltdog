@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import ipaddress
 import json
 import logging
@@ -99,16 +100,37 @@ def parse_neighbours(text: str) -> dict[str, str]:
     return out
 
 
-def neighbours() -> dict[str, str]:
+def neighbours(routes: bool = False) -> dict[str, str]:
+    """``routes``: from the route table instead, where macOS shows a few of them also when `arp` shows none."""
     with contextlib.suppress(OSError):
         return parse_neighbours(Path("/proc/net/arp").read_text(encoding="ascii", errors="replace"))
+    if routes and sys.platform != "darwin":
+        return {}
     arp = shutil.which("arp") or "/usr/sbin/arp"
+    cmd = ["/usr/sbin/netstat", "-rnf", "inet"] if routes else [arp, "-a"] if os.name == "nt" else [arp, "-an"]
     try:
-        p = subprocess.run([arp, "-a"] if os.name == "nt" else [arp, "-an"], capture_output=True, timeout=15,
+        p = subprocess.run(cmd, capture_output=True, timeout=15,
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.SubprocessError):
         return {}
     return parse_neighbours(p.stdout.decode("utf-8", "replace"))
+
+
+def knock(hosts: list[str], ports: tuple[int, ...] = (22, 445, 5900, 3389, 135, 53, 80, 443, 11434, 62078)) -> set[str]:
+    """The addresses where somebody is, when the system doesn't show its address table (macOS 27 gives an empty one): a
+    port that opens or says no both mean that a device is there."""
+    def there(ip: str, port: int) -> bool:
+        with contextlib.suppress(OSError), socket.socket() as s:
+            s.settimeout(CONNECT_S)
+            return s.connect_ex((ip, port)) in (0, errno.ECONNREFUSED, errno.ECONNRESET, 10061)  # 10061: Windows' refused
+        return False
+
+    found: set[str] = set()
+    with ThreadPoolExecutor(max_workers=128) as pool:
+        for port in ports:  # one port after another, so that who has answered is left alone
+            left = [h for h in hosts if h not in found]
+            found |= {h for h, yes in zip(left, pool.map(lambda h: there(h, port), left)) if yes}  # noqa: B023
+    return found
 
 
 # ---------------------------------------------------------------- names: Bonjour (mDNS), the router's DNS, NetBIOS
@@ -270,9 +292,28 @@ def parse_netbios(data: bytes) -> str:
     return ""
 
 
-def netbios_name(ip: str) -> str:
-    ask = struct.pack(">HHHHHH", secrets.randbelow(65536), 0, 1, 0, 0, 0) + b"\x20CK" + b"A" * 30 + b"\0\0\x21\0\x01"
-    return parse_netbios(_udp(ip, 137, ask))
+_ASK_NAME = struct.pack(">HHHHHH", 0x4844, 0, 1, 0, 0, 0) + b"\x20CK" + b"A" * 30 + b"\0\0\x21\0\x01"
+
+
+def netbios_names(hosts: list[str], wait_s: float = 1.5) -> dict[str, str]:
+    """Every address asked at once: Windows computers and Samba servers say their name, also behind a firewall that
+    keeps every other port shut."""
+    out: dict[str, str] = {}
+    wanted = set(hosts)
+    with contextlib.suppress(OSError), socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        for h in hosts:
+            with contextlib.suppress(OSError):
+                s.sendto(_ASK_NAME, (h, 137))
+        end = time.monotonic() + wait_s
+        while (left := end - time.monotonic()) > 0:
+            s.settimeout(left)
+            try:
+                data, (ip, _) = s.recvfrom(4096)
+            except ConnectionError:  # Windows: one of them has that port shut
+                continue
+            if ip in wanted and (name := parse_netbios(data)):
+                out[ip] = name
+    return out
 
 
 def router_name(router: str, ip: str) -> str:
@@ -360,7 +401,9 @@ def classify(seen: dict[str, Any], names: dict[str, Any], netbios: str = "") -> 
     ports, model, ssh = seen["ports"], names.get("model") or "", seen["ssh"].lower()
     services = names.get("services") or set()
     mac = bool(_MAC.match(model))
-    system = ("macOS" if mac else "Windows" if "windows" in ssh or ports & {_RDP, _RPC} else
+    # a Mac with sharing on that doesn't say its model: Apple's sshd names no system, and its screen sharing is there
+    quiet_mac = not model and _VNC in ports and re.fullmatch(r"ssh-2\.0-openssh_[\d.p]+", ssh) and not ports & {_RDP, _RPC}
+    system = ("macOS" if mac or quiet_mac else "Windows" if "windows" in ssh or ports & {_RDP, _RPC} else
               "Linux" if any(w in ssh for w in ("ubuntu", "debian", "raspbian", "fedora"))
               or "_workstation" in services else "")
     host = names.get("host") or ""
@@ -378,7 +421,8 @@ def classify(seen: dict[str, Any], names: dict[str, Any], netbios: str = "") -> 
         kind = "computer"
     else:
         kind = "other"
-    what = "Router" if _DNS in ports else "Printer" if printer else seen["nas"] or ""
+    speaker = model.startswith(("AudioAccessory", "HomePod"))  # it answers DNS questions too
+    what = seen["nas"] or ("HomePod" if speaker else "Router" if _DNS in ports else "Printer" if printer else "")
     return {"name": name, "kind": kind, "system": system, "model": model, "tools": seen["tools"], "what": what,
             "answered": bool(ports or services or netbios or host)}
 
@@ -396,23 +440,33 @@ def scan(haltdog_port: int = 8787, skip: dict[str, str] | None = None) -> dict[s
     time.sleep(1.5)
     everyone = set(hosts)
     here = {ip: mac for ip, mac in neighbours().items() if ip in everyone}
-    result: dict[str, Any] = {"devices": [], "blocked": not out, "networks": [str(n) for n in nets]}
-    if not here:
+    on_net = [a for a in own if any(ipaddress.IPv4Address(a) in n for n in nets)]
+    result: dict[str, Any] = {"devices": [], "blocked": False, "networks": [str(n) for n in nets]}
+    facts: dict[str, dict[str, Any]] = {}
+    netbios: dict[str, str] = {}
+    if not here and out:
+        facts, netbios = bonjour(on_net, hosts), netbios_names(hosts)
+        some = neighbours(routes=True)
+        there = {*facts, *netbios, *knock([h for h in hosts if h not in facts and h not in netbios])}
+        here = {ip: some.get(ip, "") for ip in there}
+    if not here:  # not even the router: this computer isn't let out to its own network
+        result["blocked"] = True
         return result
-    skipped = {ip for ip, mac in here.items() if (skip or {}).get(ip) == mac}
+    skipped = {ip for ip, mac in here.items() if mac and (skip or {}).get(ip) == mac}
     todo = sorted(set(here) - skipped, key=ipaddress.IPv4Address)
-    facts = bonjour([a for a in own if any(ipaddress.IPv4Address(a) in n for n in nets)], todo)
+    if not facts and not netbios:
+        facts, netbios = bonjour(on_net, todo), netbios_names(todo)
     with ThreadPoolExecutor(max_workers=64) as ports, ThreadPoolExecutor(max_workers=8) as each:
         looks = dict(zip(todo, each.map(lambda ip: look(ip, haltdog_port, ports), todo)))
-        netbios = dict(zip(todo, each.map(netbios_name, todo)))
         router = next((ip for ip in todo if _DNS in looks[ip]["ports"]), "")
-        unnamed = [ip for ip in todo if router and not facts.get(ip, {}).get("host") and not netbios[ip]]
+        unnamed = [ip for ip in todo if router and not facts.get(ip, {}).get("host") and not netbios.get(ip)]
         for ip, name in zip(unnamed, each.map(lambda ip: router_name(router, ip), unnamed)):
             if name:
                 facts.setdefault(ip, {"services": set()})["host"] = name
     for ip in todo:
         result["devices"].append({"ip": ip, "mac": here[ip],
-                                  **classify(looks[ip], facts.get(ip, {}), netbios[ip])})
+                                  "host": (netbios.get(ip) or facts.get(ip, {}).get("host") or "").lower(),
+                                  **classify(looks[ip], facts.get(ip, {}), netbios.get(ip, ""))})
     result["devices"] += [{"ip": ip, "mac": here[ip], "skipped": True} for ip in sorted(skipped)]
     return result
 
@@ -493,9 +547,16 @@ class Finder:
         """Take over what a look found; returns the work computers a person has not been told about."""
         from .core import clean_name  # noqa: PLC0415 - core imports this file
 
-        macs = [d.get("mac") for d in devices]
+        names = [d.get("mac") or d.get("host") for d in devices]
         for d in devices:
-            key = d["mac"] if d.get("mac") and macs.count(d["mac"]) == 1 else d["ip"]  # one card can answer for several
+            own = d.get("mac") or d.get("host")  # without an address table, a device is known by its own name
+            key = own if own and names.count(own) == 1 else d["ip"]  # one card can answer for several addresses
+            if key not in self.rows and not d.get("skipped"):
+                before = next((k for k, o in self.rows.items() if o.get("ip") == d["ip"] and (
+                    k == d["ip"] or not o.get("mac") or not d.get("mac")) and (
+                    not o.get("name") or not d.get("name") or o["name"].lower() == clean_name(d["name"]).lower())), None)
+                if before:  # the same one, now known by something better
+                    self.rows[key] = self.rows.pop(before)
             r = self.rows.get(key)
             if d.get("skipped"):
                 if r is not None:

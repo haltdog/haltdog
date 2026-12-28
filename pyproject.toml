@@ -59,5 +59,6 @@ include = ["src/haltdog", "tests", "README.md", "CHANGELOG.md", "LICENSE", "pypr
 testpaths = ["tests"]
 pythonpath = ["tests"]
 addopts = "-q -p no:cacheprovider"
+markers = ["real_signal: a Haltdog listens, so setup sends its real test signal"]
 filterwarnings = ["error::pytest.PytestUnraisableExceptionWarning"]
 

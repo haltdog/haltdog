@@ -4,6 +4,8 @@ import os
 
 import pytest
 
+from haltdog import connections
+
 
 @pytest.fixture
 def anyio_backend():
@@ -19,3 +21,11 @@ def _environment_left_as_it_was():
     for var in os.environ.keys() - before.keys():
         del os.environ[var]
     os.environ.update(before)
+
+
+@pytest.fixture(autouse=True)
+def _connected_tools_answer(request, monkeypatch):
+    """Setup tries each tool it connected and takes back what fails; most tests have no Haltdog listening. A test
+    marked ``real_signal`` does."""
+    if "real_signal" not in request.keywords:
+        monkeypatch.setattr(connections, "verify", lambda data_dir, home, tools: {})

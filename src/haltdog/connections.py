@@ -174,6 +174,29 @@ async def send_signal(url: str, tool: str, timeout: float = 5.0) -> dict[str, An
             "detail": f"{url} answered, but not as {brand.NAME} (HTTP {r.status_code}): calls may not be checked."}
 
 
+def verify(data_dir: Path, home: Path, tools: list[str]) -> dict[str, str]:
+    """A test signal through each of ``tools`` just connected: {tool: what went wrong}, empty when all of it works."""
+    import asyncio  # noqa: PLC0415
+
+    out = {}
+    for tool in tools:
+        got = asyncio.run(test(data_dir, home, tool))
+        if not got["ok"]:
+            bad = next((c["detail"] for c in got["checks"] if not c["ok"]), got.get("detail", ""))
+            out[tool] = bad or "it did not answer"
+    return out
+
+
+def take_back_what_fails(data_dir: Path, home: Path, changes: list[wire.Change]) -> dict[str, str]:
+    """Test each tool ``changes`` connected; one that fails gets its settings back at once, so that no agent is left
+    pointing at something that doesn't work. The others stay connected. Returns {tool: what went wrong}."""
+    tools = list(dict.fromkeys(c.tool for c in changes if not c.extra))
+    failed = verify(data_dir, home, tools)
+    for tool in failed:
+        wire.revert(data_dir, [c for c in changes if c.tool == tool])
+    return failed
+
+
 async def test(data_dir: Path, home: Path | None, tool: str) -> dict[str, Any]:
     """The test signal for one connected tool: its address and its hook, as written in its own settings file."""
     import asyncio  # noqa: PLC0415

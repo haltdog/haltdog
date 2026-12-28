@@ -191,8 +191,15 @@ function lastingRunner() {
 
 const LASTING = new Set(["setup", "join", "service", "pro"]);
 
+// `npx haltdog` with nothing more, typed at a computer: the first time Haltdog sets that computer up (starts at login,
+// connects the agents), which needs a copy that stays.
+function plainStart(args) {
+  return (args.length === 0 || (args[0] === "run" && args.slice(1).every((a) => a === "--lan")))
+    && Boolean(process.stdin.isTTY && process.stdout.isTTY) && !process.env.CI && !process.env.SSH_CONNECTION;
+}
+
 function chooseRunner() {
-  if (LASTING.has(process.argv[2])) return lastingRunner();
+  if (LASTING.has(process.argv[2]) || plainStart(process.argv.slice(2))) return lastingRunner();
   const forced = process.env.HALTDOG_NPX_RUNNER;
   const runners = {
     uvx: () => (works("uvx", ["--version"]) !== null ? ["uvx", "--quiet", "--from", SPEC, "haltdog"] : null),

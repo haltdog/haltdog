@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from . import brand, selfcheck, wire
+from . import brand, connections, selfcheck, wire
 
 _VENDOR = "It talks to its maker's servers in a way that cannot be routed on this computer."
 _BY_HAND = f"It can use another address: set its Base URL to {brand.NAME}'s, from the Connect page."
@@ -23,6 +23,7 @@ _BY_HAND = f"It can use another address: set its Base URL to {brand.NAME}'s, fro
 OTHERS: list[tuple[str, tuple[str, ...], tuple[str, ...], tuple[str, ...], str]] = [
     ("Claude app", (), ("Claude",), (), _VENDOR),
     ("ChatGPT app", (), ("ChatGPT",), (), _VENDOR),
+    ("CodeBuddy CN app", (), ("CodeBuddy CN",), (), _VENDOR),
     ("Grok Bot", (".grokbot",), ("Grok Bot",), (), _VENDOR),
     ("Perplexity", (), ("Perplexity",), (), _VENDOR),
     ("Gemini CLI", (".gemini",), (), ("gemini",), _BY_HAND),
@@ -70,10 +71,10 @@ def _new_models(data_dir: Path, home: Path) -> list[str]:
     """CodeBuddy and WorkBuddy, when connected and given a model since."""
     out = []
     manifest = selfcheck._manifest(data_dir)  # noqa: SLF001
-    for slug, (name, folder) in wire.BUDDIES.items():
+    for slug, (name, _) in wire.BUDDIES.items():
         if name not in manifest:
             continue
-        path = home / folder / "models.json"
+        path = wire.folder_of(slug, home) / "models.json"
         handled = set(wire._wrote(data_dir, path)) | {t.split(":", 1)[1] for t in _tried(data_dir)  # noqa: SLF001
                                                        if t.startswith(f"{slug}:")}
         if any(str(m.get("id") or m["url"]) not in handled
@@ -83,9 +84,19 @@ def _new_models(data_dir: Path, home: Path) -> list[str]:
     return out
 
 
+def _new_folders(data_dir: Path, home: Path) -> list[tuple[str, Path]]:
+    """Another settings folder of a tool that is connected (a second account), seen on an agent that runs now."""
+    manifest = selfcheck._manifest(data_dir)  # noqa: SLF001
+    if not manifest or wire.temporary_install() or not selfcheck._runnable(wire.hook_command()):  # noqa: SLF001
+        return []
+    tried = _tried(data_dir)
+    return [(slug, p) for slug, ps in wire.other_folders(home).items() for p in ps
+            if selfcheck.NAME_OF[slug] in manifest and f"{slug}@{p}" not in tried]
+
+
 def pending(data_dir: Path, home: Path, base: str) -> bool:
     """Whether there is something to connect. Reads a few files, changes nothing."""
-    return bool(_new_tools(data_dir, home, base) or _new_models(data_dir, home))
+    return bool(_new_tools(data_dir, home, base) or _new_models(data_dir, home) or _new_folders(data_dir, home))
 
 
 def connect(data_dir: Path, home: Path, base: str, providers: dict[str, Any] | None = None) -> dict[str, str]:
@@ -99,14 +110,23 @@ def connect(data_dir: Path, home: Path, base: str, providers: dict[str, Any] | N
         w.auto = True
         tried.add(slug)
         if w.run([slug]):
-            done[selfcheck.NAME_OF[slug]] = (f"{brand.NAME} found it on this computer and connected it by itself. Start "
+            why = connections.take_back_what_fails(data_dir, home, w.changes).get(selfcheck.NAME_OF[slug])
+            done[selfcheck.NAME_OF[slug]] = (f"{brand.NAME} found it and tried to connect it, but the test failed, so its "
+                                             f"settings are as they were. {why}") if why else (
+                                             f"{brand.NAME} found it on this computer and connected it by itself. Start "
                                              f"a new session of it to use it.")
+    for slug, folder in _new_folders(data_dir, home):
+        w = wire.Wiring(home, data_dir, base, providers=providers)
+        w.auto = True
+        tried.add(f"{slug}@{folder}")
+        if w.connect_folder(slug, folder):
+            done.setdefault(selfcheck.NAME_OF[slug], f"Its settings in {folder} go through {brand.NAME} too.")
     for slug in models:
         w = wire.Wiring(home, data_dir, base, providers=providers)
         w.auto = True
         w.buddy_models(slug)
         w._save()  # noqa: SLF001
-        path = home / wire.BUDDIES[slug][1] / "models.json"
+        path = wire.folder_of(slug, home) / "models.json"
         tried |= {f"{slug}:{m.get('id') or m['url']}" for m in wire._models(wire._load_json(path))}  # noqa: SLF001
         if w.changes:
             done[wire.BUDDIES[slug][0]] = f"The models you added to it since now go through {brand.NAME} too."

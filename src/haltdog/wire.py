@@ -50,6 +50,11 @@ SMALL_CLAUDE = "claude-haiku-5-5"  # what Claude Code uses for it by itself (its
 DIRECT_FILE = "claude-direct.json"  # settings for one Claude Code session that talks to Anthropic directly
 ANTHROPIC = "https://api.anthropic.com"
 BUDDIES = {"codebuddy": ("CodeBuddy", ".codebuddy"), "workbuddy": ("WorkBuddy", ".workbuddy")}
+# tool -> (its folder under the home folder, the variable that names another one)
+FOLDERS = {"claude-code": (".claude", "CLAUDE_CONFIG_DIR"), "codex": (".codex", "CODEX_HOME"),
+           "openclaw": (".openclaw", "OPENCLAW_STATE_DIR"), "cursor": (".cursor", ""), "copilot": (".copilot", "COPILOT_HOME"),
+           "windsurf": (".codeium/windsurf", ""), "codebuddy": (".codebuddy", "CODEBUDDY_CONFIG_DIR"),
+           "workbuddy": (".workbuddy", ""), "hermes": (".hermes", "HERMES_HOME")}
 BUDDY_NAMES = tuple(name for name, _ in BUDDIES.values())
 # Hermes takes no other address for these than their own (it ignores model.base_url, or signs in by itself)
 _HERMES_FIXED = {"openrouter", "nous", "openai-codex", "xai-oauth", "copilot", "bedrock", "vertex"}
@@ -85,15 +90,22 @@ def hook_command() -> str:
     return (f'"{py}"' if " " in py else py) + f" -m {brand.SLUG} hook"
 
 
+def folder_of(tool: str, home: Path) -> Path:
+    """Where ``tool`` keeps its settings: the folder its own variable names (in this terminal, or in the person's shell
+    profile), when it is there, else the usual one."""
+    usual, var = FOLDERS[tool]
+    named = (home == Path.home() and os.environ.get(var) or _profile_value(var, home)) if var else ""
+    if named:
+        named = re.sub(r"^(?:~|\$HOME|\$\{HOME\})(?=/|$)", lambda _: str(home), named)
+        if "$" not in named and Path(named).is_absolute() and Path(named).is_dir():
+            return Path(named)
+    return home / usual
+
+
 def detect(home: Path) -> list[str]:
     """The agent tools installed for this user."""
-    found = []
-    for tool, folder in (("claude-code", ".claude"), ("codex", ".codex"), ("openclaw", ".openclaw"),
-                         ("cursor", ".cursor"), ("copilot", ".copilot"), ("windsurf", ".codeium/windsurf")):
-        if (home / folder).is_dir():
-            found.append(tool)
-    found += [slug for slug, (_, folder) in BUDDIES.items() if (home / folder).is_dir()]
-    if (home / ".hermes" / "config.yaml").is_file():
+    found = [tool for tool in FOLDERS if tool != "hermes" and folder_of(tool, home).is_dir()]
+    if (folder_of("hermes", home) / "config.yaml").is_file():
         found.append("hermes")
     if (home / ".ollama").is_dir() or shutil.which("ollama"):
         found.append("ollama")
@@ -133,13 +145,18 @@ class Wiring:
         self.notes: list[str] = []
         self.tips: list[str] = []  # good to know about what was connected; nothing is wrong
         self.auto = False  # nobody asked for this run: what the person took out of Haltdog's way stays out
+        self.folders: dict[str, Path] = {}  # another folder of a tool than its main one, while that is connected
         self.mode: str | None = None  # THROUGH or COMMANDS, chosen for Claude Code now; None keeps the choice made before
 
     # ------------------------------------------------------------------ helpers
     def _backup(self, path: Path) -> str | None:
         if not path.exists():
             return None
-        dest = self.data_dir / "backups" / self.stamp / path.relative_to(self.home)
+        try:
+            inside = path.relative_to(self.home)
+        except ValueError:  # a folder the tool's own variable names
+            inside = Path("elsewhere", *path.parts[1:])
+        dest = self.data_dir / "backups" / self.stamp / inside
         n = 1
         while dest.exists():  # two runs within one second keep both copies (the first is how it was before)
             dest = dest.with_name(f"{path.name}.{n}")
@@ -156,7 +173,11 @@ class Wiring:
         backup = self._backup(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         _atomic_write(path, text)
-        self.changes.append(Change(tool, str(path), what, backup, _sha(text), self.base, also or None, extra, mode))
+        self.changes.append(Change(tool, str(path), what, backup, _sha(text), self.base, also or None,
+                                   extra or bool(self.folders), mode))
+
+    def folder(self, tool: str) -> Path:
+        return self.folders.get(tool) or folder_of(tool, self.home)
 
     def _json(self, path: Path) -> dict[str, Any] | None:
         if not path.exists():
@@ -220,7 +241,7 @@ class Wiring:
         """Claude Code signed in with a claude.ai plan and sent anywhere but api.anthropic.com runs its small background
         work (session titles, reading a web page for an answer) on the main model, which uses up the plan many times
         faster. Naming the Haiku model keeps it where it was. A model the person named is left alone."""
-        mine = _wrote(self.data_dir, self.home / ".claude" / "settings.json").get(SMALL_VAR, set())
+        mine = _wrote(self.data_dir, self.folder("claude-code") / "settings.json").get(SMALL_VAR, set())
         named, older = (env.get(v) or shell_value(v, self.home) for v in (SMALL_VAR, "ANTHROPIC_SMALL_FAST_MODEL"))
         if older or (named and named not in mine) or _cloud(env) or not self.to_anthropic(env.get("ANTHROPIC_BASE_URL")):
             return {}
@@ -249,7 +270,7 @@ class Wiring:
 
     # ------------------------------------------------------------------ tools
     def claude_code(self) -> None:
-        path = self.home / ".claude" / "settings.json"
+        path = self.folder("claude-code") / "settings.json"
         data = self._json(path)
         if data is None:
             return
@@ -301,7 +322,7 @@ class Wiring:
                     f"you chose (from the next session you start)", mode=COMMANDS)
 
     def codex(self) -> None:
-        path = self.home / ".codex" / "config.toml"
+        path = self.folder("codex") / "config.toml"
         text = path.read_text(encoding="utf-8") if path.exists() else ""
         names, active = codex_addresses(text)
         routes = {name: self._route("Codex CLI", names[name], "openai", "/openai/v1") for name in names}
@@ -327,7 +348,7 @@ class Wiring:
                     f"{self._onward(routes[active] or '', '/openai/v1')} from the next time you start it")
 
     def openclaw(self) -> None:
-        path = self.home / ".openclaw" / ".env"
+        path = self.folder("openclaw") / ".env"
         text = path.read_text(encoding="utf-8") if path.exists() else ""
         onward = ""
         for var, protocol, default in (("ANTHROPIC_BASE_URL", "anthropic", "/anthropic"),
@@ -376,15 +397,15 @@ class Wiring:
                     "commands, MCP calls and the files Cascade reads are checked")
 
     def copilot(self) -> None:
-        path = self.home / ".copilot" / "hooks" / "haltdog.json"
+        path = self.folder("copilot") / "hooks" / "haltdog.json"
         data = {"version": 1, "hooks": {"preToolUse": [{"type": "command", "command": hook_command(), "timeoutSec": 10}]}}
         self._write("Copilot CLI", path, json.dumps(data, indent=2) + "\n", "tool calls are checked")
 
     def buddy(self, slug: str) -> None:
         """CodeBuddy or WorkBuddy: the hook, and the models the person added with their own key. The models that come with
         them are Tencent's, reached through its own servers."""
-        tool, folder = BUDDIES[slug]
-        path = self.home / folder / "settings.json"
+        tool = BUDDIES[slug][0]
+        path = self.folder(slug) / "settings.json"
         data = self._json(path)
         if data is None:
             return
@@ -407,8 +428,8 @@ class Wiring:
 
     def buddy_models(self, slug: str) -> bool:
         """Send the models the person added through Haltdog. True when at least one goes there."""
-        tool, folder = BUDDIES[slug]
-        path = self.home / folder / "models.json"
+        tool = BUDDIES[slug][0]
+        path = self.folder(slug) / "models.json"
         data = _load_json(path)
         handled = _wrote(self.data_dir, path)
         also: dict[str, str] = {}
@@ -443,7 +464,7 @@ class Wiring:
             return False
 
     def hermes(self) -> None:
-        path = self.home / ".hermes" / "config.yaml"
+        path = self.folder("hermes") / "config.yaml"
         text = path.read_text(encoding="utf-8")
         provider, url = hermes_address(text)
         if not url or provider in _HERMES_FIXED:
@@ -464,6 +485,7 @@ class Wiring:
 
     # ------------------------------------------------------------------ all of them
     def run(self, tools: list[str] | None = None) -> list[Change]:
+        given = tools
         tools = detect(self.home) if tools is None else tools
         steps = {"claude-code": self.claude_code, "codex": self.codex, "openclaw": self.openclaw,
                  "cursor": self.cursor, "copilot": self.copilot, "windsurf": self.windsurf,
@@ -477,9 +499,32 @@ class Wiring:
                 step()
             except OSError as exc:
                 self.notes.append(f"{tool}: could not change its settings ({exc}).")
+        if given is None:
+            for tool, folder in other_folders(self.home).items():
+                self.also_in(tool, folder, steps[tool])
         if "ollama" in tools:
             self.notes.append("Ollama: apps that use it reach it through "
                               f"{self.base}/ollama once they point there (Ollama itself is left as it is).")
+        self._save()
+        return self.changes
+
+    def also_in(self, tool: str, folders: list[Path], step: Any) -> None:
+        """The same tool with settings in another folder (a second account, say): connected too, and put back by undo.
+        The self-check looks at the main one."""
+        for folder in folders:
+            self.folders = {tool: folder}
+            try:
+                step()
+            except OSError as exc:
+                self.notes.append(f"{folder}: could not be changed ({exc}).")
+            finally:
+                self.folders = {}
+
+    def connect_folder(self, tool: str, folder: Path) -> list[Change]:
+        """Connect only the settings ``tool`` keeps in ``folder``."""
+        step = {"claude-code": self.claude_code, "codex": self.codex, "openclaw": self.openclaw, "copilot": self.copilot,
+                "codebuddy": lambda: self.buddy("codebuddy"), "hermes": self.hermes}[tool]
+        self.also_in(tool, [folder], step)
         self._save()
         return self.changes
 
@@ -573,8 +618,10 @@ def _bases(data_dir: Path) -> set[str]:
 def shell_value(var: str, home: Path) -> str:
     """A variable the person's terminals set: from this terminal, else from the last line that sets it in their shell
     profile (the dashboard's Connect button runs in no terminal). "" when it is not set or not a plain value."""
-    if os.environ.get(var):
-        return os.environ[var]
+    return os.environ.get(var) or _profile_value(var, home)
+
+
+def _profile_value(var: str, home: Path) -> str:
     line = re.compile(rf"^\s*(?:export\s+|set\s+-g?x\s+|set\s+-xg\s+)?{var}[=\s]\s*(['\"]?)([^'\"\s;#]+)\1", re.M)
     for name in reversed(_PROFILES):
         try:
@@ -755,6 +802,59 @@ def _atomic_copy(src: Path, target: Path) -> None:
             shutil.copyfileobj(was, f)
         f.flush()
         shutil.copystat(src, tmp)
+
+
+def other_folders(home: Path) -> dict[str, list[Path]]:
+    """Settings folders that agents running now were started with, besides each tool's main one: {tool: [folder]}.
+    Only the person's own: an app that gives its agent a folder of the app's (in ~/Library, AppData or a cache) signs
+    it in and sends it where it wants, and changing that would break it."""
+    if home != Path.home():
+        return {}
+    from . import running  # noqa: PLC0415
+
+    out: dict[str, list[Path]] = {}
+    for var, values in running.folders([v for _, v in FOLDERS.values() if v]).items():
+        tool = next(t for t, (_, v) in FOLDERS.items() if v == var)
+        for value in sorted(values):
+            p = Path(value)
+            try:
+                inside = p.resolve().relative_to(home.resolve())
+            except (OSError, ValueError):
+                continue
+            if (not inside.parts or inside.parts[0] in ("Library", "AppData", ".cache", ".Trash") or not p.is_dir()
+                    or os.path.realpath(p) in (os.path.realpath(folder_of(tool, home)),
+                                               os.path.realpath(home / FOLDERS[tool][0]))
+                    or tool == "hermes" and not (p / "config.yaml").is_file()):
+                continue
+            out.setdefault(tool, []).append(p)
+    return out
+
+
+def revert(data_dir: Path, changes: list[Change]) -> list[str]:
+    """Take back ``changes`` just made: each file as it was the moment before. One somebody has changed since is left
+    to `undo`. Returns the files put back."""
+    done = []
+    for c in reversed(changes):
+        target = Path(c.file)
+        if _file_sha(target) != c.sha:
+            continue
+        if c.backup:
+            _atomic_copy(Path(c.backup), target)
+        else:
+            target.unlink(missing_ok=True)
+        done.append(c.file)
+    path = data_dir / MANIFEST
+    try:
+        rows = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return done
+    gone = [c.__dict__ for c in changes if c.file in done]
+    left = [r for r in rows if r not in gone] if isinstance(rows, list) else []
+    if left:
+        _atomic_write(path, json.dumps(left, indent=2))
+    else:
+        path.unlink(missing_ok=True)
+    return done
 
 
 def _undo_copy(folder: Path, target: Path) -> Path:

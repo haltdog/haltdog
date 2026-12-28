@@ -1,4 +1,4 @@
-"""Command line: ``haltdog run`` starts everything; ``haltdog setup`` makes it start at login and points this
+"""Command line: ``haltdog run`` starts everything, and sets this computer up the first time; ``haltdog setup`` makes it start at login and points this
 computer's agents at it; ``haltdog join`` does the same on another computer, using the Haltdog it finds on the
 network; ``haltdog demo`` plays the demo in the terminal; ``haltdog doctor`` checks the machine is ready;
 ``haltdog env`` points a shell's agents at it."""
@@ -20,6 +20,48 @@ from typing import Any
 from urllib.parse import quote, urlsplit
 
 from . import __version__, brand, net
+
+
+def _first_time(args: argparse.Namespace) -> bool:
+    """Somebody starts Haltdog on this computer for the first time, plainly (`npx haltdog`), and sits in front of it:
+    then it sets everything up by itself. Not for a copy with settings of its own, a second one, a script, a
+    container, or a computer where setup has run before (whoever undid it doesn't get it back this way)."""
+    if args.no_setup or args.host or args.port or args.shadow or args.service or not _at_the_screen():
+        return False
+    ours = ("NPX", "PYTHON", "NO_COLOR")  # said to the launcher, not to Haltdog
+    if any(k.startswith(brand.ENV_PREFIX) and not k.removeprefix(brand.ENV_PREFIX).startswith(ours) for k in os.environ):
+        return False
+    from . import service, wire
+    from .config import load_settings
+    from .doctor import port_state
+
+    if Path("/.dockerenv").exists() or wire.temporary_install():
+        return False
+    try:
+        settings = load_settings()
+    except Exception:  # noqa: BLE001 - _run says what is wrong with them
+        return False
+    data = Path(settings.data_dir)
+    return (settings.auto_connect and not settings.config_problem and not (data / "haltdog.db").exists()
+            and not (data / wire.MANIFEST).exists() and port_state(settings.host, settings.port) is None
+            and not service.installed(Path.home()))
+
+
+def _first_run(args: argparse.Namespace) -> bool:
+    """Set this computer up without a question: start at login, connect the agents, open the dashboard. False when it
+    could not start by itself here: nothing was changed then, and it runs in this window instead."""
+    from . import service
+
+    print(f"\n  First start on this computer: {brand.NAME} sets itself up (nothing for you to do; to only run it in "
+          f"this window: {brand.command('run --no-setup')}).", flush=True)
+    try:
+        _setup(argparse.Namespace(undo=False, no_service=False, no_agents=False, no_open=False, lan=args.lan))
+    except (SystemExit, OSError) as exc:
+        service.uninstall(Path.home())  # so that two copies don't fight over the port
+        why = f" ({exc})" if isinstance(exc, OSError) else ""
+        print(f"  It could not start by itself{why}, so it runs in this window, and no agent's settings were changed.")
+        return False
+    return True
 
 
 def _run(args: argparse.Namespace) -> None:
@@ -358,6 +400,20 @@ def _cut_off(base: str, settings: Any) -> list[str]:
     return out
 
 
+def _tested(data_dir: Path, home: Path, changes: list[Any], base: str) -> dict[str, str]:
+    """A test signal through each agent just connected; one that fails has its settings back when this returns."""
+    from . import connections
+
+    if not changes or _boot(base) is None:  # nothing answers yet (--no-service): there is nothing to test against
+        return {}
+    return connections.take_back_what_fails(Path(data_dir), home, changes)
+
+
+def _put_back(failed: dict[str, str]) -> list[str]:
+    return [f"{tool}: the test failed, so its settings are as they were and it works as before, without "
+            f"{brand.NAME}. {why}" for tool, why in failed.items()]
+
+
 def _setup(args: argparse.Namespace) -> None:
     """This computer: start at login, and every agent installed here goes through Haltdog. Nothing to edit."""
     from . import service, wire
@@ -400,14 +456,12 @@ def _setup(args: argparse.Namespace) -> None:
     if not args.no_agents and up:
         w = wire.Wiring(home, settings.data_dir, base, providers=dict(settings.providers))
         changes = w.run()
-        lines += [f"{c.tool}: {c.what}" for c in changes] + w.notes + w.tips
+        failed = _tested(settings.data_dir, home, changes, base)
+        lines += [f"{c.tool}: {c.what}" for c in changes if c.tool not in failed] + _put_back(failed) + w.notes + w.tips
         if not changes and not w.notes:
             lines.append("No agent settings needed changing (already set up, or no known agent installed yet).")
         # R3-01: say plainly what a hook-only tool leaves out, so nobody thinks Cursor's chat has a budget
-        wired = {c.tool for c in changes} | {n for n in ("Cursor", "Windsurf", "Copilot CLI")
-                                              if (home / {"Cursor": ".cursor", "Windsurf": ".codeium/windsurf",
-                                                          "Copilot CLI": ".copilot"}[n]).is_dir()}
-        if "Cursor" in wired:
+        if "Cursor" not in failed and wire.folder_of("cursor", home).is_dir():
             lines.append("Cursor: its commands, MCP calls and the files it reads are checked. Its own chat and "
                          "Composer model traffic goes from Cursor's servers, not through Haltdog, so budgets and "
                          "loop stops don't cover it. `haltdog doctor` shows the full coverage map.")
@@ -497,7 +551,8 @@ def _join(args: argparse.Namespace) -> None:
         sys.exit(f"  {url} did not answer ({exc}).")
     w = wire.Wiring(home, settings.data_dir, url, machine=name)
     changes = w.run(tools)
-    lines = [f"{c.tool}: {c.what}" for c in changes] + w.notes + w.tips
+    failed = _tested(settings.data_dir, home, changes, url)
+    lines = [f"{c.tool}: {c.what}" for c in changes if c.tool not in failed] + _put_back(failed) + w.notes + w.tips
     if not tools:
         lines.append("No agent found here yet. Run this again after installing one, or point it at "
                      f"{url}/anthropic or {url}/openai/v1.")
@@ -632,6 +687,8 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--shadow", action="store_true", help="observe only: record what would have been stopped")
     r.add_argument("--lan", action="store_true",
                    help="let agents on other computers on this network call through it (dashboard asks them for a password)")
+    r.add_argument("--no-setup", action="store_true", help="the first time: only run it in this window, change nothing "
+                   "on this computer (else it starts at login and connects the agents installed here)")
     r.add_argument("--service", action="store_true", help=argparse.SUPPRESS)  # Windows' logon task: no env to set
     st = sub.add_parser("setup", help="start at login and send this computer's agents through Haltdog")
     st.add_argument("--lan", action="store_true", help="also let other computers on this network use it")
@@ -772,6 +829,8 @@ def main(argv: list[str] | None = None) -> None:
     else:
         if args.cmd is None:
             args = p.parse_args(["run"] + (argv or sys.argv[1:]))
+        if _first_time(args) and _first_run(args):
+            return
         _run(args)
 
 

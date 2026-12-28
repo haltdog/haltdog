@@ -12,7 +12,15 @@
   changed and nothing leaves the network; `find_computers: false` or the switch there turns it off. New in the API:
   `GET /api/v1/computers`, `POST /api/v1/computers/look`, `PUT /api/v1/computers/{key}`.
 - **How many AI agents run on this computer now**, in the same place, with or without `--lan`: an app counts once however
-  many windows and helper processes it has, a command line agent once for each session.
+  many windows and helper processes it has, a command line agent once for each session. AI containers in Docker and the
+  Linux systems in WSL are listed there; Haltdog changes nothing in them.
+- **The first start does the whole setup.** `npx haltdog`, typed at a computer where Haltdog has never run, now starts it
+  at login, connects the agents it finds and opens the dashboard. `haltdog run --no-setup` only runs it in the window.
+  A script, a container, an SSH session, or a start with a port, a host or `HALTDOG_*` settings of its own is as before.
+- **Every agent that setup, join or Haltdog itself connects is tested at once,** and one that fails gets its settings back
+  on the spot; the others stay connected.
+- **Agents with their settings in another folder** (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `OPENCLAW_STATE_DIR`,
+  `COPILOT_HOME`, `CODEBUDDY_CONFIG_DIR`, `HERMES_HOME`) are found and connected there, a second account included.
 
 ## 0.5.2 (2026-12-28)
 

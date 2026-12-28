@@ -6,11 +6,14 @@ and numbers leave this file, never a command line."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
+import shutil
 import subprocess
-from pathlib import PureWindowsPath
+import sys
+from pathlib import Path, PureWindowsPath
 from typing import Any, NamedTuple
 
 
@@ -23,8 +26,8 @@ class Proc(NamedTuple):
 
 # macOS app bundle or Windows/Linux program -> what a person calls it
 APPS = {"Claude": "Claude app", "ChatGPT": "ChatGPT app", "Cursor": "Cursor", "Windsurf": "Windsurf",
-        "WorkBuddy": "WorkBuddy", "CodeBuddy": "CodeBuddy", "Grok Bot": "Grok Bot", "Perplexity": "Perplexity",
-        "Goose": "Goose", "AingDesk": "AingDesk", "Enconvo": "Enconvo", "LM Studio": "LM Studio"}
+        "WorkBuddy": "WorkBuddy", "CodeBuddy": "CodeBuddy", "CodeBuddy CN": "CodeBuddy", "Grok Bot": "Grok Bot",
+        "Perplexity": "Perplexity", "Goose": "Goose", "AingDesk": "AingDesk", "Enconvo": "Enconvo", "LM Studio": "LM Studio"}
 COMMANDS = {"claude": "Claude Code", "codex": "Codex CLI", "openclaw": "OpenClaw", "openclaw-gateway": "OpenClaw",
             "cursor-agent": "Cursor CLI", "copilot": "Copilot CLI", "codebuddy": "CodeBuddy CLI", "gemini": "Gemini CLI",
             "qwen": "Qwen Code", "opencode": "OpenCode", "goose": "Goose CLI", "aider": "Aider", "hermes": "Hermes Agent",
@@ -83,12 +86,12 @@ def count(procs: list[Proc]) -> dict[str, int]:
     return out
 
 
-def _out(cmd: list[str]) -> str:
+def _out(cmd: list[str], encoding: str = "utf-8") -> str:
     try:
         p = subprocess.run(cmd, capture_output=True, timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.SubprocessError):
         return ""
-    return p.stdout.decode("utf-8", "replace")
+    return p.stdout.decode(encoding, "replace")
 
 
 def parse_ps(comm: str, args: str) -> list[Proc]:
@@ -129,4 +132,65 @@ def running() -> dict[str, Any]:
     """{"agents": how many, "tools": [{"name", "count"}]}, the most first."""
     found = count(processes())
     tools = [{"name": n, "count": c} for n, c in sorted(found.items(), key=lambda x: (-x[1], x[0]))]
-    return {"agents": sum(t["count"] for t in tools if t["name"] not in MODEL_SERVERS), "tools": tools}
+    return {"agents": sum(t["count"] for t in tools if t["name"] not in MODEL_SERVERS), "tools": tools, "boxes": boxes()}
+
+
+# ---------------------------------------------------------------- where agents that run now keep their settings
+def folders(variables: list[str]) -> dict[str, set[str]]:
+    """The folders that ``variables`` (CLAUDE_CONFIG_DIR and the like) name for the agents running now. Their other
+    variables hold keys: only these are taken out, nothing is kept."""
+    out: dict[str, set[str]] = {}
+    wanted = [p for p in processes() if name_of(p)][:200]
+    for p in wanted:
+        for var, value in _named(_environment(p.pid), variables).items():
+            out.setdefault(var, set()).add(value)
+    return out
+
+
+def _named(env: str, variables: list[str]) -> dict[str, str]:
+    """``env``: NAME=value pieces with a NUL (Linux) or a space (macOS) between them."""
+    out = {}
+    for var in variables:
+        stop = r"\0" if "\0" in env else r"\s[A-Za-z_]\w*="
+        m = re.search(rf"(?:^|[\s\0]){var}=(/.*?)(?={stop}|$)", env, re.S)
+        if m and len(m[1]) < 1000:
+            out[var] = m[1].strip()
+    return out
+
+
+def _environment(pid: int) -> str:
+    if sys.platform.startswith("linux"):
+        with contextlib.suppress(OSError):
+            return Path(f"/proc/{pid}/environ").read_text(encoding="utf-8", errors="replace") + "\0"
+        return ""
+    return _out(["ps", "eww", "-o", "command=", "-p", str(pid)]) if sys.platform == "darwin" else ""
+
+
+# ---------------------------------------------------------------- containers and WSL: listed, never entered
+_AI_IMAGE = re.compile(r"openclaw|claude|codex|ollama|open-webui|hermes|n8n|dify|langflow|flowise|autogen|crewai|cagent|"
+                       r"openhands|agent|vllm|litellm|haltdog", re.I)
+
+
+def boxes() -> list[dict[str, Any]]:
+    """AI containers that run in Docker here, and the Linux systems in WSL. Read from their own lists: nothing is
+    started in one, no file in it is opened, and setup changes nothing there."""
+    out: list[dict[str, Any]] = []
+    docker = shutil.which("docker") or next((p for p in ("/usr/local/bin/docker", "/opt/homebrew/bin/docker",
+                                                         str(Path.home() / ".docker/bin/docker")) if Path(p).exists()), "")
+    if docker:
+        for line in _out([docker, "ps", "--no-trunc", "--format", "{{.Names}}\t{{.Image}}"]).splitlines():
+            name, _, image = line.partition("\t")
+            if _AI_IMAGE.search(image) or _AI_IMAGE.search(name):
+                out.append({"kind": "docker", "name": name[:80], "image": image.split("@")[0][:120], "running": True})
+    if os.name == "nt":
+        out += parse_wsl(_out(["wsl.exe", "-l", "-v"], "utf-16-le"))
+    return out[:50]
+
+
+def parse_wsl(text: str) -> list[dict[str, Any]]:
+    out = []
+    for line in text.replace("\ufeff", "").splitlines()[1:]:
+        parts = line.replace("*", " ").split()
+        if len(parts) >= 3 and parts[-1].isdigit() and not parts[0].startswith("docker-desktop"):
+            out.append({"kind": "wsl", "name": " ".join(parts[:-2])[:80], "image": "", "running": parts[-2] == "Running"})
+    return out
