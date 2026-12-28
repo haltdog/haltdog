@@ -2450,10 +2450,37 @@ def _built(cmd: str) -> str:
     return "" if out == cmd else out
 
 
+def _unwrapped(args: Any) -> Any:
+    """Arguments that were made into JSON twice, which some models do and some clients read: `"{\\"command\\": ...}"`."""
+    for _ in range(3):
+        if not isinstance(args, str) or args.lstrip()[:1] != '"':
+            break
+        try:
+            inner = json.loads(args)
+        except ValueError:
+            break
+        if not isinstance(inner, str) or inner.lstrip()[:1] not in ("{", "[", '"'):
+            break
+        args = inner
+    if isinstance(args, str) and args.lstrip()[:1] == "{":  # one clean object: read as what it holds, like a hook's
+        try:
+            return json.loads(args, object_pairs_hook=_each_once)
+        except (ValueError, RecursionError):  # two objects, junk behind it, a key given twice: the text itself is read
+            pass
+    return args
+
+
+def _each_once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    if len(found := dict(pairs)) != len(pairs):
+        raise ValueError("a key given twice")
+    return found
+
+
 def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = None,
                     private_ok: list[str] | set[str] | None = None) -> list[Finding]:
     """``private_ok``: the private folders agents may read (Settings), ``*`` for all of them. What a call does with a
     key (sends it away, deletes it) is told before the fact that it reads one (X11)."""
+    args = _unwrapped(args)
     if _longest(args) > _LONG:
         return _check_long(name, args, allowed_domains, private_ok)
     found = _all_findings(name, args, allowed_domains=allowed_domains, private_ok=private_ok)

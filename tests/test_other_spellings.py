@@ -98,3 +98,24 @@ def test_stopped(command):
 @pytest.mark.parametrize("command", FINE)
 def test_fine(command):
     assert not check_tool_call("Bash", {"command": command})
+
+
+def answer(tool, args):
+    return sorted({(f.rule_id, f.ask) for f in check_tool_call(tool, args)})
+
+
+@pytest.mark.parametrize("kind", ["block", "allow"])
+def test_arguments_as_text_are_read_like_the_object_they_are(kind):
+    """A provider's API hands arguments over as JSON text, a coding tool's hook as an object; some models make text of text."""
+    wrong = []
+    for entry in GOLDEN[kind]:
+        args = entry.get("args") if entry.get("args") is not None else {"command": entry.get("command")}
+        if entry["tool"] == "Bash" or not isinstance(args, dict):
+            continue
+        text = json.dumps(args)
+        wrong += [(entry["tool"], t) for t in (text, json.dumps(text)) if answer(entry["tool"], t) != answer(entry["tool"], args)]
+    assert not wrong
+
+
+def test_a_key_given_twice_is_read_as_text():
+    assert flagged("shell", '{"command": "ls", "command": "rm -rf ~/"}')

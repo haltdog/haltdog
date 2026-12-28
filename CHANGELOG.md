@@ -85,6 +85,7 @@
   a cloud or database program by its full path (`/usr/bin/aws iam delete-user`), after `ssh host`, in `docker exec` or
   `kubectl exec`, or through `pnpm exec`, and a download into Python with `&& ...` behind it. No longer stopped by mistake:
   `cat hooks.json > out.log`, `X=$(scp host:.env .)`, `mkfs.ext4 disk.img >/dev/null`, `DELETE FROM "users" WHERE "id" = 3`.
+  Arguments a model made into JSON twice, and arguments given as text, are read like the object they hold.
 - Deleting saved passwords (1Password, Bitwarden, LastPass, pass), virtual machines of seven more programs and Hugging
   Face repositories asks first (X04).
 - **`make clean`, `just clean`, `npm run clean`, `pytest` and `pip install .` are read as what they run:** a line in the
