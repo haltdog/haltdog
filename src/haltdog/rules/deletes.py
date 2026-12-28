@@ -181,6 +181,11 @@ _PROGRAMS: list[tuple[Any, str]] = [
 ]
 
 
+# one of the names above, so that a command without any of them is looked at once
+_PROGRAM = lazyre.compile(r"\b(?:mc|minio-client|mcli|s3cmd|b2|aws|rclone|az|gcloud|argocd|flux|kafka-topics|rabbitmqctl|influx|neo4j-admin|mix|dotnet|rake|rails|"
+                          r"mongorestore|pg_restore|glab|gh|npm|pnpm|yarn|cargo|gem|gpg2?|brew|apt|apt-get|rm)\b")
+
+
 def by_cli(cmd: str) -> str:
     """The same for a cloud's own command line: `doctl compute droplet delete 1`, `wrangler d1 delete db`."""
     for m in _CMDLET.finditer(cmd):
@@ -205,7 +210,7 @@ def by_cli(cmd: str) -> str:
         if near & (_BIG - {"snapshot"}):
             what = sorted(near & _BIG)[0]
             return f"deletes {_a(what)} for good (`{m['cli']}`)"
-    if "--dry-run" in cmd or "--help" in cmd:
+    if "--dry-run" in cmd or "--help" in cmd or not _PROGRAM.search(cmd):
         return ""
     return next((why for rx, why in _PROGRAMS if rx.search(cmd)), "")
 

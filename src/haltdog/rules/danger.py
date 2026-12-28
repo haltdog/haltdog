@@ -1681,7 +1681,7 @@ _BACKUP_PATTERNS: list[tuple[Any, str]] = [
     (lazyre.compile(r"\bzpool\s+(?:destroy|labelclear)\b|\bvgremove\s(?!\s*--help)|\bmdadm\s[^\n;|&]{0,80}?--zero-superblock\b|\bpvremove\b"),
      "destroys a volume or snapshot"),
     (lazyre.compile(r"\bpodman\s+volume\s+(?:rm|prune)\b"), "deletes a Docker volume (its data)"),
-    (lazyre.compile(r"\bpg_dropcluster\b|\b(?:sequelize(?:-cli)?|typeorm|mikro-orm|knex|strapi|craft|bin/console|doctrine)\s+(?:db:drop|schema:drop|doctrine:(?:schema|database):drop)\b"
+    (lazyre.compile(r"\bpg_dropcluster\s+(?:--?\S+\s+){0,4}[\w$\"{]|\b(?:sequelize(?:-cli)?|typeorm|mikro-orm|knex|strapi|craft|bin/console|doctrine)\s+(?:db:drop|schema:drop|doctrine:(?:schema|database):drop)\b"
                 r"|\bflyway\s+(?:-\S+\s+){0,10}clean\b|\bliquibase\s+(?:-\S+\s+){0,10}(?i:drop-?all)\b"), "drops every table in the database"),
     (_Ordered(_SEG, r"\bprisma\s+db\s+push\b", r"--accept-data-loss\b"), "drops columns or tables whose data is still there"),
     (lazyre.compile(r"\buserdel\s+(?:-\S+\s+){0,4}(?:-\w*r\w*|--remove)\b"), "deletes a user account and its home folder"),
