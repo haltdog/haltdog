@@ -451,7 +451,7 @@ def find_personal_ids(text: str, limit: int = _MAX_SCAN) -> list[str]:
     IBAN, HKID) or next to its label (BSB, sort code, account number). Email addresses and phone
     numbers do not count; agents send those all day.
     """
-    text, _ = plain((text or "")[:limit])
+    text, _ = plain(unescaped((text or "")[:limit]))
     spans: list[list[int]] = []
     for m in _ID_CANDIDATE.finditer(text):
         a, b = max(0, m.start() - _ID_MARGIN), min(len(text), m.end() + _ID_MARGIN)
@@ -510,7 +510,7 @@ def personal_id_spans(text: str, limit: int = _MAX_SCAN) -> list[tuple[int, int,
     replacing them with placeholders. Codes: TFN, MEDICARE, IBAN, CARD, NINO, HKID, BSB, SORTCODE, ACCOUNT, FPS.
     A labelled bank number covers only its digits, so the label stays readable."""
     original = (text or "")[:limit]
-    text, dropped = plain(original)
+    text, dropped = plain(unescaped(original))
     if not _ID_CANDIDATE.search(text):
         return []
     found: list[tuple[int, int, str]] = []

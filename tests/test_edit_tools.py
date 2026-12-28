@@ -6,7 +6,7 @@ import pytest
 
 from haltdog.rules import danger, edits, weakened
 from haltdog.rules.danger import check_tool_call, scripts_written
-from haltdog.rules.mask import mask
+from haltdog.rules.mask import find_personal_ids, mask, personal_id_spans
 from test_lasting_settings import ASKS, FINE
 
 MORE = [("X13", "/h/.ssh/authorized_keys", "ssh-ed25519 AAAA x"), ("X14", "/h/Library/LaunchAgents/x.plist", "<plist/>"),
@@ -210,3 +210,11 @@ def test_more_ways_to_remove_what_is_hosted():
     for tool, args in (("mcp__docker__remove_service", {"id": "a"}), ("mcp__railway__domain_remove", {"id": "a"}),
                        ("mcp__kubernetes__uninstall_helm_chart", {"name": "a", "namespace": "dev"})):
         assert check_tool_call(tool, args) == [], tool
+
+
+def test_an_identifier_on_a_line_of_its_own():
+    """An earlier tool call goes back to the model with its arguments as JSON text."""
+    for kind, number in (("IBAN", "GB82 WEST 1234 5698 7654 32"), ("card number", "4242424242424242"), ("HKID number", "A123456(3)")):
+        text = json.dumps({"t": "data:\n" + number + "\nbye"})
+        assert find_personal_ids(text) == [kind]
+        assert [text[a:b] for a, b, _ in personal_id_spans(text)] == [number]
