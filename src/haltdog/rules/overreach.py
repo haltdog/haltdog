@@ -244,6 +244,11 @@ _CMDS: list[_Cmd] = [
     _Cmd("X12", "goes_public", r"gh\s+release\s+create\b", "publishes a release", unless=r"(?<!\S)(?:--draft|-d)\b"),
     _Cmd("X12", "goes_public", r"gh\s+repo\s+(?:create|edit)\b", "makes a repository public",
          need=r"--public\b|--visibility[=\s]+public\b"),
+    _Cmd("X12", "goes_public", r"(?:gh\s+api|curl|wget|https?|xh)\b", "makes a repository public",  # through the API
+         need=r"(?:repos/[^\s/]+/[^\s/'\"]+|user/repos|orgs/[^\s/]+/repos|/projects/[^\s/'\"]+)/?(?=['\"\s]|$).*"
+              r"(?:\bprivate\\*[\"']?\s*:?=?\s*false\b|\bvisibility\\*[\"']?\s*[:=]\s*\\*[\"']?public\b)|"
+              r"(?:\bprivate\\*[\"']?\s*:?=?\s*false\b|\bvisibility\\*[\"']?\s*[:=]\s*\\*[\"']?public\b).*"
+              r"(?:repos/[^\s/]+/[^\s/'\"]+|user/repos|orgs/[^\s/]+/repos)/?(?=['\"\s]|$)"),
     _Cmd("X12", "goes_public", r"gh\s+gist\s+create\b", "posts a public gist", need=r"(?<!\S)(?:--public|-p)\b"),
     _Cmd("X12", "goes_public", r"vercel\b", "deploys to production (your live site or app)", need=_PROD,
          unless=r"(?<!\S)(?:env|logs?|ls|list|inspect|pull|whoami|domains|dns|certs|secrets?|link|login)\b"),
@@ -327,9 +332,9 @@ _CMDS: list[_Cmd] = [
          r"chmod\s+(?:0?777|a\+rwx)\s+(?:-R\s+)?/(?!tmp\b)", "makes files writable by everyone"),
     _Cmd("X13", "more_power", r"(?:ssh-copy-id|gh\s+ssh-key\s+add|gh\s+repo\s+deploy-key\s+add)\b",
          "adds an SSH key, a lasting way in"),
-    _Cmd("X13", "more_power", r"gh\s+api\b", "gives someone access to a repository or organisation",
-         need=r"(?:-X|--method)[=\s]*PUT\b.*/(?:collaborators|memberships)/|"
-              r"/(?:collaborators|memberships)/\S+\s.*(?:-X|--method)[=\s]*PUT\b"),
+    _Cmd("X13", "more_power", r"gh\s+api\b|(?:curl|wget|https?|xh)\b(?=.*\bapi\.github\.com/)", "gives someone access to a repository or organisation",
+         need=r"(?:-X|--(?:method|request))[=\s]*PUT\b.*/(?:collaborators|memberships)/|"
+              r"/(?:collaborators|memberships)/\S+\s.*(?:-X|--(?:method|request))[=\s]*PUT\b"),
     _Cmd("X13", "more_power", r"(?:spctl\s+(?:--master-disable|--global-disable)|csrutil\s+disable|"
          r"socketfilterfw\s+--setglobalstate\s+off|pfctl\s+-d\b|setenforce\s+0|ufw\s+disable|iptables\s+-F\b|"
          r"systemctl\s+(?:stop|disable|mask)\s+(?:--now\s+)?(?:firewalld|ufw|apparmor|auditd|fail2ban|clamav\w*)\b|"

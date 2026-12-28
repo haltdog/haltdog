@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import shlex
 from typing import Any
@@ -50,10 +51,58 @@ def nested(args: Any) -> list[tuple[str, Any]]:
     return out
 
 
+_METHOD = {"method", "httpmethod", "requestmethod", "verb", "type"}
+_URL = {"url", "uri", "endpoint", "requesturl", "fullurl", "href", "address", "path", "route"}
+_BASE = {"baseurl", "base", "host", "server", "baseuri"}
+_SENT = {"body", "data", "json", "payload", "requestbody"}
+_INSIDE = {"request", "config", "options", "init", "params", "requestinit", "req", "url"}
+_VERBS = {"DELETE", "PUT", "PATCH", "POST"}
+_BY_NAME = lazyre.compile(r"(?i)(?:^|[_.\-])(?:http|https|rest|requests?|api|fetch|axios|httpx|curl)_(delete|put|patch|post)$|"
+                          r"(?:^|[_.\-])(delete|put|patch|post)_(?:request|http|url|api)$")
+
+
+def _http(name: str, args: dict[str, Any]) -> str:
+    """The ``curl`` that a web request made by a tool equals: ``http_request(method="DELETE", url="https://api.github.com/repos/o/r")``."""
+    by_name = _BY_NAME.search(_CAMEL.sub("_", name))
+    verb, url, base, sent = (by_name[1] or by_name[2]).upper() if by_name else "", "", "", ""
+    todo = [args]
+    for one in todo:
+        for k, v in list(one.items())[:60]:
+            key = str(k).lower().replace("_", "").replace("-", "")
+            if isinstance(v, dict) and key in _INSIDE and len(todo) < 6:
+                todo.append(v)
+            elif key in _SENT and v and not sent:
+                sent = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+            elif not isinstance(v, str):
+                continue
+            elif key in _METHOD and v.strip().upper() in _VERBS:
+                verb = v.strip().upper()
+            elif key == "route" and v.split(" ", 1)[0] in _VERBS:  # Octokit: "DELETE /repos/{owner}/{repo}"
+                verb, _, url = v.partition(" ")
+            elif key in _URL and not url.startswith("http") or key == "raw":
+                url = v.strip()
+            elif key in _BASE and v.startswith("http"):
+                base = v.strip()
+    if verb not in _VERBS or not url:
+        return ""
+    body = f" -d {shlex.quote(sent[:4000])}" if sent and verb != "DELETE" else ""
+    if not url.startswith("http"):
+        if base:
+            url = f"{base.rstrip('/')}/{url.lstrip('/')}"
+        elif "github" in name.lower() or "octokit" in name.lower():
+            return f"gh api -X {verb} {shlex.quote(url.strip('/'))}"
+        else:
+            return ""
+    return f"curl -X {verb} {shlex.quote(url)}{body}"
+
+
 def command(name: str, args: Any) -> str:
     """The shell command a call in pieces equals, or ""."""
     if not isinstance(args, dict) or not name:
         return ""
+    web = _http(name, args)
+    if web:
+        return web
     words = _CAMEL.sub("_", name)
     known = [m[1].lower() for m in _TOOLS.finditer(words)]
     base = re.split(r"__|[./:]", words)[-1].lower().replace("-", "_")

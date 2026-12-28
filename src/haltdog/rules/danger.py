@@ -267,20 +267,21 @@ def _net_delete(cmd: str) -> str | None:
 
 
 _FOLDER_TOOL = lazyre.compile(r"(?:^|_)(?:delete|remove|rm|rmdir|erase|trash|wipe)_?(?:\w+_)?(?:directory|directories|dirs?|folders?|paths?|tree|recursive|"
-                          r"files?_or_(?:directory|folder)|files?)$|^(?:rmtree|rmdir|rm)$")
+                          r"files?_or_(?:directory|folder)|files?)$|^(?:rmtree|rmdir|rm|delete|trash)$|"
+                          r"(?:^|_)(?:files?|fs|directory|dir|folder|path)_(?:delete|remove|rm|rmdir|erase|trash|wipe)$")
+# one tool for everything, told to delete: `filesystem(operation="delete", path=...)`
+_DELETES_IT = lazyre.compile(r"(?i)^(?:delete|remove|rm|rmdir|rmtree|erase|trash|wipe)(?:[_ -]?(?:file|files|dir|directory|folder|path|recursive|tree))?$")
 
 
 def _folder_tool(name: str, args: Any) -> str | None:
     """A tool that deletes a folder, told to delete a whole home, system or personal folder."""
-    if not name or not _FOLDER_TOOL.search(_tool_base(tool_words(name))):
-        return None
     args = _parsed(args)
-    for k in ("path", "directory", "directory_path", "dir", "dirpath", "folder", "folder_path", "target", "paths", "file_path"):
-        v = args.get(k) if isinstance(args, dict) else None
-        for p in v if isinstance(v, list) else [v]:
-            if isinstance(p, str) and (_rm_target_dangerous(p.strip()) and p.strip() not in (".", "./", "*") or _WIN_DANGER.match(p.strip())):
-                return p
-    return None
+    if not name or not isinstance(args, dict):
+        return None
+    if not _FOLDER_TOOL.search(_tool_base(tool_words(name))) and not any(
+            isinstance(args.get(k), str) and _DELETES_IT.match(args[k].strip()) for k in ("operation", "action", "op", "command")):
+        return None
+    return next((p for p in edits.paths(args) if _rm_target_dangerous(p) and p not in (".", "./", "*") or _WIN_DANGER.match(p)), None)
 
 
 def _win_delete(cmd: str, depth: int = 0) -> str | None:
@@ -2492,6 +2493,8 @@ def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = 
     args = _unwrapped(args)
     if _longest(args) > _LONG:
         return _check_long(name, args, allowed_domains, private_ok)
+    if is_file_edit(name) and private.views(_parsed(args)):
+        name = "read_file"  # an editor that only shows a file
     if is_file_edit(name) and codex_patch(args) is None:
         for piece in edits.pieces(args):  # one file after the other, whatever the tool calls its arguments
             found = _all_findings(name, piece, allowed_domains=allowed_domains, private_ok=private_ok)
@@ -2557,13 +2560,20 @@ def _check_long(name: str, args: Any, allowed_domains: set[str] | None, private_
     return [Finding("X04", "too_long", f"Runs a command too long to check in full ({len(cmd):,} characters)", cmd[:200], ask=True)]
 
 
-_CODE_TOOL = lazyre.compile(r"(?i)python|(?:browser|page|puppeteer)_eval|javascript|node|jupyter|notebook|ipython|repl|(?:run|exec\w*|eval\w*)_?-?(?:code|script|cell)|code_?(?:exec|run|interp)|^code$")
+_CODE_TOOL = lazyre.compile(r"(?i)python|(?:browser|page|puppeteer)_eval|javascript|node|jupyter|notebook|ipython|repl|(?:run|exec\w*|eval\w*)_?-?(?:code|script|cell|snippet|program)|code_?(?:exec|run|interp)|pyodide|^(?:code|eval)$")
+_CODE_KEYS = ("function", "expression", "javascript", "js", "text", "python_code", "pythonCode", "python", "source", "source_code", "sourceCode", "cell",
+              "snippet", "program", "body", "content", "src")
 _MAX_INSIDE = 40  # texts read out of one command, however they are nested
 
 
 def _page_code(args: Any) -> str:
-    """The JavaScript a browser tool runs in a page: ``browser_evaluate(function="() => ...")``."""
-    return next((args[k] for k in ("function", "expression", "javascript", "js", "text") if isinstance(args.get(k), str)), "") if isinstance(args, dict) else ""
+    """The JavaScript a browser tool runs in a page: ``browser_evaluate(function="() => ...")``; and Python or JavaScript under
+    another name, or in cells and files: ``run_code(files=[{"name": "main.py", "content": "..."}])``."""
+    if not isinstance(args, dict):
+        return ""
+    one = next((args[k] for k in _CODE_KEYS if isinstance(args.get(k), str)), "")
+    parts = [p for k in ("cells", "files", "source", "code") if isinstance(args.get(k), list) for p in args[k][:50]]
+    return one or "\n".join(p if isinstance(p, str) else _page_code(p) for p in parts)
 
 
 def _all_findings(name: str, args: Any, *, allowed_domains: set[str] | None = None,

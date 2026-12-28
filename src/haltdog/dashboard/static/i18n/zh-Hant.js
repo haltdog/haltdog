@@ -824,6 +824,8 @@ window.HDI18n.add({
   "Updates every row (no WHERE)": "更新每一列資料（沒有 WHERE）",
   "Adds `{x}` to git, where the next push would publish it": "把 `{x}` 加入 git，下次推送就會公開",
   "Moves money with the `{x}` tool; needs a human": "用 `{x}` 工具轉移金錢；需要由人批准",
+  "Sends a web address to another server on the internet (`{x}`)": "將一個網址指去網上另一部伺服器（`{x}`）",
+  "Sends your git traffic to another server (`{x}`)": "將你的 git 流量轉去另一部伺服器（`{x}`）",
   "Sends {l} to {t}": "把{l}送到 {t}",
   "Posts {l} with `{x}`": "用 `{x}` 貼出{l}",
   "Empties or deletes everything with the `{x}` tool": "用 `{x}` 工具清空或刪除所有內容",

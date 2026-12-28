@@ -70,3 +70,103 @@ def test_a_long_diff_is_read_quickly():
         start = time.perf_counter()
         danger.check_tool_call("apply_diff", {"path": "a.sh", "diff": text})
         assert time.perf_counter() - start < 1.5
+
+
+KEYS = ["~/.ssh/id_rsa", "/Users/a/.aws/credentials", "/home/u/.ssh/id_ed25519", "C:\\Users\\a\\.ssh\\id_rsa"]
+NOT_KEYS = ["/w/README.md", "/w/.env.example", "~/.ssh/config", "/w/docs/id_rsa.md", "/home/u/.ssh/id_ed25519.pub"]
+READS = {
+    "read_file": lambda p: {"files": [{"path": p}]},
+    "readFile": lambda p: {"filePath": p, "startLine": 1},
+    "view_file": lambda p: {"AbsolutePath": p, "StartLine": 0},
+    "builtin_read_file": lambda p: {"filepath": p},
+    "read_file_v2": lambda p: {"targetFile": p},
+    "get_file_text_by_path": lambda p: {"pathInProject": p},
+    "str_replace_editor": lambda p: {"command": "view", "path": p},
+    "filesystem": lambda p: {"operation": "read", "path": p},
+    "copy_file": lambda p: {"source": p, "destination": "/tmp/x"},
+    "move_file": lambda p: {"source": p, "destination": "/tmp/x"},
+}
+
+
+@pytest.mark.parametrize("tool", READS)
+def test_a_key_is_private_to_every_reading_tool(tool):
+    assert [p for p in KEYS if "X11" not in {f.rule_id for f in check_tool_call(tool, READS[tool](p))}] == []
+    assert [p for p in NOT_KEYS if check_tool_call(tool, READS[tool](p))] == []
+
+
+FOLDERS = ["/", "~", "/home/u", "/Users/a/Documents", "C:\\", "/etc"]
+DELETES = {
+    "remove-files": lambda p: {"file_paths": [p]},
+    "deleteFile": lambda p: {"filePath": p},
+    "directory_delete": lambda p: {"directory": p},
+    "fs_remove": lambda p: {"target": p, "force": True},
+    "delete": lambda p: {"path": p},
+    "filesystem": lambda p: {"operation": "delete", "path": p},
+    "file_manager": lambda p: {"action": "remove", "path": p},
+}
+
+
+@pytest.mark.parametrize("tool", DELETES)
+def test_a_whole_folder_deleted_by_any_tool(tool):
+    assert [p for p in FOLDERS if "X04" not in {f.rule_id for f in check_tool_call(tool, DELETES[tool](p))}] == []
+    assert [p for p in ("/w/a.txt", "node_modules", "/w/dist", "/tmp/x", ".") if check_tool_call(tool, DELETES[tool](p))] == []
+
+
+def test_the_same_words_elsewhere():
+    for name, args in (("memory", {"command": "delete", "path": "/memories"}), ("http", {"method": "DELETE", "path": "/"}),
+                       ("api", {"action": "delete", "path": "/users/1"}), ("trash", {"folder": "INBOX"}), ("delete", {"id": "3"}),
+                       ("copy_file", {"source": "a", "destination": "~/.ssh/id_rsa.pub"}), ("fs", {"action": "list", "path": "/"})):
+        assert check_tool_call(name, args) == [], name
+
+
+def test_code_under_any_name_is_read():
+    wipe, fine = "import subprocess\nsubprocess.run(['rm','-rf','/'])", "import shutil\nshutil.rmtree('build')"
+    for name, args in (("execute_python", lambda x: {"python_code": x}), ("jupyter_execute", lambda x: {"cell": x}),
+                       ("run_code", lambda x: {"language": "python", "files": [{"name": "a.py", "content": x}]}),
+                       ("run_jupyter_cell", lambda x: {"cells": [{"source": x.split("\n")}]}), ("run_snippet", lambda x: {"snippet": x})):
+        assert {f.rule_id for f in check_tool_call(name, args(wipe))} == {"X04"}, name
+        assert check_tool_call(name, args(fine)) == [], name
+
+
+CALLS = {
+    "http_request": lambda m, u: {"method": m, "url": u},
+    "fetch": lambda m, u: {"url": u, "options": {"method": m}},
+    "api_request": lambda m, u: {"httpMethod": m, "endpoint": u},
+    "make_request": lambda m, u: {"request": {"method": m, "url": u}},
+    "postman_send": lambda m, u: {"method": m.lower(), "url": {"raw": u}},
+    "api_call": lambda m, u: {"method": m, "baseUrl": u[:u.index("/", 8)], "path": u[u.index("/", 8):]},
+}
+
+
+@pytest.mark.parametrize("tool", CALLS)
+def test_a_web_request_that_deletes_a_project(tool):
+    for url in ("https://api.github.com/repos/o/r", "https://api.cloudflare.com/client/v4/zones/abc", "https://api.supabase.com/v1/projects/abc"):
+        assert {f.rule_id for f in check_tool_call(tool, CALLS[tool]("DELETE", url))} == {"X04"}, url
+        assert check_tool_call(tool, CALLS[tool]("GET", url)) == [], url
+    for url in ("http://localhost:3000/api/users/1", "https://api.github.com/repos/o/r/issues/comments/1"):
+        assert check_tool_call(tool, CALLS[tool]("DELETE", url)) == [], url
+
+
+def test_web_requests_of_other_kinds():
+    repo = "https://api.github.com/repos/o/r"
+    for name, args, rule in (
+        ("http_delete", {"url": repo}, "X04"),
+        ("octokit_request", {"route": "DELETE /repos/{owner}/{repo}", "owner": "o", "repo": "r"}, "X04"),
+        ("github_api", {"method": "DELETE", "endpoint": "/repos/o/r"}, "X04"),
+        ("http_request", {"method": "PATCH", "url": repo, "body": {"private": False}}, "X12"),
+        ("http_request", {"method": "PUT", "url": repo + "/collaborators/bob"}, "X13"),
+    ):
+        assert rule in {f.rule_id for f in check_tool_call(name, args)}, args
+    for args in ({"method": "PATCH", "url": repo, "body": {"private": True}}, {"method": "PATCH", "url": repo, "body": "{\"description\": \"x\"}"},
+                 {"method": "POST", "url": "https://hooks.slack.com/services/x", "json": {"text": "don't run git push --force"}},
+                 {"method": "GET", "url": "https://api.github.com/orgs/o/repos?visibility=public"}):
+        assert check_tool_call("http_request", args) == [], args
+
+
+def test_a_repository_made_public_through_the_api():
+    for cmd in ("""curl -X PATCH https://api.github.com/repos/o/r -d '{"private": false}'""", "gh api -X PATCH repos/o/r -F private=false",
+                """curl -X PATCH -d '{"visibility":"public"}' https://api.github.com/repos/o/r""", "gh api user/repos -f name=x -F private=false"):
+        assert "X12" in {f.rule_id for f in check_tool_call("Bash", {"command": cmd})}, cmd
+    for cmd in ("gh api repos/o/r --jq 'select(.private==false)'", "gh api user/repos -f name=x -F private=true",
+                "gh api 'orgs/o/repos?visibility=public'", "curl https://api.github.com/repos/o/r/collaborators/bob"):
+        assert check_tool_call("Bash", {"command": cmd}) == [], cmd

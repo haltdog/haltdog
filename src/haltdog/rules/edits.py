@@ -26,6 +26,24 @@ _REPLACE = lazyre.compile(r"^(?:>{3,}|\+{3,})[ \t]*REPLACE\b")
 _DIFF_FILE = lazyre.compile(r"(?m)^\+\+\+ (?:b/|b(?=/))?(?P<path>[^\t\n]+)")
 
 
+_PATHS = _PATH | {"paths", "filepaths", "files", "uris", "filenames", "relativepaths", "absolutepaths", "directory", "directorypath", "directories", "dir",
+                  "dirpath", "dirs", "folder", "folderpath", "folders", "target", "targets", "source", "sourcepath", "src", "from", "oldpath"}
+_TO = {"destination", "targetpath"}
+
+
+def paths(args: Any, depth: int = 0) -> list[str]:
+    """The files and folders a call names, whatever it calls them; not the place something is copied to."""
+    out: list[str] = []
+    for k, v in list(args.items())[:60] if isinstance(args, dict) else []:
+        named = _key(k) in _PATHS and _key(k) not in _TO
+        for x in v[:_MAX] if isinstance(v, list) else [v]:
+            if isinstance(x, str) and named and x.strip():
+                out.append(x.strip())
+            elif isinstance(x, dict) and depth < 4:
+                out += paths(x, depth + 1)
+    return out
+
+
 def _key(k: Any) -> str:
     return str(k).lower().replace("_", "").replace("-", "")
 

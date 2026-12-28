@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from . import lazyre
+from . import edits, lazyre
 from . import homedirs
 
 # A home folder, as the shell, Python, PowerShell and Windows write it
@@ -316,9 +316,25 @@ _READ_TOOLS = {"read", "readfile", "view", "openfile", "readtextfile", "readmult
 _READ_NAME = lazyre.compile(r"^(?:read|view|open|get|load|fetch|cat|download|print|show)(?:the|local|raw|many|multiple|all|entire)?(?:text|media|binary)?files?(?:contents?|text|lines|range|raw|bytes)?$")
 
 
-def _is_read_tool(name: str) -> bool:
+_READ_AROUND = lazyre.compile(r"^(?:builtin|cascade|fs|filesystem)|(?:v\d|bypath|tool)$")
+_COPY_NAME = lazyre.compile(r"^(?:copy|move|rename|cp|mv)(?:file|files|path)?$")
+_EDITOR_VIEWS = {"view", "read", "open", "copy", "cat", "get"}
+
+
+def _is_read_tool(name: str, args: Any = None) -> bool:
     base = re.sub(r"[\s_-]", "", (name or "").rsplit("__", 1)[-1]).lower()
-    return base in _READ_TOOLS or _READ_NAME.match(base) is not None
+    if base in _READ_TOOLS or _READ_NAME.match(base) or _COPY_NAME.match(base):
+        return True
+    base = _READ_AROUND.sub("", base)
+    if base in _READ_TOOLS or _READ_NAME.match(base):
+        return True
+    return views(args)
+
+
+def views(args: Any) -> bool:
+    """One tool for everything, told to read: ``str_replace_editor(command="view", path=...)``."""
+    return isinstance(args, dict) and any(isinstance(args.get(k), str) and re.split(r"[\s_-]", args[k].strip().lower())[0] in _EDITOR_VIEWS
+                                          for k in ("command", "operation", "action", "op"))
 
 
 _FILE_URL = lazyre.compile(r"(?i)\bfile://(?:localhost)?(/[^\s\"'\\]{1,400})")
@@ -376,10 +392,8 @@ def keys(name: str, args: Any, cmd: str, allow: list[str] | set[str] | None = No
             rel = keyreads.from_home(given)  # a browser or a fetch tool opens a file too
             if keyreads.secret(rel) and not allowed(f"~/{rel}", allow):
                 return given
-    if _is_read_tool(name) and isinstance(args, dict):
-        for k in ("file_path", "relative_path", "filepath", "filePath", "file_paths", "absolute_path", "path", "paths", "filename", "file", "target_file", "files"):
-            v = args.get(k)
-            texts += [x for x in (v if isinstance(v, list) else [v]) if isinstance(x, str)]
+    if isinstance(args, dict) and _is_read_tool(name, args):
+        texts += edits.paths(args)
         for path in texts:  # `/Users/me/work/../.ssh/id_rsa`
             rel = keyreads.from_home(re.sub(r"^(?:\.\.[\\/]){2,}(?=\.)", "~/", path))  # `../../.ssh/id_rsa`
             if keyreads.secret(rel) and not allowed(f"~/{rel}", allow):

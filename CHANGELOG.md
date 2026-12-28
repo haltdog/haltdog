@@ -95,6 +95,11 @@
 - **What a file edit writes is read from every coding tool.** VS Code and Copilot (`newString`, several files in one call),
   Windsurf (`ReplacementChunks`), Cline and Roo (SEARCH and REPLACE blocks), Continue, Serena, the filesystem server and
   unified diffs name it differently; a script or a setting written with them was not looked at.
+- **A key read, or a whole folder deleted, by any tool.** `view_file(AbsolutePath=...)`, `str_replace_editor(command="view")`,
+  a list of files, `copy_file` and `filesystem(operation="delete")` passed, because only some names for a path were known.
+- **A web request made by a tool is read as the `curl` it equals.** `http_request(method="DELETE", url="https://api.github.com/repos/...")`
+  and the like deleted a repository, a cloud project or a DNS zone unseen. Making a repository public through the API
+  (`curl`, `gh api`) asks first too.
 - **`make clean`, `just clean`, `npm run clean`, `pytest` and `pip install .` are read as what they run:** a line in the
   Makefile, the justfile, `package.json`, `conftest.py` or `setup.py` that wipes your home folder or the system is refused.
 - Windows and Microsoft 365: deleting a user, a group, a mailbox, a site, a virtual machine or a disk with PowerShell asks.
