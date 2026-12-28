@@ -31,7 +31,7 @@ def _first_time(args: argparse.Namespace) -> bool:
     ours = ("NPX", "PYTHON", "NO_COLOR")  # said to the launcher, not to Haltdog
     if any(k.startswith(brand.ENV_PREFIX) and not k.removeprefix(brand.ENV_PREFIX).startswith(ours) for k in os.environ):
         return False
-    from . import service, wire
+    from . import helper, service, wire
     from .config import load_settings
     from .doctor import port_state
 
@@ -42,6 +42,8 @@ def _first_time(args: argparse.Namespace) -> bool:
     except Exception:  # noqa: BLE001 - _run says what is wrong with them
         return False
     data = Path(settings.data_dir)
+    if helper.joined(data):  # its agents go through another computer's Haltdog: only a plain `setup` ends that
+        return False
     return (settings.auto_connect and not settings.config_problem and not (data / "haltdog.db").exists()
             and not (data / wire.MANIFEST).exists() and port_state(settings.host, settings.port) is None
             and not service.installed(Path.home()))
