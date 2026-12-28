@@ -42,6 +42,7 @@ from .protocols import (
     _dicts,
     block_payload,
     effective_protocol,
+    not_read,
     parse_request,
     sse_error_event,
 )
@@ -639,6 +640,8 @@ class Forwarder:
                                         client=request.client.host if request.client else "")
                 other.raw_body = body
                 block = await self.wd.gate_other(other)
+                if not_read(path):
+                    self.wd.note_not_read(other)
                 if block:
                     return await self._refuse(other, block, body, query)
                 if other.pseudo is not None:

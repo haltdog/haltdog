@@ -320,6 +320,7 @@ class Watchdog:
         self._subscribers: set[asyncio.Queue] = set()
         self.stopping = False  # Haltdog is shutting down: live streams end
         self._alert_times: deque = deque(maxlen=60)
+        self._not_read: dict[str, str] = {}  # agent -> the day it was last said that its calls can't be read
         self._refused_alerted: dict[str, float] = {}  # task -> when its last X09 refusal was alerted
         self.pseudonyms = Tables()  # X09 replace: placeholder tables per task, in memory only
         # Who started each conversation (actor, name, project, task, when), and when each agent and project
@@ -1611,6 +1612,19 @@ class Watchdog:
             if spent is not None:
                 return spent
         return await self.personal_data_check(ctx)
+
+    def note_not_read(self, ctx: CallContext) -> None:
+        """An agent calls Amazon Bedrock in a form Haltdog does not read: say so once a day, as it looks protected."""
+        if self._not_read.get(ctx.actor_id) == self.today:
+            return
+        self._not_read[ctx.actor_id] = self.today
+        what = (f"{ctx.actor_name}: its calls to Amazon Bedrock go through unread. Pauses and budgets hold, but {brand.NAME} "
+                f"can't see a dangerous tool call in them. Use an address that speaks Claude's Messages API.")
+        log.warning(what)
+        self.spawn(self.repo.audit("system", "calls_not_read", {"agent": ctx.actor_name}))
+        self.spawn(self.send_alert(Alert(
+            kind="selfcheck", agent=ctx.actor_name, label="selfcheck", rule_id="", rule_name="Self-check", summary=what, session_id="",
+            signal_id=None, spent_usd=0.0, saved_usd=0.0, kill_ms=None, dashboard_url=f"{self.settings.dashboard_url}/agents")))
 
     def user_stop(self, ctx: CallContext) -> Block | None:
         """U01: the person's newest message to the agent is a stop ("stop", "STOP OPENCLAW", "停", "唔好再做").

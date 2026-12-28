@@ -191,13 +191,22 @@ def detect_kind(protocol: str, path: str) -> str:
         return "gemini" if (":generatecontent" in p or ":streamgeneratecontent" in p) else "other"
     if p.rstrip("/").endswith("/responses") or p.rstrip("/") == "responses":
         return "responses"
-    if p.rstrip("/").endswith("messages") or "chat/completions" in p:
+    if p.rstrip("/").endswith("messages") or "chat/completions" in p or _CLOUD_CLAUDE.search(p):
         return "chat"
     return "other"
 
 
 _SAYS_ANTHROPIC = re.compile(r"(?:^|/)v\d\w*/messages$|^messages$")  # not OpenAI's /v1/threads/{id}/messages
 _SAYS_OPENAI = re.compile(r"(?:^|/)(?:chat/completions|responses)$")
+# Claude at Google (Vertex AI) and Amazon (Bedrock): the body and the answer are Claude's own, the model is in the path
+_CLOUD_CLAUDE = re.compile(r"/publishers/anthropic/models/(?!count-tokens)([^/:]+):(?:stream)?rawpredict$|"
+                           r"(?:^|/)model/([^/]*anthropic[^/]*)/invoke$", re.I)
+# Amazon's other calls answer in a form of their own, which Haltdog does not read
+_NOT_READ = re.compile(r"(?:^|/)model/[^/]+/(?:invoke-with-response-stream|converse|converse-stream)$", re.I)
+
+
+def not_read(path: str) -> bool:
+    return _NOT_READ.search(path.rstrip("/")) is not None
 
 
 def effective_protocol(protocol: str, path: str) -> str:
@@ -207,7 +216,7 @@ def effective_protocol(protocol: str, path: str) -> str:
     p = re.sub(r"/{2,}", "/", path.lower()).strip("/")
     if _SAYS_OPENAI.search(p) or protocol == "gemini" and "/openai/" in path.lower():
         return "openai"
-    if _SAYS_ANTHROPIC.search(p):
+    if _SAYS_ANTHROPIC.search(p) or _CLOUD_CLAUDE.search("/" + p):
         return "anthropic"
     if ":generatecontent" in p or ":streamgeneratecontent" in p:
         return "gemini"
@@ -355,6 +364,9 @@ def _parse_body(info: RequestInfo, protocol: str, kind: str, path: str, data: di
     if protocol == "anthropic":
         info.model = _str(data.get("model"))
         info.stream = bool(data.get("stream"))
+        if not info.model and (at := _CLOUD_CLAUDE.search("/" + path.strip("/"))):  # `claude-opus-5-6@20261001`, `us.anthropic.claude-...-v1:0`
+            info.model = re.sub(r"^(?:.*%2f)?(?:[\w-]+\.)?anthropic\.|@[\w-]+$|-v\d+(?::|%3a)\d+$", "", at[1] or at[2], flags=re.I)
+            info.stream = info.stream or ":streamrawpredict" in path.lower()
         info.system_text = _text_of(data.get("system"))
         info.tools_available = _count(data.get("tools"))
         msgs = _dicts(data.get("messages"))

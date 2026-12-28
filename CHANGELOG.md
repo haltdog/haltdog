@@ -47,6 +47,9 @@
 
 ### Security
 
+- **Claude at Google (Vertex AI) and at Amazon (Bedrock's `invoke`) is read** when a provider of yours points there: the path does
+  not say `messages`, so its tool calls went by unread. Bedrock's `converse` and its streams have a form of their own that
+  Haltdog does not read; it now says so once a day for each agent instead of looking protected.
 - **OpenTofu and Terragrunt are read like Terraform, Podman and nerdctl like Docker, OpenShift's `oc` like kubectl:**
   `tofu destroy -auto-approve` passed before. Whole databases, clusters, sites
   and accounts deleted with Alembic, Knex, Sequelize, dbmate, goose, golang-migrate, WP-CLI, Drush, Magento, Bench, Helmfile, SST,

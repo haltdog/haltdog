@@ -6,7 +6,7 @@ import json
 import httpx
 import pytest
 
-from haltdog.proxy.protocols import effective_protocol
+from haltdog.proxy.protocols import effective_protocol, parse_request
 from helpers import Upstream, running_app, sse
 
 pytestmark = pytest.mark.anyio
@@ -43,7 +43,9 @@ STREAMS = {
     "gemini": [(None, GEMINI)]}
 PATHS = [("deepseek/anthropic/v1/messages", "anthropic"), ("ollama/v1/messages", "anthropic"), ("openai/v1//messages/", "anthropic"),
          ("anthropic/v1/chat/completions", "chat"), ("anthropic/v1/responses", "responses"), ("gemini/v1/chat/completions", "chat"),
-         ("openai/v1beta/models/g:generateContent", "gemini"), ("anthropic/v1/messages", "anthropic"), ("openai/v1/responses", "responses")]
+         ("openai/v1beta/models/g:generateContent", "gemini"), ("anthropic/v1/messages", "anthropic"), ("openai/v1/responses", "responses"),
+         ("anthropic/v1/projects/p/locations/global/publishers/anthropic/models/claude-opus-5-6@20261001:rawPredict", "anthropic"),
+         ("anthropic/model/us.anthropic.claude-sonnet-5-6-v1:0/invoke", "anthropic")]
 
 
 @pytest.mark.parametrize("stream", [False, True])
@@ -68,3 +70,30 @@ async def test_a_dangerous_call_is_stopped_in_whatever_the_path_speaks(tmp_path,
     ("openai", "/openai/deployments/x/chat/completions", "openai")])
 async def test_other_paths_speak_what_the_provider_does(protocol, path, want):
     assert effective_protocol(protocol, path) == want
+
+
+@pytest.mark.parametrize(("path", "model"), [
+    ("/v1/projects/p/locations/global/publishers/anthropic/models/claude-opus-5-6@20261001:streamRawPredict", "claude-opus-5-6"),
+    ("/model/us.anthropic.claude-sonnet-5-6-v1%3A0/invoke", "claude-sonnet-5-6"),
+    ("/model/arn%3Aaws%3Abedrock%3Aus-east-1%3A1%3Ainference-profile%2Fus.anthropic.claude-opus-5-6-v1%3A0/invoke", "claude-opus-5-6")])
+async def test_claude_at_google_and_amazon_has_its_model_in_the_path(path, model):
+    info = parse_request("anthropic", path, "", json.dumps({"messages": CHAT["messages"]}).encode())
+    assert (info.protocol, info.kind, info.model) == ("anthropic", "chat", model)
+    assert info.stream == ("stream" in path)
+
+
+async def test_calls_that_cannot_be_read_are_said_once_a_day(tmp_path):
+    def answer(request):
+        return httpx.Response(200, json={"output": {"message": {"role": "assistant", "content": []}}})
+
+    async with running_app(tmp_path, Upstream(answer), mode="enforce") as (app, c):
+        wd, told = app.state.wd, []
+
+        async def tell(alert, **_):
+            told.append(alert.summary)
+        wd.send_alert = tell
+        for _ in range(3):
+            assert (await c.post("/anthropic/model/anthropic.claude-x/converse", json={"messages": []})).status_code == 200
+        assert (await c.post("/anthropic/v1/messages/count_tokens", json=CHAT)).status_code == 200
+        await wd.drain()
+        assert len(told) == 1 and "go through unread" in told[0]
