@@ -16,18 +16,19 @@ import time
 from collections import OrderedDict
 from typing import Any
 
+from . import lazyre
 from .mask import original_span, personal_id_spans, plain, secret_spans
 
 CODES = ("TFN", "MEDICARE", "IBAN", "CARD", "NINO", "HKID", "BSB", "SORTCODE", "ACCOUNT", "FPS", "SECRET")
-PLACEHOLDER = re.compile(r"\[(?:" + "|".join(CODES) + r")_\d{1,5}\]")
+PLACEHOLDER = lazyre.compile(r"\[(?:" + "|".join(CODES) + r")_\d{1,5}\]")
 # The same placeholder with its brackets written as JSON escapes (\u005b...\u005d), as a model may write it inside a
 # tool call's arguments: the agent decodes it to [TFN_1], so it is restored too (AUD-10)
 # D4B2-P1-05: and as Markdown writes it, the underscore or the brackets escaped with a backslash ([HKID\_1],
 # \[TFN\_2\]), once more inside JSON (\\_): the backslashes go with the placeholder
-_ESCAPED = re.compile(r"(?:\\{1,2}(?=\[))?(?:\[|\\u005[bB])((?:" + "|".join(CODES) + r")(?:\\{1,2})?_\d{1,5})"
+_ESCAPED = lazyre.compile(r"(?:\\{1,2}(?=\[))?(?:\[|\\u005[bB])((?:" + "|".join(CODES) + r")(?:\\{1,2})?_\d{1,5})"
                       r"(?:\\{1,2}(?=\]))?(?:\]|\\u005[dD])")
-_ESCAPE_MARK = re.compile(rb"\\u005[bB]")
-_PARTIAL = re.compile(r"\\{0,2}\[[A-Z]{0,8}(?:\\{0,2}(?:_\d{0,5}\\{0,2})?)?\Z")  # a placeholder's start ending a piece
+_ESCAPE_MARK = lazyre.compile(rb"\\u005[bB]")
+_PARTIAL = lazyre.compile(r"\\{0,2}\[[A-Z]{0,8}(?:\\{0,2}(?:_\d{0,5}\\{0,2})?)?\Z")  # a placeholder's start ending a piece
 _MAX_TEXT = 5_000_000  # characters per string; the X09 check refuses bigger requests before this runs
 _CACHE_FROM = 256  # strings this long or longer are remembered once rewritten
 _CACHE_CHARS = 2_000_000  # per task
@@ -47,13 +48,13 @@ class TableFull(ValueError):
 # AUD-25: what is declared has to be so. The bytes must decode as base64 and begin like an image, PDF, sound or video;
 # a data: URL counts only where a request carries a file (image_url, file_data ...), never in a message's text. All
 # else is text, and base64 that decodes to readable text is checked decoded too, whatever type it claims.
-_MEDIA_TYPE = re.compile(r"(?:image|audio|video)/[\w.+-]{1,100}|application/pdf", re.I)
-_MEDIA_URL = re.compile(r"(data:(?:(?:image|audio|video)/[\w.+-]{1,100}|application/pdf)(?:;[\w.=-]{1,100}){0,5};"
+_MEDIA_TYPE = lazyre.compile(r"(?:image|audio|video)/[\w.+-]{1,100}|application/pdf", re.I)
+_MEDIA_URL = lazyre.compile(r"(data:(?:(?:image|audio|video)/[\w.+-]{1,100}|application/pdf)(?:;[\w.=-]{1,100}){0,5};"
                         r"base64,)([A-Za-z0-9+/_\r\n-]*={0,2}[\r\n]*)", re.I)
-_TEXT_TYPE = re.compile(r"text/[\w.+-]{1,100}|application/(?:json|xml|x-ndjson|csv|yaml|x-yaml)", re.I)
-_TEXT_URL = re.compile(r"(data:(?:text/[\w.+-]{1,100}|application/(?:json|xml|x-ndjson|csv|yaml|x-yaml))"
+_TEXT_TYPE = lazyre.compile(r"text/[\w.+-]{1,100}|application/(?:json|xml|x-ndjson|csv|yaml|x-yaml)", re.I)
+_TEXT_URL = lazyre.compile(r"(data:(?:text/[\w.+-]{1,100}|application/(?:json|xml|x-ndjson|csv|yaml|x-yaml))"
                        r"(?:;[\w.=-]{1,100}){0,5};base64,)([A-Za-z0-9+/=\s]*)", re.I)
-_B64 = re.compile(r"[A-Za-z0-9+/_\r\n-]*={0,2}[\r\n]*")  # line breaks as MIME writes them, no spaces
+_B64 = lazyre.compile(r"[A-Za-z0-9+/_\r\n-]*={0,2}[\r\n]*")  # line breaks as MIME writes them, no spaces
 # The parts of a request that carry a file by its address, and where in them it is
 _FILE_PARTS = frozenset({"image_url", "input_image", "output_image", "file", "input_file", "video_url", "input_video",
                          "audio_url", "input_audio", "document_url", "image"})
@@ -62,7 +63,7 @@ _AUDIO_FORMATS = frozenset({"wav", "mp3", "flac", "opus", "pcm16", "aac", "ogg",
                             "aiff"})
 _MEDIA, _TEXT64, _FILE_URL = "media", "text64", "fileurl"
 _RAW_SOUND = frozenset({"pcm16", "opus"})  # formats with no mark at their start
-_RAW_TYPE = re.compile(r"audio/(?:l16|pcm|opus|basic)", re.I)
+_RAW_TYPE = lazyre.compile(r"audio/(?:l16|pcm|opus|basic)", re.I)
 
 
 def _is_media_bytes(data: bytes) -> bool:

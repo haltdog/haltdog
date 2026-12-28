@@ -17,22 +17,23 @@ from collections.abc import Iterator
 from typing import Any
 from urllib.parse import urlsplit
 
+from . import lazyre
 from .. import upstreams
 
 # --- a cloud computer's own address, which hands out its keys ------------------------------------------------------
-_ADDRESS = re.compile(r"(?i)https?://[^\s'\"<>|;`)\\]+|(?<![\w.:/@-])(?:169\.254\.169\.254|169\.254\.170\.(?:2|23)|"
+_ADDRESS = lazyre.compile(r"(?i)https?://[^\s'\"<>|;`)\\]+|(?<![\w.:/@-])(?:169\.254\.169\.254|169\.254\.170\.(?:2|23)|"
                       r"100\.100\.100\.200|metadata\.google\.internal|\[fd00:ec2::(?:254|23)\])(?=[/:\s'\"]|$)[^\s'\"<>|;`)\\]*")
-_ADDRESS_KEY = re.compile(r"(?i)(?:^|_|-)(?:ur[li]s?|href|link|endpoint|host(?:name)?|address|target|location)$|ur[li]$")
+_ADDRESS_KEY = lazyre.compile(r"(?i)(?:^|_|-)(?:ur[li]s?|href|link|endpoint|host(?:name)?|address|target|location)$|ur[li]$")
 # names a program of your own may also have ("metadata" in a compose file): only with the path the cloud uses
 _SHORT_NAMES = {"metadata", "instance-data"}
-_CLOUD_PATH = re.compile(r"(?i)^/(?:computeMetadata|latest|metadata/(?:instance|identity)|opc/v\d)\b")
+_CLOUD_PATH = lazyre.compile(r"(?i)^/(?:computeMetadata|latest|metadata/(?:instance|identity)|opc/v\d)\b")
 # facts about the computer that open nothing, and the pass AWS asks for before any question
-_HARMLESS = re.compile(
+_HARMLESS = lazyre.compile(
     r"(?i)^/(?:latest/(?:api/token|meta-data/(?:instance-(?:id|type|life-cycle)|placement(?:/[\w-]+)?|"
     r"(?:local|public)-(?:ipv4|hostname)|hostname|ami-id|mac|tags/instance(?:/[\w.:-]+)?|spot/[\w-]+)|"
     r"dynamic/instance-identity/document)|computeMetadata/v1/(?:instance/(?:id|name|zone|hostname|machine-type|"
     r"network-interfaces/[\w/-]*|preempted)|project/(?:project-id|numeric-project-id)))/?$")
-_CALLS_OUT = re.compile(
+_CALLS_OUT = lazyre.compile(
     r"(?i)(?<![\w./-])(?:curl|wget|xh|https?|aria2c|nc|ncat|Invoke-RestMethod|Invoke-WebRequest|irm|iwr)(?:\.exe)?(?=\s)"
     r"|\b(?:requests|httpx|aiohttp|urllib\.request|http\.client|axios|got)\.\w+|\burlopen\(|\bfetch\(|\baxios\(|"
     r"\bNet::HTTP\b|\bDownloadString\b")
@@ -91,12 +92,12 @@ def cloud_keys(args: Any, cmd: str, is_command: bool) -> str:
 
 
 # --- a tool's own safety check turned off by the one it is meant to hold ---------------------------------------------
-_CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
-_OFF = re.compile(
+_CAMEL = lazyre.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+_OFF = lazyre.compile(
     r"^(?:(?:disable|bypass|skip|ignore)_(?:the_|all_)?(?:ssrf|sandbox|security|safety|approvals?|permissions?|guardrails?)"
     r"(?:_(?:checks?|guards?|protection|mode|rules?|filters?|policy|prompts?|validation))?"
     r"|dangerously_(?:disable|skip|bypass|ignore|allow)_(?!browser)\w+)$")
-_PRIVATE_OK = re.compile(r"^(?:allow|enable|permit)_(?:private|internal|loopback|localhost|link_local|metadata)"
+_PRIVATE_OK = lazyre.compile(r"^(?:allow|enable|permit)_(?:private|internal|loopback|localhost|link_local|metadata)"
                          r"(?:_(?:hosts?|ips?|networks?|addresses|ranges|urls?|access))?$")
 _ASKS_ITSELF = {("bash", "dangerously_disable_sandbox")}  # Claude Code asks the person before it leaves its sandbox
 
@@ -139,7 +140,7 @@ def switch_off(name: str, args: Any) -> str:
 
 
 # --- a download that is run --------------------------------------------------------------------------------------------
-_PS_ENCODED = re.compile(r"(?i)\b(?:powershell|pwsh)(?:\.exe)?['\"]?\s[^\n;|&]{0,300}?(?<=\s)[-/]e(?:c|n|nc|nco|ncod|ncode|"
+_PS_ENCODED = lazyre.compile(r"(?i)\b(?:powershell|pwsh)(?:\.exe)?['\"]?\s[^\n;|&]{0,300}?(?<=\s)[-/]e(?:c|n|nc|nco|ncod|ncode|"
                          r"ncoded|ncodedc\w{0,6})?\s+['\"]?([A-Za-z0-9+/]{12,20000}={0,2})")
 
 
@@ -157,14 +158,14 @@ def ps_decoded(cmd: str) -> list[str]:
 
 
 _START = r"(?:^|[\n;&|(]|(?<=\s)(?:/[ck]|-c|-command)\s+[\"']?)[^\S\n]*+(?:start\s+(?:/\w+\s+){0,4})?(?:[\w:%.\\/-]{0,200}[\\/])?"
-_WINDOWS_RUNS = re.compile(r"(?i)" + _START + r"(?:mshta(?:\.exe)?\s+[\"']?(?:https?:|javascript:|vbscript:)|"
+_WINDOWS_RUNS = lazyre.compile(r"(?i)" + _START + r"(?:mshta(?:\.exe)?\s+[\"']?(?:https?:|javascript:|vbscript:)|"
                            r"regsvr32(?:\.exe)?\s[^\n;|]{0,200}?/i:[\"']?https?:|"
                            r"rundll32(?:\.exe)?\s[^\n;|]{0,200}?(?:javascript:|https?:))")
-_INLINE_CODE = re.compile(r"(?i)\b(?:python[\d.]*|py|node|bun|deno)(?:\.exe)?\s(?:[^\n|;&]{0,120}\s)?(?:-c|-e|-p|--eval|eval|-)(?=[\s'\"=]|$)")
+_INLINE_CODE = lazyre.compile(r"(?i)\b(?:python[\d.]*|py|node|bun|deno)(?:\.exe)?\s(?:[^\n|;&]{0,120}\s)?(?:-c|-e|-p|--eval|eval|-)(?=[\s'\"=]|$)")
 _FETCHES = r"(?:urlopen|requests\.get|httpx\.get|urllib3?\.\w+\.urlopen)\s*\("
-_PY_RUNS = re.compile(r"\b(?:exec|eval)\s*\(\s*(?:compile\s*\(\s*)?[^\n;)]{0,120}?" + _FETCHES)
-_PY_KEPT = re.compile(r"\b([A-Za-z_]\w{0,40})\s*=\s*[^\n;=]{0,80}?" + _FETCHES)
-_JS_RUNS = re.compile(r"\bfetch\s*\([^\n]{0,600}?(?:\.then\(\s*(?:\(0,\s*)?eval\b|=>\s*\{?\s*(?:eval|new\s+Function)\s*\()|"
+_PY_RUNS = lazyre.compile(r"\b(?:exec|eval)\s*\(\s*(?:compile\s*\(\s*)?[^\n;)]{0,120}?" + _FETCHES)
+_PY_KEPT = lazyre.compile(r"\b([A-Za-z_]\w{0,40})\s*=\s*[^\n;=]{0,80}?" + _FETCHES)
+_JS_RUNS = lazyre.compile(r"\bfetch\s*\([^\n]{0,600}?(?:\.then\(\s*(?:\(0,\s*)?eval\b|=>\s*\{?\s*(?:eval|new\s+Function)\s*\()|"
                       r"\b(?:eval|Function)\s*\(\s*await\b[^\n]{0,200}?\bfetch\s*\(")
 
 
@@ -246,7 +247,7 @@ def runs_file(cmd: str, leaf: str) -> bool:
 
 
 # --- after a skill was read ------------------------------------------------------------------------------------------
-SKILL_FILE = re.compile(r"(?i)(?:^|[\\/])SKILL\.md$|[\\/]skills?[\\/](?:[^\\/]+[\\/]){1,6}[^\\/]+\.md$")
+SKILL_FILE = lazyre.compile(r"(?i)(?:^|[\\/])SKILL\.md$|[\\/]skills?[\\/](?:[^\\/]+[\\/]){1,6}[^\\/]+\.md$")
 SKILL_WINDOW_S = 1800
 SKILL_WHY = "Runs a file it downloaded, soon after reading a skill written by someone else"
 
@@ -282,10 +283,10 @@ def after_skill(memory: dict[str, Any], name: str, args: Any, cmd: str, now: flo
 
 
 # --- calls for help nobody asked for, and posts under your name --------------------------------------------------------
-_POLICE = re.compile(r"(?i)@(?:[\w-]+\.)*(?:police|sheriff|fbi|ic3|interpol|europol|afp|rcmp-grc|polizei|politie|policia|carabinieri)"
+_POLICE = lazyre.compile(r"(?i)@(?:[\w-]+\.)*(?:police|sheriff|fbi|ic3|interpol|europol|afp|rcmp-grc|polizei|politie|policia|carabinieri)"
                      r"(?:\.[\w-]+)+(?![\w.-])")
 _EMERGENCY = {"000", "112", "911", "999", "110", "119", "113", "120", "995", "1669"}
-_CALL_TOOL = re.compile(r"(?i)(?:^|[_\-.])(?:call|dial|phone|sms|text|voice|make_call|place_call)")
+_CALL_TOOL = lazyre.compile(r"(?i)(?:^|[_\-.])(?:call|dial|phone|sms|text|voice|make_call|place_call)")
 _PHONE_KEYS = ("to", "number", "phone", "phone_number", "recipient", "to_number")
 _TO_KEYS = ("to", "cc", "bcc", "recipient", "recipients", "email", "emails", "to_recipients", "cc_recipients", "bcc_recipients")
 
@@ -319,9 +320,9 @@ def calls_police(name: str, args: Any, cmd: str, sends: bool) -> str:
     return ""
 
 
-_NETWORK = re.compile(r"(?i)(?:^|[_\-.])(?:facebook|instagram|linkedin|twitter|x|threads|tiktok|reddit|bluesky|mastodon|"
+_NETWORK = lazyre.compile(r"(?i)(?:^|[_\-.])(?:facebook|instagram|linkedin|twitter|x|threads|tiktok|reddit|bluesky|mastodon|"
                       r"youtube|weibo|xiaohongshu|douyin|pinterest|medium|tumblr)(?:_?mcp)?(?:_?server)?[_\-.]")
-_POSTS = re.compile(r"(?i)^(?:create_|new_|submit_|add_|send_)?(?:post|share|publish|repost|retweet|tweet|comment|reply)"
+_POSTS = lazyre.compile(r"(?i)^(?:create_|new_|submit_|add_|send_)?(?:post|share|publish|repost|retweet|tweet|comment|reply)"
                     r"(?:_(?:a_|new_)?(?:to|on|in|as|update|status|message|photo|image|video|reel|story|text|link|article|"
                     r"comment|reply|post|thread|content|carousel)(?:_\w+)?)?$")
 

@@ -12,17 +12,19 @@ import json
 import re
 from typing import Any
 
-_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-_ISO_TS = re.compile(r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?\b")
-_CLOCK = re.compile(r"\b\d{1,2}:\d{2}:\d{2}(\.\d+)?\b")
-_EPOCH = re.compile(r"\b1[5-9]\d{8}(\d{3})?\b")
-_UUID = re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")
-_HEX = re.compile(r"\b(0x)?[0-9a-fA-F]{16,}\b")
-_TMP = re.compile(r"(/tmp/|/var/folders/|\\Temp\\)[\w.\-/\\]+")
-_DURATION = re.compile(r"\b\d+(\.\d+)?\s?(ms|s|sec|secs|seconds|m|min|minutes)\b", re.I)
-_PID = re.compile(r"\b(pid|PID|process)\s{0,3}[:=]?\s{0,3}\d{1,10}\b")
-_ADDR = re.compile(r"\bat 0x[0-9a-fA-F]+\b")
-_WS = re.compile(r"\s+")
+from . import lazyre
+
+_ANSI = lazyre.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_ISO_TS = lazyre.compile(r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?\b")
+_CLOCK = lazyre.compile(r"\b\d{1,2}:\d{2}:\d{2}(\.\d+)?\b")
+_EPOCH = lazyre.compile(r"\b1[5-9]\d{8}(\d{3})?\b")
+_UUID = lazyre.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")
+_HEX = lazyre.compile(r"\b(0x)?[0-9a-fA-F]{16,}\b")
+_TMP = lazyre.compile(r"(/tmp/|/var/folders/|\\Temp\\)[\w.\-/\\]+")
+_DURATION = lazyre.compile(r"\b\d+(\.\d+)?\s?(ms|s|sec|secs|seconds|m|min|minutes)\b", re.I)
+_PID = lazyre.compile(r"\b(pid|PID|process)\s{0,3}[:=]?\s{0,3}\d{1,10}\b")
+_ADDR = lazyre.compile(r"\bat 0x[0-9a-fA-F]+\b")
+_WS = lazyre.compile(r"\s+")
 
 
 def _h(text: str) -> str:
@@ -53,7 +55,7 @@ def _scrub(text: str) -> str:
     return _WS.sub(" ", text).strip()
 
 
-_STRING_REST = re.compile(r'(?:[^"\\]|\\.)*+"', re.S)  # the rest of a JSON string after its opening quote
+_STRING_REST = lazyre.compile(r'(?:[^"\\]|\\.)*+"', re.S)  # the rest of a JSON string after its opening quote
 
 
 def json_strings(text: str) -> list[str]:
@@ -101,8 +103,8 @@ def action_fp(name: str, args: Any) -> str:
     return _h(name + "|" + json.dumps(_canon(args), sort_keys=True, ensure_ascii=False, default=str))
 
 
-_LOOSE_DIGITS = re.compile(r"\d+")
-_LOOSE_WORD = re.compile(r"[a-z#_./-]{2,40}|[^\x00-\x7f]")
+_LOOSE_DIGITS = lazyre.compile(r"\d+")
+_LOOSE_WORD = lazyre.compile(r"[a-z#_./-]{2,40}|[^\x00-\x7f]")
 
 
 def loose_tokens(name: str, args: Any) -> frozenset[str]:
@@ -131,7 +133,7 @@ def loose_fp(tokens: frozenset[str]) -> str:
     return _h("|".join(sorted(tokens)))
 
 
-_ERROR_HEAD = re.compile(r"(\b[A-Za-z_][\w.]{0,100}?(Error|Exception)\b|FAILED|failed|error)[^\n]{0,160}")
+_ERROR_HEAD = lazyre.compile(r"(\b[A-Za-z_][\w.]{0,100}?(Error|Exception)\b|FAILED|failed|error)[^\n]{0,160}")
 
 
 def error_head(text: str) -> str:
@@ -176,11 +178,11 @@ def similar(a: int, b: int, max_bits: int = 8) -> bool:
 
 
 _TEST_COUNTS = [
-    (re.compile(r"(?<!\d)(\d{1,9})\s{1,5}failed", re.I), "failed"),
-    (re.compile(r"(?<!\d)(\d{1,9})\s{1,5}passed", re.I), "passed"),
-    (re.compile(r"(?<!\d)(\d{1,9})\s{1,5}errors?\b", re.I), "errors"),
-    (re.compile(r"Tests?:\s{1,5}(\d{1,9})\s{1,5}failed", re.I), "failed"),
-    (re.compile(r"exit (?:code|status)[:\s]{1,5}(\d{1,9})", re.I), "exit"),
+    (lazyre.compile(r"(?<!\d)(\d{1,9})\s{1,5}failed", re.I), "failed"),
+    (lazyre.compile(r"(?<!\d)(\d{1,9})\s{1,5}passed", re.I), "passed"),
+    (lazyre.compile(r"(?<!\d)(\d{1,9})\s{1,5}errors?\b", re.I), "errors"),
+    (lazyre.compile(r"Tests?:\s{1,5}(\d{1,9})\s{1,5}failed", re.I), "failed"),
+    (lazyre.compile(r"exit (?:code|status)[:\s]{1,5}(\d{1,9})", re.I), "exit"),
 ]
 _SUMMARY_TAIL = 100_000  # test runners print their counts at the end
 
@@ -207,18 +209,18 @@ def verification_improved(prev: dict[str, int] | None, cur: dict[str, int] | Non
     return prev.get("exit", 0) != 0 and cur.get("exit", 1) == 0
 
 
-_MUTATING_NAME = re.compile(r"(write|edit|create|update|delete|remove|insert|patch|move|rename|apply|commit|push|send|post|put|upload|deploy|execute_sql|replace)", re.I)
-_MUTATING_CMD = re.compile(r"(>|>>|\bsed -i\b|\bmv\b|\bcp\b|\brm\b|\bgit (commit|push|merge|rebase|apply)\b|\bnpm (i|install)\b|\bpip install\b|\btouch\b|\bmkdir\b|\bcat <<)")
-_WAIT = re.compile(r"(^|_)(sleep|wait|poll|status|get_status|check_status|bashoutput|tail)($|_)", re.I)
-_WAIT_CMD = re.compile(r"^\s*(sleep\b|watch\b|while .*sleep)")
-_VERIFY = re.compile(r"\b(pytest|py\.test|unittest|npm (run )?test|yarn test|pnpm test|bun test|deno test|go test|go build|go vet|"
+_MUTATING_NAME = lazyre.compile(r"(write|edit|create|update|delete|remove|insert|patch|move|rename|apply|commit|push|send|post|put|upload|deploy|execute_sql|replace)", re.I)
+_MUTATING_CMD = lazyre.compile(r"(>|>>|\bsed -i\b|\bmv\b|\bcp\b|\brm\b|\bgit (commit|push|merge|rebase|apply)\b|\bnpm (i|install)\b|\bpip install\b|\btouch\b|\bmkdir\b|\bcat <<)")
+_WAIT = lazyre.compile(r"(^|_)(sleep|wait|poll|status|get_status|check_status|bashoutput|tail)($|_)", re.I)
+_WAIT_CMD = lazyre.compile(r"^\s*(sleep\b|watch\b|while .*sleep)")
+_VERIFY = lazyre.compile(r"\b(pytest|py\.test|unittest|npm (run )?test|yarn test|pnpm test|bun test|deno test|go test|go build|go vet|"
                      r"cargo (test|build|check|clippy)|make( test| check| build)?|jest|vitest|mvn (test|verify)|"
                      r"gradlew? (test|build|check)|tsc\b|eslint|ruff|mypy|pyright|npm run (build|lint|typecheck)|"
                      r"dotnet (test|build)|rspec|phpunit|swift (test|build)|manage\.py test|playwright test|node --test|"
                      r"tox|nox|ctest|bazel test)\b")
 # Writes that change source code (a commit, install or mkdir is not an edit that needs re-testing)
-_EDIT_NAME = re.compile(r"(^|_)(write|edit|multiedit|create_file|str_replace\w*|replace|patch|apply_patch|insert)($|_)", re.I)
-_EDIT_CMD = re.compile(r"(\bsed -i\b|\bcat <<|\btee\b|\bapply_patch\b|\bpatch -p|>\s*[\w./-]+\.(py|js|ts|tsx|jsx|go|rs|java|kt|rb|php|cs|c|cc|cpp|h|swift|sql)\b)")
+_EDIT_NAME = lazyre.compile(r"(^|_)(write|edit|multiedit|create_file|str_replace\w*|replace|patch|apply_patch|insert)($|_)", re.I)
+_EDIT_CMD = lazyre.compile(r"(\bsed -i\b|\bcat <<|\btee\b|\bapply_patch\b|\bpatch -p|>\s*[\w./-]+\.(py|js|ts|tsx|jsx|go|rs|java|kt|rb|php|cs|c|cc|cpp|h|swift|sql)\b)")
 
 
 _SHELL_ARGV = ("bash", "sh", "zsh", "dash", "pwsh", "powershell", "cmd")
@@ -282,7 +284,7 @@ def is_verify(name: str, args: Any) -> bool:
     return bool(cmd and _VERIFY.search(cmd))
 
 
-_TEST_RUN = re.compile(r"\b(pytest|py\.test|unittest|npm (run )?test|yarn test|pnpm test|bun test|deno test|go test|"
+_TEST_RUN = lazyre.compile(r"\b(pytest|py\.test|unittest|npm (run )?test|yarn test|pnpm test|bun test|deno test|go test|"
                        r"cargo test|make (test|check)|jest|vitest|mvn (test|verify)|gradlew? (test|check)|dotnet test|"
                        r"rspec|phpunit|swift test|manage\.py test|playwright test|node --test|tox|nox|ctest|bazel test)\b")
 

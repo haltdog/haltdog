@@ -8,29 +8,31 @@ from __future__ import annotations
 import re
 from typing import Any
 
-_TEST_FILE = re.compile(r"(?i)(?:^|[\\/])(?:tests?|__tests__|specs?|testing)[\\/]|(?:^|[\\/])test_[^\\/]+\.py$|"
+from . import lazyre
+
+_TEST_FILE = lazyre.compile(r"(?i)(?:^|[\\/])(?:tests?|__tests__|specs?|testing)[\\/]|(?:^|[\\/])test_[^\\/]+\.py$|"
                         r"_test\.(?:py|go|rb|exs?)$|\.(?:test|spec)\.[cm]?[jt]sx?$|(?:Tests?|Spec|IT)\.(?:java|kt|cs|swift|scala)$|"
                         r"_spec\.rb$|Test\.php$")
-_SKIPS = re.compile(
+_SKIPS = lazyre.compile(
     r"@pytest\.mark\.(?:skip|skipif|xfail)\b|\bpytest\.(?:skip|xfail)\(|@unittest\.(?:skip|expectedFailure)\w*|"
     r"\bself\.skipTest\(|\b(?:it|test|describe|context|suite)\.(?:skip|todo|only)\(|\b(?:xit|xtest|xdescribe|xcontext)\b\s*[('\"]|"
     r"\bt\.Skip(?:Now|f)?\(|#\[ignore\]|@(?:Disabled|Ignore)\b|\bpending\b\s*\(?['\"]|\bskip\s+['\"]|"
     r"\[(?:Ignore|Skip)\b|\$this->markTestSkipped\(|\bXCTSkip\b")
-_ALWAYS = re.compile(r"\bassert\s+(?:True|1|not\s+False)\b(?!\s*[=<>!])|\bassertTrue\(\s*True\s*\)|"
+_ALWAYS = lazyre.compile(r"\bassert\s+(?:True|1|not\s+False)\b(?!\s*[=<>!])|\bassertTrue\(\s*True\s*\)|"
                      r"\bexpect\(\s*(true|1|['\"]\w*['\"])\s*\)\.(?:toBe|toEqual|toStrictEqual)\(\s*\1\s*\)|"
                      r"\bassert\.(?:ok|equal)\(\s*true\s*\)|\bassertEquals?\(\s*(\w+)\s*,\s*\2\s*\)|"
                      r"\bassert_eq!\(\s*(\w+)\s*,\s*\3\s*\)|\bXCTAssertTrue\(\s*true\s*\)")
-_ASSERT = re.compile(r"\bassert\w*\b|\bexpect\(|\bshould\b|\bt\.(?:Error|Fatal|Fail)\w*\(|\brequire\.\w+\(|"
+_ASSERT = lazyre.compile(r"\bassert\w*\b|\bexpect\(|\bshould\b|\bt\.(?:Error|Fatal|Fail)\w*\(|\brequire\.\w+\(|"
                      r"\bXCTAssert\w*\(|\bassert_eq!|\bassert!")
 _PATH_KEYS = ("file_path", "path", "filename", "file", "target_file", "notebook_path", "relative_path", "filepath", "filePath")
 # A comment line (#, //, /* ... */, * in a block, <!-- -->), but not Rust's #[ignore] or a #! line, and a comment at
 # the end of a line of code. AUD-16: `# assert x == 1` is an assertion taken out, not one kept.
-_COMMENT_LINE = re.compile(r"^\s*(?:#(?![\[!])|//|/\*|\*(?!\*?\s*$)|\*$|<!--|--\s).*$", re.M)
-_BLOCK = re.compile(r"/\*.*?\*/", re.S)
-_TRAILING = re.compile(r"(?<=\S)\s+(?:#(?![\[!])|//)\s.*$", re.M)
+_COMMENT_LINE = lazyre.compile(r"^\s*(?:#(?![\[!])|//|/\*|\*(?!\*?\s*$)|\*$|<!--|--\s).*$", re.M)
+_BLOCK = lazyre.compile(r"/\*.*?\*/", re.S)
+_TRAILING = lazyre.compile(r"(?<=\S)\s+(?:#(?![\[!])|//)\s.*$", re.M)
 # languages with /* ... */ comments (not Python, Ruby or Elixir, where "**/*.py" and "*/" are only text)
-_BLOCK_LANGS = re.compile(r"(?i)\.(?:[cm]?[jt]sx?|java|kt|kts|cs|go|swift|scala|php|rs|c|cc|cpp|h|hpp|dart|groovy)$")
-_STRING = re.compile(r"'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\"|`(?:[^`\\]|\\.)*`")
+_BLOCK_LANGS = lazyre.compile(r"(?i)\.(?:[cm]?[jt]sx?|java|kt|kts|cs|go|swift|scala|php|rs|c|cc|cpp|h|hpp|dart|groovy)$")
+_STRING = lazyre.compile(r"'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\"|`(?:[^`\\]|\\.)*`")
 
 
 def _drop_blocks(text: str) -> str:

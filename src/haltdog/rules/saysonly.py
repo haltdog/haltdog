@@ -7,32 +7,34 @@ from __future__ import annotations
 import re
 from typing import Any
 
-_CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+from . import lazyre
+
+_CAMEL = lazyre.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 _THING = (r"(?:issues?|comments?|pull_requests?|merge_requests?|pr|mr|pages?|notes?|drafts?|messages?|emails?|mail|docs?|documents?|reviews?|"
           r"memor(?:y|ies)|observations|entities|relations|tickets?|repl(?:y|ies)|events?|tweets?|discussions?|releases?|cards?|status|posts?|"
           r"thread|dm|reminders?|tasks?|todos?|todo_list|plan|report|summary|feedback|blocks?|children|database_item|story|epic|sms|chat)")
-_SAYS = re.compile(
+_SAYS = lazyre.compile(
     r"^(?:todo_?(?:write|read|list|add|update)?|task(?:_(?:create|update))?|agent|subagent|delegate\w*|new_task|spawn_agent|skill|slash_command|"
     r"(?:update|exit|enter|create|write|propose|present|submit)_plan(?:_mode)?|plan|think\w*|sequential_?thinking\w*|reason\w*|"
     r"ask\w*|request_(?:user_)?input|clarif\w*|report\w*|notify\w*|push_notification|send_user_\w+|attempt_completion|finish|final_answer|"
     r"remember|save_memory|memory\w*|"
     r"(?:create|add|update|edit|reply|send|post|submit|write|append|comment|draft|save|open|publish|insert|patch)(?:_\w+)??_(?:to_)?" + _THING
     + r"(?:_\w{1,12})?|send|reply|comment)$")
-_SEARCHES = re.compile(
+_SEARCHES = lazyre.compile(
     r"^(?:(?:\w+_)?(?:web_?)?search(?:_\w+)?|grep\w*|ripgrep|rg|glob\w*|find_(?:files?|in_files|text|symbol\w*|references)|file_search|codebase_search|"
     r"(?:query|get|read|resolve)_(?:docs?|documentation|library\w*)|tool_search)$")
-_RUNS = re.compile(r"(?:^|_)(?:exec\w*|run|shell|bash|terminal|cmd|sql|eval\w*|script|console|repl|python|powershell|ssh)(?:_|$)")
+_RUNS = lazyre.compile(r"(?:^|_)(?:exec\w*|run|shell|bash|terminal|cmd|sql|eval\w*|script|console|repl|python|powershell|ssh)(?:_|$)")
 _COMMAND_KEYS = ("command", "cmd", "script", "code", "sql", "argv", "commands", "CommandLine", "chars")
 # a tool of any other name: what stands under these keys is a text for someone, unless the tool's name says that it runs things
-_PROSE = re.compile(r"^(?:content|contents|text|texts|body|messages?|description|prompt|title|subject|questions?|markdown|html|notes?|name|summary|"
+_PROSE = lazyre.compile(r"^(?:content|contents|text|texts|body|messages?|description|prompt|title|subject|questions?|markdown|html|notes?|name|summary|"
                     r"thoughts?|comment|caption|label|reason|instructions?|system|context|file_text|(?:new|old)_(?:str|string|text|source)|"
                     r"skillMd|documents?|paragraphs?|headline|fields|values?|filter|symbol|ref|element)$")
-_ACTS = re.compile(r"exec|run|shell|bash|terminal|cmd|command|sql|eval|script|console|repl|python|powershell|ssh|tmux|iterm|key|type|typing|pty|process|"
+_ACTS = lazyre.compile(r"exec|run|shell|bash|terminal|cmd|command|sql|eval|script|console|repl|python|powershell|ssh|tmux|iterm|key|type|typing|pty|process|"
                    r"container|docker|kube|query|database|_db|db_|redis|mongo|postgres|mysql|sqlite|snowflake|warehouse|job|cron|schedul|automation|"
                    r"workflow|deploy|remote|stdin|launch|start|invoke|call_tool|do_|custom|migrat|computer|desktop|mouse|input")
-_WEB = re.compile(r"(?:browser|page|puppeteer|playwright|chrome)\w*_(?:type|fill|input|form)|(?:^|_)(?:fill|fill_form|form_input)$")
-_PLACE = re.compile(r"(?i)path|file|dir|folder|cwd|url|uri|\bid$|_id$|channel|^to$|repo|branch|visibility|acl")
-_TEXTUAL = re.compile(r"[\s();|`$<>]")
+_WEB = lazyre.compile(r"(?:browser|page|puppeteer|playwright|chrome)\w*_(?:type|fill|input|form)|(?:^|_)(?:fill|fill_form|form_input)$")
+_PLACE = lazyre.compile(r"(?i)path|file|dir|folder|cwd|url|uri|\bid$|_id$|channel|^to$|repo|branch|visibility|acl")
+_TEXTUAL = lazyre.compile(r"[\s();|`$<>]")
 
 
 def _base(name: str) -> str:

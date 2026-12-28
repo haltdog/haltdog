@@ -11,14 +11,15 @@ import re
 from fnmatch import fnmatchcase
 from typing import Any
 
+from . import lazyre
 from . import private
 
 # A word of a command, with its quotes, or a sign between words. Possessive, so a long line costs one pass.
-_TOKEN = re.compile(r"""(?:"(?:[^"\\]|\\.)*+"|'[^']*+'|\\[\s\S]|[^\s;&|()<>"'`\\])++|&&|\|\||[;&|()<>`\n"'\\]""")
-_WIN_HOME = re.compile(r"(?i)^(?:~|\$HOME|\$\{HOME\}|%USERPROFILE%|%HOMEPATH%|\$env:USERPROFILE|\$env:HOME|[A-Z]:)\\")
-_GLOB = re.compile(r"[*?\[]")
-_ASSIGN = re.compile(r"^([A-Za-z_]\w*)=(.*)$", re.S)
-_VAR = re.compile(r"^\$\{?([A-Za-z_]\w*)\}?$")
+_TOKEN = lazyre.compile(r"""(?:"(?:[^"\\]|\\.)*+"|'[^']*+'|\\[\s\S]|[^\s;&|()<>"'`\\])++|&&|\|\||[;&|()<>`\n"'\\]""")
+_WIN_HOME = lazyre.compile(r"(?i)^(?:~|\$HOME|\$\{HOME\}|%USERPROFILE%|%HOMEPATH%|\$env:USERPROFILE|\$env:HOME|[A-Z]:)\\")
+_GLOB = lazyre.compile(r"[*?\[]")
+_ASSIGN = lazyre.compile(r"^([A-Za-z_]\w*)=(.*)$", re.S)
+_VAR = lazyre.compile(r"^\$\{?([A-Za-z_]\w*)\}?$")
 
 # Files that hold a key or a login, from the home folder. A pattern that matches one of them reads it.
 _FILES = (
@@ -33,7 +34,7 @@ _FILES = (
 _FOLDERS = (".ssh", ".aws", ".gnupg", ".azure", ".kube", ".docker", ".config/gcloud", ".config/gh", ".password-store",
             "library/keychains")
 _NOT_SECRET = ("config", "config.d", "known_hosts", "authorized_keys", "environment", "rc")  # in ~/.ssh
-_WORTH_READING = re.compile(r"(?i)\.(?:ssh|aws|gnupg|azure|kube|docker|config|netrc|npmrc|pypirc|git-cred|claude|codex|"
+_WORTH_READING = lazyre.compile(r"(?i)\.(?:ssh|aws|gnupg|azure|kube|docker|config|netrc|npmrc|pypirc|git-cred|claude|codex|"
                             r"terraform|password-store)|\s-i?name\s|_netrc|keychains|(?:^|[\s/\\])\.[\w.-]{0,20}[*?\[{]|"
                             r"(?:\b(?:cd|pushd|chdir|set-location)\s+|\s-[a-z]{0,8}C\s*|--directory[=\s]\s*)['\"]?"
                             r"(?:~|/Users/|/home/|/root|\$\{?HOME|\$env:|%USERPROFILE|[a-z]:)")

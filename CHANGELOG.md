@@ -81,6 +81,8 @@
 
 ### Fixed
 
+- **The check before each tool call of a coding agent starts about twice as fast** (some 160 ms instead of 270 ms on our
+  test machine): a pattern is made ready when it is first needed.
 - **To-do lists, plans, web searches, issues and chat messages are no longer stopped for their words.** An agent that wrote
   "stop `rm -rf ~`" in its to-do list or searched for `DROP TABLE` was refused, as if it had run it. A key in such a text is
   still a leak, and what the tool does by itself (posting in public, reading your messages) is still checked.

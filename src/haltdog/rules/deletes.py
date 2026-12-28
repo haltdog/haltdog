@@ -9,6 +9,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from . import lazyre
+
 _VERBS = {"delete", "destroy", "drop", "remove", "purge", "wipe", "erase", "nuke", "terminate", "deprovision", "obliterate", "del",
           "rm", "rb", "empty", "clear", "reset", "truncate"}
 _BIG = {"database", "db", "project", "repository", "repo", "bucket", "cluster", "instance", "namespace", "table", "collection",
@@ -28,18 +30,18 @@ _ONLY = {
 _TAIL = {"by", "id", "ids", "name", "names", "all", "permanently", "forever", "force", "now", "batch", "bulk", "many", "v1", "v2",
          "v3", "tool", "async", "command", "cascade"}
 _FROM = {"from", "in", "of", "to", "on", "for", "with", "at"}
-_WHOLE = re.compile(r"^(?:flush_?all|flush_?db|empty_(?:the_)?trash|drop_all(?:_\w+)?|(?:delete|remove|purge|wipe|erase)_(?:everything|all(?:_data)?))$")
-_DESTROY = re.compile(r"\b(?:terraform|tofu|opentofu|pulumi|cdk|terragrunt|sst|serverless|infra|infrastructure)\b")
+_WHOLE = lazyre.compile(r"^(?:flush_?all|flush_?db|empty_(?:the_)?trash|drop_all(?:_\w+)?|(?:delete|remove|purge|wipe|erase)_(?:everything|all(?:_data)?))$")
+_DESTROY = lazyre.compile(r"\b(?:terraform|tofu|opentofu|pulumi|cdk|terragrunt|sst|serverless|infra|infrastructure)\b")
 _LOOKS = {"get", "list", "read", "search", "find", "check", "describe", "show", "preview", "simulate", "plan", "estimate", "can",
           "is", "undo", "restore", "test", "validate", "count", "view", "confirm", "cancel", "undelete"}
 _ACTION = ("operation_name", "operation", "operationName", "action", "api_name", "method_name", "verb")
 _KIND = ("resource", "resource_type", "resourceType", "type", "kind", "object", "object_type", "entity", "entity_type", "target_type")
 _DRY = ("dry_run", "dryRun", "dryrun", "preview", "simulate", "validate_only", "DryRun")
-_DOC = re.compile(r"(?i)doc|sheet|slide|presentation|page|block|cell|file_?name|row")
+_DOC = lazyre.compile(r"(?i)doc|sheet|slide|presentation|page|block|cell|file_?name|row")
 # in a cluster these hold others or data; a pod or a deployment is made again from its file
 _KUBE = {"namespace", "ns", "persistentvolume", "persistentvolumeclaim", "pv", "pvc", "node", "crd", "customresourcedefinition",
          "statefulset", "secret"}
-_CLOUD_CLI = re.compile(
+_CLOUD_CLI = lazyre.compile(
     r"(?:^|[;|&(\n])[^\S\n]*+(?:sudo\s+)?(?:npx\s+(?:-y\s+)?|bunx\s+|pnpm\s+dlx\s+)?(?P<cli>doctl|wrangler|railway|firebase|az|netlify|scw|hcloud|"
     r"linode-cli|vultr-cli|exo|ibmcloud|oci|aliyun|tccli|pscale|turso|neonctl|neon|supabase|atlas|convex|render|upstash|northflank|koyeb|"
     r"clever|dokku|eksctl|cf|databricks|snow|bq|influx|appwrite|nhost|xata|"
@@ -162,8 +164,8 @@ def by_cli(cmd: str) -> str:
     return ""
 
 
-_DELETE_CALL = re.compile(r"(?:-X\s*|--request[= ]\s*|--method[= ]\s*)['\"]?DELETE\b", re.I)
-_API = re.compile(r"https?://(?:api\.(?:github|digitalocean|cloudflare|heroku|vercel|supabase|netlify|render|linode|vultr|machines|railway|clerk|stripe|"
+_DELETE_CALL = lazyre.compile(r"(?:-X\s*|--request[= ]\s*|--method[= ]\s*)['\"]?DELETE\b", re.I)
+_API = lazyre.compile(r"https?://(?:api\.(?:github|digitalocean|cloudflare|heroku|vercel|supabase|netlify|render|linode|vultr|machines|railway|clerk|stripe|"
                   r"pinecone|cloudinary|mongodb)\.(?:com|io|dev)|gitlab\.com/api|console\.neon\.tech/api|cloud\.mongodb\.com/api|api\.hetzner\.cloud|api\.fly\.io|"
                   r"management\.azure\.com|[\w-]{1,40}\.googleapis\.com|api\.netlify\.com/api)(?P<path>/[^\s'\"?#]{1,300})", re.I)
 
@@ -185,8 +187,8 @@ def by_url(cmd: str) -> str:
     return ""
 
 
-_PUBLIC_VERB = re.compile(r"(?:^|_)(?:update|create|set|edit|change|patch|share|make|add|put|modify)_")
-_SHARED = re.compile(r"repo|bucket|project|document|doc|file|folder|drive|permission|visibility|sharing|access|acl|dataset|notebook|model|space")
+_PUBLIC_VERB = lazyre.compile(r"(?:^|_)(?:update|create|set|edit|change|patch|share|make|add|put|modify)_")
+_SHARED = lazyre.compile(r"repo|bucket|project|document|doc|file|folder|drive|permission|visibility|sharing|access|acl|dataset|notebook|model|space")
 
 
 def opens_up(name: str, args: Any) -> str:

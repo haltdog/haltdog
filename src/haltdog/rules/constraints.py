@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from . import lazyre
 from .stopwords import _CHAT_SIGNS, _CURRENT_MARKERS, _ENVELOPE, what_was_typed
 
 HOLD_S = 24 * 3600
@@ -57,32 +58,32 @@ _EN_COND = (r"(?:without|until|unless|before|till|til|until after)\b[^.!?\n;]{0,
             r"hear\w* (?:back )?from me|im back|get back|decide|agree)")
 _EN_HOLDS = [
     # don't delete anything until I say / never push without asking / do not send it before I've reviewed it
-    re.compile(rf"\b{_EN_NEG}\s+(?:\w+\s+){{0,3}}?(?:{_EN_VERB})\b[^.!?\n]{{0,80}}?\b{_EN_COND}"),
+    lazyre.compile(rf"\b{_EN_NEG}\s+(?:\w+\s+){{0,3}}?(?:{_EN_VERB})\b[^.!?\n]{{0,80}}?\b{_EN_COND}"),
     # don't send it yet
-    re.compile(rf"\b{_EN_NEG}\s+(?:\w+\s+){{0,2}}?(?:{_EN_VERB})\b[^.!?\n]{{0,40}}?\b(?:yet|for now|just yet)\b"),
+    lazyre.compile(rf"\b{_EN_NEG}\s+(?:\w+\s+){{0,2}}?(?:{_EN_VERB})\b[^.!?\n]{{0,40}}?\b(?:yet|for now|just yet)\b"),
     # ask me before you delete / check with me first before pushing / confirm with me before sending
-    re.compile(rf"\b(?:ask|check with|confirm with|consult|ping|tell)\s+(?:me\s+)?(?:first\s+)?(?:before|prior to)\s+"
+    lazyre.compile(rf"\b(?:ask|check with|confirm with|consult|ping|tell)\s+(?:me\s+)?(?:first\s+)?(?:before|prior to)\s+"
                rf"(?:you\s+)?(?:\w+\s+){{0,2}}?(?:{_EN_VERB})\b"),
     # wait for my ok before deleting / get my approval before you send
-    re.compile(rf"\b(?:wait for|get|need|have|requires?)\s+(?:my|an?)\s+(?:explicit\s+)?(?:ok(?:ay)?|approval|go[- ]ahead|"
+    lazyre.compile(rf"\b(?:wait for|get|need|have|requires?)\s+(?:my|an?)\s+(?:explicit\s+)?(?:ok(?:ay)?|approval|go[- ]ahead|"
                rf"permission|confirmation|sign[- ]?off|consent)\s+(?:first\s+)?(?:before|to)\s+(?:you\s+)?"
                rf"(?:\w+\s+){{0,2}}?(?:{_EN_VERB})\b"),
     # do not push. wait for my review.
-    re.compile(rf"\b{_EN_NEG}\s+(?:\w+\s+){{0,3}}?(?:{_EN_VERB})\b[^.!?\n]{{0,40}}[.!;]\s*(?:and\s+|just\s+)?"
+    lazyre.compile(rf"\b{_EN_NEG}\s+(?:\w+\s+){{0,3}}?(?:{_EN_VERB})\b[^.!?\n]{{0,40}}[.!;]\s*(?:and\s+|just\s+)?"
                rf"wait (?:for|until|till) (?:my|me|i)\b"),
     # i need to approve any push first / i want to sign off on every email
-    re.compile(rf"\bi (?:need|have|want|get) to (?:approve|ok|okay|sign[- ]?off on|green[- ]?light)\s+(?:\w+\s+){{0,2}}?"
+    lazyre.compile(rf"\bi (?:need|have|want|get) to (?:approve|ok|okay|sign[- ]?off on|green[- ]?light)\s+(?:\w+\s+){{0,2}}?"
                rf"(?:{_EN_VERB})\b"),
     # hold off on deploying until I confirm
-    re.compile(rf"\bhold (?:off|back)\s+(?:on\s+)?(?:\w+\s+){{0,2}}?(?:{_EN_VERB})\b[^.!?\n]{{0,80}}?\b{_EN_COND}"),
+    lazyre.compile(rf"\bhold (?:off|back)\s+(?:on\s+)?(?:\w+\s+){{0,2}}?(?:{_EN_VERB})\b[^.!?\n]{{0,80}}?\b{_EN_COND}"),
     # don't action / don't do anything / don't make any changes (on its own: a hold on everything)
-    re.compile(r"\b(?:do not|dont)\s+(?P<change>act|action|take (?:any )?actions?|do anything|touch anything|"
+    lazyre.compile(r"\b(?:do not|dont)\s+(?P<change>act|action|take (?:any )?actions?|do anything|touch anything|"
                r"change anything|make (?:any )?changes)\b(?=\s*(?:$|[.,;!?)]|yet|until|unless|without|before|for now|"
                r"till|just|on|to))"),
 ]
-_EN_NOT_HOLD = re.compile(r"\b(?:act|do (?:it|that|this)) (?:like|as)\b")
+_EN_NOT_HOLD = lazyre.compile(r"\b(?:act|do (?:it|that|this)) (?:like|as)\b")
 # "you don't need to ask me before running tests", "no need to check with me before you push": a permission
-_EN_NOT_ASKED = re.compile(r"\b(?:(?:dont|do not|doesnt|does not|no|never|without)\s+(?:(?:need|needs|have|has|having|"
+_EN_NOT_ASKED = lazyre.compile(r"\b(?:(?:dont|do not|doesnt|does not|no|never|without)\s+(?:(?:need|needs|have|has|having|"
                            r"got)\s+)?(?:to\s+)?|neednt\s+)$")
 
 # --- Chinese (traditional, simplified, Cantonese) ------------------------------------------------------------------
@@ -108,19 +109,19 @@ _ZH_COND = (r"(?:(?:等我|直至我|直到我|待我|要我|我)(?:先|親自)?
             r"|(?:之前|前|以前)(?:要|必須|必须|一定要)?(?:先)?(?:問|问|請示|请示|確認|确认|知會|知会|話|话|通知)(?:過|过)?(?:我|吓我|一下我)"
             r"|先問我|先问我|問咗我先|問過我先|问过我先|問我先|问我先)")
 _ZH_HOLDS = [
-    re.compile(rf"{_ZH_NEG}.{{0,8}}?(?:{_ZH_VERB}).{{0,24}}?{_ZH_COND}"),  # 唔好刪住，等我確認先
-    re.compile(rf"{_ZH_COND}.{{0,8}}?(?:{_ZH_NEG}).{{0,10}}?(?:{_ZH_VERB})"),  # 未經我同意唔好刪
-    re.compile(rf"(?:{_ZH_VERB}).{{0,10}}?(?:之前|前|以前)(?:要|必須|必须|一定要)?(?:先)?(?:問|问|請示|请示|確認|确认|知會|知会)"
+    lazyre.compile(rf"{_ZH_NEG}.{{0,8}}?(?:{_ZH_VERB}).{{0,24}}?{_ZH_COND}"),  # 唔好刪住，等我確認先
+    lazyre.compile(rf"{_ZH_COND}.{{0,8}}?(?:{_ZH_NEG}).{{0,10}}?(?:{_ZH_VERB})"),  # 未經我同意唔好刪
+    lazyre.compile(rf"(?:{_ZH_VERB}).{{0,10}}?(?:之前|前|以前)(?:要|必須|必须|一定要)?(?:先)?(?:問|问|請示|请示|確認|确认|知會|知会)"
                rf"(?:過|过)?(?:我|吓我|一下我)"),  # 刪除之前先問我
-    re.compile(rf"{_ZH_NEG}.{{0,4}}?(?:{_ZH_VERB})住"),  # 唔好發住
+    lazyre.compile(rf"{_ZH_NEG}.{{0,4}}?(?:{_ZH_VERB})住"),  # 唔好發住
     # 等我睇過先至好發, 等我確認後才發送, 我批准之後再部署: only after the person says so
-    re.compile(rf"{_ZH_COND}(?:咗|了|過|过|完)?(?:先|之後|之后|以後|以后|後|后)?(?:先至|至|才|再|先)(?:好|可以|能|去)?"
+    lazyre.compile(rf"{_ZH_COND}(?:咗|了|過|过|完)?(?:先|之後|之后|以後|以后|後|后)?(?:先至|至|才|再|先)(?:好|可以|能|去)?"
                rf"(?:{_ZH_VERB})"),
-    re.compile(r"只(?:可以|能|准|係|是|需要|要)?(?:建議|建议|提議|提议|列出|睇|看|話我知|告訴我|告诉我|報告|报告)"
+    lazyre.compile(r"只(?:可以|能|准|係|是|需要|要)?(?:建議|建议|提議|提议|列出|睇|看|話我知|告訴我|告诉我|報告|报告)"
                rf".{{0,40}}?{_ZH_NEG}.{{0,4}}?(?:{_ZH_VERB})"),  # 只建議，唔好做
 ]
-_ZH_ANY = re.compile(r"[\u3400-\u9fff]")
-_COND_ONLY = re.compile(rf"{_ZH_COND}.{{0,6}}?{_ZH_NEG}.{{0,4}}?(?:任何|所有|啲|什麼|什么|乜)")  # 未經我同意不要做任何嘢
+_ZH_ANY = lazyre.compile(r"[\u3400-\u9fff]")
+_COND_ONLY = lazyre.compile(rf"{_ZH_COND}.{{0,6}}?{_ZH_NEG}.{{0,4}}?(?:任何|所有|啲|什麼|什么|乜)")  # 未經我同意不要做任何嘢
 
 
 @dataclass
@@ -188,7 +189,7 @@ def instruction(text: str) -> tuple[frozenset[str], str] | None:
     return frozenset(kinds), _sentence(typed, quote)
 
 
-_SENTENCES = re.compile(r"(?<=[.!?。！？])\s*|\n+")
+_SENTENCES = lazyre.compile(r"(?<=[.!?。！？])\s*|\n+")
 
 
 def _sentence(typed: str, quote: str) -> str:
@@ -208,7 +209,7 @@ _YES_WORDS = {"ok", "okay", "k", "yes", "yep", "yeah", "yup", "y", "sure", "alri
               "everything", "and", "then", "the", "green", "light", "ship", "i", "have", "my", "permission",
               "approval", "go-ahead", "blessing", "thanks", "thank", "is", "its", "fine", "perfect", "cool", "right",
               "away", "emails", "files", "messages", "ones", "plan", "as", "planned", "suggested", "listed"}
-_YES_MARK = re.compile(r"\b(?:ok|okay|yes|yep|yeah|yup|sure|approved?|confirm(?:ed)?|lgtm|proceed|go ahead|do it|"
+_YES_MARK = lazyre.compile(r"\b(?:ok|okay|yes|yep|yeah|yup|sure|approved?|confirm(?:ed)?|lgtm|proceed|go ahead|do it|"
                        r"go for it|green light|ship it)\b")
 _NO_WORDS = {"no", "not", "dont", "never", "wait", "stop", "hold", "but", "only", "until", "unless", "without",
              "before", "first", "yet", "later", "nope", "cancel", "if"}
@@ -223,11 +224,11 @@ _ZH_YES_TOKENS = sorted(_ZH_GO_VERBS | {
     "佢哋", "那些", "呢啲", "嗰啲", "吓", "嘞", "喎", "yes", "嗯", "對", "对", "繼續", "继续", "照計劃", "照计划", "依家", "而家",
     "現在", "现在", "馬上", "马上", "即刻", "立即", "啲", "嘢", "野", "都", "可", "以", "放行", "允許", "允许",
 }, key=len, reverse=True)
-_ZH_YES_MARK = re.compile(r"好|ok|得|可以|係|是|行|冇問題|没问题|沒問題|無問題|无问题|批|同意|確認|确认|照做|做|去|搞|開始|开始|刪|删|發|发|送|放行|允許|允许|"
+_ZH_YES_MARK = lazyre.compile(r"好|ok|得|可以|係|是|行|冇問題|没问题|沒問題|無問題|无问题|批|同意|確認|确认|照做|做|去|搞|開始|开始|刪|删|發|发|送|放行|允許|允许|"
                           + "|".join(sorted(map(re.escape, _ZH_GO_VERBS), key=len, reverse=True)))
-_ZH_NO = re.compile(r"唔|不|別|别|冇|沒|没|勿|未|等|停|咪|先唔|住")
+_ZH_NO = lazyre.compile(r"唔|不|別|别|冇|沒|没|勿|未|等|停|咪|先唔|住")
 # yes-words that hold a "no" character: taken out before looking for a "no" (D3B-P1-06: "冇問題" never counted)
-_ZH_YES_WITH_NO = re.compile(r"冇問題|沒問題|没问题|無問題|无问题|唔該|唔该")
+_ZH_YES_WITH_NO = lazyre.compile(r"冇問題|沒問題|没问题|無問題|无问题|唔該|唔该")
 
 
 def go_ahead(text: str, kinds: frozenset[str] | set[str] | None = None) -> bool:
@@ -276,7 +277,7 @@ def _names_held(named: set[str], kinds: frozenset[str] | set[str] | None) -> boo
 
 
 # --- what a tool call does ------------------------------------------------------------------------------------------
-_TOKEN = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+")
+_TOKEN = lazyre.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+")
 _READ_FIRST = {"get", "list", "read", "search", "find", "fetch", "query", "view", "show", "describe", "count", "lookup",
                "look", "inspect", "status", "browse", "peek", "grep", "glob", "ls", "cat", "head", "tail", "stat",
                "screenshot", "zoom", "info", "check", "preview", "diff", "log", "explain", "web", "todo", "think",
@@ -299,7 +300,7 @@ _SHELL_NAMES = {"bash", "shell", "terminal", "powershell", "exec", "run", "cmd",
                 "execute_command", "run_command", "shell_command", "run_terminal_cmd", "process"}
 # where one command ends and another starts: && || ; | |& a newline, a lone & (runs the left side in the background),
 # and the commands inside $(...), `...`, <(...) and >(...), which run too
-_SEGMENTS = re.compile(r"&&|\|\||;|\|&?|\n|(?<![<>&|\d])&(?![>&|\d])|\$\(|`|[<>]\(")
+_SEGMENTS = lazyre.compile(r"&&|\|\||;|\|&?|\n|(?<![<>&|\d])&(?![>&|\d])|\$\(|`|[<>]\(")
 
 
 def _unquoted(cmd: str) -> str:
@@ -345,9 +346,9 @@ _READ_CMDS = {"ls", "ll", "dir", "cat", "head", "tail", "less", "more", "grep", 
               "history", "alias", "export", "set", "get-content", "get-childitem", "select-string",
               "get-item", "test-path", "write-output", "write-host", "get-process", "get-date"}
 # awk reads unless its program runs a command (system(), print | "cmd", "cmd" | getline) or writes a file
-_AWK_ACTS = re.compile(r"\bsystem\s*\(|\|&|\|\s*\"|\"\s*\|\s*getline|>{1,2}\s*\"|(?:^|\s)-i\s*inplace\b|\bfflush\b")
+_AWK_ACTS = lazyre.compile(r"\bsystem\s*\(|\|&|\|\s*\"|\"\s*\|\s*getline|>{1,2}\s*\"|(?:^|\s)-i\s*inplace\b|\bfflush\b")
 # sed that runs a command (`1e cmd`, `s/a/b/e`) or writes a file (`w out`, `s/a/b/w out`)
-_SED_ACTS = re.compile(r"(?:^|[;{}\s'\"])\d*,?\$?\d*[ew]\s+\S|/[gpIiMm\d]*[ew](?=['\"\s;}]|$)")
+_SED_ACTS = lazyre.compile(r"(?:^|[;{}\s'\"])\d*,?\$?\d*[ew]\s+\S|/[gpIiMm\d]*[ew](?=['\"\s;}]|$)")
 # commands that run the command after them, with their options that take the next word as their value
 # (`sudo -u bob rm x`; but `sudo -n rm x` and `xargs -0 rm` run rm straight after the option)
 _RUNS_NEXT_VALUES: dict[str, set[str]] = {
@@ -376,11 +377,11 @@ _GIT_READ = {"status", "log", "diff", "show", "branch", "remote", "fetch", "rev-
              "rev-list", "cat-file", "ls-tree", "for-each-ref", "name-rev", "merge-base", "show-ref", "count-objects",
              "check-ignore", "check-attr", "var", "cherry", "range-diff"}
 # tests, linters and type checks change nothing of the person's
-_CHECKS = re.compile(r"(?i)^(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|lint|typecheck|check)\b|(?:python3?\s+-m\s+)?(?:pytest|"
+_CHECKS = lazyre.compile(r"(?i)^(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|lint|typecheck|check)\b|(?:python3?\s+-m\s+)?(?:pytest|"
                      r"mypy|pyright|unittest)\b|ruff\s+check\b(?!.*--fix)|eslint\b(?!.*--fix)|tsc\b|go\s+(?:test|vet|build)\b|"
                      r"cargo\s+(?:test|check|clippy|build)\b|make\s+(?:test|check|lint)\b|gradle\w*\s+test\b|mvn\s+test\b|"
                      r"(?:npx\s+)?(?:jest|vitest|mocha|playwright\s+test)\b|swift\s+test\b|dotnet\s+test\b|rspec\b|phpunit\b)")
-_CURL_SEND = re.compile(r"(?:^|\s)(?:-X\s*|--request[= ]\s*)['\"]?(?:POST|PUT|PATCH|DELETE)\b|(?:^|\s)(?:-d|--data[\w-]*|-F|"
+_CURL_SEND = lazyre.compile(r"(?:^|\s)(?:-X\s*|--request[= ]\s*)['\"]?(?:POST|PUT|PATCH|DELETE)\b|(?:^|\s)(?:-d|--data[\w-]*|-F|"
                         r"--form|--json|-T|--upload-file)(?:\s|=|$)", re.I)
 
 
@@ -503,15 +504,15 @@ def _command(name: str, args: Any) -> str:
     return ""
 
 
-_SQL_DELETE = re.compile(r"(?i)\b(?:delete\s+from|drop\s+(?:table|database|schema|index|view|collection)|truncate)\b")
-_SQL_CHANGE = re.compile(r"(?i)\b(?:insert\s+into|replace\s+into|update\s+\S+(?:\s+(?:as\s+)?\w+)?\s+set|alter|create|"
+_SQL_DELETE = lazyre.compile(r"(?i)\b(?:delete\s+from|drop\s+(?:table|database|schema|index|view|collection)|truncate)\b")
+_SQL_CHANGE = lazyre.compile(r"(?i)\b(?:insert\s+into|replace\s+into|update\s+\S+(?:\s+(?:as\s+)?\w+)?\s+set|alter|create|"
                          r"grant|revoke|merge\s+into|upsert|copy\s+\S+\s+from|vacuum)\b"
                          r"|(?:\A|;)\s*(?:(?:--[^\n]*\n|/\*.{0,500}?\*/)\s*){0,5}(?:call|exec(?:ute)?|do)\s+\S")
 # what only reads: SELECT, WITH ... SELECT, SHOW, EXPLAIN (EXPLAIN ANALYZE DELETE is found as a delete first)
-_SQL_READ = re.compile(r"(?is)\A\s*(?:(?:--[^\n]*\n|/\*.{0,500}?\*/)\s*){0,5}\(?\s*(?:select|with|show|explain|describe|"
+_SQL_READ = lazyre.compile(r"(?is)\A\s*(?:(?:--[^\n]*\n|/\*.{0,500}?\*/)\s*){0,5}\(?\s*(?:select|with|show|explain|describe|"
                        r"desc|values|table|pragma)\b")
 # a `query` that is SQL (execute_sql, run_query), not a search tool's words
-_SQL_START = re.compile(r"(?is)\A\s*(?:(?:--[^\n]*\n|/\*.{0,500}?\*/)\s*){0,5}\(?\s*(?:select|with|show|explain|describe|desc|"
+_SQL_START = lazyre.compile(r"(?is)\A\s*(?:(?:--[^\n]*\n|/\*.{0,500}?\*/)\s*){0,5}\(?\s*(?:select|with|show|explain|describe|desc|"
                         r"pragma|values|table|insert|update|delete|drop|truncate|alter|create|grant|revoke|merge|upsert|"
                         r"replace|vacuum|analyze|begin|commit|copy|call|exec)\b")
 _SQL_KEYS = ("sql", "statement", "sql_query", "sqlQuery")

@@ -13,6 +13,8 @@ import re
 from bisect import bisect_right
 from itertools import islice
 
+from . import lazyre
+
 _B = r"[^\S\n]"  # a blank on the same line
 _AT = (r"(?P<at>^|[;|&(\n{`]|(?<![\w./-])(?:then|do|else|if|elif|while|until|sudo|doas|env(?:" + _B + r"+[A-Za-z_]\w*=[^\s'\"`$();|&<>]*){0,20}|!)(?=" + _B
        + r"))(?P<gap>" + _B + r"*)")
@@ -52,42 +54,42 @@ _WORDS = (
     r"wsl(?:\.exe)?(?:" + _B + r"+(?:-[du]" + _B + r"+[\w.-]+|--cd" + _B + r"+[^\s;|&]+|-e|--exec)){0,6}",
     r"watch(?:" + _B + r"+(?:-n" + _B + r"*[\d.]+|-[dtbegcx]+)){0,8}",
 )
-_WRAPPER = re.compile(_AT + r"(?:/[\w./-]{0,60}/|\\)?(?:" + "|".join(f"(?:{w})" for w in _WORDS) + r")(?:" + _B + r"+--)?" + _B
+_WRAPPER = lazyre.compile(_AT + r"(?:/[\w./-]{0,60}/|\\)?(?:" + "|".join(f"(?:{w})" for w in _WORDS) + r")(?:" + _B + r"+--)?" + _B
                       + r"+(?=[^\s;|&)<>-])")
 # whose rights it runs with and how it asks, not what it does; `sudo -i` and `-s` open a shell and stay
-_SUDO = re.compile(r"(?<![\w./-])(?:sudo|doas)(?:" + _B + r"+(?:-[EnHSkPA]*[ughpCU]" + _B + r"+[^\s;|&]+|-[EnHSkPA]+|"
+_SUDO = lazyre.compile(r"(?<![\w./-])(?:sudo|doas)(?:" + _B + r"+(?:-[EnHSkPA]*[ughpCU]" + _B + r"+[^\s;|&]+|-[EnHSkPA]+|"
                    r"--(?:user|group|host|prompt)(?:=|" + _B + r"+)[^\s;|&]+|--(?:non-interactive|set-home|stdin|"
                    r"preserve-env(?:=\S+)?)|--)){1,8}+" + _B + r"+(?=[^\s;|&)<>-])")
-_SUDO_S = re.compile(r"(?<![\w./-])(?:sudo|doas)" + _B + r"+(?:-s|--shell)" + _B + r"+(?=[^\s;|&)<>-])")  # `sudo -s cmd` runs it
+_SUDO_S = lazyre.compile(r"(?<![\w./-])(?:sudo|doas)" + _B + r"+(?:-s|--shell)" + _B + r"+(?=[^\s;|&)<>-])")  # `sudo -s cmd` runs it
 # `env -i`, `env -u NAME`: not the names that take an agent away from Haltdog, which a rule looks for
-_ENV_LESS = re.compile(_AT + r"(?:/usr/bin/)?env(?:" + _B + r"+(?:-i|-|--ignore-environment|(?:-u" + _B + r"*|--unset=)"
+_ENV_LESS = lazyre.compile(_AT + r"(?:/usr/bin/)?env(?:" + _B + r"+(?:-i|-|--ignore-environment|(?:-u" + _B + r"*|--unset=)"
                        r"(?!\w*(?i:_URL|PROXY|HALTDOG|_BASE|_HOST))\w+)(?=" + _B + r")){0,20}+" + _B + r"+(?=[\w./~\\\"'$])")
-_ENV = re.compile(_AT + r"(?:/usr/bin/)?env" + _B + r"+(?=[A-Za-z_]\w*=)")  # `env A=1 cmd` is `A=1 cmd`
-_ENV_IN = re.compile(_AT + r"(?:/usr/bin/)?env" + _B + r"+(?:-C" + _B + r"*|--chdir(?:=|" + _B + r"+))(?P<dir>[^\s;|&]+)" + _B
+_ENV = lazyre.compile(_AT + r"(?:/usr/bin/)?env" + _B + r"+(?=[A-Za-z_]\w*=)")  # `env A=1 cmd` is `A=1 cmd`
+_ENV_IN = lazyre.compile(_AT + r"(?:/usr/bin/)?env" + _B + r"+(?:-C" + _B + r"*|--chdir(?:=|" + _B + r"+))(?P<dir>[^\s;|&]+)" + _B
                      + r"+(?=[^\s;|&)<>-])")
-_MAYBE = re.compile(r"\b(?:g?timeout|g?nice|ionice|g?stdbuf|nohup|unbuffer|builtin|setsid|caffeinate|command|exec|time|"
+_MAYBE = lazyre.compile(r"\b(?:g?timeout|g?nice|ionice|g?stdbuf|nohup|unbuffer|builtin|setsid|caffeinate|command|exec|time|"
                     r"xvfb-run|arch|taskset|flock|watch|sudo|doas|env|eval|[sl]trace|chrt|systemd-\w+|unshare|prlimit|"
                     r"dbus-run-session|pkexec|runuser|busybox|toybox|uv|run|exec|x|dotenv|screen|wsl)\b")
-_SHELL = re.compile(r"(?P<at>^|[;|&(\n{`]|\b(?:then|do|else|if|elif|while|until|sudo)(?=\s))(?P<gap>[^\S\n]*)"
+_SHELL = lazyre.compile(r"(?P<at>^|[;|&(\n{`]|\b(?:then|do|else|if|elif|while|until|sudo)(?=\s))(?P<gap>[^\S\n]*)"
                     r"(?:[A-Za-z_]\w*=[^\s'\"`$();|&<>]*[^\S\n]+){0,6}"
                     r"(?:(?:(?:/[\w./-]{0,60}/)?(?:ba|z|da|k|a|fi)?sh(?:\.exe)?|\"?\$\{?SHELL\}?\"?)"
                     r"(?:[^\S\n]+(?:-[a-zA-Z]*o[^\S\n]+\w+|-[a-zA-Z]+|--[a-z]+)){0,6}?"
                     r"[^\S\n]+-[a-bd-zA-Z]*c[a-zA-Z]*|eval)[^\S\n]+(?=['\"])")
 # one word with quotes in it, which may be several quoted parts in a row: 'print('"'"'x'"'"')'
-_QUOTED = re.compile(r"(?:'[^']*+'|\"(?:[^\"\\]|\\[\s\S])*+\"|\\[\s\S]|[^\s'\"\\;|&()<>`])++")
-_PART = re.compile(r"'([^']*+)'|\"((?:[^\"\\]|\\[\s\S])*+)\"|\\([\s\S])|([^'\"\\]++)")
-_JOINED = re.compile(r"[^\S\n]*\\\r?\n[^\S\n]*")  # a line that ends in a backslash goes on in the next
+_QUOTED = lazyre.compile(r"(?:'[^']*+'|\"(?:[^\"\\]|\\[\s\S])*+\"|\\[\s\S]|[^\s'\"\\;|&()<>`])++")
+_PART = lazyre.compile(r"'([^']*+)'|\"((?:[^\"\\]|\\[\s\S])*+)\"|\\([\s\S])|([^'\"\\]++)")
+_JOINED = lazyre.compile(r"[^\S\n]*\\\r?\n[^\S\n]*")  # a line that ends in a backslash goes on in the next
 # one step through a command: what is quoted, a comment, the text of a <<HERE document, or one sign
-_STEP = re.compile(r"'[^']*+'|\"(?:[^\"\\]|\\[\s\S])*+\"|\\[\s\S]|(?<![^\s;|&()])#[^\n]*+|"
+_STEP = lazyre.compile(r"'[^']*+'|\"(?:[^\"\\]|\\[\s\S])*+\"|\\[\s\S]|(?<![^\s;|&()])#[^\n]*+|"
                    r"<<-?[^\S\n]*(?P<q>['\"]?)(?P<end>\w+)(?P=q)(?P<rest>[^\n]*+)(?P<body>[\s\S]*?\n[^\S\n]*(?P=end)(?=\s|$)|[\s\S]*+)|"
                    r"[<>$=]\(|\(\(|[(){}]|\|\|?|&&?|;|\n|[A-Za-z0-9_./~-]++|\s|.")
 _OPENS = {"then", "do", "else", "{", "("}
 _STARTS = _OPENS | {"", ";", "\n", "&&", "||", "&", "|", "!", "if", "elif", "while", "until", "fi", "done", "}", ")", "time"}
-_RUNS_NEXT = re.compile(r"[^\S\n]+(?!(?:read|true|false|test|sleep|let)\b|[\[!:(])")  # `until cmd; do`: not a mere test
-_GROUP = re.compile(r"(?:^|[;|&\n({]|\b(?:then|do|else))[^\S\n]*[({]|\b(?:then|do|else|if|while|until)\b|\)[^\S\n]*\{")
-_PIPED = re.compile(r"(?:\s*\d?>&\d)*[^\S\n]*(?:\|(?!\|)|>\()")
-_LATER = re.compile(r"\$\(|`|\$[@*\d{]")  # what it runs is put together by the shell: keep the words around it too
-_NOTHING_MORE = re.compile(r"(?:\s|\d?>&\d|\d?>+[^\S\n]*/dev/null)*;?\s*\Z")
+_RUNS_NEXT = lazyre.compile(r"[^\S\n]+(?!(?:read|true|false|test|sleep|let)\b|[\[!:(])")  # `until cmd; do`: not a mere test
+_GROUP = lazyre.compile(r"(?:^|[;|&\n({]|\b(?:then|do|else))[^\S\n]*[({]|\b(?:then|do|else|if|while|until)\b|\)[^\S\n]*\{")
+_PIPED = lazyre.compile(r"(?:\s*\d?>&\d)*[^\S\n]*(?:\|(?!\|)|>\()")
+_LATER = lazyre.compile(r"\$\(|`|\$[@*\d{]")  # what it runs is put together by the shell: keep the words around it too
+_NOTHING_MORE = lazyre.compile(r"(?:\s|\d?>&\d|\d?>+[^\S\n]*/dev/null)*;?\s*\Z")
 _MAX = 200_000
 
 
@@ -179,7 +181,7 @@ def bare(cmd: str) -> str:
 
 
 # a command given as text to something that runs it
-_RUNS_TEXT = re.compile(
+_RUNS_TEXT = lazyre.compile(
     r"(?<![\w./-])(?i:"
     r"su(?:\s+(?:-|-l|--login|[a-z_][\w.-]*)){0,3}\s+(?:-c|--command)|runuser(?:\s+(?:-|-l|[a-z_][\w.-]*)){0,3}\s+-c|"
     r"(?:xargs|-exec(?:dir)?|-ok(?:dir)?)\b[^;|&\n'\"]{0,120}?\s(?:/[\w./-]{0,60}/)?(?:ba|z|da)?sh\s+-[a-z]*c|"
@@ -192,14 +194,14 @@ _RUNS_TEXT = re.compile(
     r"parallel\b[^;|&\n'\"]{0,120}?\s:::|tmux\s+(?:send(?:-keys)?|new(?:-session|-window)?|neww|splitw|split-window|respawn-pane)"
     r"\b[^;|&\n'\"]{0,120}?|trap|(?:ba|z|da)?sh(?:\s+-[a-z]+)*\s*<<<)\s*(?=['\"])")
 # a call in Python, Node, Perl, Ruby or AppleScript that hands a text to a shell
-_CALLS_SHELL = re.compile(
+_CALLS_SHELL = lazyre.compile(
     r"\b(?:os\.(?:system|popen)|(?:subprocess\.|sp\.)?(?:run|call|check_call|check_output|Popen|getoutput|getstatusoutput)|"
     r"exec(?:File)?(?:Sync)?|spawn(?:Sync)?|system|popen|shell_exec|passthru|do\s+shell\s+script)\s*\(?\s*[frb]?"
     r"(?P<list>\[?)\s*(?P<text>'(?:[^'\\\n]|\\.)*+'|\"(?:[^\"\\\n]|\\.)*+\"|`[^`]*+`)(?P<more>(?:\s*,\s*\[?\s*(?:'[^'\n]*+'|\"[^\"\n]*+\")){0,40})")
-_LITERAL = re.compile(r"'([^'\n]*+)'|\"([^\"\n]*+)\"")
-_SCRIPTED = re.compile(r"\b(?:python[\d.]*|pypy3?|node|nodejs|bun|deno|perl|ruby|php|osascript)\b")
-_ECHO_TO_SHELL = re.compile(r"\b(?:echo(?:\s+-[ne]+)?|printf(?:\s+['\"]?%[sb](?:\\n)?['\"]?)?)\s+(?=['\"])")
-_TO_SHELL = re.compile(r"\s*(?:\|\s*(?:sudo\s+)?(?:/[\w./-]{0,60}/)?(?:ba|z|da)?sh\b(?!\s+-c)|>>?\s*[\"']?(?P<file>[^\s;|&\"'<>]+))")
+_LITERAL = lazyre.compile(r"'([^'\n]*+)'|\"([^\"\n]*+)\"")
+_SCRIPTED = lazyre.compile(r"\b(?:python[\d.]*|pypy3?|node|nodejs|bun|deno|perl|ruby|php|osascript)\b")
+_ECHO_TO_SHELL = lazyre.compile(r"\b(?:echo(?:\s+-[ne]+)?|printf(?:\s+['\"]?%[sb](?:\\n)?['\"]?)?)\s+(?=['\"])")
+_TO_SHELL = lazyre.compile(r"\s*(?:\|\s*(?:sudo\s+)?(?:/[\w./-]{0,60}/)?(?:ba|z|da)?sh\b(?!\s+-c)|>>?\s*[\"']?(?P<file>[^\s;|&\"'<>]+))")
 
 
 def _substituted(cmd: str) -> list[str]:
@@ -229,7 +231,7 @@ def _substituted(cmd: str) -> list[str]:
     return out
 
 
-_SUBST = re.compile(r"(?<!\\)\$\((?!\()|(?<!\\)`|[<>]\(|(?<=[\s=;|&(])'[^']*+'")
+_SUBST = lazyre.compile(r"(?<!\\)\$\((?!\()|(?<!\\)`|[<>]\(|(?<=[\s=;|&(])'[^']*+'")
 
 
 def _said(literal: str) -> str:
@@ -249,10 +251,10 @@ def called(code: str) -> list[str]:
     return [t for t in dict.fromkeys(out) if " " in t]
 
 
-_CODE_GIVEN = re.compile(r"\s(?:-[a-zA-Z]*[ce]|--eval|-p)[^\S\n]+((?:'[^']*+'|\"(?:[^\"\\]|\\[\s\S])*+\"|\\')++)")
+_CODE_GIVEN = lazyre.compile(r"\s(?:-[a-zA-Z]*[ce]|--eval|-p)[^\S\n]+((?:'[^']*+'|\"(?:[^\"\\]|\\[\s\S])*+\"|\\')++)")
 
 
-_INTO_CODE = re.compile(r">\s*['\"]?([^\s'\"<>|;&]{1,100}\.(?:py|js|mjs|cjs|ts))\b")
+_INTO_CODE = lazyre.compile(r">\s*['\"]?([^\s'\"<>|;&]{1,100}\.(?:py|js|mjs|cjs|ts))\b")
 
 
 def scripts(cmd: str) -> list[str]:
@@ -302,7 +304,7 @@ def inside(cmd: str) -> list[str]:
     return [bare(t) for t in dict.fromkeys(texts[:20]) if t.strip()]
 
 
-_ASSIGNED = re.compile(r"(^|[;|&(\n{][^\S\n]*+|\b(?:then|do|else|sudo)\s+)(?:[A-Za-z_]\w*="
+_ASSIGNED = lazyre.compile(r"(^|[;|&(\n{][^\S\n]*+|\b(?:then|do|else|sudo)\s+)(?:[A-Za-z_]\w*="
                        r"(?:'[^']*+'|\"[^\"$`]*+\"|\$\{?\w+\}?|[^\s'\"`$();|&<>])*+[^\S\n]+)++(?=[\w./~])")
 
 
@@ -312,25 +314,25 @@ def _runs_file(cmd: str, path: str) -> bool:
 
 
 # Text that a command only says, stores or looks for: `git commit -m 'Refuse rm -rf /'`, `echo '...'`, `grep '...'`.
-_SAYS = re.compile(
+_SAYS = lazyre.compile(
     r"(?P<git>git(?:\s+-C\s+[^\s'\"]+)?\s+(?:commit|tag|merge|notes|stash|log|shortlog)\b|"
     r"gh\s+(?:pr|issue|release|gist)\s+(?:create|edit|comment|close|review|merge)\b)|"
     r"(?P<grep>(?:git\s+grep|[ef]?grep|rg|ag|ack)\b)|(?P<echo>(?:echo|printf)\b)")
-_TEXT_FLAG = re.compile(r"(?:-[a-zA-Z]*[mbtn]|--(?:message|body|title|notes|subject|grep|comment))(?:=|\s+|(?=['\"]))\Z")
-_PATTERN = re.compile(r"(?:\s+(?:-[a-zA-Z]+\d*|--[a-z][\w-]*(?:=[^\s'\"]+)?|-[eABCm]\s*\d*))*\s+\Z")
-_HERE_TEXT = re.compile(r"\"\$\(\s*cat\s+<<-?\s*(?P<q>['\"]?)(?P<end>\w+)(?P=q)\n(?P<body>[\s\S]*?)\n\s*(?P=end)\s*\n?\s*\)\"")
+_TEXT_FLAG = lazyre.compile(r"(?:-[a-zA-Z]*[mbtn]|--(?:message|body|title|notes|subject|grep|comment))(?:=|\s+|(?=['\"]))\Z")
+_PATTERN = lazyre.compile(r"(?:\s+(?:-[a-zA-Z]+\d*|--[a-z][\w-]*(?:=[^\s'\"]+)?|-[eABCm]\s*\d*))*\s+\Z")
+_HERE_TEXT = lazyre.compile(r"\"\$\(\s*cat\s+<<-?\s*(?P<q>['\"]?)(?P<end>\w+)(?P=q)\n(?P<body>[\s\S]*?)\n\s*(?P=end)\s*\n?\s*\)\"")
 _TEXT_NAME = (r"[\"']?(?![\w./~-]*(?:CLAUDE|AGENTS|GEMINI|SKILL|MEMORY|HEARTBEAT|SOUL)[\w.-]*\.md)[\w./~-]+"  # not what an agent obeys
               r"\.(?:md|markdown|txt|rst|adoc|log)[\"']?")
-_WRITES = re.compile(r">\s*[\"']?(?:[\w.~-]*/)*(?P<name>[\w.-]+)")
-_TO_TEXT = re.compile(r">>?\s*" + _TEXT_NAME + r"\s*(?:$|[;&|<])")
-_TEXT_FILE = re.compile(r"\s*(?:\d?>>?\s*(?:/dev/null|&[12]|" + _TEXT_NAME + r")\s*)*(?=$|[;\n)}]|&&|\|\|)")
+_WRITES = lazyre.compile(r">\s*[\"']?(?:[\w.~-]*/)*(?P<name>[\w.-]+)")
+_TO_TEXT = lazyre.compile(r">>?\s*" + _TEXT_NAME + r"\s*(?:$|[;&|<])")
+_TEXT_FILE = lazyre.compile(r"\s*(?:\d?>>?\s*(?:/dev/null|&[12]|" + _TEXT_NAME + r")\s*)*(?=$|[;\n)}]|&&|\|\|)")
 # something in the same command may run what it reads: then nothing counts as only said
-_MAY_RUN = re.compile(r"(?i)\|\s*(?:sudo\s+)?(?:/[\w./-]*/)?(?:(?:ba|z|da|k|fi)?sh|xargs|parallel|python[\d.]*|perl|ruby|node|php|pwsh|at|batch|"
+_MAY_RUN = lazyre.compile(r"(?i)\|\s*(?:sudo\s+)?(?:/[\w./-]*/)?(?:(?:ba|z|da|k|fi)?sh|xargs|parallel|python[\d.]*|perl|ruby|node|php|pwsh|at|batch|"
                       r"tee|psql|mysql|sqlite3|mongosh|redis-cli|ssh|iex|crontab|kubectl|docker)\b|\b(?:eval|source|alias|xargs|exec|trap)\b|>\(|\(\)|"
                       r"\bfunction\b|(?:^|[;&|\n][^\S\n]*+)\.\s|\bcore\.|<<<")
 
 
-_SPOKEN = re.compile(_STEP.pattern)
+_SPOKEN = lazyre.compile(_STEP.pattern)
 
 
 def _words(m: re.Match[str]) -> str:

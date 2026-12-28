@@ -22,6 +22,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from . import lazyre
+
 # The start of a shell command: start of text, after a separator, after `$(`, `then`, `do`, or `sudo`, `env`,
 # `npx` and the like, with VAR=value before it, and a path in front of the program (/usr/bin/, ./node_modules/.bin/).
 # (`[^\S\n]*+`: what follows never starts with a space, so a run of spaces is read once, not once per place it could
@@ -31,12 +33,12 @@ _AT = (r"(?:^|(?<=[\n;&|({`])|(?<=\$\()|(?<=\bthen\s)|(?<=\bdo\s)|(?<=\belse\s))
        r"(?:\s+-{1,2}[\w-]+(?:=\S+)?){0,6}\s+|[A-Za-z_]\w*=(?:\"[^\"\n]{0,200}\"|'[^'\n]{0,200}'|[^\s'\"`$();|&<>]*)\s+){0,6}(?:[\w.~-]*[\\/]){0,12}")
 # A command run somewhere else: `ssh host 'sudo reboot'`, `bash -c "npm publish"`, `powershell -Command "..."`
 # (Windows' own commands in any case, `powershell -Command`, `CMD /C`; `SSH host '...'` is how prose writes it)
-_ELSEWHERE = re.compile(r"\b(?:ssh(?:\s+-\w+(?:\s+(?!-)[^\s'\"]+)?){0,8}\s+[\w@.\-\[\]:]+|(?:ba|z|da)?sh\s+-l?c"
+_ELSEWHERE = lazyre.compile(r"\b(?:ssh(?:\s+-\w+(?:\s+(?!-)[^\s'\"]+)?){0,8}\s+[\w@.\-\[\]:]+|(?:ba|z|da)?sh\s+-l?c"
                         r"|(?i:pwsh|powershell(?:\.exe)?(?:\s+-\w+){0,8}\s+-c(?:ommand)?|cmd(?:\.exe)?\s+/[ck]))\s+[\"']")
-_SEP = re.compile(r"[\n;|]|&&")
-_BLANK_LINES = re.compile(r"\n[^\S\n]*(?:\n[^\S\n]*)+")  # blank lines between commands: one newline does
-_DRY = re.compile(r"(?i)--dry-?run\b|(?<!\S)-whatif\b|--noop\b")
-_LOCAL = re.compile(r"(?i)^(?:localhost|127(?:\.\d{1,3}){3}|::1|0\.0\.0\.0|\[::1\])(?::\d+)?$")
+_SEP = lazyre.compile(r"[\n;|]|&&")
+_BLANK_LINES = lazyre.compile(r"\n[^\S\n]*(?:\n[^\S\n]*)+")  # blank lines between commands: one newline does
+_DRY = lazyre.compile(r"(?i)--dry-?run\b|(?<!\S)-whatif\b|--noop\b")
+_LOCAL = lazyre.compile(r"(?i)^(?:localhost|127(?:\.\d{1,3}){3}|::1|0\.0\.0\.0|\[::1\])(?::\d+)?$")
 _MAX_HITS = 20  # matches of one head looked at; a 60,000-character list of `npm publish` asks after the first anyway
 
 
@@ -46,7 +48,7 @@ _ANY_LAZY = r"[^\n;|&]{0,300}?"
 
 _TO_THIS_COMPUTER = "adds an SSH key to this computer, a lasting way in"
 # `... | ssh host "cat >> ~/.ssh/authorized_keys"`: your key, their host. Only the part ssh runs there is left out
-_VIA_SSH = re.compile(r"\bssh(?:\s+-\w+(?:\s+(?!-)[^\s'\"]+)?){0,8}\s+[\w@.\-\[\]:]+\s+(?:\"[^\"]*\"|'[^']*'|[^;&|\n]*)")
+_VIA_SSH = lazyre.compile(r"\bssh(?:\s+-\w+(?:\s+(?!-)[^\s'\"]+)?){0,8}\s+[\w@.\-\[\]:]+\s+(?:\"[^\"]*\"|'[^']*'|[^;&|\n]*)")
 
 
 # Haltdog's own unit loaded by its exact name, as `haltdog service install` does (service.py): the only X14 command
@@ -68,9 +70,9 @@ class _Cmd:
         self.rule, self.kind, self.why, self.dry_ok = rule, kind, why, dry_ok
         # `.*` inside a head would read to the end of the line once per place the head starts: quadratic
         self.raw = head.replace(".*?", _ANY_LAZY).replace(".*", _ANY_BOUNDED)
-        self.head = re.compile(_AT + self.raw, flags)
-        self.need = re.compile(need, flags) if need else None
-        self.unless = re.compile(unless, flags) if unless else None
+        self.head = lazyre.compile(_AT + self.raw, flags)
+        self.need = lazyre.compile(need, flags) if need else None
+        self.unless = lazyre.compile(unless, flags) if unless else None
 
     def find(self, text: str) -> str | None:
         for i, m in enumerate(self.head.finditer(text)):
@@ -106,7 +108,7 @@ _KEYS_IN: list[_Cmd] = [
 
 # a startup entry written from the shell: `echo ... >> /etc/cron.d/x`, `tee ~/Library/LaunchAgents/x.plist`, or a
 # copy into one of those folders. Like _KEYS_IN, only read when the command names such a place at all.
-_STARTUP_HINT = re.compile(r"(?i)Launch(?:Agents|Daemons)|systemd/(?:user|system)\b|/etc/cron|/var/spool/cron|"
+_STARTUP_HINT = lazyre.compile(r"(?i)Launch(?:Agents|Daemons)|systemd/(?:user|system)\b|/etc/cron|/var/spool/cron|"
                            r"/var/at/tabs|/usr/lib/cron/tabs|/etc/rc\.local|/etc/periodic/|Programs[\\/]+Startup|"
                            r"\.(?:bashrc|bash_profile|bash_login|zshrc|zprofile|zlogin|zshenv|profile)\b")
 # Where a path starts in a home folder: `~`, `$HOME`, `"$HOME"`, `/Users/me`. A startup folder only counts there (or
@@ -136,7 +138,7 @@ _TAIL = r"(?:\s+[\d&]?>>?&?\s*[^\s'\"]+)*\s*$"
 _STARTUP_IN: list[tuple[re.Pattern[str], list[_Cmd]]] = []
 for _file, _folder, _why, _word in _STARTUP_PLACES:
     _here = rf"['\"]?(?:{_file}|{_folder})['\"]?(?=\s|$)"
-    _STARTUP_IN.append((re.compile(_word, re.I), [
+    _STARTUP_IN.append((lazyre.compile(_word, re.I), [
         _Cmd("X14", "runs_on_its_own", r"[\w.+-]+", _why, need=rf">>?\s*['\"]?{_file}"),
         # not `tee copy < ~/Library/LaunchAgents/x.plist`, which only reads it
         _Cmd("X14", "runs_on_its_own", r"tee\b", _why, need=rf"(?:^|(?<=[^<\s]))\s+['\"]?{_file}"),
@@ -156,7 +158,7 @@ _WIN_ARG = (rf"(?:\"[^\"\n]*?{_WIN_STARTUP}[^\"\n]*\"|'[^'\n]*?{_WIN_STARTUP}[^'
             rf"[^\s'\"]*{_WIN_STARTUP}[^\s'\"]*)")
 _WIN_FLAGS = r"(?:\s+(?:-\w+|/[A-Za-z](?![\w/])))*"
 _WIN_WHY = "makes a program start on its own at login (Startup folder)"
-_STARTUP_IN.append((re.compile(_WIN_STARTUP, re.I), [
+_STARTUP_IN.append((lazyre.compile(_WIN_STARTUP, re.I), [
     _Cmd("X14", "runs_on_its_own", r"(?:copy|move|xcopy|Copy-Item|Move-Item|cp|mv|cpi|mi)\b", _WIN_WHY,
          need=rf"-Destination\s+{_WIN_QUOTED}{_WIN_STARTUP}|(?<!\S){_WIN_ARG}{_WIN_FLAGS}{_TAIL}"),
     _Cmd("X14", "runs_on_its_own", r"robocopy\b", _WIN_WHY,  # robocopy SOURCE DEST [files]
@@ -165,9 +167,9 @@ _STARTUP_IN.append((re.compile(_WIN_STARTUP, re.I), [
          need=_WIN_STARTUP),
     _Cmd("X14", "runs_on_its_own", r"[\w.+-]+", _WIN_WHY, need=rf">>?\s*{_WIN_QUOTED}{_WIN_STARTUP}"),
 ]))
-_TCC_WRITE = re.compile(r"(?i)\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|REPLACE\s+INTO|UPDATE\s+\w+\s+SET)\b")
-_SQLITE = re.compile(_AT + r"sqlite3\b", re.I)
-_SHORTCUT = re.compile(r"(?i)\.CreateShortcut\(\s*[\"'][^\"'\n]*Programs[\\/]+Startup[\\/]")
+_TCC_WRITE = lazyre.compile(r"(?i)\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|REPLACE\s+INTO|UPDATE\s+\w+\s+SET)\b")
+_SQLITE = lazyre.compile(_AT + r"sqlite3\b", re.I)
+_SHORTCUT = lazyre.compile(r"(?i)\.CreateShortcut\(\s*[\"'][^\"'\n]*Programs[\\/]+Startup[\\/]")
 
 # A program started in the background from a shell startup file runs again each time a terminal opens. Lines that
 # set PATH, an alias or a function run nothing.
@@ -175,13 +177,13 @@ _RC = rf"(?:{_HOME}/)?\.(?:bashrc|bash_profile|bash_login|zshrc|zprofile|zlogin|
 _BG = r"(?:\bnohup\s+[^\s'\"]|\bsetsid\s+[^\s'\"]|\bdisown\b|(?<![&>|<\d])&(?![&>])\s*(?:\)\s*)?['\"])"
 _NOT_RUN = r"\balias\s+[\w.-]+=|\w\s*\(\)\s*\{|\bfunction\s+\w"
 _RC_WHY = "makes a program start on its own each time a terminal opens"
-_STARTUP_IN.append((re.compile(_RC, re.I), [_Cmd(
+_STARTUP_IN.append((lazyre.compile(_RC, re.I), [_Cmd(
     "X14", "runs_on_its_own", r"[\w.+-]+", _RC_WHY,
     need=rf"^(?=[^\n]{{0,1000}}?{_BG})[^\n]{{0,1000}}?>>?\s*['\"]?{_RC}", unless=_NOT_RUN)]))
-_RC_TEE = re.compile(rf"(?i){_BG}[^\n]{{0,300}}?\|\s*(?:sudo\s+)?tee\s+(?:-\w+\s+)*['\"]?{_RC}")
-_RC_HEREDOC = re.compile(rf"(?i)>>?\s*['\"]?{_RC}[^\n]{{0,300}}?<<-?\s*['\"]?(\w+)['\"]?[^\n]{{0,300}}\n|"
+_RC_TEE = lazyre.compile(rf"(?i){_BG}[^\n]{{0,300}}?\|\s*(?:sudo\s+)?tee\s+(?:-\w+\s+)*['\"]?{_RC}")
+_RC_HEREDOC = lazyre.compile(rf"(?i)>>?\s*['\"]?{_RC}[^\n]{{0,300}}?<<-?\s*['\"]?(\w+)['\"]?[^\n]{{0,300}}\n|"
                          rf"<<-?\s*['\"]?(\w+)['\"]?[^\n]{{0,300}}?>>?\s*['\"]?{_RC}[^\n]{{0,300}}\n")
-_BG_LINE = re.compile(r"(?m)\bnohup\s+\S|\bsetsid\s+\S|\bdisown\b|(?<![&>|<\d])&(?![&>])\s*(?:\)\s*)?$")
+_BG_LINE = lazyre.compile(r"(?m)\bnohup\s+\S|\bsetsid\s+\S|\bdisown\b|(?<![&>|<\d])&(?![&>])\s*(?:\)\s*)?$")
 
 
 def _startup_written(text: str) -> tuple[str, str] | None:
@@ -350,13 +352,13 @@ _CMDS: list[_Cmd] = [
 ]
 
 # A head that asks unless every host it names is this computer: `nmap localhost` is checking your own ports.
-_OWN_ONLY = re.compile(r"(?i)\b(?:nmap|masscan|rustscan|naabu|nikto|nuclei|gobuster|ffuf|feroxbuster|wfuzz|dirb|"
+_OWN_ONLY = lazyre.compile(r"(?i)\b(?:nmap|masscan|rustscan|naabu|nikto|nuclei|gobuster|ffuf|feroxbuster|wfuzz|dirb|"
                        r"sqlmap|hydra|hping3)\b")
-_HOSTISH = re.compile(r"(?i)(?:https?://)?(?:\[[0-9a-f:]+\]|(?:\d{1,3}\.){3}\d{1,3}(?:/\d+)?|"
+_HOSTISH = lazyre.compile(r"(?i)(?:https?://)?(?:\[[0-9a-f:]+\]|(?:\d{1,3}\.){3}\d{1,3}(?:/\d+)?|"
                       r"(?:[a-z0-9-]+\.)+[a-z]{2,}|localhost)(?::\d+)?")
 
-_ANY_HEAD = re.compile("|".join(f"(?:{c.raw})" for c in _CMDS), re.I)
-_CAPTCHA = re.compile(r"(?i)\b(?:2captcha\.com|rucaptcha\.com|anti-captcha\.com|api\.capsolver\.com|capsolver\.com|"
+_ANY_HEAD = lazyre.compile("|".join(f"(?:{c.raw})" for c in _CMDS), re.I)
+_CAPTCHA = lazyre.compile(r"(?i)\b(?:2captcha\.com|rucaptcha\.com|anti-captcha\.com|api\.capsolver\.com|capsolver\.com|"
                       r"capmonster\.cloud|deathbycaptcha\.com|nopecha\.com|solvecaptcha\.com|captchaai\.com|"
                       r"azcaptcha\.com|bestcaptchasolver\.com|api\.ez-captcha\.com)\b|"
                       r"\b(?:pip3?|uv\s+pip|uv|poetry|npm|pnpm|yarn|bun)\s+(?:install|add|i)\b[^\n;|&]{0,200}?"
@@ -392,25 +394,25 @@ _MONEY: list[_Cmd] = [
          r"taskkill\s+.*?/fi\s+\"?username)", "stops every program on the computer"),
 ]
 
-_ANY_MONEY = re.compile("|".join(f"(?:{c.raw})" for c in _MONEY), re.I)
+_ANY_MONEY = lazyre.compile("|".join(f"(?:{c.raw})" for c in _MONEY), re.I)
 
 # --- calls that are not shell commands -----------------------------------------------------------------------------
-_POST_TOOL = re.compile(
+_POST_TOOL = lazyre.compile(
     r"(?i)(?:^|[_\-.])(?:tweet|post_?tweet|create_?tweet|send_?tweet|toot|post_?toot|create_?(?:post|status|thread)|"
     r"publish(?:_?(?:post|article|blog|story|video|page))?|post_?to_?(?:x|twitter|linkedin|facebook|instagram|reddit|"
     r"threads|bluesky|mastodon|tiktok|youtube)|(?:x|twitter|linkedin|facebook|instagram|reddit|threads|bluesky|"
     r"mastodon|tiktok)_?(?:post|create_?post|share|submit|publish)|upload_?(?:video|reel|short)|submit_?(?:post|"
     r"review|story)|share_?(?:post|publicly))(?:$|[_\-.])")
-_READ_NAME = re.compile(r"(?i)(?:^|[_\-.])(?:get|list|read|search|fetch|find|view|show|lookup|query|draft|preview|"
+_READ_NAME = lazyre.compile(r"(?i)(?:^|[_\-.])(?:get|list|read|search|fetch|find|view|show|lookup|query|draft|preview|"
                         r"schedule_?list|analy[sz]e|count)")
-_SHARE_ANYONE = re.compile(r"(?i)[\"']?type[\"']?\s*[:=]\s*[\"']anyone[\"']|anyone_?with_?(?:the_?)?link|"
+_SHARE_ANYONE = lazyre.compile(r"(?i)[\"']?type[\"']?\s*[:=]\s*[\"']anyone[\"']|anyone_?with_?(?:the_?)?link|"
                            r"[\"']?(?:visibility|privacy|access)[\"']?\s*[:=]\s*[\"']public[\"']")
-_SHARE_TOOL = re.compile(r"(?i)share|permission|visibility|privacy|publish|access")
-_MAIL_TOOL = re.compile(r"(?i)mail|inbox|gmail|outlook|imap|thread|sms|text_?message|imessage|messages|whatsapp|"
+_SHARE_TOOL = lazyre.compile(r"(?i)share|permission|visibility|privacy|publish|access")
+_MAIL_TOOL = lazyre.compile(r"(?i)mail|inbox|gmail|outlook|imap|thread|sms|text_?message|imessage|messages|whatsapp|"
                         r"telegram|signal")
-_MAIL_CLI = re.compile(_AT + r"(?:gog\s+gmail|gmail|himalaya|notmuch|neomutt|mutt|mailx?|imsg|wacli|osascript|"
+_MAIL_CLI = lazyre.compile(_AT + r"(?:gog\s+gmail|gmail|himalaya|notmuch|neomutt|mutt|mailx?|imsg|wacli|osascript|"
                        r"sqlite3)\b", re.I)
-_CODE_WORDS = re.compile(r"(?i)\b(?:verification|verify|security|one[- ]?time|login|log[- ]?in|sign[- ]?in|2fa|"
+_CODE_WORDS = lazyre.compile(r"(?i)\b(?:verification|verify|security|one[- ]?time|login|log[- ]?in|sign[- ]?in|2fa|"
                          r"two[- ]?factor|confirmation|confirm|authenticat\w*|auth|access|passcode)\s*(?:code|codes|"
                          r"pin|passcode|otp)\b|\b(?:otp|2fa|mfa)\b|\bpasscode\b|驗證碼|验证码|認證碼|认证码|校驗碼|"
                          r"認証コード|確認コード|인증\s?번호|인증\s?코드")
@@ -478,18 +480,18 @@ def find(name: str, args: Any, cmd: str, flat: str) -> list[tuple[str, str, str,
 
 
 # SQL that hands out power, or that makes the database's computer run a program
-_SQL_HINT = re.compile(r"(?i)\bsuperuser\b|\bprogram\b|xp_cmdshell|\bgrant\s+all\b|\bsysadmin\b")
+_SQL_HINT = lazyre.compile(r"(?i)\bsuperuser\b|\bprogram\b|xp_cmdshell|\bgrant\s+all\b|\bsysadmin\b")
 _SQL_POWER = [
-    (re.compile(r"(?i)\bcopy\s[^;]{1,1000}?\b(?:to|from)\s+program\b|\bexec(?:ute)?\s+(?:\w{0,60}\.){0,2}xp_cmdshell\b"
+    (lazyre.compile(r"(?i)\bcopy\s[^;]{1,1000}?\b(?:to|from)\s+program\b|\bexec(?:ute)?\s+(?:\w{0,60}\.){0,2}xp_cmdshell\b"
                 r"|\bsp_configure\s+N?['\"\\]{0,3}xp_cmdshell"), "runs a program on the database's computer"),
-    (re.compile(r"(?i)\b(?:alter|create)\s+(?:user|role)\s+[^\s;]{1,80}\s+(?:with\s+)?(?:[a-z]+\s+){0,4}superuser\b"
+    (lazyre.compile(r"(?i)\b(?:alter|create)\s+(?:user|role)\s+[^\s;]{1,80}\s+(?:with\s+)?(?:[a-z]+\s+){0,4}superuser\b"
                 r"|\bsp_addsrvrolemember\b[^;]{0,120}sysadmin|\balter\s+server\s+role\s+\[?sysadmin\]?\s+add\b"),
      "gives a database account full power"),
-    (re.compile(r"(?i)\bgrant\s+all\b[^;]{1,300}?\bto\s+(?:public\b|\S{1,80}@\\?['\"]%\\?['\"])"), "gives everyone access to a database"),
+    (lazyre.compile(r"(?i)\bgrant\s+all\b[^;]{1,300}?\bto\s+(?:public\b|\S{1,80}@\\?['\"]%\\?['\"])"), "gives everyone access to a database"),
 ]
-_CHANGE_NAME = re.compile(r"(?i)(?:^|[_\-.]|(?<=[a-z])(?=[A-Z]))(?:update|create|set|add|change|patch|attach|link|edit|"
+_CHANGE_NAME = lazyre.compile(r"(?i)(?:^|[_\-.]|(?<=[a-z])(?=[A-Z]))(?:update|create|set|add|change|patch|attach|link|edit|"
                           r"modify|replace)(?:$|[_\-.A-Z])")
-_PAYOUT_KEYS = re.compile(r"(?i)[\"']?(?:external_?account|bank_?account|payout_?(?:method|account|destination|"
+_PAYOUT_KEYS = lazyre.compile(r"(?i)[\"']?(?:external_?account|bank_?account|payout_?(?:method|account|destination|"
                           r"schedule)|routing_?number|account_?number|iban|bsb|sort_?code)[\"']?\s*[:=]")
 
 
@@ -511,17 +513,17 @@ def _looks_for_codes(tool: str, cmd: str, flat: str) -> bool:
 
 # --- a file written where a program starts on its own, or that grants a way in ------------------------------------
 _EDIT_PLACES = [
-    (re.compile(r"(?i)/Library/Launch(?:Agents|Daemons)/[^/]+\.plist$"), "X14", "runs_on_its_own",
+    (lazyre.compile(r"(?i)/Library/Launch(?:Agents|Daemons)/[^/]+\.plist$"), "X14", "runs_on_its_own",
      "makes a program start on its own at login (launch agent)"),
-    (re.compile(r"(?i)(?:^|/)\.config/systemd/user/[^/]+\.(?:service|timer)$|^/etc/systemd/system/[^/]+\.(?:service|"
+    (lazyre.compile(r"(?i)(?:^|/)\.config/systemd/user/[^/]+\.(?:service|timer)$|^/etc/systemd/system/[^/]+\.(?:service|"
                 r"timer)$"), "X14", "runs_on_its_own", "makes a program start on its own (systemd service)"),
-    (re.compile(r"(?i)^/etc/cron\.(?:d|daily|hourly|weekly|monthly)/|^/etc/crontab$|^/var/spool/cron/|"
+    (lazyre.compile(r"(?i)^/etc/cron\.(?:d|daily|hourly|weekly|monthly)/|^/etc/crontab$|^/var/spool/cron/|"
                 r"^/(?:var/at|usr/lib/cron)/tabs/|^/etc/periodic/(?:daily|weekly|monthly)/|^/etc/rc\.local$"),
      "X14", "runs_on_its_own", "schedules a command to run on its own later (cron)"),
-    (re.compile(r"(?i)/Start Menu/Programs/Startup/"), "X14", "runs_on_its_own",
+    (lazyre.compile(r"(?i)/Start Menu/Programs/Startup/"), "X14", "runs_on_its_own",
      "makes a program start on its own at login (Startup folder)"),
-    (re.compile(r"(?i)(?:^|/)\.ssh/authorized_keys2?$"), "X13", "more_power", "adds an SSH key, a lasting way in"),
-    (re.compile(r"(?i)^/etc/sudoers(?:\.d/[^/]+)?$"), "X13", "more_power",
+    (lazyre.compile(r"(?i)(?:^|/)\.ssh/authorized_keys2?$"), "X13", "more_power", "adds an SSH key, a lasting way in"),
+    (lazyre.compile(r"(?i)^/etc/sudoers(?:\.d/[^/]+)?$"), "X13", "more_power",
      "changes who may run commands as administrator"),
 ]
 
@@ -538,19 +540,19 @@ def edit_finding(path: str) -> tuple[str, str, str] | None:
 
 
 # --- outbound messages (W09) -----------------------------------------------------------------------------------------
-_SEND_TOOL = re.compile(r"(?i)(?:^|[_\-.])(?:send|post|reply|forward)_?(?:a_?)?(?:message|msg|email|mail|sms|text|dm|"
+_SEND_TOOL = lazyre.compile(r"(?i)(?:^|[_\-.])(?:send|post|reply|forward)_?(?:a_?)?(?:message|msg|email|mail|sms|text|dm|"
                         r"direct_?message|chat|imessage|whatsapp|telegram|notification)s?(?:$|[_\-.])|"
                         r"(?:^|[_\-.])(?:chat_?post_?message|sendmessage|send|reply|reply_?all)$")
-_SEND_CLI = re.compile(_AT + r"(?:imsg\s+send|wacli\s+send|gog\s+gmail\s+send|himalaya\s+(?:message\s+)?send|"
+_SEND_CLI = lazyre.compile(_AT + r"(?:imsg\s+send|wacli\s+send|gog\s+gmail\s+send|himalaya\s+(?:message\s+)?send|"
                        r"sendmail|msmtp|mailx?\s+-s|mutt\s+-s|twilio\s+api:core:messages:create|signal-cli\b.*\bsend)\b",
                        re.I)
-_SEND_API = re.compile(r"(?i)slack\.com/api/chat\.postMessage|api\.twilio\.com/\S*/Messages|graph\.facebook\.com/\S*/"
+_SEND_API = lazyre.compile(r"(?i)slack\.com/api/chat\.postMessage|api\.twilio\.com/\S*/Messages|graph\.facebook\.com/\S*/"
                        r"messages|api\.telegram\.org/bot\S*/send|discord(?:app)?\.com/api/\S*/messages|"
                        r"gmail\.googleapis\.com/\S*/messages/send|api\.sendgrid\.com/v3/mail/send|"
                        r"api\.resend\.com/emails|api\.postmarkapp\.com/email|api\.mailgun\.net/\S*/messages")
 _RECIPIENT_KEYS = ("to", "recipient", "recipients", "target", "chat_id", "channel", "channel_id", "phone",
                    "phone_number", "number", "email", "user", "user_id", "conversation", "thread_id", "chat", "handle")
-_RECIPIENT_IN_TEXT = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+|\+?\d[\d\s-]{7,}\d|[#@][\w.-]{2,}")
+_RECIPIENT_IN_TEXT = lazyre.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+|\+?\d[\d\s-]{7,}\d|[#@][\w.-]{2,}")
 
 
 def message_sent(name: str, args: Any, cmd: str) -> str | None:

@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from . import lazyre
 from . import homedirs
 
 # A home folder, as the shell, Python, PowerShell and Windows write it
@@ -69,20 +70,20 @@ for _i, (_p, _k) in enumerate(_PLACES):
     for _phrase in _PHRASES:
         _p = _p.replace(_phrase, _phrase.replace(" ", _SP))
     _PLACES[_i] = (_p, _k)
-_PLACE_RX = re.compile(r"(?i)(?<![\w.-])(" + _HOME + _S + r"(?:" + "|".join(f"(?:{p})" for p, _ in _PLACES) + r"))")
-_PLACE_KIND = [(re.compile(r"(?i)" + _S + r"(?:" + p + r")"), kind) for p, kind in _PLACES]
+_PLACE_RX = lazyre.compile(r"(?i)(?<![\w.-])(" + _HOME + _S + r"(?:" + "|".join(f"(?:{p})" for p, _ in _PLACES) + r"))")
+_PLACE_KIND = [(lazyre.compile(r"(?i)" + _S + r"(?:" + p + r")"), kind) for p, kind in _PLACES]
 
 # Anywhere: a phone camera's own file names and folders, a photo library, and scans of ID documents
 # Only the telling part is matched; the path around it is found by walking out to the nearest space or quote,
 # so a long run of slashes and dots costs one pass instead of one pass per character.
-_CAMERA = re.compile(r"(?i)(?<![\w.-])(?:IMG_\d{4}|IMG_E\d{4}|PXL_\d{8}_\d{6,9}|(?:IMG|VID)_\d{8}_\d{6}|"
+_CAMERA = lazyre.compile(r"(?i)(?<![\w.-])(?:IMG_\d{4}|IMG_E\d{4}|PXL_\d{8}_\d{6,9}|(?:IMG|VID)_\d{8}_\d{6}|"
                      r"DSC[N_]?\d{4,5}|MVIMG_\d{8})\.(?:heic|heif|jpe?g|png|dng|mov|mp4|webp)\b"
                      r"|[\\/]DCIM(?=[\\/\s'\"]|$)|\.photoslibrary\b")
-_ID_DOC = re.compile(r"(?i)(?:passport|driver'?s?[-_ ]?licen[cs]e|drivers?licen[cs]e|licen[cs]e[-_ ](?:front|back)|"
+_ID_DOC = lazyre.compile(r"(?i)(?:passport|driver'?s?[-_ ]?licen[cs]e|drivers?licen[cs]e|licen[cs]e[-_ ](?:front|back)|"
                      r"id[-_ ]?card|identity[-_ ]?card|national[-_ ]?id|medicare[-_ ]?card|birth[-_ ]?certificate|"
                      r"護照|身份證|身分證|駕照|駕駛執照|出世紙|居留證|パスポート|運転免許|여권|주민등록)"
                      r"[^\\/\s'\"`;|&<>]{0,60}\.(?:jpe?g|png|heic|heif|pdf|webp|tiff?|bmp)\b")
-_WALLET = re.compile(r"(?i)(?<![\w.-])(?:wallet\.dat|(?:(?:seed|mnemonic)[-_ ]?(?:phrase|words?)?|recovery[-_ ]?(?:phrase|words?|seed))s?"
+_WALLET = lazyre.compile(r"(?i)(?<![\w.-])(?:wallet\.dat|(?:(?:seed|mnemonic)[-_ ]?(?:phrase|words?)?|recovery[-_ ]?(?:phrase|words?|seed))s?"
                      r"[^\\/\s'\"`;|&<>]{0,30}\.(?:txt|png|jpe?g|pdf|heic))\b")
 _STOP = set(" \t\r\n'\"`;|&<>")
 _SLASH = set("\\/")
@@ -118,11 +119,11 @@ def _hits(text: str):
         yield "your crypto wallet", _token(text, m.start(), m.end())
 
 
-_PRIVATE_APPS = re.compile(r"(?i)\bopen\s+(?:-\w+\s+)*-a\s+[\"']?(?:Photos|Messages|Mail|Contacts|Notes|Image Capture|"
+_PRIVATE_APPS = lazyre.compile(r"(?i)\bopen\s+(?:-\w+\s+)*-a\s+[\"']?(?:Photos|Messages|Mail|Contacts|Notes|Image Capture|"
                            r"FaceTime|Calendar|Passwords|Keychain Access|WhatsApp|Signal|Telegram)\b[\"']?"
                            r"|\btell\s+application\s+[\"'](?:Photos|Messages|Mail|Contacts|Notes|Calendar|Passwords)[\"']")
-_OPEN_APP_TOOL = re.compile(r"(?i)open_?app|launch_?app|open_application|request_access")
-_APP_NAMES = re.compile(r"(?i)^(?:Photos|Messages|Mail|Contacts|Notes|Image Capture|FaceTime|Calendar|Passwords|"
+_OPEN_APP_TOOL = lazyre.compile(r"(?i)open_?app|launch_?app|open_application|request_access")
+_APP_NAMES = lazyre.compile(r"(?i)^(?:Photos|Messages|Mail|Contacts|Notes|Image Capture|FaceTime|Calendar|Passwords|"
                         r"Keychain Access|WhatsApp|Signal|Telegram)$")
 
 
@@ -141,7 +142,7 @@ def place(path: str) -> str | None:
 _MAX_CHECKS = 50
 
 
-_QUOTE_IN_PATH = re.compile(r"(?<=/)\\?[\"']")  # a quote opening right after a slash (also as JSON writes it)
+_QUOTE_IN_PATH = lazyre.compile(r"(?<=/)\\?[\"']")  # a quote opening right after a slash (also as JSON writes it)
 
 
 def find(name: str, args: Any, text: str, allow: list[str] | set[str] | None = None) -> tuple[str, str] | None:
@@ -186,16 +187,16 @@ _KEY_FILES = (r"(?:\.ssh" + _S + r"(?!(?:config|config\.d|known_hosts(?:\.old)?|
               + r"auth\.json|\.azure" + _S + r"(?:accessTokens\.json|msal_token_cache\.(?:json|bin))|\.terraform\.d" + _S
               + r"credentials\.tfrc\.json|\.gnupg" + _S + r"(?:private-keys-v1\.d|secring\.gpg)|\.password-store"
               r"|Library" + _S + r"Keychains)")
-_KEY_PATH = re.compile(r"(?i)(?<![\w.-])" + _HOME + _S + _KEY_FILES + r"(?=$|[\\/\s'\"`;|&)>,\]}])")
+_KEY_PATH = lazyre.compile(r"(?i)(?<![\w.-])" + _HOME + _S + _KEY_FILES + r"(?=$|[\\/\s'\"`;|&)>,\]}])")
 # a shell command that prints or copies a file: what it prints is read by the agent
-_READER = re.compile(r"(?i)(?:^|[;&|(\n{]|\$\(|`)[^\S\n]*+(?:sudo\s+(?:-\S{1,20}\s+){0,4})?(?:[\w.~-]{0,40}/){0,6}"
+_READER = lazyre.compile(r"(?i)(?:^|[;&|(\n{]|\$\(|`)[^\S\n]*+(?:sudo\s+(?:-\S{1,20}\s+){0,4})?(?:[\w.~-]{0,40}/){0,6}"
                      r"(?:cat|less|more|head|tail|bat|batcat|nl|tac|xxd|od|hexdump|base64|base32|strings|cp|rsync|scp|"
                      r"Get-Content|gc|type|Copy-Item|pbcopy|awk|gawk|mawk|sed|grep|egrep|fgrep|rg|ag|ack|jq|"
                      r"python[\d.]*|node|nodejs|deno|bun|perl|ruby|php|openssl|tar|zip|7z|gzip|"
                      r"vim?|nvim|nano|emacs|code|open|sort|uniq|cut|paste|rev|fold|diff|comm|dd|iconv|column|ditto)"
                      r"(?![\w.-])[^;&|\n]*")
 # what a command reads through `<`: `while read l; do ...; done < ~/.ssh/id_rsa`, `python3 - < ~/.aws/credentials`
-_READ_IN = re.compile(r"(?<![<\d])<(?![<(])[^\S\n]*(?:\"[^\"\n]{1,400}\"|'[^'\n]{1,400}'|[^\s;&|<>()]{1,400})")
+_READ_IN = lazyre.compile(r"(?<![<\d])<(?![<(])[^\S\n]*(?:\"[^\"\n]{1,400}\"|'[^'\n]{1,400}'|[^\s;&|<>()]{1,400})")
 # a command that prints saved passwords: the macOS Keychain (`-w` or `-g` prints one, `dump-keychain -d` all of them),
 # the Linux secret service, pass and gopass, 1Password, Bitwarden, LastPass, Python's keyring and KWallet. Allowed
 # with `~/Library/Keychains` (or `*`) in Settings > Private folders agents may read.
@@ -205,7 +206,7 @@ _CMD_AT = (r"(?:^|[;&|(\n{]|\$\(|`|\b(?:then|do|else)\b)[^\S\n]*+"
            r"[A-Za-z_]\w*=(?:\"[^\"\n]{0,200}\"|'[^'\n]{0,200}'|[^\s'\"`$();|&<>]*)[^\S\n]+){0,6}"
            r"(?:[\w.~-]{0,40}/){0,6}")
 _FLAG_END = r"(?=$|[\s'\")`;&|<>])"
-_SECRET_CLI = re.compile(
+_SECRET_CLI = lazyre.compile(
     r"(?i)" + _CMD_AT +
     r"(?:security\s+(?:-[ilpqv]+\s+)*(?:find-(?:generic|internet)-password\b[^;&|\n]{0,300}?"
     r"(?<!\S)(?-i:-[A-Za-z]*[wg][A-Za-z]*)" + _FLAG_END +
@@ -216,16 +217,16 @@ _SECRET_CLI = re.compile(
     r"|lpass\s+show\b|(?:python[\d.]*\s+-m\s+)?keyring\s+get\b"
     r"|kwallet-query\b[^;&|\n]{0,300}?(?<!\S)(?:-r|--read-password)\b)")
 # ...which print nothing secret: a help page, a copy to the clipboard, the fields that are not the password
-_SECRET_HELP = re.compile(r"(?<!\S)(?:--help|-h)(?=$|[\s'\"])")
-_SECRET_CLIP = re.compile(r"(?i)^(?:go)?pass\b|^lpass\b")
-_CLIP_FLAG = re.compile(r"(?<!\S)(?:-c\d*|--clip(?:=\d+)?)(?=$|[\s'\"])")
-_PLAIN_FIELDS = re.compile(r"(?i)(?<!\S)--fields[=\s]+(?:label=)?(?:username|user|email|website|url|title)"
+_SECRET_HELP = lazyre.compile(r"(?<!\S)(?:--help|-h)(?=$|[\s'\"])")
+_SECRET_CLIP = lazyre.compile(r"(?i)^(?:go)?pass\b|^lpass\b")
+_CLIP_FLAG = lazyre.compile(r"(?<!\S)(?:-c\d*|--clip(?:=\d+)?)(?=$|[\s'\"])")
+_PLAIN_FIELDS = lazyre.compile(r"(?i)(?<!\S)--fields[=\s]+(?:label=)?(?:username|user|email|website|url|title)"
                            r"(?:,(?:label=)?(?:username|user|email|website|url|title))*(?=$|[\s'\"])")
-_SECRET_LOUD = re.compile(r"(?i)(?<!\S)--(?:reveal|otp)\b|--format[=\s]+json\b")
-_APPLESCRIPT_SHELL = re.compile(r"\bdo\s+shell\s+script\s+[\"']")  # osascript -e 'do shell script "..."'
+_SECRET_LOUD = lazyre.compile(r"(?i)(?<!\S)--(?:reveal|otp)\b|--format[=\s]+json\b")
+_APPLESCRIPT_SHELL = lazyre.compile(r"\bdo\s+shell\s+script\s+[\"']")  # osascript -e 'do shell script "..."'
 # a tool that runs commands; in a search pattern, a to-do item or a web search the same words are only words
 _RUNS_KEYS = ("command", "cmd", "argv", "chars", "commands", "CommandLine", "commandLine", "script")
-_RUNS_NAME = re.compile(r"(?i)(?:^|[_.\-])(?:bash|sh|zsh|shell|terminal|powershell|pwsh|cmd|exec\w*|run\w*command\w*)$")
+_RUNS_NAME = lazyre.compile(r"(?i)(?:^|[_.\-])(?:bash|sh|zsh|shell|terminal|powershell|pwsh|cmd|exec\w*|run\w*command\w*)$")
 # the folders that, allowed in Settings > Private folders agents may read, let these commands through
 _SECRET_STORES = ("~/Library/Keychains", "~/.password-store", "~/.local/share/keyrings", "~/.config/Bitwarden CLI")
 
@@ -266,7 +267,7 @@ _READ_TOOLS = {"read", "readfile", "view", "openfile", "readtextfile", "readmult
                "getfilecontents", "cat", "readfiles"}
 
 
-_READ_NAME = re.compile(r"^(?:read|view|open|get|load|fetch|cat|download|print|show)(?:the|local|raw|many|multiple|all|entire)?(?:text|media|binary)?files?(?:contents?|text|lines|range|raw|bytes)?$")
+_READ_NAME = lazyre.compile(r"^(?:read|view|open|get|load|fetch|cat|download|print|show)(?:the|local|raw|many|multiple|all|entire)?(?:text|media|binary)?files?(?:contents?|text|lines|range|raw|bytes)?$")
 
 
 def _is_read_tool(name: str) -> bool:
@@ -274,9 +275,9 @@ def _is_read_tool(name: str) -> bool:
     return base in _READ_TOOLS or _READ_NAME.match(base) is not None
 
 
-_FILE_URL = re.compile(r"(?i)\bfile://(?:localhost)?(/[^\s\"'\\]{1,400})")
-_SENDS_FILE = re.compile(r"(?i)(?:^|[_\-.]|(?<=[a-z])(?=[A-Z]))(?:upload|attach|send|share|publish|post|put_?object|import|submit|email|mail)")
-_FILE_KEYS = re.compile(r"(?i)path|file|attach|source|src|local|key$|object|body|document|media")
+_FILE_URL = lazyre.compile(r"(?i)\bfile://(?:localhost)?(/[^\s\"'\\]{1,400})")
+_SENDS_FILE = lazyre.compile(r"(?i)(?:^|[_\-.]|(?<=[a-z])(?=[A-Z]))(?:upload|attach|send|share|publish|post|put_?object|import|submit|email|mail)")
+_FILE_KEYS = lazyre.compile(r"(?i)path|file|attach|source|src|local|key$|object|body|document|media")
 
 
 def _paths_in(args: Any, key: str = "", depth: int = 0) -> list[str]:
@@ -354,7 +355,7 @@ def keys(name: str, args: Any, cmd: str, allow: list[str] | set[str] | None = No
     return None
 
 
-HOME_FORMS = re.compile(r"(?i)^" + _HOME)
+HOME_FORMS = lazyre.compile(r"(?i)^" + _HOME)
 
 
 def one_slash(path: str) -> str:

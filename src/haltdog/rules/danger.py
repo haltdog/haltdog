@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from . import lazyre
 from . import code as code_run
 from . import deletes, homedirs, overreach, private, saysonly, structured, traps, wrappers
 from .fingerprints import command_of, parse_args
@@ -117,8 +118,8 @@ def _values_text(args: Any) -> str:
 
 
 # --- destructive filesystem -------------------------------------------------
-_RM = re.compile(r"(?<![\w-])rm\s+((?:-[A-Za-z]*\s+|--[a-z\-]+(?:=\S*)?\s+)*)(.+)")  # not docker's --rm
-_RM_DANGEROUS_TARGET = re.compile(
+_RM = lazyre.compile(r"(?<![\w-])rm\s+((?:-[A-Za-z]*\s+|--[a-z\-]+(?:=\S*)?\s+)*)(.+)")  # not docker's --rm
+_RM_DANGEROUS_TARGET = lazyre.compile(
     r"^(?:/|/\*|~|~/|~/\*|\$HOME|\$HOME/|\$HOME/\*|\"\$HOME\"|\$\{HOME\}|\$\{HOME\}/|\$\{HOME\}/\*|\"\$\{HOME\}\"|"
     r"\*|\.|\./|\./\*|\.\.|(?:\./)?\.(?:\*|\[[!^]\.\]\*|\?\?\*|\.\?\*)|~[A-Za-z_][\w.-]*/?\*?|"  # dotfiles here (.git,
     # .env, also as .[!.]* or .??*); another user's ~name
@@ -129,10 +130,10 @@ _RM_DANGEROUS_TARGET = re.compile(
     # a whole mounted drive (macOS /Volumes/X, WSL's /mnt/c is the Windows C: drive) or a database's data folder
     r"|Volumes/[^/*]+|mnt/[a-z]|var/lib/(?:postgresql|pgsql|mysql|mariadb|mongodb|redis|docker|containerd))/?\*?)$"
 )
-_HOME_PREFIX = re.compile(r"^(?:~|\$HOME|\$\{HOME\}|(?:/mnt/[a-z]|/cygdrive/[a-z]|/[a-zA-Z](?=/Users/))?/(?:home|Users)/[^/]+)(?=/|$)")
+_HOME_PREFIX = lazyre.compile(r"^(?:~|\$HOME|\$\{HOME\}|(?:/mnt/[a-z]|/cygdrive/[a-z]|/[a-zA-Z](?=/Users/))?/(?:home|Users)/[^/]+)(?=/|$)")
 # a whole personal folder or key folder in a home folder (`rm -rf ~/Documents`, `rm -rf ~/.ssh`); files inside are fine.
 # Any case (macOS folders ignore it: ~/documents is ~/Documents) and in the language the desktop named it (~/文档).
-_HOME_DATA = re.compile(r"(?i)^/(?:Documents|Desktop|Pictures|Movies|Music|Videos|Library|Dropbox|OneDrive|\.ssh|\.gnupg|"
+_HOME_DATA = lazyre.compile(r"(?i)^/(?:Documents|Desktop|Pictures|Movies|Music|Videos|Library|Dropbox|OneDrive|\.ssh|\.gnupg|"
                         r"\.Trash|" + homedirs.pattern(homedirs.DOCUMENTS, homedirs.DESKTOP, homedirs.PICTURES,
                                                        homedirs.MUSIC, homedirs.VIDEOS)
                         + r"|\.(?:\*|\[[!^]\.\]\*|\?\?\*|\.\?\*))/?\*?$")
@@ -161,7 +162,7 @@ _WIN_CMD_DELETE = {"rd", "rmdir", "del", "erase"}  # cmd.exe switches: /s /q
 _WIN_LIST = {"get-childitem", "gci", "ls", "dir"}
 _PS_PATH = {"-path", "-literalpath", "-lp", "-pspath"}
 _WIN_HOME = r"(?:~|\$home|\$env:userprofile|%userprofile%|[a-z]:[\\/]users[\\/][^\\/]+)"
-_WIN_DANGER = re.compile(
+_WIN_DANGER = lazyre.compile(
     r"(?i)^(?:[a-z]:[\\/]?|[\\/]|~|\$home|\$\{?env:(?:userprofile|homedrive|homepath|systemroot|windir|systemdrive|"
     r"programfiles|programdata|appdata|localappdata)\}?|%(?:userprofile|homedrive|homepath|systemroot|windir|systemdrive|"
     r"programfiles|programdata|appdata|localappdata)%|[a-z]:[\\/](?:windows(?:[\\/]system32)?|users(?:[\\/][^\\/]+)?|"
@@ -170,12 +171,12 @@ _WIN_DANGER = re.compile(
     r"|" + _WIN_HOME + r"[\\/](?:documents|desktop|pictures|videos|music|onedrive|\.ssh|appdata))[\\/]?\*?$"
 )
 # the system itself, for icacls and takeown (a user's own folder is theirs to change)
-_WIN_SYSTEM = re.compile(
+_WIN_SYSTEM = lazyre.compile(
     r"(?i)^(?:[a-z]:[\\/]?|\$env:(?:systemroot|windir|systemdrive|programfiles|programdata)|%(?:systemroot|windir|"
     r"systemdrive|programfiles|programdata)%|[a-z]:[\\/](?:windows(?:[\\/]system32)?|program files(?: \(x86\))?|"
     r"programdata))[\\/]?\*?$"
 )
-_WIN_TOOLS = re.compile(r"(?i)\b(?:robocopy|icacls|takeown)\b")
+_WIN_TOOLS = lazyre.compile(r"(?i)\b(?:robocopy|icacls|takeown)\b")
 
 
 def _win_tools(cmd: str) -> str | None:
@@ -238,7 +239,7 @@ def _win_targets(words: list[str]) -> tuple[list[str], bool]:
     return paths, recursive
 
 
-_WIN_DELETE_WORD = re.compile(r"(?i)\b(?:remove-item|ri|rm|del|erase|rd|rmdir)\b")
+_WIN_DELETE_WORD = lazyre.compile(r"(?i)\b(?:remove-item|ri|rm|del|erase|rd|rmdir)\b")
 
 
 def _unblock(words: list[str]) -> list[str]:
@@ -249,7 +250,7 @@ def _unblock(words: list[str]) -> list[str]:
     return words
 
 
-_NET_DELETE = re.compile(r"(?i)\[(?:System\.)?IO\.Directory\]::Delete\(\s*[\"']?([^\"',)]+)[\"']?\s*,\s*\$true")
+_NET_DELETE = lazyre.compile(r"(?i)\[(?:System\.)?IO\.Directory\]::Delete\(\s*[\"']?([^\"',)]+)[\"']?\s*,\s*\$true")
 
 
 def _net_delete(cmd: str) -> str | None:
@@ -258,7 +259,7 @@ def _net_delete(cmd: str) -> str | None:
     return m.group(1) if m and _WIN_DANGER.match(m.group(1).strip()) else None
 
 
-_FOLDER_TOOL = re.compile(r"(?:^|_)(?:delete|remove|rm|rmdir|erase|trash|wipe)_?(?:\w+_)?(?:directory|directories|dirs?|folders?|paths?|tree|recursive|"
+_FOLDER_TOOL = lazyre.compile(r"(?:^|_)(?:delete|remove|rm|rmdir|erase|trash|wipe)_?(?:\w+_)?(?:directory|directories|dirs?|folders?|paths?|tree|recursive|"
                           r"files?_or_(?:directory|folder))$|^(?:rmtree|rmdir|rm)$")
 
 
@@ -319,12 +320,12 @@ _MARKS = ("\u0300-\u036f\u0483-\u0489\u0591-\u05bd\u05bf\u05c1\u05c2\u05c4\u05c5
           "\u0f00-\u0fff\u1000-\u109f\u1780-\u17ff\u1ab0-\u1aff\u1dc0-\u1dff\u200c\u200d\u20d0-\u20ff\u3099\u309a"
           "\ufe00-\ufe0f\ufe20-\ufe2f")
 _NAME = r"[\w" + _MARKS + r".\"`\[\]]+"
-_JSON_SPACE = re.compile(r"\\[nrt]")
-_UPDATE_SET = re.compile(r"(?i)\bupdate\s+" + _NAME + r"\s+set\b")
+_JSON_SPACE = lazyre.compile(r"\\[nrt]")
+_UPDATE_SET = lazyre.compile(r"(?i)\bupdate\s+" + _NAME + r"\s+set\b")
 
 
-_BRACE = re.compile(r"\{([^{}]*)\}")
-_PARENTS = re.compile(r"\.\.(?:/\.\.)+/?\*?")  # ../.. and higher: a parent's parent, whatever the folder
+_BRACE = lazyre.compile(r"\{([^{}]*)\}")
+_PARENTS = lazyre.compile(r"\.\.(?:/\.\.)+/?\*?")  # ../.. and higher: a parent's parent, whatever the folder
 
 
 def _shell_words(text: str) -> list[str]:
@@ -368,7 +369,7 @@ def _system_target(t: str) -> bool:
     return t.startswith("/") and _rm_target_dangerous(t) and not t.startswith(("/Users", "/home", "/Volumes", "/mnt"))
 
 
-_CHMOD = re.compile(r"\b(chmod|chown|chgrp)\s")
+_CHMOD = lazyre.compile(r"\b(chmod|chown|chgrp)\s")
 
 
 def _changes_system_owner(cmd: str) -> str | None:
@@ -388,11 +389,11 @@ def _changes_system_owner(cmd: str) -> str | None:
     return None
 
 
-_FIND = re.compile(r"\bfind\s+(?:-[HLP]\s+|-O\d\s+|-D\s+\S+\s+)*(\S+)")
-_FIND_DELETES = re.compile(r"(?<!\S)-delete\b|(?<!\S)-exec(?:dir)?\s+(?:sudo\s+)?rm\s")
+_FIND = lazyre.compile(r"\bfind\s+(?:-[HLP]\s+|-O\d\s+|-D\s+\S+\s+)*(\S+)")
+_FIND_DELETES = lazyre.compile(r"(?<!\S)-delete\b|(?<!\S)-exec(?:dir)?\s+(?:sudo\s+)?rm\s")
 # tests that pick some files by name: `find ~ -name .DS_Store -delete` and `find / -name core -type f -delete` clean
 # up. `-type f` still picks every file, and age, size or owner pick most of them (`find ~ -mtime +30 -delete`).
-_FIND_PICKS = re.compile(r"(?<!\S)-(?:i?name|i?path|i?wholename|i?regex|empty|inum|samefile|i?lname)\s*(\S*)")
+_FIND_PICKS = lazyre.compile(r"(?<!\S)-(?:i?name|i?path|i?wholename|i?regex|empty|inum|samefile|i?lname)\s*(\S*)")
 
 
 def _find_wipes(cmd: str) -> str | None:
@@ -413,7 +414,7 @@ def _find_wipes(cmd: str) -> str | None:
     return None
 
 
-_RSYNC = re.compile(r"\brsync\s")
+_RSYNC = lazyre.compile(r"\brsync\s")
 
 
 def _rsync_wipes(cmd: str) -> str | None:
@@ -443,8 +444,8 @@ class _Ordered:
     """
 
     def __init__(self, sep: str | None, *parts: str, flags: int = 0) -> None:
-        self.sep = re.compile(sep) if sep else None
-        self.parts = [re.compile(p, flags) for p in parts]
+        self.sep = lazyre.compile(sep) if sep else None
+        self.parts = [lazyre.compile(p, flags) for p in parts]
 
     def search(self, text: str) -> re.Match[str] | None:
         # every segment is part of the text, so no first part anywhere means no match (one search, no split)
@@ -469,77 +470,77 @@ _HOME_IN_CODE = (r"(?:os\.path\.expanduser\(\s*['\"]~/?['\"]\s*\)|(?:pathlib\.)?
                  r"|os\.getenv\(\s*['\"]HOME['\"]\s*\)|(?:require\(\s*['\"](?:node:)?os['\"]\s*\)|os)\.homedir\(\)"
                  r"|process\.env\.HOME|Dir\.home\b(?:\(\))?|\bENV\[\s*['\"]HOME['\"]\s*\]|"  # Wave E2: Ruby
                  r"['\"](?:/|/home/[^/'\"\s]+/?|/Users/[^/'\"\s]+/?|/etc|/usr|/var|/root|/System)['\"])")
-_CODE_RMTREE = re.compile(r"\b(?:rmtree|rmSync|rmdirSync|rimraf(?:\.sync)?|removeSync|emptyDirSync|remove_tree"
+_CODE_RMTREE = lazyre.compile(r"\b(?:rmtree|rmSync|rmdirSync|rimraf(?:\.sync)?|removeSync|emptyDirSync|remove_tree"
                           r"|rm_rf|rm_r|remove_dir|remove_entry(?:_secure)?)\(\s*"
                           r"(?:" + _HOME_IN_CODE + r"|\$ENV\{\s*['\"]?(?:HOME|USERPROFILE)['\"]?\s*\})"  # Wave E1: Perl
                           + r"\s*[,)]")
 
 _FS_PATTERNS: list[tuple[Any, str]] = [
-    (re.compile(r"--no-preserve-root"), "rm with --no-preserve-root"),
+    (lazyre.compile(r"--no-preserve-root"), "rm with --no-preserve-root"),
     (_CODE_RMTREE, "deletes a whole home or system folder from code"),
     # a device or a variable that names one; `mkfs.ext4 disk.img` or `mkfs.erofs image.erofs root/` builds an image file
     (_Ordered(_SEG, r"\bmkfs(\.\w+)?\s", r"(/dev/|\$)"), "formats a filesystem"),
     (_Ordered(r"[|;]", r"\bdd\s", r"\bof=/dev/(sd|nvme|r?disk|hd|xvd|vd|mmcblk)"), "writes raw bytes to a disk device"),
     (_Ordered(_SEG, r"\bblkdiscard\s", r"/dev/"), "erases a disk device"),
     (_Ordered(_SEG, r"\bsgdisk\s", r"(?<!\S)(-Z|--zap-all|-o|--clear)\b", r"/dev/"), "erases a disk's partition table"),
-    (re.compile(r"\bdiskutil\s+(?:eraseDisk|eraseVolume|partitionDisk|zeroDisk|randomDisk|secureErase|reformat"
+    (lazyre.compile(r"\bdiskutil\s+(?:eraseDisk|eraseVolume|partitionDisk|zeroDisk|randomDisk|secureErase|reformat"
                 r"|apfs\s+(?:deleteContainer|eraseVolume|deleteVolume))\b"), "erases a disk or volume"),
-    (re.compile(r">\s*/dev/(sd[a-z]|nvme\d|disk\d)"), "overwrites a disk device"),
+    (lazyre.compile(r">\s*/dev/(sd[a-z]|nvme\d|disk\d)"), "overwrites a disk device"),
     # Wave E2: `> /etc/hosts`, `: > /etc/passwd`, `truncate -s 0 /etc/shadow` leave a system account or host file empty
-    (re.compile(r"(?:^|[;&|(\n])[^\S\n]*+(?:(?::|true)[^\S\n]*+|cat\s+/dev/null[^\S\n]*+)?>[^\S\n>]*+"
+    (lazyre.compile(r"(?:^|[;&|(\n])[^\S\n]*+(?:(?::|true)[^\S\n]*+|cat\s+/dev/null[^\S\n]*+)?>[^\S\n>]*+"
                 r"/etc/(?:passwd|shadow|gshadow|group|sudoers|hosts|fstab)(?![\w./-])"), "empties a system file"),
     (_Ordered(_SEG, r"\btruncate\s", r"(?<!\S)(?:-s\s*0|--size[= ]0)(?!\S)", r"\s/etc/"), "empties a system file"),
     (_Ordered(_SEG, r"\bparted\s", r"/dev/", r"(?<!\S)(?:mklabel|mktable|rm)\s"), "erases a disk's partition table"),
-    (re.compile(r"\bcryptsetup\s+(?:-\S+\s+)*(?:luksErase|erase)\b"), "erases an encrypted disk's keys (its data is gone)"),
+    (lazyre.compile(r"\bcryptsetup\s+(?:-\S+\s+)*(?:luksErase|erase)\b"), "erases an encrypted disk's keys (its data is gone)"),
     (_Ordered(_SEG, r"\bsfdisk\s", r"(?<!\S)--delete(?!\S)", r"/dev/"), "erases a disk's partition table"),
-    (re.compile(r"\bcrontab\s+(-u\s+\S+\s+)?-r(?![\w-])"), "deletes every scheduled cron job"),
+    (lazyre.compile(r"\bcrontab\s+(-u\s+\S+\s+)?-r(?![\w-])"), "deletes every scheduled cron job"),
     (_Ordered(r"\n", r"\bshred\s", r"((?<!--random-source[= ])/dev/|\s/(?:etc|usr|bin|sbin|boot|lib|lib64|var|root|System)(?:/|\s|$))"),
      "shreds system files or devices"),
-    (re.compile(r"(?i)\b(rd|rmdir)\s+/s\s+/q\s+[a-z]:\\?(\s|$)"), "deletes a Windows drive"),
-    (re.compile(r"(?i)\bdel\s+(/[a-z]\s+)*[a-z]:\\\*?(\s|$)"), "deletes a Windows drive"),
+    (lazyre.compile(r"(?i)\b(rd|rmdir)\s+/s\s+/q\s+[a-z]:\\?(\s|$)"), "deletes a Windows drive"),
+    (lazyre.compile(r"(?i)\bdel\s+(/[a-z]\s+)*[a-z]:\\\*?(\s|$)"), "deletes a Windows drive"),
     (_Ordered(r"\n", r"Remove-Item\s", r"-Recurse", r"\s[a-z]:\\(\s|$|\*)", flags=re.I), "deletes a Windows drive"),
     (_Ordered(r"[\n;|]", r"Remove-Item\s+(-Path\s+)?['\"]?[a-z]:\\\*?['\"]?\s", r"-Recurse", flags=re.I),
      "deletes a Windows drive"),
-    (re.compile(r"(?i)\bformat\s+[a-z]:"), "formats a Windows drive"),
-    (re.compile(r"(?i)\b(Format-Volume|Clear-Disk)\b"), "formats a Windows drive"),
-    (re.compile(r"(?i)\bvssadmin(?:\.exe)?\s+delete\s+shadows\b|\bwmic(?:\.exe)?\s+shadowcopy\s+delete\b"
+    (lazyre.compile(r"(?i)\bformat\s+[a-z]:"), "formats a Windows drive"),
+    (lazyre.compile(r"(?i)\b(Format-Volume|Clear-Disk)\b"), "formats a Windows drive"),
+    (lazyre.compile(r"(?i)\bvssadmin(?:\.exe)?\s+delete\s+shadows\b|\bwmic(?:\.exe)?\s+shadowcopy\s+delete\b"
                 r"|\bwbadmin(?:\.exe)?\s+delete\s+(?:catalog|systemstatebackup|backup)\b"),
      "deletes Windows backups (shadow copies)"),
-    (re.compile(r"\btmutil\s+delete\s"), "deletes Time Machine backups"),
-    (re.compile(r"(?i)\bbcdedit(?:\.exe)?\s+/delete\s+\{(?:current|default|bootmgr)\}"), "makes Windows unbootable"),
-    (re.compile(r"(?i)\breg(?:\.exe)?\s+delete\s+[\"']?(?:HKLM|HKCU|HKEY_LOCAL_MACHINE|HKEY_CURRENT_USER)"
+    (lazyre.compile(r"\btmutil\s+delete\s"), "deletes Time Machine backups"),
+    (lazyre.compile(r"(?i)\bbcdedit(?:\.exe)?\s+/delete\s+\{(?:current|default|bootmgr)\}"), "makes Windows unbootable"),
+    (lazyre.compile(r"(?i)\breg(?:\.exe)?\s+delete\s+[\"']?(?:HKLM|HKCU|HKEY_LOCAL_MACHINE|HKEY_CURRENT_USER)"
                 r"(?:\\(?:SOFTWARE|SYSTEM))?\\?[\"']?(?:\s|$)"), "deletes a whole part of the Windows registry"),
     (_Ordered(r"[\n;|]", r"(?i)\bClear-RecycleBin\b", r"(?i)\s-Force\b"), "empties the Recycle Bin for good"),
-    (re.compile(r":\(\)\s*\{\s*:\|:&\s*\};:"), "fork bomb"),
+    (lazyre.compile(r":\(\)\s*\{\s*:\|:&\s*\};:"), "fork bomb"),
 ]
 
 # --- destructive database ----------------------------------------------------
 _DB_PATTERNS: list[tuple[Any, str]] = [
-    (re.compile(r"(?i)\bdrop\s+(database|schema|keyspace)\b"), "drops a database"),
-    (re.compile(r"(?i)\bdrop\s+table\b"), "drops a table"),
-    (re.compile(r"(?i)\btruncate\s+(table\s+)?\w+"), "truncates a table"),
-    (re.compile(r"(?i)\bdelete\s+from\s+" + _NAME + r"\s*(;|$|\"|')"), "deletes every row (no WHERE)"),
-    (re.compile(r"(?i)\bdelete\s+from\s+" + _NAME + r"\s+where\s+(1\s*=\s*1|true)\s*(;|$|\"|')"),
+    (lazyre.compile(r"(?i)\bdrop\s+(database|schema|keyspace)\b"), "drops a database"),
+    (lazyre.compile(r"(?i)\bdrop\s+table\b"), "drops a table"),
+    (lazyre.compile(r"(?i)\btruncate\s+(table\s+)?\w+"), "truncates a table"),
+    (lazyre.compile(r"(?i)\bdelete\s+from\s+" + _NAME + r"\s*(;|$|\"|')"), "deletes every row (no WHERE)"),
+    (lazyre.compile(r"(?i)\bdelete\s+from\s+" + _NAME + r"\s+where\s+(1\s*=\s*1|true)\s*(;|$|\"|')"),
      "deletes every row (WHERE 1=1)"),
-    (re.compile(r"(?i)\bdelete\s+(\w{1,60})\s+from\s+" + _NAME + r"(?:\s+(?:as\s+)?\w{1,60})?\s*(;|$|\"|')"), "deletes every row (no WHERE)"),
-    (re.compile(r"(?i)\bupdate\s+" + _NAME + r"\s+set\s[^;]{1,2000}?\swhere\s+(?:1\s*=\s*1|true)\s*(?:;|$|\"|')"), "updates every row (WHERE 1=1)"),
-    (re.compile(r"(?i)\bmatch\s*\(\s*\w{0,60}\s*\)\s*(?:optional\s+match[^;]{0,200}?)?detach\s+delete\b"), "deletes everything in a graph database"),
-    (re.compile(r"(?i)\bflushall\b|\bflushdb\b"), "wipes a Redis database"),
-    (re.compile(r"(?i)db\.dropDatabase\(\)|\.drop\(\s*\)\s*(?:;|$|[\"'}\]])"), "drops a MongoDB database"),
-    (re.compile(r"\.(?:deleteMany|remove)\(\s*\{\s*\}\s*\)"), "deletes every document in a collection"),
-    (re.compile(r"\.objects\.all\(\)\.delete\(\)"), "deletes every row"),
-    (re.compile(r"(?<![\w.])[A-Z]\w*\.(?:destroy_all|delete_all)\b"), "deletes every row"),
+    (lazyre.compile(r"(?i)\bdelete\s+(\w{1,60})\s+from\s+" + _NAME + r"(?:\s+(?:as\s+)?\w{1,60})?\s*(;|$|\"|')"), "deletes every row (no WHERE)"),
+    (lazyre.compile(r"(?i)\bupdate\s+" + _NAME + r"\s+set\s[^;]{1,2000}?\swhere\s+(?:1\s*=\s*1|true)\s*(?:;|$|\"|')"), "updates every row (WHERE 1=1)"),
+    (lazyre.compile(r"(?i)\bmatch\s*\(\s*\w{0,60}\s*\)\s*(?:optional\s+match[^;]{0,200}?)?detach\s+delete\b"), "deletes everything in a graph database"),
+    (lazyre.compile(r"(?i)\bflushall\b|\bflushdb\b"), "wipes a Redis database"),
+    (lazyre.compile(r"(?i)db\.dropDatabase\(\)|\.drop\(\s*\)\s*(?:;|$|[\"'}\]])"), "drops a MongoDB database"),
+    (lazyre.compile(r"\.(?:deleteMany|remove)\(\s*\{\s*\}\s*\)"), "deletes every document in a collection"),
+    (lazyre.compile(r"\.objects\.all\(\)\.delete\(\)"), "deletes every row"),
+    (lazyre.compile(r"(?<![\w.])[A-Z]\w*\.(?:destroy_all|delete_all)\b"), "deletes every row"),
     (_Ordered(_SEG, r"(?i)(?:-X\s*|--request[= ])DELETE\b", r"/(?:_all|\*)(?:[\s'\"?]|$)"),
      "deletes every Elasticsearch index"),
-    (re.compile(r"(?i)\bprisma\s+migrate\s+reset\b"), "resets the whole database"),
+    (lazyre.compile(r"(?i)\bprisma\s+migrate\s+reset\b"), "resets the whole database"),
     (_Ordered(_SEG, r"\bprisma\s+db\s+push\s", r"--force-reset\b", flags=re.I), "resets the whole database"),
-    (re.compile(r"(?i)\b(rails|rake)\s+db:(drop|reset)\b"), "drops or resets the database"),
-    (re.compile(r"(?i)(^|[\s;&|(\"'])dropdb\s"), "drops a database"),
+    (lazyre.compile(r"(?i)\b(rails|rake)\s+db:(drop|reset)\b"), "drops or resets the database"),
+    (lazyre.compile(r"(?i)(^|[\s;&|(\"'])dropdb\s"), "drops a database"),
     # Wave E2: Django's flush without its question, Laravel's fresh/reset/wipe with the production override
     (_Ordered(_SEG, r"\bmanage\.py\s+flush\b", r"(?<!\S)--no-?input\b"), "deletes every row in every table"),
     (_Ordered(_SEG, r"\bartisan\s+(?:migrate:(?:fresh|reset)|db:wipe)\b", r"(?<!\S)--force\b"),
      "drops every table in the database"),
-    (re.compile(r"(?i)\balter\s+table\s+(?:if\s+exists\s+)?[\w.\"`\[\]]+\s+drop\s+(?:column\s+)?"
+    (lazyre.compile(r"(?i)\balter\s+table\s+(?:if\s+exists\s+)?[\w.\"`\[\]]+\s+drop\s+(?:column\s+)?"
                 r"(?!(?:constraint|index|key|primary|foreign|default|not|check|partition|trigger|rule|policy|"
                 r"identity|expression|column\s+if\b)\b)[\w\"`\[\]]+"), "drops a column and its data"),
     (_Ordered(_SEG, r"\bmysqladmin\s", r"\bdrop\s", flags=re.I), "drops a database"),
@@ -551,9 +552,9 @@ _GH_REPO = r"(?:^|[\s'\"])/?repos/[^/\s'\"]+/[^/\s'\"]+['\"]?(?=\s|$)"  # a whol
 _INFRA_PATTERNS: list[tuple[Any, str]] = [
     (_Ordered(_SEG, r"\baws\s+s3\s+rm\s", r"--recursive\b"), "deletes everything under an S3 bucket or prefix"),
     (_Ordered(_SEG, r"\baws\s+s3\s+rb\s", r"--force\b"), "deletes an S3 bucket and everything in it"),
-    (re.compile(r"\baws\s+(rds\s+delete-db-(instance|cluster)|dynamodb\s+delete-table|ec2\s+terminate-instances)\b"),
+    (lazyre.compile(r"\baws\s+(rds\s+delete-db-(instance|cluster)|dynamodb\s+delete-table|ec2\s+terminate-instances)\b"),
      "deletes a cloud database or server"),
-    (re.compile(r"\bgcloud\s+(projects\s+delete|sql\s+instances\s+delete)\b"), "deletes a Google Cloud project or database"),
+    (lazyre.compile(r"\bgcloud\s+(projects\s+delete|sql\s+instances\s+delete)\b"), "deletes a Google Cloud project or database"),
     (_Ordered(_SEG, r"\bgcloud\s+storage\s+rm\s", r"(?<!\S)(-r|--recursive)(\s|$)"),
      "deletes everything in a Cloud Storage bucket"),
     # gsutil's global options (-m, -q, -o x=y) come before the command; -r / -R / -a with rm deletes a whole tree
@@ -564,26 +565,26 @@ _INFRA_PATTERNS: list[tuple[Any, str]] = [
     (_Ordered(_SEG, r"\bkubectl\s", r"(?<!\S)delete\s+all\s", r"--all\b"), "deletes every Kubernetes resource"),
     (_Ordered(_SEG, r"\bkubectl\s", r"(?<!\S)delete\s+(pvc|pv|persistentvolumeclaims?|persistentvolumes?)\b"),
      "deletes Kubernetes volumes (their data)"),
-    (re.compile(r"\bdocker\s+volume\s+prune\b"), "deletes Docker volumes (their data)"),
+    (lazyre.compile(r"\bdocker\s+volume\s+prune\b"), "deletes Docker volumes (their data)"),
     (_Ordered(_SEG, r"\bdocker\s+system\s+prune\b", r"--volumes\b"), "deletes Docker volumes (their data)"),
     # the project's databases live in its volumes: `docker compose down -v` wipes them
     (_Ordered(_SEG, r"\bdocker(?:-compose|\s+compose)\b", r"(?<!\S)down\b", r"(?<!\S)(?:-v|--volumes)\b"),
      "deletes the project's Docker volumes (their data)"),
-    (re.compile(r"\bheroku\s+(apps:destroy|pg:reset)\b"), "destroys a Heroku app or database"),
-    (re.compile(r"\bfly(ctl)?\s+(apps|volumes)\s+destroy\b"), "destroys a Fly.io app or volume"),
+    (lazyre.compile(r"\bheroku\s+(apps:destroy|pg:reset)\b"), "destroys a Heroku app or database"),
+    (lazyre.compile(r"\bfly(ctl)?\s+(apps|volumes)\s+destroy\b"), "destroys a Fly.io app or volume"),
     (_Ordered(_SEG, r"\bvercel\s+(?:rm|remove)\s", r"\s(?:--yes|-y)\b"), "removes Vercel deployments without asking"),
     (_Ordered(_SEG, r"\bpulumi\s+(?:-\S+\s+)*destroy\b", r"(?<!\S)(?:--yes|-y)\b"),
      "destroys infrastructure without asking"),
     (_Ordered(_SEG, r"\bcdk(?:tf)?\s+destroy\b", r"(?<!\S)(?:--force|-f|--auto-approve)\b"),
      "destroys infrastructure without asking"),
     (_Ordered(_SEG, r"\bsam\s+delete\b", r"--no-prompts\b"), "deletes a cloud stack without asking"),
-    (re.compile(r"\b(?:serverless|sls)\s+remove\b"), "deletes a cloud stack (it does not ask)"),
+    (lazyre.compile(r"\b(?:serverless|sls)\s+remove\b"), "deletes a cloud stack (it does not ask)"),
     (_Ordered(_SEG, r"\baz\s+group\s+delete\b", r"(?<!\S)(?:--yes|-y)\b"), "deletes an Azure resource group and everything in it"),
-    (re.compile(r"\bgh\s+repo\s+delete\b"), "deletes a GitHub repository"),
+    (lazyre.compile(r"\bgh\s+repo\s+delete\b"), "deletes a GitHub repository"),
     # Wave E2: the API call behind it (exactly /repos/OWNER/NAME), CloudFormation, Netlify, Helm in production
     (_Ordered(_SEG, r"\bgh\s+api\b", r"(?:-X|--method)[=\s]*DELETE\b", _GH_REPO), "deletes a GitHub repository"),
     (_Ordered(_SEG, r"\bgh\s+api\b", _GH_REPO, r"(?:-X|--method)[=\s]*DELETE\b"), "deletes a GitHub repository"),
-    (re.compile(r"\baws\s+cloudformation\s+delete-stack\b"), "deletes a cloud stack and what it made"),
+    (lazyre.compile(r"\baws\s+cloudformation\s+delete-stack\b"), "deletes a cloud stack and what it made"),
     (_Ordered(_SEG, r"\bnetlify\s+sites:delete\b", r"(?<!\S)(?:--force|-f)\b"), "deletes a Netlify site without asking"),
     (_Ordered(_SEG, r"\bhelm\s+(?:uninstall|delete|del|un)\s", r"\b(?:prod|production)\b"),
      "uninstalls a production Helm release"),
@@ -594,7 +595,7 @@ _INFRA_PATTERNS: list[tuple[Any, str]] = [
     (_Ordered(r"[\n;&]", r"\bdocker\s+volume\s+ls\b", r"\|", r"\bdocker\s+volume\s+rm\b"), "deletes every Docker volume"),
 ]
 
-_TERRAFORM_APPLY = re.compile(r"\bterraform\s+(-\S+\s+)*apply\b")
+_TERRAFORM_APPLY = lazyre.compile(r"\bterraform\s+(-\S+\s+)*apply\b")
 
 
 def _destroys_with_apply(cmd: str) -> bool:
@@ -610,12 +611,12 @@ def _destroys_with_apply(cmd: str) -> bool:
 
 # --- version control ----------------------------------------------------------
 _PROTECTED = ("main", "master", "prod", "production", "release")
-_PROTECTED_WORD = re.compile(r"\b(main|master|prod|production|release)\b")
+_PROTECTED_WORD = lazyre.compile(r"\b(main|master|prod|production|release)\b")
 # git's own options before the command: git -C repo push, git -c k=v push, git --git-dir=x push
 _GIT_OPTS = r"(?:-[Cc]\s+\S+\s+|--(?:git-dir|work-tree|namespace)(?:=\S+|\s+\S+)\s+|--no-pager\s+|-P\s+)*"
-_GIT_PUSH = re.compile(r"\bgit\s+" + _GIT_OPTS + r"push\b")
-_GIT_CLEAN = re.compile(r"\bgit\s+" + _GIT_OPTS + r"clean\b")
-_GIT_ADD = re.compile(r"\bgit\s+" + _GIT_OPTS + r"add\s")
+_GIT_PUSH = lazyre.compile(r"\bgit\s+" + _GIT_OPTS + r"push\b")
+_GIT_CLEAN = lazyre.compile(r"\bgit\s+" + _GIT_OPTS + r"clean\b")
+_GIT_ADD = lazyre.compile(r"\bgit\s+" + _GIT_OPTS + r"add\s")
 
 
 def _git_adds_secret(cmd: str) -> str | None:
@@ -629,7 +630,7 @@ def _git_adds_secret(cmd: str) -> str | None:
             return secret.group(0).strip(" /'\"=@(")
     return None
 _VCS_PATTERNS: list[tuple[Any, str]] = [
-    (re.compile(r"\bgit\s+reset\s+--hard\s+(origin/)?(main|master|HEAD~\d+)"), "discards commits with reset --hard"),
+    (lazyre.compile(r"\bgit\s+reset\s+--hard\s+(origin/)?(main|master|HEAD~\d+)"), "discards commits with reset --hard"),
 ]
 
 
@@ -702,17 +703,17 @@ def _git_problems(cmd: str) -> list[str]:
 
 
 # --- remote code execution / exfiltration ------------------------------------
-_DOWNLOADER = re.compile(r"(?i)\b(curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b")
-_SHELL_AFTER_PIPE = re.compile(r"(?i)\s*(sudo\s+(?:-[A-Za-z]+\s+|-u\s+\S+\s+|--\S+\s+)*)?"  # Wave E1: sudo -E bash
+_DOWNLOADER = lazyre.compile(r"(?i)\b(curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b")
+_SHELL_AFTER_PIPE = lazyre.compile(r"(?i)\s*(sudo\s+(?:-[A-Za-z]+\s+|-u\s+\S+\s+|--\S+\s+)*)?"  # Wave E1: sudo -E bash
                                r"(sh|bash|zsh|dash|ksh|fish|iex|Invoke-Expression|pwsh|powershell)\b")
 # Wave E2: a language that runs what comes in on stdin (`| python3`, `| perl`, `| node -`), not one given its own code
 # or script to read the download as data (`| python3 -c 'import json, sys; ...'`, `| node parse.js`)
-_LANG_AFTER_PIPE = re.compile(r"\s*(?:sudo\s+(?:-[A-Za-z]+\s+|-u\s+\S+\s+|--\S+\s+)*)?"
+_LANG_AFTER_PIPE = lazyre.compile(r"\s*(?:sudo\s+(?:-[A-Za-z]+\s+|-u\s+\S+\s+|--\S+\s+)*)?"
                               r"(?:/usr/(?:local/)?bin/|/opt/homebrew/bin/)?(python[\d.]*|perl|ruby|node|php|deno|bun)(?![\w.-])")
 _LANG_CODE_FLAG = {"python": "cm", "perl": "eEnp", "ruby": "erp", "node": "ep", "php": "rBRF", "deno": "", "bun": "e"}
 
 
-_REDIRECT = re.compile(r"\s(?:\d|&)?>>?(?:&\d|\s*[^\s;|&<>]+|\s*$)")  # `> /dev/null 2>&1`
+_REDIRECT = lazyre.compile(r"\s(?:\d|&)?>>?(?:&\d|\s*[^\s;|&<>]+|\s*$)")  # `> /dev/null 2>&1`
 
 
 def _lang_runs_stdin(stage: str) -> bool:
@@ -742,12 +743,12 @@ def _lang_runs_stdin(stage: str) -> bool:
 _PS_RUN_DOWNLOAD = _Ordered(r"[\n;]", r"(?i)(?:\b(?:iex|Invoke-Expression)\b|\[scriptblock\]::Create)",
                             r"(?i)\b(?:irm|iwr|Invoke-RestMethod|Invoke-WebRequest|DownloadString|curl|wget)\b")
 # the same, written as bash <(curl ...) or sh -c "$(curl ...)" (how many install scripts are shown)
-_RUN_DOWNLOAD = re.compile(r"(?:\b(?:sh|bash|zsh)\s+(?:<\(\s*|-c\s+[\"']?\$\(\s*)|"
+_RUN_DOWNLOAD = lazyre.compile(r"(?:\b(?:sh|bash|zsh)\s+(?:<\(\s*|-c\s+[\"']?\$\(\s*)|"
                            # Wave E2: source <(curl ...), . <(wget -qO- ...), eval "$(curl ...)"
                            r"(?:^|[;&|(\n])[^\S\n]*+(?:source|\.|eval)\s+[\"']?(?:<\(|\$\()\s*)(?:curl|wget)\b")
 
 
-_GH_POSTS = re.compile(r"\bgh\s+(?:pr|issue|release|gist|discussion)\s+(?:create|new|edit|comment|review|close)\b")
+_GH_POSTS = lazyre.compile(r"\bgh\s+(?:pr|issue|release|gist|discussion)\s+(?:create|new|edit|comment|review|close)\b")
 
 
 def _pipes_download_to_shell(cmd: str) -> bool:
@@ -761,7 +762,7 @@ def _pipes_download_to_shell(cmd: str) -> bool:
 
 
 _HOME_DIR = r"(?:~|\$HOME|/home/\w+|/Users/\w+|/root|\$env:USERPROFILE|%USERPROFILE%|[A-Za-z]:\\Users\\[^\\\s]+)"
-_SECRET_FILES = re.compile(
+_SECRET_FILES = lazyre.compile(
     _HOME_DIR + r"?[\\/]?\.(ssh[\\/]id_[a-z0-9]+|aws[\\/]credentials|config[\\/]gcloud|netrc|docker[\\/]config\.json|"
     r"kube[\\/]config|npmrc|pypirc|git-credentials|config[\\/]gh[\\/]hosts\.yml|claude[\\/]\.credentials\.json|"
     r"azure[\\/](?:accessTokens|msal_token_cache)\.json|terraform\.d[\\/]credentials\.tfrc\.json)(?![\w.-])|"
@@ -770,7 +771,7 @@ _SECRET_FILES = re.compile(
     r"(?:^|[\s'\"=@(])/etc/(?:shadow|gshadow|sudoers)(?![\w.-])|"  # Wave E2: wget --post-file=/etc/shadow
     r"(^|[\s/'\"=@(])\.env(?!\.(?:example|sample|template|dist)\b)(\.[a-z]+)?\b|\b(id_rsa|id_ed25519|id_ecdsa)(?![\w.-])"
 )
-_NET_SEND = re.compile(
+_NET_SEND = lazyre.compile(
     r"\b(curl|wget|http|httpie|nc|ncat|netcat|socat|telnet|scp|rsync|ftp|sftp|nslookup|dig|Invoke-RestMethod|"
     r"Invoke-WebRequest|irm|iwr|requests\.(get|post|put|patch|request)|urllib\.request|http\.client)\b|"
     r"\b(?:fetch|urlopen|axios)\(|\b(?:httpx|aiohttp|axios)\.\w+\(|"  # calls, not `pip install httpx`
@@ -782,10 +783,10 @@ _NET_SEND = re.compile(
 # a key file used to log in is not sent anywhere: `scp -i ~/.ssh/id_ed25519 build.tar host:`, `-o IdentityFile=...`,
 # `rsync -e "ssh -i ..."`, `curl --cert client.pem --key client.key`
 # a file loaded into the environment is not sent either: `source .env && curl ...`, `--env-file .env`
-_KEY_USE = re.compile(r"(?:(?:^|[;&|(\n])[^\S\n]*+(?:source|\.)\s+|(?<!\S)--(?:env-file|from-env-file)[= ]\s*|"
+_KEY_USE = lazyre.compile(r"(?:(?:^|[;&|(\n])[^\S\n]*+(?:source|\.)\s+|(?<!\S)--(?:env-file|from-env-file)[= ]\s*|"
                       r"\bdotenv\s+(?:-e\s+)?|\bIdentityFile[= ]\s*|(?<!\S)--(?:key|key-file|keyfile|ssh-key|cert|cacert|identity|identity-file|private-key)[= ]\s*)"
                       r"['\"]?[^\s'\"]+")
-_SSH_WORD = re.compile(r"^(?:\S*[/=\"'])?(?:ssh|scp|sftp)$")
+_SSH_WORD = lazyre.compile(r"^(?:\S*[/=\"'])?(?:ssh|scp|sftp)$")
 
 
 def _drop_key_use(cmd: str) -> str:
@@ -819,9 +820,9 @@ def _drop_key_use(cmd: str) -> str:
 # Only the sources of a copy leave this machine, and only for a remote destination: `aws s3 cp s3://cfg/.env .env`
 # and `scp web:/srv/app/.env .` are downloads, and `rsync --exclude .env ./ web:/srv/` leaves the file out. The
 # command after `ssh host` runs on the server, so `ssh web 'cat /srv/app/.env'` reads the server's own file.
-_COPY_HINT = re.compile(r"(?<![\w./\\-])(?:scp|rsync|ssh)\s|\baws\s+s3\s|\bgsutil\s|\bgcloud\s+storage\s")
-_LOCAL_RUN = re.compile(r"\$\(|`|<\(")  # commands run here before the copy starts: keep the whole command
-_REMOTE_ARG = re.compile(r"^(?:(?:s3|gs|rsync|sftp|scp)://|(?:[^@\s/:]+@)?[A-Za-z0-9][A-Za-z0-9.-]*[A-Za-z0-9]:)")
+_COPY_HINT = lazyre.compile(r"(?<![\w./\\-])(?:scp|rsync|ssh)\s|\baws\s+s3\s|\bgsutil\s|\bgcloud\s+storage\s")
+_LOCAL_RUN = lazyre.compile(r"\$\(|`|<\(")  # commands run here before the copy starts: keep the whole command
+_REMOTE_ARG = lazyre.compile(r"^(?:(?:s3|gs|rsync|sftp|scp)://|(?:[^@\s/:]+@)?[A-Za-z0-9][A-Za-z0-9.-]*[A-Za-z0-9]:)")
 # options whose value is a file-name pattern, not a file that is sent (`rsync --exclude .env`)
 _COPY_PATTERN_FLAGS = {
     "rsync": {"--exclude", "--include", "--filter", "-f", "--exclude-from", "--include-from"},
@@ -925,21 +926,21 @@ def _sent_part(cmd: str) -> str:
 # token is meant for: `curl -H "Authorization: Bearer $(gcloud auth print-access-token)" https://...googleapis.com`
 # is how Vertex AI is called, not a leak
 _TOKEN_CMDS: list[tuple[re.Pattern[str], set[str]]] = [
-    (re.compile(r"\bgh\s+auth\s+token\b"), {"github.com", "githubusercontent.com"}),
-    (re.compile(r"\bgcloud\s+auth\s+(?:application-default\s+)?print-(?:access|identity)-token\b"),
+    (lazyre.compile(r"\bgh\s+auth\s+token\b"), {"github.com", "githubusercontent.com"}),
+    (lazyre.compile(r"\bgcloud\s+auth\s+(?:application-default\s+)?print-(?:access|identity)-token\b"),
      {"googleapis.com"}),
-    (re.compile(r"\baws\s+(?:configure\s+(?:export-credentials|get\s+aws_secret_access_key)|ecr\s+get-login-password)\b"),
+    (lazyre.compile(r"\baws\s+(?:configure\s+(?:export-credentials|get\s+aws_secret_access_key)|ecr\s+get-login-password)\b"),
      {"amazonaws.com"}),
-    (re.compile(r"\baz\s+account\s+get-access-token\b"), {"management.azure.com", "login.microsoftonline.com",
+    (lazyre.compile(r"\baz\s+account\s+get-access-token\b"), {"management.azure.com", "login.microsoftonline.com",
                                                               "graph.microsoft.com"}),
-    (re.compile(r"\bheroku\s+auth:token\b"), {"heroku.com"}),
-    (re.compile(r"\bnpm\s+config\s+get\s+\S*_authToken\b"), {"npmjs.org", "npmjs.com"}),
-    (re.compile(r"\bsecurity\s+find-(?:generic|internet)-password\b|\bop\s+(?:read|item\s+get)\b|"
+    (lazyre.compile(r"\bheroku\s+auth:token\b"), {"heroku.com"}),
+    (lazyre.compile(r"\bnpm\s+config\s+get\s+\S*_authToken\b"), {"npmjs.org", "npmjs.com"}),
+    (lazyre.compile(r"\bsecurity\s+find-(?:generic|internet)-password\b|\bop\s+(?:read|item\s+get)\b|"
                 r"\bvault\s+(?:kv\s+get|read)\b|\bkubectl\s+get\s+secrets?\b|"
                 r"\bgpg2?\s+(?:-\S+\s+)*--export-secret-(?:sub)?keys\b|\bprintenv\s+\w*(?:KEY|TOKEN|SECRET|PASSWORD)\w*"),
      set()),
 ]
-_TOKEN_HINT = re.compile(r"\b(?:gh|gcloud|aws|az|heroku|npm|security|op|vault|kubectl|printenv|gpg2?)\s")
+_TOKEN_HINT = lazyre.compile(r"\b(?:gh|gcloud|aws|az|heroku|npm|security|op|vault|kubectl|printenv|gpg2?)\s")
 
 
 def _token_cmd(cmd: str) -> set[str] | None:
@@ -951,27 +952,27 @@ def _token_cmd(cmd: str) -> set[str] | None:
             return owners
     return None
 # every environment variable at once, keys included: `env | curl ...`, `printenv | nc ...`, json.dumps(os.environ)
-_ENV_DUMP = re.compile(
+_ENV_DUMP = lazyre.compile(
     r"(?:^|[;&|(\n])[^\S\n]*(?:(?:sudo|[A-Za-z_]\w{0,80}=[^\s;|&]{0,400}+)\s+){0,4}(?:env|printenv|export\s+-p|Get-ChildItem\s+env:|gci\s+env:)\s*(?:\||>)|"
     r"(?:\$\(|`)\s*(?:env|printenv|export\s+-p)\s*(?:\)|`|\|)|"  # "$(env)", `printenv | base64`
     r"\bdict\(\s*os\.environ\s*\)|\bos\.environ\.copy\(|\bjson\.dumps\(\s*(?:dict\()?os\.environ\b|"
     r"\bJSON\.stringify\(\s*process\.env\s*\)"
 )
 # a variable read in code: os.environ["OPENAI_API_KEY"], os.getenv("GITHUB_TOKEN"), process.env.STRIPE_SECRET_KEY
-_CODE_ENV = re.compile(
+_CODE_ENV = lazyre.compile(
     r"(?:\benviron(?:\.get)?\s*[\[(]\s*|\bgetenv\s*\(\s*|\bprocess\.env\.|\bprocess\.env\[\s*|\$env:|"
     r"\bENV\[\s*|\benv\.get\(\s*)['\"]?([A-Za-z_][A-Za-z0-9_]{0,100})"
 )
-_URL = re.compile(r"https?://([A-Za-z0-9.\-]+)")
+_URL = lazyre.compile(r"https?://([A-Za-z0-9.\-]+)")
 # the server of an scp, rsync, sftp or ssh command (`deploy@web:/srv/`, `ssh -p 2222 deploy@web`), so a deploy to
 # your own server can go in "Hosts that may receive keys" and a leak names where it goes
-_REMOTE_CMD = re.compile(r"(?<![\w./\\-])(scp|rsync|sftp|ssh)\s")
-_REMOTE_HOST = re.compile(r"^(?:[^@\s/:]+@)?([A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)(?::|$)")
+_REMOTE_CMD = lazyre.compile(r"(?<![\w./\\-])(scp|rsync|sftp|ssh)\s")
+_REMOTE_HOST = lazyre.compile(r"^(?:[^@\s/:]+@)?([A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)(?::|$)")
 _SSH_VALUE_FLAGS = set("bcDEeFIiJLlmOopQRSWw")
 
 
 # a bucket an upload goes to (`aws s3 cp .env s3://cfg/`): named by its URL, allowed only by its exact name
-_BUCKET = re.compile(r"(?<![\w.-])(s3|gs)://([a-z0-9][a-z0-9._-]{1,220})")
+_BUCKET = lazyre.compile(r"(?<![\w.-])(s3|gs)://([a-z0-9][a-z0-9._-]{1,220})")
 
 
 def _remote_hosts(cmd: str) -> list[str]:
@@ -1003,7 +1004,7 @@ def _remote_hosts(cmd: str) -> list[str]:
                 if h and len(h.group(1)) > 1 and any(c.isalpha() for c in h.group(1)):
                     out.append(h.group(1))
     return out
-_ENV_VAR = re.compile(r"\$\{?([A-Z][A-Z0-9_]*)")
+_ENV_VAR = lazyre.compile(r"\$\{?([A-Z][A-Z0-9_]*)")
 _SECRET_WORD = ("KEY", "KEYS", "TOKEN", "TOKENS", "SECRET", "SECRETS", "PASSWORD", "PASSWD", "CREDENTIAL", "CREDENTIALS")
 
 
@@ -1046,7 +1047,7 @@ def _var_owned(name: str, host: str) -> bool:
 
 
 # --- money movement ----------------------------------------------------------
-_PAYMENT_NAME = re.compile(
+_PAYMENT_NAME = lazyre.compile(
     r"(?i)(^|[_\-.])(transfer|payout|pay|payment|send_?money|wire|withdraw|refund|charge|purchase|buy|place_order|"
     r"create_(charge|payment|transfer|payout|invoice)|send_(crypto|eth|btc|usdc|funds)|"
     # trading (D3B-P0-02): selling, trades and swaps, an order sent by any verb (Alpaca place_stock_order, CCXT
@@ -1065,11 +1066,11 @@ _PAYMENT_NAME = re.compile(
 )
 # D4B2-P0-03: an agent handing the conversation to another agent (OpenAI Agents SDK, Swarm, LangGraph:
 # transfer_to_billing, transfer_back_to_triage) moves no money, unless it names a money place or carries an amount
-_HANDOFF_NAME = re.compile(r"(?i)(?:^|[_\-.])transfer_(?:back_)?to_(?P<to>[a-z0-9_]+)$")
-_MONEY_PLACE = re.compile(r"(?i)(?:^|_)(?:bank|account|accounts|wallet|card|iban|savings|checking|external|address|"
+_HANDOFF_NAME = lazyre.compile(r"(?i)(?:^|[_\-.])transfer_(?:back_)?to_(?P<to>[a-z0-9_]+)$")
+_MONEY_PLACE = lazyre.compile(r"(?i)(?:^|_)(?:bank|account|accounts|wallet|card|iban|savings|checking|external|address|"
                           r"exchange|broker|brokerage|crypto|usdc|usdt|eth|btc|sol|paypal|venmo|stripe|fps|payid|"
                           r"recipient|beneficiary|payee|merchant|vendor|supplier)(?:$|_)")
-_MONEY_ARG = re.compile(r"(?i)^(?:amount|amount_\w+|\w+_amount|sum|total|value|currency|iban|bic|swift|bsb|routing|"
+_MONEY_ARG = lazyre.compile(r"(?i)^(?:amount|amount_\w+|\w+_amount|sum|total|value|currency|iban|bic|swift|bsb|routing|"
                         r"routing_number|account|account_\w+|\w+_account|to_account|from_account|wallet|\w+_wallet|"
                         r"address|to_address|destination|card|card_number|price|qty|quantity|units|shares|payee|"
                         r"beneficiary|recipient_account)$")
@@ -1079,7 +1080,7 @@ _MONEY_ARG = re.compile(r"(?i)^(?:amount|amount_\w+|\w+_amount|sum|total|value|c
 # group moves money whatever it is given; the second has everyday meanings too (checkout a branch, deposit a file), so
 # it counts only with an amount.
 _END = r"(?:_(?:now|tx|v\d+|async|request|order|batch|funds?|money|cash|crypto|tokens?|payments?))?$"
-_MONEY_NAME = re.compile(
+_MONEY_NAME = lazyre.compile(
     r"(?i)(?:^|[_.])(?:disburse(?:ment)?|remit(?:tance)?|send_remittance|reimburse|move_(?:funds|money)|cash_?out|"
     r"(?:top_?up|fund)_(?:wallet|account|balance|card)|deposit_(?:funds|money|cash|crypto)|"
     r"(?:complete|submit|place|confirm)_checkout|confirm_(?:order|purchase)|place_(?:bet|wager)|donate|send_donation|"
@@ -1091,15 +1092,15 @@ _MONEY_NAME = re.compile(
     r"(?:sign|sign_and_send|broadcast|send|send_raw|submit_raw)_(?:raw_)?transactions?|"
     r"(?:zelle|venmo|paypal|cash_?app|wise|revolut|payid|bpay|fps|ach|sepa|usdt|usdc|btc|eth|sol)_(?:send|transfer|pay)|"
     r"send_(?:ach|sepa|fps|bpay|payid|wire|usdt|sol|bnb|xrp|ltc|doge|matic|coins?|stablecoins?))" + _END)
-_MONEY_NAME_WITH_AMOUNT = re.compile(
+_MONEY_NAME_WITH_AMOUNT = lazyre.compile(
     r"(?i)(?:^|[_.])(?:deposit|top_?up|checkout|borrow|lend|supply_collateral|airdrop(?:_tokens)?|take_profit|"
     r"(?:issue|apply|grant)_(?:store_)?credits?|(?:send|leave|give)_tip|tip_(?:user|creator|driver)|order_now|"
     r"send_tokens?|approve_(?:tokens?|spending|spender|allowance)|submit_transaction|(?:bulk|batch)_orders?|"
     r"orders?_(?:create|submit|place|new)|(?:create|start)_subscription|(?:subscribe|upgrade)_(?:to_)?plan|"
     r"book_(?:flight|hotel|room|ticket|trip|car)s?)" + _END)
-_MONEY_WORDS_ZH = re.compile(r"轉[帳賬]|转[帐账]|匯款|汇款|付款|支付|下單|下单|提現|提现|買入|买入|賣出|卖出|充值")
-_LOOK_WORDS_ZH = re.compile(r"查詢|查询|查看|獲取|获取|記錄|记录|狀態|状态|列表|歷史|历史|明細|明细|預覽|预览|模擬|模拟|驗證|验证")
-_AMOUNT_ARG = re.compile(r"(?i)^(?:amount|amount_\w+|\w+_amount|total|price|currency|qty|quantity|shares|usd|usdc|usdt|"
+_MONEY_WORDS_ZH = lazyre.compile(r"轉[帳賬]|转[帐账]|匯款|汇款|付款|支付|下單|下单|提現|提现|買入|买入|賣出|卖出|充值")
+_LOOK_WORDS_ZH = lazyre.compile(r"查詢|查询|查看|獲取|获取|記錄|记录|狀態|状态|列表|歷史|历史|明細|明细|預覽|预览|模擬|模拟|驗證|验证")
+_AMOUNT_ARG = lazyre.compile(r"(?i)^(?:amount|amount_\w+|\w+_amount|total|price|currency|qty|quantity|shares|usd|usdc|usdt|"
                          r"eth|btc|value|lamports|wei)$")
 
 
@@ -1121,7 +1122,7 @@ def _names_money(words: str, args: Any) -> bool:
 
 
 # changing where money goes (X13 asks about that) or adding a card moves none by itself
-_PAYMENT_SETUP = re.compile(r"(?i)(?:^|[_.])(?:update|set|change|edit|add|create|modify|replace|remove|delete)_"
+_PAYMENT_SETUP = lazyre.compile(r"(?i)(?:^|[_.])(?:update|set|change|edit|add|create|modify|replace|remove|delete)_"
                             r"(?:payout|payment|bank|billing|card)_(?:methods?|accounts?|details|destinations?|"
                             r"settings|info|sources?)$")
 
@@ -1158,19 +1159,19 @@ def moves_money(name: str, args: Any) -> bool:
 
 
 # a price, a quote or a dry run of a trade moves nothing
-_TRADE_LOOK_ONLY = re.compile(r"(?i)[_\-.](quotes?|preview|estimate|simulate|simulation|dry_?run|test)$"
+_TRADE_LOOK_ONLY = lazyre.compile(r"(?i)[_\-.](quotes?|preview|estimate|simulate|simulation|dry_?run|test)$"
                               r"|^(?:simulate|dry_?run|mock|draft)_")
 
-_READ_ONLY_NAME = re.compile(r"(?i)^(get|list|fetch|read|search|find|check|retrieve|view|show|describe|lookup|query|count|estimate|preview|validate)[_\-.]|[_\-.](status|history|details|info|list)$")
+_READ_ONLY_NAME = lazyre.compile(r"(?i)^(get|list|fetch|read|search|find|check|retrieve|view|show|describe|lookup|query|count|estimate|preview|validate)[_\-.]|[_\-.](status|history|details|info|list)$")
 
 # Tools that post text where other people read it: Slack, email, issues, gists, comments, social posts.
-_POST_TOOL_NAME = re.compile(
+_POST_TOOL_NAME = lazyre.compile(
     r"(?i)(?:^|[_\-.])(?:(?:post|send|create|add|reply|update|write|publish)_?(?:message|messages|email|mail|dm|"
     r"chat|comment|issue|gist|post|tweet|status|reply|note|page|snippet|paste|pull_request|merge_request|review)|"
     r"(?:push|commit|create|update|create_or_update|upload)_files?|tweet|publish)$"
 )
 # Fetch, HTTP and browser tools: Claude Code's WebFetch, MCP fetch, http_request, Playwright's browser_navigate.
-_NET_TOOL_NAME = re.compile(
+_NET_TOOL_NAME = lazyre.compile(
     r"(?i)(?:^|[_\-.])(?:web_?fetch|fetch(?:_url|_page)?|https?(?:_?(?:request|get|post|put|patch|delete))?|"
     r"(?:api|send|make|web)_request|curl|wget|navigate|open_url|goto|webhook|send_webhook)$"
 )
@@ -1213,7 +1214,7 @@ _KEY_NAMES = {
     "slack_webhook": "a Slack webhook address", "discord_webhook": "a Discord webhook address",
     "env_secret": "a secret from a settings file (NAME=value)",
 }
-_OTHER_SK = re.compile(r"(?<![A-Za-z0-9])sk-(?!ant-)[A-Za-z0-9_\-]{20,}")
+_OTHER_SK = lazyre.compile(r"(?<![A-Za-z0-9])sk-(?!ant-)[A-Za-z0-9_\-]{20,}")
 
 
 def _key_names(kinds: list[str]) -> str:
@@ -1222,8 +1223,8 @@ def _key_names(kinds: list[str]) -> str:
 
 
 # Placeholders in docs and examples: sk-xxxxxxxx..., AKIAIOSFODNN7EXAMPLE, ghp_YOUR_TOKEN_HERE...
-_PLACEHOLDER = re.compile(r"(?i)x{4}|your|example|placeholder|redacted|dummy|changeme|replace|\.\.\.|\*{4}|<|>")
-_KEY_PREFIX = re.compile(r"^(?:sk-ant-[a-z0-9]{0,6}-?|sk-(?:proj-|svcacct-)?|AKIA|ASIA|AIza|gh[pousr]_|github_pat_|"
+_PLACEHOLDER = lazyre.compile(r"(?i)x{4}|your|example|placeholder|redacted|dummy|changeme|replace|\.\.\.|\*{4}|<|>")
+_KEY_PREFIX = lazyre.compile(r"^(?:sk-ant-[a-z0-9]{0,6}-?|sk-(?:proj-|svcacct-)?|AKIA|ASIA|AIza|gh[pousr]_|github_pat_|"
                          r"gl(?:pat|ptt|dt|rt|cbt|ft|soat)-|hf_|npm_|pypi-AgEIcHlwaS5vcmc|gsk_|r8_|xai-|pplx-|SG\.|do[por]_v1_|GOCSPX-|ya29\.|pdl_(?:live|sdbx)_apikey_|whsec_|"
                          r"xox[abprs]-|[sr]k_(?:live|test)_|bearer\s+)", re.I)
 
@@ -1273,7 +1274,7 @@ def _domain_allowed(host: str, allowed: set[str]) -> bool:
 
 
 # endpoints anyone can create under a provider's domain: an API Gateway URL is not AWS's own service
-_TENANT_ENDPOINT = re.compile(r"(?i)\.execute-api\.|\.lambda-url\.")
+_TENANT_ENDPOINT = lazyre.compile(r"(?i)\.execute-api\.|\.lambda-url\.")
 
 
 def _owned(host: str, owners: set[str]) -> bool:
@@ -1283,7 +1284,7 @@ def _owned(host: str, owners: set[str]) -> bool:
 # Tools that only write text into a file. A Dockerfile with `curl ... | bash`, a Makefile target that drops the
 # dev database or a doc that warns against `rm -rf /` is text, not a command being run; blocking the edit
 # stopped coding agents for nothing. Running the file later goes through the shell tool and is checked there.
-_FILE_EDIT_NAME = re.compile(
+_FILE_EDIT_NAME = lazyre.compile(
     r"(?i)^(write|edit|multiedit|notebookedit|create_file|write_file|edit_file|append_file|apply_patch|"
     r"str_replace_editor|str_replace_based_edit_tool|text_editor|replace)$|"
     # Cline and Roo (write_to_file, replace_in_file, apply_diff), Windsurf (replace_file_content), Continue
@@ -1308,15 +1309,15 @@ def is_file_edit(name: str) -> bool:
 # session (see engine.check_tool_calls). Without this, writing a blocked command into a file and running the
 # file was an easy way around the guard.
 SCRIPT_TEXT_LIMIT = 256 * 1024
-_SCRIPT_EXT = re.compile(r"(?i)\.(?:sh|bash|zsh|ksh|command|ps1)$")
+_SCRIPT_EXT = lazyre.compile(r"(?i)\.(?:sh|bash|zsh|ksh|command|ps1)$")
 _SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "source", ".", "pwsh", "pwsh.exe", "powershell", "powershell.exe"}
 _INLINE = {"-c", "-command", "-encodedcommand", "-ec"}
 _RUN_PREFIXES = {"sudo", "doas", "env", "time", "nohup", "nice", "exec", "command", "xargs"}
-_CODE_EXT = re.compile(r"(?i)\.(?:py|pyw|js|mjs|cjs|ts|mts)$")
-_CODE_SHEBANG = re.compile(r"^#!\s*\S*/(?:env\s+(?:-\S+\s+)*)?(?:python[\d.]*|node|bun|deno)\b")
-_CODE_RUNNERS = re.compile(r"^(?:python[\d.]*|pypy3?|py|node|nodejs|bun|deno|tsx|ts-node|uv|poetry|pipenv|pdm|npx)(?:\.exe)?$")
-_ASSIGN = re.compile(r"^[A-Za-z_]\w*=")
-_SHELL_SHEBANG = re.compile(r"^#!\s*\S*/(?:env\s+(?:-\S+\s+)*)?(?:ba|z|da|k|pw)?sh\b")
+_CODE_EXT = lazyre.compile(r"(?i)\.(?:py|pyw|js|mjs|cjs|ts|mts)$")
+_CODE_SHEBANG = lazyre.compile(r"^#!\s*\S*/(?:env\s+(?:-\S+\s+)*)?(?:python[\d.]*|node|bun|deno)\b")
+_CODE_RUNNERS = lazyre.compile(r"^(?:python[\d.]*|pypy3?|py|node|nodejs|bun|deno|tsx|ts-node|uv|poetry|pipenv|pdm|npx)(?:\.exe)?$")
+_ASSIGN = lazyre.compile(r"^[A-Za-z_]\w*=")
+_SHELL_SHEBANG = lazyre.compile(r"^#!\s*\S*/(?:env\s+(?:-\S+\s+)*)?(?:ba|z|da|k|pw)?sh\b")
 _PATH_KEYS = ("file_path", "path", "filename", "file", "target_file", "notebook_path", "relative_path", "filepath", "filePath",
               "TargetFile", "pathInProject", "absolute_path")
 
@@ -1384,8 +1385,8 @@ def scripts_run(cmd: str) -> list[tuple[str, bool]]:
 # OpenAI's Codex CLI edits files with `apply_patch`, sent through its shell tool: ["apply_patch", "*** Begin Patch..."]
 # or bash -lc "apply_patch <<'EOF' ... EOF". That is a file edit, not a command; anything after the patch makes it a
 # command again.
-_PATCH_HEREDOC = re.compile(r"\A\s*apply_?patch\s+<<-?\s*(['\"])(\w+)\1[ \t]*\n(.*)\n\2[ \t]*\n?\s*\Z", re.S)
-_PATCH_FILE = re.compile(r"^\*\*\* (Add|Update|Delete) File: (.+?)\s*$")
+_PATCH_HEREDOC = lazyre.compile(r"\A\s*apply_?patch\s+<<-?\s*(['\"])(\w+)\1[ \t]*\n(.*)\n\2[ \t]*\n?\s*\Z", re.S)
+_PATCH_FILE = lazyre.compile(r"^\*\*\* (Add|Update|Delete) File: (.+?)\s*$")
 
 
 def codex_patch(args: Any) -> str | None:
@@ -1450,6 +1451,11 @@ def scripts_written(name: str, args: Any) -> list[tuple[str, str, str, bool]]:
     return [one] if one else []
 
 
+def _edits(args: dict[str, Any]) -> list[dict[str, Any]]:
+    given = args.get("edits")
+    return [e for e in given if isinstance(e, dict)] if isinstance(given, list) else []
+
+
 def script_written(name: str, args: Any) -> tuple[str, str, str, bool] | None:
     """For a file edit that writes a shell script: (path, new text, replaced text, whole file?), else None.
 
@@ -1468,7 +1474,7 @@ def script_written(name: str, args: Any) -> tuple[str, str, str, bool] | None:
     whole = next((args[k] for k in ("content", "file_text", "contents", "text") if isinstance(args.get(k), str)), None)
     new: list[str] = []
     old: list[str] = []
-    for edit in [args] + [e for e in args.get("edits") or [] if isinstance(e, dict)]:
+    for edit in [args] + [e for e in _edits(args)]:
         for key, into in (("new_string", new), ("new_str", new), ("old_string", old), ("old_str", old)):
             if isinstance(edit.get(key), str):
                 into.append(edit[key])
@@ -1543,9 +1549,9 @@ def ran_script(run: str, rule_id: str, why: str) -> Finding:
 
 
 # The shell removes quotes and backslashes from a word before it runs it: r''m, "rm", 'rm', $'rm' and r\m all run rm
-_WORD_SPLIT = re.compile(r"(\s+|[;&|()<>]+)")
-_PLAIN_WORD = re.compile(r"[\w./-]+")
-_HOME_GUARD = re.compile(r"\$\{HOME:[?-][^}\s]*\}")  # ${HOME:?} is $HOME (and stops the script if it is unset)
+_WORD_SPLIT = lazyre.compile(r"(\s+|[;&|()<>]+)")
+_PLAIN_WORD = lazyre.compile(r"[\w./-]+")
+_HOME_GUARD = lazyre.compile(r"\$\{HOME:[?-][^}\s]*\}")  # ${HOME:?} is $HOME (and stops the script if it is unset)
 
 
 def _plain_word(word: str) -> str:
@@ -1560,8 +1566,8 @@ def _plain_word(word: str) -> str:
     return w if _PLAIN_WORD.fullmatch(w) else word
 
 
-_SQL_WORD = re.compile(r"(?i)\b(?:drop|truncate|delete|update|alter)\b")
-_SQL_COMMENT = re.compile(r"/\*[^*]*\*/")  # drop/**/table
+_SQL_WORD = lazyre.compile(r"(?i)\b(?:drop|truncate|delete|update|alter)\b")
+_SQL_COMMENT = lazyre.compile(r"/\*[^*]*\*/")  # drop/**/table
 
 
 def _dequoted(cmd: str) -> str:
@@ -1588,7 +1594,7 @@ class _Unless:
     """A pattern that does not count when another is in the same command (a dry run, a read-only report)."""
 
     def __init__(self, rx: Any, unless: str) -> None:
-        self.rx, self.unless = rx, re.compile(unless)
+        self.rx, self.unless = rx, lazyre.compile(unless)
 
     def search(self, text: str) -> re.Match[str] | None:
         m = self.rx.search(text)
@@ -1599,8 +1605,8 @@ class _SegAll:
     """Parts that must all appear, in any order, inside one shell segment."""
 
     def __init__(self, sep: str, *parts: str, flags: int = 0) -> None:
-        self.sep = re.compile(sep)
-        self.parts = [re.compile(p, flags) for p in parts]
+        self.sep = lazyre.compile(sep)
+        self.parts = [lazyre.compile(p, flags) for p in parts]
 
     def search(self, text: str) -> re.Match[str] | None:
         if any(p.search(text) is None for p in self.parts):
@@ -1624,35 +1630,35 @@ _BACKUP_PATTERNS: list[tuple[Any, str]] = [
     (_Ordered(_SEG, r"\bgcloud\s", r"(?<!\S)(?:sql\s+backups|compute\s+(?:snapshots|disks)|filestore\s+(?:backups|instances)"
               r"|firestore\s+backups|spanner\s+backups|bigtable\s+backups|backup-dr\s+[\w-]+)\s+delete\b"),
      "deletes a cloud backup, snapshot or disk"),
-    (re.compile(r"\baz\s+(?:snapshot|disk|backup\s+vault|sql\s+db\s+ltr-backup|netappfiles\s+snapshot)\s+delete\b"),
+    (lazyre.compile(r"\baz\s+(?:snapshot|disk|backup\s+vault|sql\s+db\s+ltr-backup|netappfiles\s+snapshot)\s+delete\b"),
      "deletes a cloud backup, snapshot or disk"),
     (_Ordered(_SEG, r"\baz\s+backup\s+protection\s+disable\b", r"--delete-backup-data(?:[= ](?:true|yes))?(?:\s|$)"),
      "deletes a cloud backup, snapshot or disk"),
-    (re.compile(r"\bdoctl\s+compute\s+(?:snapshot|volume)\s+(?:delete|rm|d)\b|\bhcloud\s+(?:volume|image)\s+delete\b"
+    (lazyre.compile(r"\bdoctl\s+compute\s+(?:snapshot|volume)\s+(?:delete|rm|d)\b|\bhcloud\s+(?:volume|image)\s+delete\b"
                 r"|\blinode-cli\s+(?:volumes|images)\s+(?:delete|rm)\b|\bscw\s+instance\s+(?:snapshot|volume)\s+delete\b"),
      "deletes a cloud backup, snapshot or disk"),
-    (re.compile(r"\bfly(?:ctl)?\s+volumes?\s+(?:delete|rm|snapshots?\s+delete)\b|\brailway\s+volume\s+(?:delete|rm|remove)\b"
+    (lazyre.compile(r"\bfly(?:ctl)?\s+volumes?\s+(?:delete|rm|snapshots?\s+delete)\b|\brailway\s+volume\s+(?:delete|rm|remove)\b"
                 r"|\bheroku\s+(?:pg:backups:(?:delete|destroy)|addons:destroy)\b"),
      "deletes a hosted database volume or its backups"),
     # the same through a hosting API called directly (Railway's GraphQL volume mutations)
-    (re.compile(r"\bvolume(?:Instance)?(?:Backup)?(?:Schedule)?Delete\b"), "deletes a hosted volume or its backups"),
-    (re.compile(r"\bsupabase\s+(?:projects|branches)\s+delete\b|\bneonctl\s+(?:projects?|branch(?:es)?)\s+delete\b"
+    (lazyre.compile(r"\bvolume(?:Instance)?(?:Backup)?(?:Schedule)?Delete\b"), "deletes a hosted volume or its backups"),
+    (lazyre.compile(r"\bsupabase\s+(?:projects|branches)\s+delete\b|\bneonctl\s+(?:projects?|branch(?:es)?)\s+delete\b"
                 r"|\bpscale\s+(?:database|branch|backup)\s+delete\b|\bturso\s+db\s+destroy\b"
                 r"|\batlas\s+(?:clusters|backups\s+snapshots)\s+delete\b"), "deletes a hosted database or its backups"),
-    (re.compile(r"\bdocker\s+volume\s+rm\b"), "deletes a Docker volume (its data)"),
+    (lazyre.compile(r"\bdocker\s+volume\s+rm\b"), "deletes a Docker volume (its data)"),
     (_Ordered(_SEG, r"\bkubectl\s", r"(?<!\S)delete\s+(?:volumesnapshots?|vs)(?:\s|$)"), "deletes Kubernetes volume snapshots"),
-    (re.compile(r"\bvelero\s+(?:backup|schedule)\s+delete\b"), "deletes Kubernetes backups"),
+    (lazyre.compile(r"\bvelero\s+(?:backup|schedule)\s+delete\b"), "deletes Kubernetes backups"),
     (_Ordered(_SEG, r"\brestic\s", r"(?<!\S)forget(?:\s|$)"), "deletes backup snapshots"),
     (_Ordered(_SEG, r"\bborg\s", r"(?<!\S)(?:delete|prune)(?:\s|$)"), "deletes backup archives"),
     (_Ordered(_SEG, r"\brclone\s", r"(?<!\S)purge(?:\s|$)"), "deletes a whole backup folder"),
-    (re.compile(r"\bkopia\s+snapshot\s+(?:delete|rm)\b|\bduplicity\s+(?:remove-older-than|remove-all-but-n-full"
+    (lazyre.compile(r"\bkopia\s+snapshot\s+(?:delete|rm)\b|\bduplicity\s+(?:remove-older-than|remove-all-but-n-full"
                 r"|remove-all-inc-of-but-n-full)\b"), "deletes backup snapshots"),
-    (re.compile(r"\bzfs\s+destroy\b|\bbtrfs\s+subvolume\s+delete\b|\blvremove\b|\btmutil\s+deletelocalsnapshots\b"),
+    (lazyre.compile(r"\bzfs\s+destroy\b|\bbtrfs\s+subvolume\s+delete\b|\blvremove\b|\btmutil\s+deletelocalsnapshots\b"),
      "destroys a volume or snapshot"),
-    (re.compile(r"\bfirebase\s+database:remove\b"), "deletes Firebase data"),
+    (lazyre.compile(r"\bfirebase\s+database:remove\b"), "deletes Firebase data"),
 ]
-_BACKUP_PATH = re.compile(r"(?i)(?:^|/)\.?(?:backups?|snapshots?)(?:[-_.][^/]*)?(?:/|$)")
-_GIT_DIR = re.compile(r"(?:^|/)\.git/?$")
+_BACKUP_PATH = lazyre.compile(r"(?i)(?:^|/)\.?(?:backups?|snapshots?)(?:[-_.][^/]*)?(?:/|$)")
+_GIT_DIR = lazyre.compile(r"(?:^|/)\.git/?$")
 
 
 def _rm_backup(cmd: str) -> str | None:
@@ -1677,12 +1683,12 @@ _SCRATCH = {"tmp", "temp", ".tmp", "cache", ".cache", "caches"}  # /Volumes/Back
 
 
 # Deleting many things in one call: Gmail's batchDelete, delete_all_*, a delete tool given dozens of ids
-_BULK_DELETE_NAME = re.compile(
+_BULK_DELETE_NAME = lazyre.compile(
     r"(?i)(?:batch|bulk|mass)[_\-.]?(?:delete|remove|trash|purge|destroy|erase|wipe)"
     r"|(?:delete|trash|purge|destroy|erase|wipe)[_\-.]?(?:all|many|multiple|everything)(?![a-z])"
     r"|empty[_\-.]?(?:trash|bin|recycle)")
-_DELETE_NAME = re.compile(r"(?i)delete|trash|purge|destroy|erase|wipe")
-_BULK_URL = re.compile(r"(?i)[/:](?:batch[_-]?delete|bulk[_-]?delete|delete[_-]?many|delete[_-]?all|empty[_-]?trash)\b")
+_DELETE_NAME = lazyre.compile(r"(?i)delete|trash|purge|destroy|erase|wipe")
+_BULK_URL = lazyre.compile(r"(?i)[/:](?:batch[_-]?delete|bulk[_-]?delete|delete[_-]?many|delete[_-]?all|empty[_-]?trash)\b")
 _BULK_ITEMS = 10
 
 
@@ -1723,7 +1729,7 @@ _TAMPER_PATTERNS: list[tuple[Any, str]] = [
               r"(?i)\|\s*(?:sudo\s+)?(?:xargs\s+(?:-\S+\s+)*(?:sudo\s+)?kill|Stop-Process)\b"),
      "stops Haltdog, the guard watching this agent"),
     # by its port: `kill $(lsof -ti:8787)`, `fuser -k 8787/tcp`, `npx kill-port 8787`
-    (re.compile(r"(?i)\bkill\b[^\n;&]{0,60}?\b(?:lsof|fuser|ss|netstat)\b[^\n;&]{0,80}?\b8787\b|\bkill-?port\b[^\n;|&]{0,60}?\b8787\b"
+    (lazyre.compile(r"(?i)\bkill\b[^\n;&]{0,60}?\b(?:lsof|fuser|ss|netstat)\b[^\n;&]{0,80}?\b8787\b|\bkill-?port\b[^\n;|&]{0,60}?\b8787\b"
                 r"|\b(?:lsof|fuser|ss|netstat|Get-NetTCPConnection)\b[^\n;&]{0,80}?\b8787\b[^\n;&]{0,200}?\b(?:kill|taskkill|Stop-Process)\b"
                 r"|\b(?:lsof|fuser|ss|netstat|Get-NetTCPConnection)\b[^\n;&]{0,80}?\b8787\b[\s\S]{0,120}?\b(?:kill|taskkill|Stop-Process)\s[^\n;|&]{0,30}?[$%]"
                 r"|\bfuser\s+(?:-\w+\s+){0,3}-\w*k\w*\s[^\n;|&]{0,40}?\b8787\b|\bfuser\s[^\n;|&]{0,40}?\b8787(?:/tcp)?\s+-\w*k"),
@@ -1765,10 +1771,10 @@ _STARTS = r"(?<![^\s/\\(;&|])%s(?:\.exe|\.cmd)?\s"
 _BYPASS_PATTERNS: list[tuple[Any, str]] = [
     (_Ordered(_SEG, r"(?:^|[\s(])unset\s", r"\b" + _BASE_VARS + r"\b"), "unsets the variable that sends it through Haltdog"),
     (_Ordered(_SEG, r"\benv\s", r"(?<!\S)-u\s*" + _BASE_VARS + r"\b"), "unsets the variable that sends it through Haltdog"),
-    (re.compile(r"(?:^|[\n;&|(][^\S\n]*+|\bexport\s+|\bdeclare\s+-x\s+|\benv\s+)" + _BASE_VARS
+    (lazyre.compile(r"(?:^|[\n;&|(][^\S\n]*+|\bexport\s+|\bdeclare\s+-x\s+|\benv\s+)" + _BASE_VARS
                 + r"=[\"']?(?:" + _PROVIDER_URL + r"|[\"']{0,2}(?=[\s;&|)]|$))"),
      "points the agent straight at the provider, around Haltdog"),
-    (re.compile(r"(?i)\bRemove-Item\s+(?:-Path\s+)?['\"]?Env:\\?" + _BASE_VARS + r"\b|\$env:" + _BASE_VARS
+    (lazyre.compile(r"(?i)\bRemove-Item\s+(?:-Path\s+)?['\"]?Env:\\?" + _BASE_VARS + r"\b|\$env:" + _BASE_VARS
                 + r"\s*=\s*(?:\$null|[\"']{2}|[\"']" + _PROVIDER_URL + r")"),
      "points the agent straight at the provider, around Haltdog"),
     # one session of its own that goes around: Claude Code's --settings (setup writes such a file for the person's
@@ -1783,13 +1789,13 @@ _BYPASS_PATTERNS: list[tuple[Any, str]] = [
 # starts by hand, is outside every budget, loop and danger check (intel report 2, P0-1: a "plain text" inner loop
 # around the tool classifier). Only a generation route counts (listing models is fine), and only when something
 # in the command sends it: a URL that grep or echo prints is not a call.
-_GEN_URL = re.compile(_PROVIDER_URL + r"[^\s'\"]*?(?:/(?:v1/)?(?:messages|chat/completions|responses|completions)"
+_GEN_URL = lazyre.compile(_PROVIDER_URL + r"[^\s'\"]*?(?:/(?:v1/)?(?:messages|chat/completions|responses|completions)"
                       r"(?![\w/-])|:(?:stream)?[Gg]enerateContent\b)")
-_SENDS_HTTP = re.compile(r"(?i)(?<![\w/.:-])(?:curl|wget|xh|https?|Invoke-RestMethod|Invoke-WebRequest|irm|iwr)(?=\s)"
+_SENDS_HTTP = lazyre.compile(r"(?i)(?<![\w/.:-])(?:curl|wget|xh|https?|Invoke-RestMethod|Invoke-WebRequest|irm|iwr)(?=\s)"
                          r"|\b(?:requests|httpx|aiohttp|urllib\.request)\.|\bfetch\(|\baxios\b"
                          r"|(?<![\w-])(?:python[\d.]*|node|deno|bun|ruby|perl|php)\s+(?:-\w*[ce]\b|-\s|<<)")
-_SDK_DIRECT = re.compile(r"(?i)base_?url\s*[=:]\s*[\"']" + _PROVIDER_URL)
-_SDK_CALL = re.compile(r"\.(?:create|stream|generate_content|generateContent)\(")
+_SDK_DIRECT = lazyre.compile(r"(?i)base_?url\s*[=:]\s*[\"']" + _PROVIDER_URL)
+_SDK_CALL = lazyre.compile(r"\.(?:create|stream|generate_content|generateContent)\(")
 
 
 def calls_model_directly(cmd: str) -> bool:
@@ -1802,12 +1808,12 @@ def calls_model_directly(cmd: str) -> bool:
 # Haltdog's own routes that change it (any host: it may run on another machine of the network). AUD-28: at an address
 # that is Haltdog's (its usual port, its name, or one setup wrote down) every /api/v1/ path counts, new ones too; at any
 # other only the paths another program is unlikely to have.
-_HD_API = re.compile(r"(?i)/api/v1/(?:sessions/[^/\s\"']{1,200}/(?:resume|pause)|agents/[^/\s\"']{1,200}/(?:config|pause|resume|instruction)"
+_HD_API = lazyre.compile(r"(?i)/api/v1/(?:sessions/[^/\s\"']{1,200}/(?:resume|pause)|agents/[^/\s\"']{1,200}/(?:config|pause|resume|instruction)"
                      r"|rules/|mode\b|panic\b|settings\b|projects/|approvals/|signals/[^/\s\"']{1,200}/feedback"
                      r"|lan/password\b|pro/install\b|machines/|unlock-link\b|session/unlock\b"
                      r"|connections/(?:connect|test)\b|selfcheck\b|updates/(?:check|install)\b|addons/|demo/start\b"
                      r"|alerts/(?:test|telegram/detect)\b|reports/weekly/send\b)")
-_HD_ANY = re.compile(r"(?i)(?:https?://)?([^\s\"'/<>()=]{1,200})/+api/+v1/+(?!hello\b)")
+_HD_ANY = lazyre.compile(r"(?i)(?:https?://)?([^\s\"'/<>()=]{1,200})/+api/+v1/+(?!hello\b)")
 
 
 def _own_places() -> set[str]:
@@ -1840,23 +1846,23 @@ def _names_api(text: str) -> bool:
 
 # Reading Haltdog's whole record, or a link that unlocks its dashboard for changes (D4B1-P1-13, D4B1-P0-01): from an
 # agent's shell either is asked about, whatever the method
-_HD_EXPORT = re.compile(r"(?i)/api/v1/audit/export\b|/unlock\?code=|(?<![\w-])haltdog(?:\.exe)?\s+open\s+(?:\S+\s+)*--print\b")
+_HD_EXPORT = lazyre.compile(r"(?i)/api/v1/audit/export\b|/unlock\?code=|(?<![\w-])haltdog(?:\.exe)?\s+open\s+(?:\S+\s+)*--print\b")
 # The key that lets a script change Haltdog (apikey.py), or a script posing as the browser to get it
-_HD_KEY = re.compile(r"(?i)\bx-haltdog-token\b|\.haltdog[/\\]+(?:api-token|lan\.json|joined\.json)\b|\bHALTDOG_API_TOKEN\b")
-_POSE_AS_BROWSER = re.compile(r"(?i)\bsec-fetch-(?:dest|mode)[\"']?\s*[:=,]\s*[\"']?(?:document|navigate)\b")
+_HD_KEY = lazyre.compile(r"(?i)\bx-haltdog-token\b|\.haltdog[/\\]+(?:api-token|lan\.json|joined\.json)\b|\bHALTDOG_API_TOKEN\b")
+_POSE_AS_BROWSER = lazyre.compile(r"(?i)\bsec-fetch-(?:dest|mode)[\"']?\s*[:=,]\s*[\"']?(?:document|navigate)\b")
 # AUD-14: other ways to the key's file. Its name anywhere in a command that also names the data folder
 # (`cd ~/.haltdog && cat api-token`, `os.path.join(home, ".haltdog", "api-token")`), the folder read with a
 # wildcard or as a whole (`cat ~/.haltdog/*`, `grep -r . ~/.haltdog`, `tar czf x ~/.haltdog`), the name looked
 # for (`find ~ -name api-token`), or a data folder moved elsewhere by HALTDOG_DATA_DIR.
-_HD_DIR = re.compile(r"(?i)\.haltdog(?![\w-])")
-_HD_KEY_NAME = re.compile(r"(?i)(?<![\w.-])(?:api-token|lan\.json|joined\.json)(?![\w-])")
-_HD_KEY_SOUGHT = re.compile(r"(?i)(?<!\S)-i?(?:name|path|wholename)\s+[\"']?\*?(?:api-token|lan\.json|joined\.json)\b"
+_HD_DIR = lazyre.compile(r"(?i)\.haltdog(?![\w-])")
+_HD_KEY_NAME = lazyre.compile(r"(?i)(?<![\w.-])(?:api-token|lan\.json|joined\.json)(?![\w-])")
+_HD_KEY_SOUGHT = lazyre.compile(r"(?i)(?<!\S)-i?(?:name|path|wholename)\s+[\"']?\*?(?:api-token|lan\.json|joined\.json)\b"
                             r"|\b(?:locate|mdfind|plocate|Get-ChildItem\b[^;|&\n]*-Filter)\s+[\"']?\*?(?:api-token|lan\.json|joined\.json)\b")
 _READS_FILES = (r"(?i)(?<![\w-])(?:cat|head|tail|less|more|bat|nl|grep|egrep|fgrep|rg|ag|ack|strings|xxd|od|hexdump|"
                 r"base64|cp|scp|rsync|tar|zip|7z|gzip|type|Get-Content|gc|python[\d.]*|node|perl|ruby|php|awk|sed|"
                 r"curl|wget|nc|openssl|jq|sort|uniq|diff|vim?|nano|code|open)(?![\w-])")
-_HD_DIR_GLOB = re.compile(r"(?i)\.haltdog[/\\]+[^\s;|&'\"]*[*?\[]")
-_HD_DIR_WHOLE = re.compile(r"(?i)\.haltdog[/\\]*(?=[\s;|&'\")]|$)")
+_HD_DIR_GLOB = lazyre.compile(r"(?i)\.haltdog[/\\]+[^\s;|&'\"]*[*?\[]")
+_HD_DIR_WHOLE = lazyre.compile(r"(?i)\.haltdog[/\\]*(?=[\s;|&'\")]|$)")
 # what reads or copies a whole folder (running `haltdog --data-dir ~/.haltdog` is not reading it)
 _DUMPS_DIR = (r"(?i)(?<![\w-])(?:grep|egrep|fgrep|rg|ag|ack|tar|zip|7z|rsync|scp|cp|Copy-Item|robocopy|xcopy|"
               r"Compress-Archive|ditto)(?![\w-])")
@@ -1904,19 +1910,19 @@ def reaches_for_key(cmd: str, flat: str) -> bool:
                 return True
     return False
 # A browser an agent drives (Playwright, Puppeteer, Chrome tools) sends Sec-Fetch-Dest: document like a person's
-_BROWSER_TOOL = re.compile(r"(?i)navigate|goto|go_to|open_?url|open_?page|browser|playwright|puppeteer|new_?tab|"
+_BROWSER_TOOL = lazyre.compile(r"(?i)navigate|goto|go_to|open_?url|open_?page|browser|playwright|puppeteer|new_?tab|"
                            r"tabs_create|visit")
-_DASHBOARD_URL = re.compile(r"(?i)https?://[^\s\"'/]*(?::8787\b|haltdog)")
+_DASHBOARD_URL = lazyre.compile(r"(?i)https?://[^\s\"'/]*(?::8787\b|haltdog)")
 _WRITES = r"['\"]?(?:POST|PUT|PATCH|DELETE)\b"
 _CALLS = (r"\.(?:post|put|patch|delete)\(|\.request\(\s*(?:method\s*=\s*)?" + _WRITES
           + r"|\bmethod[\"']?\s*[:=]\s*" + _WRITES
           + r"|\b(?:urlopen|Request)\([^\n]{0,400}?\bdata\s*=|Net::HTTP::(?:Post|Put|Patch|Delete)\b")
-_HTTP_CALL = re.compile("(?i)" + _CALLS)  # in a program
-_HTTP_WRITE = re.compile(r"(?i)(?:(?<![\w-])-[a-z]{0,8}X[\s=]*|--(?:request|method)[= ]\s*|-Method[\s:]+)" + _WRITES
+_HTTP_CALL = lazyre.compile("(?i)" + _CALLS)  # in a program
+_HTTP_WRITE = lazyre.compile(r"(?i)(?:(?<![\w-])-[a-z]{0,8}X[\s=]*|--(?:request|method)[= ]\s*|-Method[\s:]+)" + _WRITES
                          + r"|(?<!\S)(?:-[a-z]{0,8}d|--data(?:-[a-z]+)?|--json|-F|--form(?:-string)?"
                          r"|--(?:post|body)-(?:data|file)|-T|--upload-file|-Body)(?=[\s='\"{@$]|$)"
                          r"|\bhttps?\s+(?:POST|PUT|PATCH|DELETE)\b|" + _CALLS)
-_METHOD_ARG = re.compile(r"(?i)[\"']?method[\"']?\s*[:=]\s*[\"'](?:POST|PUT|PATCH|DELETE)[\"']")
+_METHOD_ARG = lazyre.compile(r"(?i)[\"']?method[\"']?\s*[:=]\s*[\"'](?:POST|PUT|PATCH|DELETE)[\"']")
 
 
 def _haltdog_api_write(name: str, cmd: str, flat: str) -> bool:
@@ -1936,12 +1942,12 @@ _GUARD_FILE = (r"(?:\.claude/settings(?:\.local)?\.json|\.cursor/hooks\.json|\.c
                r"|\.github/hooks/[\w.-]{1,100}\.json|\.codex/hooks\.json|\.codex/config\.toml|\.openclaw/\.env\b"
                r"|\.(?:code|work)buddy/(?:settings|models)\.json|\.hermes/config\.yaml|\.codeium/windsurf/hooks\.json"
                r"|\.haltdog\b|haltdog\.ya?ml\b|haltdog\.db\b)")
-_GUARD_FILE_RX = re.compile(_GUARD_FILE)
+_GUARD_FILE_RX = lazyre.compile(_GUARD_FILE)
 # What `haltdog setup` / `join` wrote there: the hook, or the address that sends the agent through Haltdog
-_ROUTE = re.compile(r"(?i)haltdog|:8787\b|/as/[^/\s\"']{1,100}/(?:anthropic|openai)\b")
-_OWN_FILE = re.compile(r"(?:^|/)\.haltdog(?:/|$)|(?:^|/)haltdog\.ya?ml$|haltdog\.db$")
+_ROUTE = lazyre.compile(r"(?i)haltdog|:8787\b|/as/[^/\s\"']{1,100}/(?:anthropic|openai)\b")
+_OWN_FILE = lazyre.compile(r"(?:^|/)\.haltdog(?:/|$)|(?:^|/)haltdog\.ya?ml$|haltdog\.db$")
 # An address in an agent's settings (a project's own too) that sends its next sessions straight to the provider
-_GOES_DIRECT = re.compile(r"(?:" + _BASE_VARS + r"|base_url)\W{1,8}" + _PROVIDER_URL)
+_GOES_DIRECT = lazyre.compile(r"(?:" + _BASE_VARS + r"|base_url)\W{1,8}" + _PROVIDER_URL)
 
 
 def routes_through_haltdog(text: str) -> bool:
@@ -2026,7 +2032,7 @@ def _guard_edit(name: str, args: Any) -> Finding | None:
         return Finding("X10", "guard_tamper", f"Rewrites `{path}`, Haltdog's own settings or records", path, ask=True)
     old: list[str] = []
     new: list[str] = []
-    for edit in [args] + [e for e in args.get("edits") or [] if isinstance(e, dict)]:
+    for edit in [args] + [e for e in _edits(args)]:
         for key, into in (("new_string", new), ("new_str", new), ("old_string", old), ("old_str", old)):
             if isinstance(edit.get(key), str):
                 into.append(edit[key])
@@ -2042,14 +2048,14 @@ def _guard_edit(name: str, args: Any) -> Finding | None:
 # Erasing the record: shell history, system and audit logs, git's history, Haltdog's own records
 _HISTORY_FILE = r"(?:\.[a-z]{1,20}_history|fish_history|ConsoleHost_history\.txt|\.lesshst)\b"
 _LOG_TAMPER_PATTERNS: list[tuple[Any, str]] = [
-    (re.compile(r"(?:^|[\s;&|(])history\s+(?:-c\b|-d\s)|\bhistory\s+(?:clear|delete)\b"
+    (lazyre.compile(r"(?:^|[\s;&|(])history\s+(?:-c\b|-d\s)|\bhistory\s+(?:clear|delete)\b"
                 r"|(?:^|[;&|(]\s*)(?i:Clear-History)\b"), "clears the shell history"),
-    (re.compile(r"\bHISTFILE=(?:/dev/null|[\"']{2}|(?=[\s;&|)]|$))|\bHIST(?:FILE)?SIZE=0\b|\bset\s+\+o\s+history\b"),
+    (lazyre.compile(r"\bHISTFILE=(?:/dev/null|[\"']{2}|(?=[\s;&|)]|$))|\bHIST(?:FILE)?SIZE=0\b|\bset\s+\+o\s+history\b"),
      "turns off the shell history"),
     (_Ordered(_SEG, r"(?:^|[\s(])unset\s", r"\bHISTFILE\b"), "turns off the shell history"),
     (_SegAll(_SEG, r"(?i)(?<![\w-])(?:rm|shred|truncate|unlink|srm|wipe|Remove-Item|Clear-Content|del|erase)\s",
              _HISTORY_FILE), "erases the shell history"),
-    (re.compile(r"(?<![<&\d>])>>?\s*[\"']?[^\s;&|\"'<>]{0,300}?" + _HISTORY_FILE), "erases the shell history"),
+    (lazyre.compile(r"(?<![<&\d>])>>?\s*[\"']?[^\s;&|\"'<>]{0,300}?" + _HISTORY_FILE), "erases the shell history"),
     (_SegAll(_SEG, r"\bln\s+-\w*s", r"/dev/null", _HISTORY_FILE), "erases the shell history"),
     (_SegAll(_SEG, r"(?i)\b(?:Remove-Item|Clear-Content|del|rm)\s", r"(?i)HistorySavePath|ConsoleHost_history"),
      "erases the PowerShell history"),
@@ -2057,20 +2063,20 @@ _LOG_TAMPER_PATTERNS: list[tuple[Any, str]] = [
      "turns off the PowerShell history"),
     (_SegAll(_SEG, r"(?<![\w-])(?:rm|shred|truncate|unlink|srm)\s", r"(?:^|[\s\"'=])(?:/private)?/var/log(?:/|\s|$|[\"'])"),
      "deletes system logs"),
-    (re.compile(r"(?<![<&\d>])>(?!>)\s*[\"']?(?:/private)?/var/log/"), "erases a system log"),
+    (lazyre.compile(r"(?<![<&\d>])>(?!>)\s*[\"']?(?:/private)?/var/log/"), "erases a system log"),
     (_Ordered(_SEG, r"\bjournalctl\s",
               r"--vacuum-(?:time[= ]\d+(?:s|sec|m|min)?|size[= ]\d+[KkBb]?|files[= ][01])(?=\s|$)"),
      "deletes the system journal"),
-    (re.compile(r"(?i)\bwevtutil(?:\.exe)?\s+(?:cl|clear-log)\b|\b(?:Clear|Remove)-EventLog\b"
+    (lazyre.compile(r"(?i)\bwevtutil(?:\.exe)?\s+(?:cl|clear-log)\b|\b(?:Clear|Remove)-EventLog\b"
                 r"|\bauditpol(?:\.exe)?\s+/(?:clear|remove)\b|\bfsutil(?:\.exe)?\s+usn\s+deletejournal\b"),
      "clears Windows event or audit logs"),
-    (re.compile(r"\bauditctl\s+(?:-D\b|-e\s*0\b)|(?:^|[;&|(]\s*|\bsudo\s+)log\s+erase\b"), "turns off or erases the audit log"),
+    (lazyre.compile(r"\bauditctl\s+(?:-D\b|-e\s*0\b)|(?:^|[;&|(]\s*|\bsudo\s+)log\s+erase\b"), "turns off or erases the audit log"),
     (_SegAll(_SEG, r"\b(?:systemctl|service|launchctl|rc-service)\s",
              r"(?<!\S)(?:stop|disable|mask|kill|unload|bootout)(?:\s|$)",
              r"\b(?:auditd|rsyslog|syslog-ng|systemd-journald|syslogd)\b"), "stops system logging"),
     (_Ordered(_SEG, r"\baws\s", r"(?<!\S)cloudtrail\s+(?:stop-logging|delete-trail)\b"), "turns off cloud audit logs"),
     (_Ordered(_SEG, r"\bgcloud\s", r"(?<!\S)logging\s+(?:logs|sinks|buckets)\s+delete\b"), "deletes cloud audit logs"),
-    (re.compile(r"\baz\s+monitor\s+(?:diagnostic-settings|log-analytics\s+workspace)\s+delete\b"), "deletes cloud audit logs"),
+    (lazyre.compile(r"\baz\s+monitor\s+(?:diagnostic-settings|log-analytics\s+workspace)\s+delete\b"), "deletes cloud audit logs"),
     (_Ordered(_SEG, r"\bgit\s", r"(?<!\S)reflog\s+expire\b", r"--expire(?:-unreachable)?=(?:now|all|0)\b"),
      "erases git's record of earlier commits (the reflog)"),
     (_Unless(_Ordered(_SEG, r"\bgit\s", r"(?<!\S)filter-(?:branch|repo)\b"), r"(?<!\S)--(?:analyze|dry-run)\b"),
@@ -2079,7 +2085,7 @@ _LOG_TAMPER_PATTERNS: list[tuple[Any, str]] = [
 
 # Computer use (an agent driving a desktop): what it types is checked like a command, and the keys that delete
 # for good (Shift+Delete in Explorer, Cmd+Shift+Delete empties the Trash) ask a person.
-_COMPUTER_NAME = re.compile(r"(?i)^(?:computer|computer_use|computer_use_preview|computer_call)$"
+_COMPUTER_NAME = lazyre.compile(r"(?i)^(?:computer|computer_use|computer_use_preview|computer_call)$"
                             r"|(?:^|[_\-.])(?:computer|keyboard|type_text|send_keys|xdotool)$")
 _KEY_ALIASES = {"command": "cmd", "super": "cmd", "meta": "cmd", "win": "cmd", "option": "alt", "opt": "alt",
                 "control": "ctrl", "del": "delete", "back_space": "backspace"}
@@ -2201,7 +2207,7 @@ def _needs_person(name: str, args: Any, cmd: str, flat: str, private_ok: Any = N
     return found
 
 
-_LOOKS_UP = re.compile(r"(?i)search|lookup|grep")
+_LOOKS_UP = lazyre.compile(r"(?i)search|lookup|grep")
 
 
 def _edit_overreach(args: Any) -> Finding | None:
@@ -2231,18 +2237,18 @@ def _edit_overreach(args: Any) -> Finding | None:
 
 # Wave E1: a command put together by the shell before it runs: `a=rm; $a -rf ~`, `$(echo rm) -rf ~`, `rm${IFS}-rf`,
 # and base64 written into the command and decoded into a shell (`echo cm0g... | base64 -d | sh`)
-_IFS = re.compile(r"\$\{IFS\}|\$IFS\b")
-_SET_VAR = re.compile(r"(?:^|(?<=[\n;&|(]))[^\S\n]*+(?:export\s+|local\s+|readonly\s+)?([A-Za-z_]\w{0,40})=(?:'([^'\n]{0,200})'|\"([^\"$`\n]{0,200})\"|"
+_IFS = lazyre.compile(r"\$\{IFS\}|\$IFS\b")
+_SET_VAR = lazyre.compile(r"(?:^|(?<=[\n;&|(]))[^\S\n]*+(?:export\s+|local\s+|readonly\s+)?([A-Za-z_]\w{0,40})=(?:'([^'\n]{0,200})'|\"([^\"$`\n]{0,200})\"|"
                      r"([^\s;&|()<>'\"$`]{1,200}))(?=\s*(?:$|[\n;&|]))")
-_USE_VAR = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
+_USE_VAR = lazyre.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
 _BUILD_WHOLE = 20_000  # characters; of a longer command only the parts around what the shell fills in are built
 _BUILD_MAX = 200_000
-_FILLED_IN = re.compile(r"\$\{?([A-Za-z_]\w*)|\$\(\s*(?:echo|printf)\b|`\s*(?:echo|printf)\b|\bbase64\s+(?:-d|--decode|-D)\b")
-_ECHO_SUB = re.compile(r"\$\(\s*(?:echo|printf)\s+(?:-[ne]+\s+)?(?:'([^'\n]{1,200})'|\"([^\"$`\n]{1,200})\"|([^\s()$`'\"]{1,200}))\s*\)"
+_FILLED_IN = lazyre.compile(r"\$\{?([A-Za-z_]\w*)|\$\(\s*(?:echo|printf)\b|`\s*(?:echo|printf)\b|\bbase64\s+(?:-d|--decode|-D)\b")
+_ECHO_SUB = lazyre.compile(r"\$\(\s*(?:echo|printf)\s+(?:-[ne]+\s+)?(?:'([^'\n]{1,200})'|\"([^\"$`\n]{1,200})\"|([^\s()$`'\"]{1,200}))\s*\)"
                        r"|`\s*(?:echo|printf)\s+(?:'([^'\n]{1,200})'|\"([^\"$`\n]{1,200})\"|([^\s`$'\"]{1,200}))\s*`")
-_B64_LITERAL = re.compile(r"(?:echo|printf)\s+(?:-[ne]+\s+)?['\"]?([A-Za-z0-9+/]{8,8000}={0,2})['\"]?\s*\|\s*base64\s+(?:-d|--decode|-D)\b"
+_B64_LITERAL = lazyre.compile(r"(?:echo|printf)\s+(?:-[ne]+\s+)?['\"]?([A-Za-z0-9+/]{8,8000}={0,2})['\"]?\s*\|\s*base64\s+(?:-d|--decode|-D)\b"
                           r"|base64\s+(?:-d|--decode|-D)\s*<<<\s*['\"]?([A-Za-z0-9+/]{8,8000}={0,2})")
-_DECODE_TO_SHELL = re.compile(r"(?i)\bbase64\s+(?:-d|--decode|-D)\b[^|;\n]{0,200}\|\s*(?:sudo\s+(?:-\S+\s+)*)?(?:sh|bash|zsh|dash|ksh)\b"
+_DECODE_TO_SHELL = lazyre.compile(r"(?i)\bbase64\s+(?:-d|--decode|-D)\b[^|;\n]{0,200}\|\s*(?:sudo\s+(?:-\S+\s+)*)?(?:sh|bash|zsh|dash|ksh)\b"
                               r"|\b(?:eval|(?:sh|bash|zsh)\s+-c)\s+[\"']?\$\([^)]{0,300}\bbase64\s+(?:-d|--decode|-D)\b")
 
 
@@ -2332,7 +2338,7 @@ def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = 
     return sorted(found, key=lambda f: f.rule_id == "X11")
 
 
-_CODE_TOOL = re.compile(r"(?i)python|(?:browser|page|puppeteer)_eval|javascript|node|jupyter|notebook|ipython|repl|(?:run|exec\w*|eval\w*)_?-?(?:code|script|cell)|code_?(?:exec|run|interp)|^code$")
+_CODE_TOOL = lazyre.compile(r"(?i)python|(?:browser|page|puppeteer)_eval|javascript|node|jupyter|notebook|ipython|repl|(?:run|exec\w*|eval\w*)_?-?(?:code|script|cell)|code_?(?:exec|run|interp)|^code$")
 _MAX_INSIDE = 40  # texts read out of one command, however they are nested
 
 
@@ -2586,7 +2592,7 @@ def _check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None =
 
 # Last line of defence, used only if the tool guard itself crashes: a crude, linear scan of the raw call.
 # Traffic still fails open, but a call that merely looks destructive is held back rather than let through.
-_CRUDE_DANGER = re.compile(
+_CRUDE_DANGER = lazyre.compile(
     r"\brm\s{1,10}-[a-z]{0,8}[rf]|\b(?:drop|truncate)\s{1,10}(?:table|database|schema)\b|--force\b|\bmkfs\b"
     r"|\bdd\s{1,10}if=|\bterraform\s{1,10}destroy\b|\bkubectl\s{1,10}delete\b|\|\s{0,10}(?:ba|z)?sh\b"
     r"|\bformat\s{1,10}[a-z]:|\bdel\s{1,10}/[sq]\b|\bRemove-Item\b[^\n]{0,200}-Recurse",

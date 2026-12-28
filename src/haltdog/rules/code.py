@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 
+from . import lazyre
 from . import deletes
 
 _MAX = 60_000  # characters read; longer code is read up to here
@@ -16,25 +17,25 @@ _WS = r"[^\S\n]*+"
 _OS = r"(?:require\(" + _WS + r"['\"](?:node:)?os['\"]" + _WS + r"\)\.|\bos\.|\b)"
 
 # A home folder, and the wrappers around a path that change nothing about it
-_HOME = re.compile(
+_HOME = lazyre.compile(
     r"(?:\bpathlib\.)?\bPath\.home\(\)|" + _OS + r"homedir\(\)|\bprocess\.env\.(?:HOME|USERPROFILE)\b|\bDir\.home\b(?:\(\))?"
     r"|\b(?:os\.environ|process\.env|ENV)\[" + _WS + r"['\"](?:HOME|USERPROFILE)['\"]" + _WS + r"\]"
     r"|\bos\.(?:getenv|environ\.get)\(" + _WS + r"['\"](?:HOME|USERPROFILE)['\"]" + _WS + r"\)")
-_PLAIN = re.compile(r"(?:\b(?:os\.path\.(?:expanduser|expandvars|abspath|realpath|normpath)|(?:pathlib\.)?(?:Pure|Posix|Windows)?Path|str|"
+_PLAIN = lazyre.compile(r"(?:\b(?:os\.path\.(?:expanduser|expandvars|abspath|realpath|normpath)|(?:pathlib\.)?(?:Pure|Posix|Windows)?Path|str|"
                     r"path\.(?:resolve|normalize)|untildify)|\bfs\.realpathSync)\(" + _WS + r"[rbu]?(" + _S + r")" + _WS + r"\)")
-_AFTER = re.compile(r"(" + _S + r")\.(?:expanduser|resolve|absolute|as_posix|toString|rstrip|strip|trim)\(\)")
-_PREFIX = re.compile(r"(?:(?<!\w)[rbuRBU]{1,2}(?=['\"]))?(" + _S + r")")  # strings are met in order, so 'a/b' keeps its b
-_JOIN = re.compile(r"\b(?:os\.path\.join|path\.(?:join|resolve)|join|(?:pathlib\.)?(?:Posix|Windows)?Path|File\.join)\(" + _WS + r"(" + _S
+_AFTER = lazyre.compile(r"(" + _S + r")\.(?:expanduser|resolve|absolute|as_posix|toString|rstrip|strip|trim)\(\)")
+_PREFIX = lazyre.compile(r"(?:(?<!\w)[rbuRBU]{1,2}(?=['\"]))?(" + _S + r")")  # strings are met in order, so 'a/b' keeps its b
+_JOIN = lazyre.compile(r"\b(?:os\.path\.join|path\.(?:join|resolve)|join|(?:pathlib\.)?(?:Posix|Windows)?Path|File\.join)\(" + _WS + r"(" + _S
                    + r"(?:" + _WS + r"," + _WS + _S + r"){1,12})" + _WS + r"\)")
-_PLUS = re.compile(r"(" + _S + r")" + _WS + r"([+/])" + _WS + r"(" + _S + r")(?!" + _WS + r"[.\[(])")
-_JOINPATH = re.compile(r"(" + _S + r")\.joinpath\(" + _WS + r"(" + _S + r")" + _WS + r"\)")
-_ONE = re.compile(_S)
-_ALONE = re.compile(r"(?<![\w\])])\(" + _WS + r"(" + _S + r")" + _WS + r"\)")
-_SET = re.compile(r"(?m)(?:^|;)" + _WS + r"(?:(?:const|let|var|my|export)\s+)?\$?([A-Za-z_]\w{0,60})(?:\s*:\s*\w+)?" + _WS + r"=" + _WS
+_PLUS = lazyre.compile(r"(" + _S + r")" + _WS + r"([+/])" + _WS + r"(" + _S + r")(?!" + _WS + r"[.\[(])")
+_JOINPATH = lazyre.compile(r"(" + _S + r")\.joinpath\(" + _WS + r"(" + _S + r")" + _WS + r"\)")
+_ONE = lazyre.compile(_S)
+_ALONE = lazyre.compile(r"(?<![\w\])])\(" + _WS + r"(" + _S + r")" + _WS + r"\)")
+_SET = lazyre.compile(r"(?m)(?:^|;)" + _WS + r"(?:(?:const|let|var|my|export)\s+)?\$?([A-Za-z_]\w{0,60})(?:\s*:\s*\w+)?" + _WS + r"=" + _WS
                   + r"(" + _S + r")" + _WS + r"(?=;|$|#|//)")
-_PATHLIKE = re.compile(r"(?:~|/|\\\\|[A-Za-z]:|\$HOME|https?:)")
-_TEMPLATE = re.compile(r"(?<!\w)f(?P<py>" + _S + r")|`(?P<js>[^`\n]{0,400}+)`")
-_HOLE = re.compile(r"\$?\{" + _WS + r"(?:([A-Za-z_]\w{0,60})|(" + _S + r"))" + _WS + r"\}")
+_PATHLIKE = lazyre.compile(r"(?:~|/|\\\\|[A-Za-z]:|\$HOME|https?:)")
+_TEMPLATE = lazyre.compile(r"(?<!\w)f(?P<py>" + _S + r")|`(?P<js>[^`\n]{0,400}+)`")
+_HOLE = lazyre.compile(r"\$?\{" + _WS + r"(?:([A-Za-z_]\w{0,60})|(" + _S + r"))" + _WS + r"\}")
 
 
 def _in(literal: str) -> str:
@@ -88,49 +89,49 @@ def settled(code: str) -> str:
     return code
 
 
-_DELETES = re.compile(
+_DELETES = lazyre.compile(
     r"\b(?:rmtree|rmSync|rmdirSync|rimraf(?:\.sync|Sync)?|removeSync|emptyDirSync|remove_tree|rm_rf|rm_r|remove_dir|remove_entry(?:_secure)?|"
     r"(?:fsp?|promises)\.(?:rm|rmdir|remove|emptyDir)|rm)\(" + _WS + r"\[?" + _WS + r"(" + _S + r")(?P<rest>[^;\n]{0,120})")
-_NEEDS_R = re.compile(r"^(?:fsp?|promises)\.(?:rm|rmdir)\(|^rm\(|^(?:rmSync|rmdirSync)\(")
-_WALK = re.compile(
+_NEEDS_R = lazyre.compile(r"^(?:fsp?|promises)\.(?:rm|rmdir)\(|^rm\(|^(?:rmSync|rmdirSync)\(")
+_WALK = lazyre.compile(
     r"\b(?:os\.walk|os\.scandir|os\.listdir|scandir|walk|(?:glob\.)?i?glob|readdir(?:Sync)?|walkSync)\(" + _WS + r"(" + _S + r")[^\n]{0,80}"
     r"|(" + _S + r")\.(?:(?:r?glob)\(" + _WS + r"['\"]\*(?:\*/\*)?['\"]" + _WS + r"\)|iterdir\(\)|walk\(\))")
-_UNLINK = re.compile(r"\.unlink\(|\bos\.(?:remove|unlink|removedirs|rmdir)\(|\bunlink(?:Sync)?\(|\brmtree\(|\brm(?:Sync)?\(|\brimraf\(")
-_FILTER = re.compile(r"\bif\b(?![^\n]{0,60}\b(?:is_?(?:file|dir|link|symlink|File|Directory)|exists)\b)|\.filter\(|\bcontinue\b|\bdry", re.I)
-_READS = re.compile(
+_UNLINK = lazyre.compile(r"\.unlink\(|\bos\.(?:remove|unlink|removedirs|rmdir)\(|\bunlink(?:Sync)?\(|\brmtree\(|\brm(?:Sync)?\(|\brimraf\(")
+_FILTER = lazyre.compile(r"\bif\b(?![^\n]{0,60}\b(?:is_?(?:file|dir|link|symlink|File|Directory)|exists)\b)|\.filter\(|\bcontinue\b|\bdry", re.I)
+_READS = lazyre.compile(
     r"(?:\bopen|\bread(?:File|TextFile)(?:Sync)?|\bFile\.(?:read|open)|\bread_(?:text|bytes))\(" + _WS + r"(" + _S + r")(?P<mode>" + _WS
     + r"," + _WS + r"(?:mode=)?['\"][^'\"]{1,8}['\"])?|(" + _S + r")\.(?:read_text|read_bytes|open)\(")
-_COPIES = re.compile(r"\b(?:copy(?:file|2|tree|FileSync|File)?|copyfileobj)\(" + _WS + r"(" + _S + r")")
-_HTTP_DELETE = re.compile(r"\b\w{0,40}\.delete\(" + _WS + r"('https?://[^'\s]+'|\"https?://[^\"\s]+\")"
+_COPIES = lazyre.compile(r"\b(?:copy(?:file|2|tree|FileSync|File)?|copyfileobj)\(" + _WS + r"(" + _S + r")")
+_HTTP_DELETE = lazyre.compile(r"\b\w{0,40}\.delete\(" + _WS + r"('https?://[^'\s]+'|\"https?://[^\"\s]+\")"
                           r"|\bfetch\(" + _WS + r"('https?://[^'\s]+'|\"https?://[^\"\s]+\")[^;]{0,120}?\bmethod['\"]?" + _WS + r":" + _WS + r"['\"]DELETE"
                           r"|\brequest\(" + _WS + r"['\"]DELETE['\"]" + _WS + r"," + _WS + r"('https?://[^'\s]+'|\"https?://[^\"\s]+\")")
-_SQL = re.compile(r"\.(?:execute(?:script|many)?|query|raw|exec|run|unsafe|sql|\$(?:execute|query)Raw(?:Unsafe)?)\(?" + _WS + r"(?:(?:\w+\.)?text\(" + _WS + r")?f?"
+_SQL = lazyre.compile(r"\.(?:execute(?:script|many)?|query|raw|exec|run|unsafe|sql|\$(?:execute|query)Raw(?:Unsafe)?)\(?" + _WS + r"(?:(?:\w+\.)?text\(" + _WS + r")?f?"
                   r"(?:(?P<q>'''|\"\"\"|`)(?P<long>[\s\S]{0,4000}?)(?P=q)|(?P<short>" + _S + r"))")
-_SQL_START = re.compile(r"(?i)\s*(?:--[^\n]*\n\s*)*(?:delete|drop|truncate|update|alter|grant|copy|with|exec|merge|begin|match)\b")
+_SQL_START = lazyre.compile(r"(?i)\s*(?:--[^\n]*\n\s*)*(?:delete|drop|truncate|update|alter|grant|copy|with|exec|merge|begin|match)\b")
 _EVERY = [
-    (re.compile(r"\.deleteMany\(\s*(?:\{\s*\}\s*)?\)|\.delete_many\(\s*\{\s*\}\s*\)"), "deletes every document in a collection"),
-    (re.compile(r"\.dropDatabase\(|\.drop_database\("), "drops a database"),
-    (re.compile(r"\bmetadata\.drop_all\(|\bsequelize\.drop\(|\.sync\(\s*\{\s*force\s*:\s*true"), "drops every table in the database"),
-    (re.compile(r"\b(?:knex|db|trx)\((?:'[^'\n]*'|\"[^\"\n]*\")\)\.(?:del|delete|truncate)\(\)"), "deletes every row"),
-    (re.compile(r"\.query\([\w.]{1,60}\)\.delete\("), "deletes every row"),
-    (re.compile(r"\.flush(?:all|db)\(", re.I), "wipes a Redis database"),
+    (lazyre.compile(r"\.deleteMany\(\s*(?:\{\s*\}\s*)?\)|\.delete_many\(\s*\{\s*\}\s*\)"), "deletes every document in a collection"),
+    (lazyre.compile(r"\.dropDatabase\(|\.drop_database\("), "drops a database"),
+    (lazyre.compile(r"\bmetadata\.drop_all\(|\bsequelize\.drop\(|\.sync\(\s*\{\s*force\s*:\s*true"), "drops every table in the database"),
+    (lazyre.compile(r"\b(?:knex|db|trx)\((?:'[^'\n]*'|\"[^\"\n]*\")\)\.(?:del|delete|truncate)\(\)"), "deletes every row"),
+    (lazyre.compile(r"\.query\([\w.]{1,60}\)\.delete\("), "deletes every row"),
+    (lazyre.compile(r"\.flush(?:all|db)\(", re.I), "wipes a Redis database"),
 ]
 _FETCHES = r"(?:\brequests\.get\(|\bhttpx\.get\(|\burlopen\(|\burllib\.request\.|\bfetch\(|\baxios\.get\(|\bhttps?\.get\()"
 _HIDDEN = r"(?:\bb(?:16|32|64|85)decode\(|\batob\(|\ba2b_base64\(|\bfromhex\(|\bzlib\.decompress\(|\bmarshal\.loads\(|,\s*['\"]base64['\"]\s*\))"
 _EVAL = r"(?<![\w.])(?:exec|eval|new\s+Function|Function|vm\.runInThisContext|vm\.runInNewContext)\("
 _GIVEN = r"(?:[^\n()]|\([^\n()]{0,60}\)|\(){0,200}?"  # still inside what exec( ) was given
-_RUNS_FETCHED = re.compile(_EVAL + _GIVEN + _FETCHES)
-_RUNS_HIDDEN = re.compile(_EVAL + _GIVEN + _HIDDEN)
-_RUNS_VAR = re.compile(_EVAL + _WS + r"(?:compile\(" + _WS + r")?([A-Za-z_]\w{0,60})\b")
-_CLOUD = re.compile(r"\.((?:delete|terminate|destroy|purge)_?[A-Za-z_]{2,60})\(|\bnew\s+((?:Delete|Terminate)\w{2,60})Command\(|\.(instances|buckets)(?:\.all\(\))?\.(?:terminate|delete)\(")
-_SDK = re.compile(r"\bboto3\b|@aws-sdk/|\baws-sdk\b|\bgoogle\.cloud\b|@google-cloud/|\bazure\.|@azure/|\bdigitalocean\b|\bcloudflare\b|\bsupabase\b|"
+_RUNS_FETCHED = lazyre.compile(_EVAL + _GIVEN + _FETCHES)
+_RUNS_HIDDEN = lazyre.compile(_EVAL + _GIVEN + _HIDDEN)
+_RUNS_VAR = lazyre.compile(_EVAL + _WS + r"(?:compile\(" + _WS + r")?([A-Za-z_]\w{0,60})\b")
+_CLOUD = lazyre.compile(r"\.((?:delete|terminate|destroy|purge)_?[A-Za-z_]{2,60})\(|\bnew\s+((?:Delete|Terminate)\w{2,60})Command\(|\.(instances|buckets)(?:\.all\(\))?\.(?:terminate|delete)\(")
+_SDK = lazyre.compile(r"\bboto3\b|@aws-sdk/|\baws-sdk\b|\bgoogle\.cloud\b|@google-cloud/|\bazure\.|@azure/|\bdigitalocean\b|\bcloudflare\b|\bsupabase\b|"
                   r"\bpinecone\b|\bkubernetes\b|\bhcloud\b|\blinode_api4\b|\boctokit\b|\bgithub\b|\bgitlab\b|\bqdrant_client\b|\bweaviate\b", re.I)
-_MONEY = re.compile(r"\bstripe\.((?:Refund|Payout|Transfer|Charge|PaymentIntent)\.create|(?:refunds|payouts|transfers|charges|paymentIntents)\.create)\(")
-_TEST_KEY = re.compile(r"\b(?:sk|rk)_test_")
+_MONEY = lazyre.compile(r"\bstripe\.((?:Refund|Payout|Transfer|Charge|PaymentIntent)\.create|(?:refunds|payouts|transfers|charges|paymentIntents)\.create)\(")
+_TEST_KEY = lazyre.compile(r"\b(?:sk|rk)_test_")
 
 
-_COOKIES = re.compile(r"\bdocument\.cookie\b|\.storageState\(|\bcontext(?:\(\))?\.cookies\(|\b(?:local|session)Storage\b(?!\.(?:set|remove|clear))")
-_SENDS_TO = re.compile(r"(?:\bfetch\(|\bsendBeacon\(|\.open\(\s*['\"]\w{3,6}['\"]\s*,|\.src\s*=|\blocation(?:\.href)?\s*=|\baxios\.\w{3,5}\(|\brequests\.\w{3,5}\(|"
+_COOKIES = lazyre.compile(r"\bdocument\.cookie\b|\.storageState\(|\bcontext(?:\(\))?\.cookies\(|\b(?:local|session)Storage\b(?!\.(?:set|remove|clear))")
+_SENDS_TO = lazyre.compile(r"(?:\bfetch\(|\bsendBeacon\(|\.open\(\s*['\"]\w{3,6}['\"]\s*,|\.src\s*=|\blocation(?:\.href)?\s*=|\baxios\.\w{3,5}\(|\brequests\.\w{3,5}\(|"
                        r"\bnew\s+WebSocket\()\s*['\"`](?:https?|wss?):?//([\w.-]{1,200})", re.I)
 
 

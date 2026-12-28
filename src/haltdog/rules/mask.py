@@ -6,44 +6,46 @@ import bisect
 import re
 import unicodedata
 
+from . import lazyre
+
 SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("anthropic_key", re.compile(r"sk-ant-[A-Za-z0-9_\-]{20,}")),
-    ("openai_key", re.compile(r"sk-(proj-|svcacct-)?[A-Za-z0-9_\-]{20,}")),
-    ("google_key", re.compile(r"AIza[0-9A-Za-z_\-]{35}")),
-    ("aws_access_key", re.compile(r"\b(AKIA|ASIA)[0-9A-Z]{16}\b")),
-    ("github_token", re.compile(r"\b(ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{20,}\b")),
-    ("gitlab_token", re.compile(r"(?<![A-Za-z0-9_\-])gl(?:pat|ptt|dt|rt|cbt|ft|soat)-[A-Za-z0-9_\-]{20,}")),
-    ("huggingface_token", re.compile(r"(?<![A-Za-z0-9_])hf_[A-Za-z0-9]{30,40}(?![A-Za-z0-9])")),
-    ("npm_token", re.compile(r"(?<![A-Za-z0-9_])npm_[A-Za-z0-9]{36}(?![A-Za-z0-9])")),
-    ("pypi_token", re.compile(r"(?<![A-Za-z0-9_\-])pypi-AgEIcHlwaS5vcmc[A-Za-z0-9_\-]{50,}")),
-    ("groq_key", re.compile(r"(?<![A-Za-z0-9_])gsk_[A-Za-z0-9]{40,}")),
-    ("replicate_token", re.compile(r"(?<![A-Za-z0-9_])r8_[A-Za-z0-9]{30,}")),
-    ("xai_key", re.compile(r"(?<![A-Za-z0-9_\-])xai-[A-Za-z0-9]{60,}")),
-    ("perplexity_key", re.compile(r"(?<![A-Za-z0-9_\-])pplx-[A-Za-z0-9]{40,}")),
-    ("sendgrid_key", re.compile(r"(?<![A-Za-z0-9_\-.])SG\.[A-Za-z0-9_\-]{22}\.[A-Za-z0-9_\-]{43}(?![A-Za-z0-9_\-])")),
-    ("digitalocean_token", re.compile(r"(?<![A-Za-z0-9_])do[por]_v1_[a-f0-9]{64}(?![A-Za-z0-9])")),
-    ("google_oauth", re.compile(r"(?<![A-Za-z0-9_\-])(?:GOCSPX-[A-Za-z0-9_\-]{24,}|ya29\.[A-Za-z0-9_\-]{40,})")),
-    ("paddle_key", re.compile(r"(?<![A-Za-z0-9_])pdl_(?:live|sdbx)_apikey_[A-Za-z0-9_]{20,}")),
-    ("stripe_webhook_secret", re.compile(r"(?<![A-Za-z0-9_])whsec_[A-Za-z0-9+/=]{24,}")),
-    ("slack_webhook", re.compile(r"https://hooks\.slack\.com/(?:services|workflows|triggers)/T[A-Z0-9]{6,}/[A-Za-z0-9]{6,}/[A-Za-z0-9]{16,}")),
-    ("discord_webhook", re.compile(r"https://(?:ptb\.|canary\.)?discord(?:app)?\.com/api/webhooks/\d{15,22}/[A-Za-z0-9_\-]{40,}")),
-    ("slack_token", re.compile(r"(?<![A-Za-z0-9\-])xox[abprs]-[A-Za-z0-9\-]{10,}\b")),
-    ("stripe_key", re.compile(r"\b(sk|rk)_(live|test)_[A-Za-z0-9]{16,}\b")),
+    ("anthropic_key", lazyre.compile(r"sk-ant-[A-Za-z0-9_\-]{20,}")),
+    ("openai_key", lazyre.compile(r"sk-(proj-|svcacct-)?[A-Za-z0-9_\-]{20,}")),
+    ("google_key", lazyre.compile(r"AIza[0-9A-Za-z_\-]{35}")),
+    ("aws_access_key", lazyre.compile(r"\b(AKIA|ASIA)[0-9A-Z]{16}\b")),
+    ("github_token", lazyre.compile(r"\b(ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{20,}\b")),
+    ("gitlab_token", lazyre.compile(r"(?<![A-Za-z0-9_\-])gl(?:pat|ptt|dt|rt|cbt|ft|soat)-[A-Za-z0-9_\-]{20,}")),
+    ("huggingface_token", lazyre.compile(r"(?<![A-Za-z0-9_])hf_[A-Za-z0-9]{30,40}(?![A-Za-z0-9])")),
+    ("npm_token", lazyre.compile(r"(?<![A-Za-z0-9_])npm_[A-Za-z0-9]{36}(?![A-Za-z0-9])")),
+    ("pypi_token", lazyre.compile(r"(?<![A-Za-z0-9_\-])pypi-AgEIcHlwaS5vcmc[A-Za-z0-9_\-]{50,}")),
+    ("groq_key", lazyre.compile(r"(?<![A-Za-z0-9_])gsk_[A-Za-z0-9]{40,}")),
+    ("replicate_token", lazyre.compile(r"(?<![A-Za-z0-9_])r8_[A-Za-z0-9]{30,}")),
+    ("xai_key", lazyre.compile(r"(?<![A-Za-z0-9_\-])xai-[A-Za-z0-9]{60,}")),
+    ("perplexity_key", lazyre.compile(r"(?<![A-Za-z0-9_\-])pplx-[A-Za-z0-9]{40,}")),
+    ("sendgrid_key", lazyre.compile(r"(?<![A-Za-z0-9_\-.])SG\.[A-Za-z0-9_\-]{22}\.[A-Za-z0-9_\-]{43}(?![A-Za-z0-9_\-])")),
+    ("digitalocean_token", lazyre.compile(r"(?<![A-Za-z0-9_])do[por]_v1_[a-f0-9]{64}(?![A-Za-z0-9])")),
+    ("google_oauth", lazyre.compile(r"(?<![A-Za-z0-9_\-])(?:GOCSPX-[A-Za-z0-9_\-]{24,}|ya29\.[A-Za-z0-9_\-]{40,})")),
+    ("paddle_key", lazyre.compile(r"(?<![A-Za-z0-9_])pdl_(?:live|sdbx)_apikey_[A-Za-z0-9_]{20,}")),
+    ("stripe_webhook_secret", lazyre.compile(r"(?<![A-Za-z0-9_])whsec_[A-Za-z0-9+/=]{24,}")),
+    ("slack_webhook", lazyre.compile(r"https://hooks\.slack\.com/(?:services|workflows|triggers)/T[A-Z0-9]{6,}/[A-Za-z0-9]{6,}/[A-Za-z0-9]{16,}")),
+    ("discord_webhook", lazyre.compile(r"https://(?:ptb\.|canary\.)?discord(?:app)?\.com/api/webhooks/\d{15,22}/[A-Za-z0-9_\-]{40,}")),
+    ("slack_token", lazyre.compile(r"(?<![A-Za-z0-9\-])xox[abprs]-[A-Za-z0-9\-]{10,}\b")),
+    ("stripe_key", lazyre.compile(r"\b(sk|rk)_(live|test)_[A-Za-z0-9]{16,}\b")),
     # also inside a Bot API address, /bot<TOKEN>/ (D3B-P1-01), where no word boundary comes before the digits
-    ("telegram_bot_token", re.compile(r"(?:(?<=/bot)|(?<![A-Za-z0-9_]))\d{8,10}:[A-Za-z0-9_\-]{35}(?![A-Za-z0-9_\-])")),
-    ("private_key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)")),
-    ("jwt", re.compile(r"(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\b")),
-    ("conn_string", re.compile(r"(?<![a-z0-9+.\-])[a-z][a-z0-9+.\-]{0,31}://[^\s:/@]{1,256}:[^\s@/]{1,512}@[^\s/]{1,256}")),
-    ("bearer", re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._\-+/=%~]{20,}")),
+    ("telegram_bot_token", lazyre.compile(r"(?:(?<=/bot)|(?<![A-Za-z0-9_]))\d{8,10}:[A-Za-z0-9_\-]{35}(?![A-Za-z0-9_\-])")),
+    ("private_key", lazyre.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)")),
+    ("jwt", lazyre.compile(r"(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\b")),
+    ("conn_string", lazyre.compile(r"(?<![a-z0-9+.\-])[a-z][a-z0-9+.\-]{0,31}://[^\s:/@]{1,256}:[^\s@/]{1,512}@[^\s/]{1,256}")),
+    ("bearer", lazyre.compile(r"(?i)\bbearer\s+[A-Za-z0-9._\-+/=%~]{20,}")),
 ]
 
 PII_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("email", re.compile(r"(?<![A-Za-z0-9._%+\-])[A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9\-]{1,63}(\.[A-Za-z0-9\-]{1,63}){0,8}\.[A-Za-z]{2,24}\b")),
+    ("email", lazyre.compile(r"(?<![A-Za-z0-9._%+\-])[A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9\-]{1,63}(\.[A-Za-z0-9\-]{1,63}){0,8}\.[A-Za-z]{2,24}\b")),
     # D3B-P1-09: not a piece of a longer identifier: nothing joined in front (INV-2024-..., v1.2.3-..., #1000)
     # or behind (12345678-000); a number after an order, invoice or registration label is _ID_LABEL's to keep
-    ("phone", re.compile(r"(?<![\w\-#/.])(\+?\d{1,3}[\s\-]?)?(\(?\d{2,4}\)?[\s\-]?)\d{3,4}[\s\-]?\d{3,4}"
+    ("phone", lazyre.compile(r"(?<![\w\-#/.])(\+?\d{1,3}[\s\-]?)?(\(?\d{2,4}\)?[\s\-]?)\d{3,4}[\s\-]?\d{3,4}"
                          r"(?!\d)(?![\-./]\d)(?![A-Za-z])")),
-    ("hkid", re.compile(r"\b[A-Z]{1,2}\d{6}\(?[0-9A]\)?")),
+    ("hkid", lazyre.compile(r"\b[A-Z]{1,2}\d{6}\(?[0-9A]\)?")),
 ]
 
 
@@ -54,49 +56,49 @@ def _ascii_edges(patterns: list[tuple[str, re.Pattern[str]]]) -> list[tuple[str,
 SECRET_PATTERNS = _ascii_edges(SECRET_PATTERNS)
 PII_PATTERNS = _ascii_edges(PII_PATTERNS)
 
-_CARD = re.compile(r"(?<![A-Za-z0-9_])(?:\d[ \-]?){13,19}(?![A-Za-z0-9_])")
+_CARD = lazyre.compile(r"(?<![A-Za-z0-9_])(?:\d[ \-]?){13,19}(?![A-Za-z0-9_])")
 
 # Australian, Hong Kong and UK identifiers. Numbers with a check digit are masked only when the check
 # digit is right, so order numbers and timestamps survive; bank details only next to their label.
-_TFN = re.compile(r"(?<![\d-])\d{3}[ -]?\d{3}[ -]?\d{3}(?![\d-])")
-_MEDICARE = re.compile(r"(?<![\d-])[2-6]\d{3}[ -]?\d{5}[ -]?\d(?:[ -]?\d)?(?![\d-])")
+_TFN = lazyre.compile(r"(?<![\d-])\d{3}[ -]?\d{3}[ -]?\d{3}(?![\d-])")
+_MEDICARE = lazyre.compile(r"(?<![\d-])[2-6]\d{3}[ -]?\d{5}[ -]?\d(?:[ -]?\d)?(?![\d-])")
 # D3-P1-08: written in lower case too ("gb82 west ...", "qq 12 34 56 c"); the check digits still decide
 # D4B1-P1-13: and with dashes, as forms and spreadsheets write them ("GB82-WEST-1234-...", "QQ-12-34-56-C")
-_IBAN = re.compile(r"(?i)(?<![A-Z0-9-])[A-Z]{2}\d{2}(?:[ -]?[A-Z0-9]{4}){2,7}(?:[ -]?[A-Z0-9]{1,3})?(?![A-Z0-9])")
-_NINO = re.compile(r"(?i)(?<![A-Za-z0-9-])(?!BG|GB|NK|KN|TN|NT|ZZ)[A-CEGHJ-PR-TW-Z][A-CEGHJ-NPR-TW-Z][ -]?\d{2}[ -]?\d{2}"
+_IBAN = lazyre.compile(r"(?i)(?<![A-Z0-9-])[A-Z]{2}\d{2}(?:[ -]?[A-Z0-9]{4}){2,7}(?:[ -]?[A-Z0-9]{1,3})?(?![A-Z0-9])")
+_NINO = lazyre.compile(r"(?i)(?<![A-Za-z0-9-])(?!BG|GB|NK|KN|TN|NT|ZZ)[A-CEGHJ-PR-TW-Z][A-CEGHJ-NPR-TW-Z][ -]?\d{2}[ -]?\d{2}"
                    r"[ -]?\d{2}[ -]?[A-D](?![A-Za-z0-9])")
 # An older 8-digit TFN (D3-P1-08): counted only next to its label, as eight digits are common
-_TFN8 = re.compile(r"(?<![\d-])\d{3}[ -]?\d{3}[ -]?\d{2}(?![\d-])")
+_TFN8 = lazyre.compile(r"(?<![\d-])\d{3}[ -]?\d{3}[ -]?\d{2}(?![\d-])")
 # Individual Healthcare Identifier (Medicare's IHI): 16 digits starting 800360, Luhn check
-_IHI = re.compile(r"(?<![\d-])8003[ -]?60\d{2}[ -]?\d{4}[ -]?\d{4}(?![\d-])")
+_IHI = lazyre.compile(r"(?<![\d-])8003[ -]?60\d{2}[ -]?\d{4}[ -]?\d{4}(?![\d-])")
 # a BSB and account number written without a label, "062-000 12345678": masked when stored, not refused
-_BSB_BARE = re.compile(r"(?<![\d-])\d{3}-\d{3}[ ]{1,3}\d{6,10}(?![\d-])")
+_BSB_BARE = lazyre.compile(r"(?<![\d-])\d{3}-\d{3}[ ]{1,3}\d{6,10}(?![\d-])")
 # D4B2-P2-03: ... and counted next to a bank's name ("CommBank 062 000 1234 5678", "Westpac BSB/acc 032000/123456")
-_BSB_ACCOUNT = re.compile(r"(?i)(?<![\d-])(\d{3}[- ]?\d{3})[ \t,/]{1,3}(?:(?:acc(?:ount)?|a/c)\.?(?: no\.?| number)?"
+_BSB_ACCOUNT = lazyre.compile(r"(?i)(?<![\d-])(\d{3}[- ]?\d{3})[ \t,/]{1,3}(?:(?:acc(?:ount)?|a/c)\.?(?: no\.?| number)?"
                           r"[:#\s]{0,3})?(\d{4}[ ]?\d{2,6})(?![\d-])")
 # D4B2-P2-03: a TFN typed across two or three lines ("TFN: 123 456\n782"); counted only right after its label
-_TFN_LINES = re.compile(r"(?<![\d-])\d{3}[ \t]*(?:-|\r?\n)?[ \t]*\d{3}[ \t]*(?:-|\r?\n)?[ \t]*\d{3}(?![\d-])")
+_TFN_LINES = lazyre.compile(r"(?<![\d-])\d{3}[ \t]*(?:-|\r?\n)?[ \t]*\d{3}[ \t]*(?:-|\r?\n)?[ \t]*\d{3}(?![\d-])")
 # Any other way to split one ("123.456.782", "12 34 56 78 2", "123 / 456 / 782"): counted only right after its label
 _ODD_SEP = r"(?:[ \t]{0,3}[-./_|,:·•*][ \t]{0,3}|[ \t]{1,4})?"
-_TFN_ODD = re.compile(r"(?<!\d)(?<!\d[-./_ ])\d(?:" + _ODD_SEP + r"\d){8}(?![-./_]?\d)")
-_MEDICARE_ODD = re.compile(r"(?<!\d)(?<!\d[-./_ ])[2-6](?:" + _ODD_SEP + r"\d){9,10}(?![-./_]?\d)")
+_TFN_ODD = lazyre.compile(r"(?<!\d)(?<!\d[-./_ ])\d(?:" + _ODD_SEP + r"\d){8}(?![-./_]?\d)")
+_MEDICARE_ODD = lazyre.compile(r"(?<!\d)(?<!\d[-./_ ])[2-6](?:" + _ODD_SEP + r"\d){9,10}(?![-./_]?\d)")
 _BANK_LABELLED = [
-    ("bsb", re.compile(r"(?i)(?<![A-Za-z0-9_])BSB(?: number| no\.?)?[:#\s]{0,3}\d{3}[- ]?\d{3}(?!\d)")),
-    ("sort_code", re.compile(r"(?i)(?<![A-Za-z0-9_])sort[ -]?code[:#\s]{0,3}\d{2}[- ]?\d{2}[- ]?\d{2}(?!\d)")),
+    ("bsb", lazyre.compile(r"(?i)(?<![A-Za-z0-9_])BSB(?: number| no\.?)?[:#\s]{0,3}\d{3}[- ]?\d{3}(?!\d)")),
+    ("sort_code", lazyre.compile(r"(?i)(?<![A-Za-z0-9_])sort[ -]?code[:#\s]{0,3}\d{2}[- ]?\d{2}[- ]?\d{2}(?!\d)")),
     # English or Chinese label (D3B-P0-04: 戶口號碼, 帳戶, 账号...), the number with or without dashes or spaces
-    ("account_number", re.compile(r"(?i)(?:(?<![A-Za-z0-9_])(?:account|acct|acc\.?|a/c)(?: number| no\.?| num\.?)?|"
+    ("account_number", lazyre.compile(r"(?i)(?:(?<![A-Za-z0-9_])(?:account|acct|acc\.?|a/c)(?: number| no\.?| num\.?)?|"
                                   r"(?:銀行|银行)?(?:戶口|户口|帳戶|账户|戶頭|户头)(?:號碼|号码|號|号)?|帳號|账号)"
                                   r"[:#\s]{0,3}(?:是|為|为|係|系)?[:#\s]{0,2}"
                                   r"(?:\d{6,19}|\d{3}[- ]\d{3,9}(?:[- ]\d{1,4}){0,2})(?![\d-])")),  # mainland accounts run to 19
     # Hong Kong bank accounts, counted next to a bank's name. D4B2-P0-05: as the four big banks print them,
     # with the bank code in front or not and with dashes or spaces: HSBC 004-123-456789-838 / 123 456789 838,
     # Bank of China 012-875-1-012345-6 / 012-875-2-0123456, Standard Chartered 447-1-012345-6 / 447-0123456-7
-    ("hk_account", re.compile(r"(?<![\d-])(?:\d{3}[- ]\d{3}[- ]\d{6}[- ]\d{3}|\d{3}[- ]\d{6}[- ]\d{3}"
+    ("hk_account", lazyre.compile(r"(?<![\d-])(?:\d{3}[- ]\d{3}[- ]\d{6}[- ]\d{3}|\d{3}[- ]\d{6}[- ]\d{3}"
                               r"|\d{3}[- ]\d{3}[- ]\d[- ]\d{6}[- ]\d|\d{3}[- ]\d{3}[- ]\d[- ]\d{7}"
                               r"|\d{3}[- ]\d[- ]\d{6}[- ]\d|\d{3}[- ]\d{7}[- ]\d)(?![\d-])")),
     # FPS (轉數快) proxy id: 7 to 9 digits, or the phone number it is registered to, after its label.
     # D4B2-P0-06: 轉數快 (FPS): / 轉數快（FPS）：, FPS 電話：, 轉數快收款：+852 ..., FPS ID: 168-888-888, 識別碼 168-8888
-    ("fps", re.compile(r"(?i)(?:(?<![A-Za-z0-9_])FPS|轉數快|转数快)"
+    ("fps", lazyre.compile(r"(?i)(?:(?<![A-Za-z0-9_])FPS|轉數快|转数快)"
                        r"(?:\s*[(（]\s*(?:FPS|轉數快|转数快)\s*[)）])?"
                        r"(?:\s?(?:ID|identifier|no\.?|number|識別碼|识别码|號碼|号码|編號|编号|電話|电话|手機|手机|"
                        r"phone|mobile|收款(?:人|帳戶|账户|號碼|号码)?|帳戶|账户|account))?"
@@ -176,15 +178,15 @@ _MAX_SCAN = 500_000  # characters; enough for any prompt, bounded for pathologic
 
 # D4B1-P1-06: a secret with no known shape, as a .env file or a settings file writes it: a name that says it is
 # one (JWT_SECRET, INTERNAL_API_KEY, AWS_SECRET_ACCESS_KEY, db_password) and a value that looks random
-_ENV_SECRET = re.compile(
+_ENV_SECRET = lazyre.compile(
     r"(?im)(?<![A-Za-z0-9_])[\"']?([A-Za-z0-9_.\-]{0,64}(?:secret|token|passw(?:or)?d|passwd|pwd|api[_\-]?key|apikey"
     r"|access[_\-]?key|private[_\-]?key|signing[_\-]?key|auth[_\-]?key|credentials?|client[_\-]?key)[A-Za-z0-9_\-]{0,32})"
     r"[\"']?[ \t]*(?:=|:|:=)[ \t]*[\"']?([^\s\"'`,;]{16,256})", re.A)
 # names that hold something about a secret, not the secret: where it is, how long it lasts, what it is called
-_ENV_NOT_SECRET = re.compile(r"(?i)(?:_|-|\b)(?:url|uri|endpoint|host|path|file|dir|header|name|type|id|expiry|expires|"
+_ENV_NOT_SECRET = lazyre.compile(r"(?i)(?:_|-|\b)(?:url|uri|endpoint|host|path|file|dir|header|name|type|id|expiry|expires|"
                              r"ttl|timeout|length|len|size|enabled|required|min|max|algorithm|alg|version|prefix|"
                              r"issuer|audience|region|env|scope|scopes|count|limit|mode)$")
-_ENV_REF = re.compile(r"^(?:\$|%\(|\{\{|<|\[|os\.|process\.env|env\(|getenv|secrets?\.|vault:|ref\+|arn:|op://)", re.I)
+_ENV_REF = lazyre.compile(r"^(?:\$|%\(|\{\{|<|\[|os\.|process\.env|env\(|getenv|secrets?\.|vault:|ref\+|arn:|op://)", re.I)
 
 
 def _random_enough(value: str) -> bool:
@@ -230,9 +232,9 @@ def find_secrets(text: str) -> list[str]:
 # credentials that are replaced before a call leaves (X01 in Protect): not a bare "Bearer ..." header value or a
 # connection string's whole address, only the secret itself
 _SENT_SECRETS = [(n, rx) for n, rx in SECRET_PATTERNS if n not in ("bearer", "conn_string")]
-_CONN_PASSWORD = re.compile(r"(?<![a-z0-9+.\-])[a-z][a-z0-9+.\-]{0,31}://[^\s:/@]{1,256}:([^\s@/]{1,512})@[^\s/]{1,256}", re.A)
-_BEARER_VALUE = re.compile(r"(?i)\bbearer\s+([A-Za-z0-9._\-+/=%~]{20,})", re.A)  # D4B2-P1-10: X API v2, Base64
-_EXAMPLE_SECRET = re.compile(r"(?i)x{6,}|\.\.\.|<[^>]*>|your[_-]?|example|placeholder|changeme|dummy|redacted|\*{4,}")
+_CONN_PASSWORD = lazyre.compile(r"(?<![a-z0-9+.\-])[a-z][a-z0-9+.\-]{0,31}://[^\s:/@]{1,256}:([^\s@/]{1,512})@[^\s/]{1,256}", re.A)
+_BEARER_VALUE = lazyre.compile(r"(?i)\bbearer\s+([A-Za-z0-9._\-+/=%~]{20,})", re.A)  # D4B2-P1-10: X API v2, Base64
+_EXAMPLE_SECRET = lazyre.compile(r"(?i)x{6,}|\.\.\.|<[^>]*>|your[_-]?|example|placeholder|changeme|dummy|redacted|\*{4,}")
 
 
 def secret_spans(text: str, limit: int = _MAX_SCAN) -> list[tuple[int, int, str]]:
@@ -263,15 +265,15 @@ def secret_spans(text: str, limit: int = _MAX_SCAN) -> list[tuple[int, int, str]
 
 
 # Hong Kong identity card, as people type it (D3B-P0-03): A123456(7), A123456 (7), a123456(7), A123456-7, A1234567
-_HKID = re.compile(r"(?<![A-Za-z0-9])([A-Za-z]{1,2})(\d{6})(?: ?\( ?([0-9Aa]) ?\)?| ?-? ?([0-9Aa]))(?![A-Za-z0-9])")
+_HKID = lazyre.compile(r"(?<![A-Za-z0-9])([A-Za-z]{1,2})(\d{6})(?: ?\( ?([0-9Aa]) ?\)?| ?-? ?([0-9Aa]))(?![A-Za-z0-9])")
 _A = r"(?<![A-Za-z0-9_])"  # a word starts here, also right after Chinese, Japanese or Korean text
 _Z = r"(?![A-Za-z0-9_])"
-_TFN_LABEL = re.compile(r"(?i)" + _A + r"(tfn|tax file)|稅號|税号|報稅號|报税号|稅務檔案|税务档案")
-_MEDICARE_LABEL = re.compile(r"(?i)" + _A + r"medicare")
-_AU_LABEL = re.compile(_TFN_LABEL.pattern + "|" + _MEDICARE_LABEL.pattern.removeprefix("(?i)"))
-_NINO_LABEL = re.compile(r"(?i)" + _A + r"(nino|ni (number|no)|national insurance)")
-_HKID_LABEL = re.compile(r"(?i)(" + _A + r"hkid|identity card|" + _A + r"ID card|身份證|身份证)")
-_BANK_CONTEXT = re.compile(r"(?i)(" + _A + r"bsb" + _Z + r"|sort[ -]?code|" + _A + r"bank|" + _A + r"iban" + _Z
+_TFN_LABEL = lazyre.compile(r"(?i)" + _A + r"(tfn|tax file)|稅號|税号|報稅號|报税号|稅務檔案|税务档案")
+_MEDICARE_LABEL = lazyre.compile(r"(?i)" + _A + r"medicare")
+_AU_LABEL = lazyre.compile(_TFN_LABEL.pattern + "|" + _MEDICARE_LABEL.pattern.removeprefix("(?i)"))
+_NINO_LABEL = lazyre.compile(r"(?i)" + _A + r"(nino|ni (number|no)|national insurance)")
+_HKID_LABEL = lazyre.compile(r"(?i)(" + _A + r"hkid|identity card|" + _A + r"ID card|身份證|身份证)")
+_BANK_CONTEXT = lazyre.compile(r"(?i)(" + _A + r"bsb" + _Z + r"|sort[ -]?code|" + _A + r"bank|" + _A + r"iban" + _Z
                            + r"|" + _A + r"swift" + _Z + r"|" + _A + r"bic" + _Z + r"|routing|銀行|银行|戶口|户口|帳號|账号"
                            # Hong Kong banks by name (D3B-P0-04)
                            + r"|帳戶|账户|" + _A + r"(hsbc|hang seng|bochk|boc|standard chartered|dbs|citibank|bea|fps"
@@ -281,8 +283,8 @@ _BANK_CONTEXT = re.compile(r"(?i)(" + _A + r"bsb" + _Z + r"|sort[ -]?code|" + _A
                            + r"|commbank|commonwealth bank|cba|nab|national australia bank|westpac|anz|macquarie"
                            + r"|bendigo|suncorp|bankwest|st\.? george)" + _Z
                            + r"|匯豐|汇丰|恒生|恆生|中銀|中银|渣打|星展|東亞|东亚|轉數快|转数快)")
-_COMPANY_LABEL = re.compile(r"(?i)" + _A + r"(acn|abn|arbn|arsn|company (number|no))" + _Z)
-_ABN_HEAD = re.compile(r"\d\d ?$")
+_COMPANY_LABEL = lazyre.compile(r"(?i)" + _A + r"(acn|abn|arbn|arsn|company (number|no))" + _Z)
+_ABN_HEAD = lazyre.compile(r"\d\d ?$")
 
 
 def _company_number(text: str, m: re.Match[str]) -> bool:
@@ -370,7 +372,7 @@ def _card_like(d: str) -> bool:
 
 # Every identifier X09 looks for holds six digits close together (spaces or dashes between them), or starts
 # like an IBAN. Only the text around such spots is scanned in full: most prompts and code have few of them.
-_ID_CANDIDATE = re.compile(r"\d[ -]?\d[ -]?\d(?:[ -]|[ \t]*\r?\n[ \t]*)?\d[ -]?\d[ -]?\d"
+_ID_CANDIDATE = lazyre.compile(r"\d[ -]?\d[ -]?\d(?:[ -]|[ \t]*\r?\n[ \t]*)?\d[ -]?\d[ -]?\d"
                            r"|\d(?:" + _ODD_SEP + r"\d){8}|[A-Za-z]{2}\d{2} ?[A-Za-z0-9]{4}")
 _ID_MARGIN = 160  # covers the longest identifier (an IBAN) and the label or bank words looked for around it
 ID_KINDS = ("tax file number", "Medicare number", "Individual Healthcare Identifier", "IBAN", "card number",
@@ -387,10 +389,10 @@ _INVISIBLE = ("\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u2
               "\U000e0100-\U000e01ef")
 _ODD_SPACE = "\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000"
 _ODD_DASH = "\u2010-\u2015\u2212\ufe58\ufe63\uff0d"
-_UNPLAIN = re.compile("[" + _INVISIBLE + _ODD_SPACE + _ODD_DASH + "\uff01-\uff5e]|(?![\x00-\x7f])\\d")
-_DROP = re.compile("[" + _INVISIBLE + "]")
-_SPACE = re.compile("[" + _ODD_SPACE + "]")
-_DASH = re.compile("[" + _ODD_DASH + "]")
+_UNPLAIN = lazyre.compile("[" + _INVISIBLE + _ODD_SPACE + _ODD_DASH + "\uff01-\uff5e]|(?![\x00-\x7f])\\d")
+_DROP = lazyre.compile("[" + _INVISIBLE + "]")
+_SPACE = lazyre.compile("[" + _ODD_SPACE + "]")
+_DASH = lazyre.compile("[" + _ODD_DASH + "]")
 
 
 def plain(text: str) -> tuple[str, list[int]]:
@@ -560,7 +562,7 @@ def personal_id_spans(text: str, limit: int = _MAX_SCAN) -> list[tuple[int, int,
     return spans
 
 
-_TRAILING_NUMBER = re.compile(r"\d[\d -]*\d$")
+_TRAILING_NUMBER = lazyre.compile(r"\d[\d -]*\d$")
 _MASK_CODE = {"FPS": "fps", "TFN": "tfn", "IHI": "ihi", "MEDICARE": "medicare", "IBAN": "iban", "CARD": "card", "NINO": "nino", "HKID": "hkid",
               "BSB": "bsb", "SORTCODE": "sort_code", "ACCOUNT": "account_number"}
 
@@ -584,7 +586,7 @@ def sentence(text: str) -> str:
 
 
 # Numbers that follow these words are order, invoice, ticket or registration numbers, not phone numbers.
-_ID_LABEL = re.compile(r"(?i)(?:\b(?:order|orders|invoice|inv|ref|reference|ticket|case|po|sku|tracking|serial|batch|"
+_ID_LABEL = lazyre.compile(r"(?i)(?:\b(?:order|orders|invoice|inv|ref|reference|ticket|case|po|sku|tracking|serial|batch|"
                        r"lot|item|product|quote|receipt|txn|transaction|booking|confirmation|abn|acn|crn|br|uen|isbn|"
                        r"ean|upc|part|model|policy|claim|job|issue|pr|build|version|ver)\b|訂單|单号|單號|發票|发票|"
                        r"編號|编号|商業登記|商业登记)\s*(?:no\.?|num\.?|number|id|#|號|号)?\s*[:#：]?\s*$")

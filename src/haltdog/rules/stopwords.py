@@ -17,25 +17,27 @@ from __future__ import annotations
 import re
 import unicodedata
 
+from . import lazyre
+
 _WRAPPERS = ("system-reminder", "command-name", "command-message", "command-args", "local-command-stdout",
              "local-command-stderr", "user-prompt-submit-hook", "context", "ide_selection", "ide_opened_file",
              "environment_context", "user_instructions")
-_OPEN_TAG = re.compile(r"<(" + "|".join(_WRAPPERS) + r")(?:\s[^<>\n]{0,200})?>")
-_INTERRUPTED = re.compile(r"\[Request interrupted by user[^\]\n]{0,40}\]")
+_OPEN_TAG = lazyre.compile(r"<(" + "|".join(_WRAPPERS) + r")(?:\s[^<>\n]{0,200})?>")
+_INTERRUPTED = lazyre.compile(r"\[Request interrupted by user[^\]\n]{0,40}\]")
 # OpenClaw (src/auto-reply): "[Channel From +elapsed host time] Sender: body", the current message after its
 # history, and a Telegram reply as "Current message:\n[Replying to: "..."]\n#id: body".
 _CURRENT_MARKERS = ("[Current message - respond to this]",
                     "[Current message - only respond if you have something useful to add]", "Current message:")
 _CHAT_SIGNS = ("⟦openclaw:ctx⟧", "(untrusted metadata)", "[Chat messages since your last reply",
                "[Recent chat messages")
-_ENVELOPE = re.compile(r"\[[^\[\]\n]{1,300}\][ \t]*")
-_REPLYING = re.compile(r"\[Replying to:[^\n]{0,2000}\][ \t]*\n?")
-_MSG_ID = re.compile(r"#[\w.:-]{1,64}:[ \t]*")
-_SENDER = re.compile(r"[^:\n]{1,80}:[ \t]+")
-_PARAGRAPHS = re.compile(r"\n[ \t]*\n")
+_ENVELOPE = lazyre.compile(r"\[[^\[\]\n]{1,300}\][ \t]*")
+_REPLYING = lazyre.compile(r"\[Replying to:[^\n]{0,2000}\][ \t]*\n?")
+_MSG_ID = lazyre.compile(r"#[\w.:-]{1,64}:[ \t]*")
+_SENDER = lazyre.compile(r"[^:\n]{1,80}:[ \t]+")
+_PARAGRAPHS = lazyre.compile(r"\n[ \t]*\n")
 
-_APOSTROPHE = re.compile(r"[’'`´]")
-_WORDS = re.compile(r"[a-z]+")
+_APOSTROPHE = lazyre.compile(r"[’'`´]")
+_WORDS = lazyre.compile(r"[a-z]+")
 
 _STOP = {"stop", "stopp", "halt", "abort", "cancel", "enough", "freeze", "stahp"}
 _DONT = {"dont"}
@@ -72,8 +74,8 @@ _CJK_CORE = (r"(?:停止所有|停止|停低|停手|停下來|停下来|停下|�
 _CJK_TAIL = (r"(?:了|吧|啦|喇|呀|啊|晒|哂|嗎|吗|吖|喎|先|喂|住|咗|一停|一下|一陣|一阵|一切|所有|全部|動作|动作|操作"
              r"|行動|行动|所有嘢|所有野|所有工作|做嘢|做野|工作|任務|任务|呢個|呢个|這個|这个|嗰個|嗰个|那個|那个|啲嘢"
              r"|啲野|佢|它|下|下來|下来|ください|下さい|해|해요)")
-_CJK_STOP = re.compile(rf"(?:{_CJK_LEAD}*{_CJK_CORE}{_CJK_TAIL}*)+")
-_NOT_WORD = re.compile(r"[\W_]+")
+_CJK_STOP = lazyre.compile(rf"(?:{_CJK_LEAD}*{_CJK_CORE}{_CJK_TAIL}*)+")
+_NOT_WORD = lazyre.compile(r"[\W_]+")
 
 
 def what_was_typed(text: str) -> str:

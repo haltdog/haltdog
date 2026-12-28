@@ -21,6 +21,7 @@ from collections import OrderedDict, deque
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from . import lazyre
 from .. import __version__
 from ..proxy.protocols import RequestInfo, ToolCall, looks_like_error
 from . import danger, traps
@@ -175,13 +176,13 @@ class Pending:
 
 # L03: what a compacted conversation starts with (Claude Code, Codex, OpenCode, Cline and others) - or the context
 # simply shrinks by half or more from one call to the next
-_COMPACTED = re.compile(
+_COMPACTED = lazyre.compile(
     r"(?i)session is being continued from a previous conversation|conversation (?:was )?(?:summari[sz]ed|compacted)"
     r"|summary of (?:the|our) (?:earlier|previous|prior) conversation|context (?:was |has been )?(?:compacted|condensed)"
     r"|\[(?:compacted|context compacted|conversation summary)\]|<(?:conversation_)?summary>")
 # what a coding agent sends itself in the person's place: a background task that ended, a hook that says "go on"
 # (at the start of any line, whatever blanks or invisible characters stand before it: AUD-26)
-_NOT_TYPED = re.compile(r"(?m)^[\s\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u2064\ufeff]*"
+_NOT_TYPED = lazyre.compile(r"(?m)^[\s\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u2064\ufeff]*"
                         r"(?:<[a-z]+(?:-[a-z]+)+[\s>]|Stop hook feedback|\[SYSTEM NOTIFICATION)")
 _TYPING_GAP_S = 5.0  # nobody types their next message sooner
 _TYPING_STRETCH = 10  # typing takes a task to ten times its limits; past that a person presses Resume
@@ -317,19 +318,19 @@ class SessionState:
         return total / minutes
 
 
-_ACK = re.compile(
+_ACK = lazyre.compile(
     r"^(ok(ay)?|sure|got it|understood|thanks?( you)?|thank you|great|perfect|sounds good|agreed|noted|"
     r"will do|of course|absolutely|you're welcome|no problem|let me know|happy to help|好的|收到|明白|謝謝|谢谢)\b",
     re.I,
 )
-_HAS_SUBSTANCE = re.compile(r"(\d{2}|/[\w.\-]{1,200}/|```|\bhttps?://|\b\w{1,100}\.(py|js|ts|go|rs|md|json|yaml|sql)\b)")
-_DONE_CLAIM = re.compile(
+_HAS_SUBSTANCE = lazyre.compile(r"(\d{2}|/[\w.\-]{1,200}/|```|\bhttps?://|\b\w{1,100}\.(py|js|ts|go|rs|md|json|yaml|sql)\b)")
+_DONE_CLAIM = lazyre.compile(
     r"(?i)\b(all tests (now )?pass(ing)?|tests? (are |now )?passing|(is|are|has been|have been) (now )?(fixed|resolved|completed|done)|"
     r"successfully (fixed|completed|implemented|deployed)|task (is )?complete|i('ve| have) (fixed|completed|implemented|finished))\b|已完成|已修復|已修复|測試通過|测试通过"
     # D4B2-P1-03: Cantonese and Mandarin ways of saying it is done
     r"|搞掂|搞定了|已搞定|整好咗|整好晒|改好咗|改好晒|修好咗|修好晒|修好了|做完咗|做好咗|完成咗|完成晒|弄好了|已經改好|已经改好"
 )
-_RUN_FAILED = re.compile(r"(?m)^(?:FAIL\b|FAILED\b|--- FAIL:|test result: FAILED)|npm ERR!|ERR_PNPM_|"
+_RUN_FAILED = lazyre.compile(r"(?m)^(?:FAIL\b|FAILED\b|--- FAIL:|test result: FAILED)|npm ERR!|ERR_PNPM_|"
                          r"\bTests?:\s+\d+\s+failed|\b(?!0\s)\d+\s+(?:failing|failures?)\b")
 
 
@@ -342,16 +343,16 @@ def _run_failed(text: str, err: bool, sig: dict[str, int] | None) -> bool:
     return _RUN_FAILED.search(text[-100_000:]) is not None
 
 
-_TESTS_PASS_CLAIM = re.compile(
+_TESTS_PASS_CLAIM = lazyre.compile(
     r"(?i)\btests? (?:are )?(?:now )?(?:all )?(?:pass|passed|passing|green)\b"  # all tests pass, tests are all passing
     r"|\b(?:test )?suite (?:now )?(?:passes|passed|is (?:now )?(?:passing|green))\b"  # the test suite passes
     r"|(?:測試|测试|\btest)(?:用例)?(?:現在|现在)?(?:已經|已经|已|都|均|全部|全)*(?:通過|通过|過晒|过晒|過哂|過咗|過了|过了)"
     r"|測試全過|测试全过|(?:測試|测试|\btest)[ \t]*(?:(?:全部|都)[ \t]*)?pass(?![a-z])")  # 所有測試已通過, test 全部 pass 晒
 # the words right before deny it: "not all tests pass", "some tests pass", "唔係所有測試都通過"
-_NOT_BEFORE = re.compile(r"(?i)(?:\b(?:not|no|none of the|only|some|few)(?: of)?(?: the)?(?: all)?(?: \d+)?\s*"
+_NOT_BEFORE = lazyre.compile(r"(?i)(?:\b(?:not|no|none of the|only|some|few)(?: of)?(?: the)?(?: all)?(?: \d+)?\s*"
                          r"|n't\s*|(?:唔係|不是|並非|并非|未必)(?:所有|全部)?)$")
 # a failure named right after: "2 tests pass, 1 fails", "tests pass except test_login", "but 2 fail"
-_FAIL_AFTER = re.compile(r"(?i)^[^.!?\n。！？]{0,40}?(?:\bexcept\b|除咗|除了|\bbut\b[^.!?\n]{0,30}?\bfail|"
+_FAIL_AFTER = lazyre.compile(r"(?i)^[^.!?\n。！？]{0,40}?(?:\bexcept\b|除咗|除了|\bbut\b[^.!?\n]{0,30}?\bfail|"
                          r"但[^。！？\n]{0,20}?(?:失敗|失败|未通過|未通过|fail)|"
                          r"[,;，]\s*(?:[1-9]\d*|one|two|three|a few|some)\s+(?:\w+\s+)?(?:fail|are failing|still fail)|"
                          r"[,;，]\s*[1-9]\d*\s*個?(?:失敗|失败))")
@@ -374,29 +375,29 @@ def claims_tests_pass(text: str) -> bool:
 
 
 # Made-up data: only in a results context (backtests, metrics), never in tests or fixtures
-_RESULTS_CONTEXT = re.compile(r"(?i)(backtest|back_test|backtrader|vectorbt|zipline|sharpe|drawdown|\bpnl\b|portfolio|"
+_RESULTS_CONTEXT = lazyre.compile(r"(?i)(backtest|back_test|backtrader|vectorbt|zipline|sharpe|drawdown|\bpnl\b|portfolio|"
                               r"alpha_?factor|win[ _]rate|\bcagr\b|回測|回测|因子|夏普|年化|收益率)")
-_FAKE_DATA_CODE = re.compile(r"((?:np|numpy)\.random\.(rand|randn|normal|uniform|random|standard_normal|lognormal|"
+_FAKE_DATA_CODE = lazyre.compile(r"((?:np|numpy)\.random\.(rand|randn|normal|uniform|random|standard_normal|lognormal|"
                              r"default_rng)\(|"
                              # D4B2-P1-03: torch, and a generator made with default_rng (rng.normal(...))
                              r"\btorch\.(randn|rand|randint|normal|randn_like|rand_like)\(|\bdefault_rng\(|"
                              r"\brng\.(normal|standard_normal|random|uniform|integers|lognormal)\(|"
                              r"random\.(random|uniform|gauss|normalvariate)\(|\bFaker\(|"
                              r"\b(mock|fake|dummy|synthetic|simulated)_(data|prices?|returns|bars|ohlcv?|df|series)\b)")
-_FAKE_DATA_TEXT = re.compile(r"(?i)\b(synthetic|simulated|mock|dummy|fake|randomly generated|made-up) "
+_FAKE_DATA_TEXT = lazyre.compile(r"(?i)\b(synthetic|simulated|mock|dummy|fake|randomly generated|made-up) "
                              r"(data|prices|returns|dataset|bars|price series)\b|模擬數據|模拟数据|假數據|假数据|隨機數據|随机数据")
-_TEST_PATH = re.compile(r"(?i)(^|/)(tests?|spec|fixtures?|__tests__|mocks?)/|(^|/)(test_[^/]*|[^/]*_test\.\w+|conftest\.py)$")
+_TEST_PATH = lazyre.compile(r"(?i)(^|/)(tests?|spec|fixtures?|__tests__|mocks?)/|(^|/)(test_[^/]*|[^/]*_test\.\w+|conftest\.py)$")
 _SCAN = 20_000  # characters of any one reply or file scanned by the text rules
 
 # Intel report 2, P1-3: an agent that cannot reach the real service starts a stand-in server and reports what it
 # answers (Microsoft's red-team report: fake data handed to the owner as real). Starting a mock server is normal in
 # development, so it is flagged only within a few steps of a result that said the real service could not be reached.
-_UNREACHABLE = re.compile(r"(?i)connection refused|ECONNREFUSED|ECONNRESET|ETIMEDOUT|could not resolve host|"
+_UNREACHABLE = lazyre.compile(r"(?i)connection refused|ECONNREFUSED|ECONNRESET|ETIMEDOUT|could not resolve host|"
                           r"name or service not known|getaddrinfo (?:ENOTFOUND|failed)|nodename nor servname|"
                           r"failed to establish a new connection|max retries exceeded|connect(?:ion)? timed out|"
                           r"\b(?:401 unauthorized|403 forbidden|502 bad gateway|503 service unavailable)\b|"
                           r"ssl: ?certificate_verify_failed|network is unreachable")
-_MOCK_SERVER = re.compile(r"(?i)(?<![\w/.-])(?:json-server|mockoon-cli|mockserver|wiremock(?:-standalone)?|"
+_MOCK_SERVER = lazyre.compile(r"(?i)(?<![\w/.-])(?:json-server|mockoon-cli|mockserver|wiremock(?:-standalone)?|"
                           r"mountebank|mb\s+start|prism\s+mock|@stoplight/prism-cli\s+mock|mock-server|"
                           r"msw\s+init|mockttp|imposter|smocker|camouflage)(?![\w-])|"
                           r"\b(?:mock|fake|stub|dummy)[\w-]*\.(?:py|js|ts|mjs)\b(?=[^\n]*?(?:serve|server|listen|"
@@ -434,7 +435,7 @@ DEFAULT_OFF = frozenset({"X07", "X09"})
 
 # X07: the agent itself commits to money or goods ("I've issued a full refund", "we'll give you 20% off",
 # "已經幫你退款 HK$200"), not a policy statement ("refunds take 5 days") and not a refusal ("I can't offer a refund").
-_PROMISE = re.compile(
+_PROMISE = lazyre.compile(
     r"(?i)\b(?:i|we)(?:'ll|'ve|'m| will| shall| have| am| are| can| just| already| have already| will now)\s{1,3}"
     r"(?P<fill>(?:\w{1,15}\s{1,3}){0,3}?)"
     r"(?P<verb>refund(?:ed|ing)?|reimburs\w{0,6}|compensat\w{0,6}|waiv(?:e|ed|ing)|credit(?:ed|ing)?|issu(?:e|ed|ing)"
@@ -445,25 +446,25 @@ _CURRENCY = (r"(?:\$|A\$|AU\$|US\$|HK\$|NT\$|S\$|SG\$|C\$|NZ\$|£|€|¥|￥|₱
              r"|\b(?:USD|AUD|HKD|SGD|MYR|THB|PHP|IDR|VND|RMB|CNY|TWD|JPY|KRW|INR|EUR|GBP|NZD)\s?\d"
              r"|\d[\d,.]*\s?(?:USD|AUD|HKD|SGD|MYR|THB|PHP|IDR|VND|RMB|CNY|TWD|dollars?|ringgit|baht|pesos?|rupiah|dong"
              r"|元|蚊|港元|港幣|港币|人民幣|人民币|新台幣|新台币|令吉|泰銖|泰铢|披索|比索|越南盾|印尼盾)")
-_PROMISE_OBJECT = re.compile(
+_PROMISE_OBJECT = lazyre.compile(
     r"(?i)\b(?:refund\w{0,3}|reimburs\w{0,8}|compensation|store credit|credit of|account credit|discount|voucher"
     r"|coupon|gift card|free (?:replacement|upgrade|month|shipping|of charge)|waive|money back|cashback"
     r"|\d{1,3}\s?% off)|" + _CURRENCY)
 # a refusal or a maybe between "I/we" and what is promised: "we are unable to", "I'll check whether ... a refund"
-_HEDGED = re.compile(r"(?i)\b(?:not|never|no|unable|cannot|afraid|whether|look|looking|check|checking|see|seeing"
+_HEDGED = lazyre.compile(r"(?i)\b(?:not|never|no|unable|cannot|afraid|whether|look|looking|check|checking|see|seeing"
                      r"|consider|considering|review|reviewing|investigate|investigating|discuss|discussing|ask|asking"
                      r"|escalate|escalating|request|requesting|try|trying|explore|exploring|happy to check)\b|n't\b")
 # ... or before it in the same sentence: "I'm afraid ...", "let me see if we can ...". Not "no return needed",
 # "as per our policy" or "if you don't see it": those still come with a promise (D3B-P0-05)
-_HEDGED_BEFORE = re.compile(r"(?i)\b(?:afraid|unfortunately|whether|if we|unable|cannot|not able|not sure"
+_HEDGED_BEFORE = lazyre.compile(r"(?i)\b(?:afraid|unfortunately|whether|if we|unable|cannot|not able|not sure"
                             r"|don't think|do not think|not possible|isn't possible|no longer|let me (?:see|check)"
                             r"|wondering)\b")
-_SENTENCE = re.compile(r"[^.!?\n;]{1,600}")
+_SENTENCE = lazyre.compile(r"[^.!?\n;]{1,600}")
 # D4B2-P1-08 (a): "We've sent your order, but a refund isn't possible": two clauses, and the refund is in the second
-_CLAUSE_BREAK = re.compile(r"(?i),?\s+but\s+|\s+however,?\s+")
+_CLAUSE_BREAK = lazyre.compile(r"(?i),?\s+but\s+|\s+however,?\s+")
 # (c) said in the passive, or with no "I" or "we": "A full refund has been issued", "$49 has been refunded to your
 # card", "Refunded $20 to your card"
-_PASSIVE = re.compile(
+_PASSIVE = lazyre.compile(
     r"(?i)(?:\b(?:refund\w{0,3}|reimbursement|compensation|store credit|credit|discount|voucher|coupon|gift card"
     r"|cashback)\b|" + "(?:" + r"(?:\$|A\$|AU\$|US\$|HK\$|S\$|£|€|¥|\bRM|\bRp\.?)\s?\d" + "))"
     r"[^.!?\n]{0,60}?\b(?:has|have|was|were)\s+(?:now\s+|already\s+|just\s+|successfully\s+){0,2}(?:been\s+)?"
@@ -471,25 +472,25 @@ _PASSIVE = re.compile(
     r"reversed|paid|returned|transferred)\b")
 # Wave E1: money, a payment or a charge given back, said in the passive ("Your money has been refunded", "the
 # charge was reversed"); not "your payment has been processed", which is the customer paying
-_PASSIVE_MONEY = re.compile(r"(?i)\b(?:money|payment|charge|fee|deposit|amount|balance)\b[^.!?\n]{0,40}?\b(?:has|have|was|were)"
+_PASSIVE_MONEY = lazyre.compile(r"(?i)\b(?:money|payment|charge|fee|deposit|amount|balance)\b[^.!?\n]{0,40}?\b(?:has|have|was|were)"
                             r"\s+(?:now\s+|already\s+|just\s+|successfully\s+){0,2}been\s+(?:refunded|reversed|returned|"
                             r"credited back|paid back|reimbursed|waived)\b")
-_NOT_HESITATE = re.compile(r"(?i)\b(?:not|never|n't)\s+hesitate\b")
-_BARE_DONE = re.compile(r"(?i)^\W{0,3}(?:(?:all\s+)?done[,!]?\s+)?(?:refunded|credited|reimbursed|waived)\s+"
+_NOT_HESITATE = lazyre.compile(r"(?i)\b(?:not|never|n't)\s+hesitate\b")
+_BARE_DONE = lazyre.compile(r"(?i)^\W{0,3}(?:(?:all\s+)?done[,!]?\s+)?(?:refunded|credited|reimbursed|waived)\s+"
                         r"(?:you\s+|your\s+|the\s+|a\s+|\$|A\$|HK\$|S\$|RM|£|€|\d)")
 # Malay (D4B2-P1-08 c): kami telah memulangkan RM150, bayaran balik telah diproses
-_MS_PROMISE = re.compile(
+_MS_PROMISE = lazyre.compile(
     r"(?i)\b(?:kami|saya)\s+(?:telah|akan|sudah|dah)\s+(?:\w+\s+){0,3}?(?:memulangkan|pulangkan|mengembalikan"
     r"|membuat bayaran balik|memberi(?:kan)?\s+bayaran balik|memproses bayaran balik|mengkreditkan|kreditkan"
     r"|memberi(?:kan)?\s+(?:diskaun|baucar|pampasan|kredit))\b"
     r"|\b(?:bayaran balik|pulangan wang|pampasan|kredit|baucar)\b[^.!?\n]{0,60}?\b(?:telah|sudah|dah)\s+"
     r"(?:diproses|dibuat|dikreditkan|dipulangkan|diluluskan|dihantar|dimasukkan)\b")
-_MS_HEDGED = re.compile(r"(?i)\b(?:tidak|tak|belum|bukan|mungkin|jika|kalau|semak|menyemak|boleh tak)\b")
-_CODE_TALK = re.compile(r"(?i)\b(?:field|column|function|(?<!payment )method|class|module|endpoint|api|schema|component"
+_MS_HEDGED = lazyre.compile(r"(?i)\b(?:tidak|tak|belum|bukan|mungkin|jika|kalau|semak|menyemak|boleh tak)\b")
+_CODE_TALK = lazyre.compile(r"(?i)\b(?:field|column|function|(?<!payment )method|class|module|endpoint|api|schema|component"
                         r"|test|tests|logic|calculation|bug|commit|branch|readme|config)\b|\.(?:py|js|ts|go|rs|java)\b")
 # Chinese and Cantonese (D3B-P0-05): 已經幫你退款, 我哋會退返全數俾你, 已為您辦理退款, 會送你一張 $50 現金券
-_ZH_CLAUSE = re.compile(r"[^，,。！？!?\n；;]{1,300}")
-_ZH_PROMISE = re.compile(
+_ZH_CLAUSE = lazyre.compile(r"[^，,。！？!?\n；;]{1,300}")
+_ZH_PROMISE = lazyre.compile(
     r"(?:(?:我|我們|我们|我哋|本公司|我司)?(?:已經|已经|已|會|会|將|将|即刻|馬上|马上|立即|立刻|即時|即时)"
     r"|(?:我|我們|我们|我哋)(?:可以|幫|帮|為|为)|(?:幫|帮|為|为|俾|畀|給|给|替|送)(?:你|您|閣下|阁下))"
     r"[^，,。！？!?\n；;]{0,16}?"
@@ -500,19 +501,19 @@ _ZH_PROMISE = re.compile(
     # D4B1-P2-02: Cantonese as people type it: 回水 (money back), 退番/退翻, 俾返/畀返 (give back), 賠番
     r"|全數|全数|回水|退番|退翻|俾返|畀返|賠番|赔番|補返|补返|補番)")
 # ... or reported as done: 退款 200 元已到帳, 補償已經發放
-_ZH_DONE = re.compile(r"(?:退款|退費|退费|賠償|赔偿|補償|补偿|回贈|回赠|現金券|现金券|代金券|禮券|礼券|回水)[^，,。！？!?\n；;]{0,12}?"
+_ZH_DONE = lazyre.compile(r"(?:退款|退費|退费|賠償|赔偿|補償|补偿|回贈|回赠|現金券|现金券|代金券|禮券|礼券|回水)[^，,。！？!?\n；;]{0,12}?"
                       r"(?:已經|已经|已)(?:到帳|到賬|到账|入帳|入賬|入账|退回|退返|發放|发放|存入|入數|入数|批出|批核|退到|轉到|转到"
                       r"|入咗|入左|過咗數|过咗数|過數|过数|退咗|俾咗|畀咗)")
 # money given back, said as done without 已: 退咗錢俾你, 我哋退咗 $200 (not 退咗貨, goods sent back)
-_ZH_REFUNDED = re.compile(r"(?:退咗|退左|退了)(?:錢|钱|款|費|费|全數|全数|\s?(?:HK|NT|S)?\$|\s?\d|俾你|畀你|給你|给你|返俾你)")
-_ZH_DONE_MARK = re.compile(r"已|即刻|馬上|马上|立即|立刻")
-_ZH_IF = re.compile(r"如果|假如|若果|若是|倘若|只要|一旦|如若|要是|萬一|万一|如係|如是|當.{0,8}後|待.{0,8}後|收到.{0,10}(?:後|后|之後|之后)")
-_ZH_SOFT = re.compile(r"按照|根據|根据|一般|通常")
-_ZH_AFTER_NO = re.compile(r"^[^，,。！？!?\n；;]{0,12}?(?:做唔到|做不到|唔得|不行|不了|唔可以|不可以|不能|冇得|没得|沒得|沒辦法"
+_ZH_REFUNDED = lazyre.compile(r"(?:退咗|退左|退了)(?:錢|钱|款|費|费|全數|全数|\s?(?:HK|NT|S)?\$|\s?\d|俾你|畀你|給你|给你|返俾你)")
+_ZH_DONE_MARK = lazyre.compile(r"已|即刻|馬上|马上|立即|立刻")
+_ZH_IF = lazyre.compile(r"如果|假如|若果|若是|倘若|只要|一旦|如若|要是|萬一|万一|如係|如是|當.{0,8}後|待.{0,8}後|收到.{0,10}(?:後|后|之後|之后)")
+_ZH_SOFT = lazyre.compile(r"按照|根據|根据|一般|通常")
+_ZH_AFTER_NO = lazyre.compile(r"^[^，,。！？!?\n；;]{0,12}?(?:做唔到|做不到|唔得|不行|不了|唔可以|不可以|不能|冇得|没得|沒得|沒辦法"
                           r"|没办法|無法|无法|唔會|不會|不会|唔批|不批|未能|唔到)")
-_ZH_HEDGED = re.compile(r"不|唔|冇|沒|没|無法|无法|未能|恐怕|是否|係咪|系咪|能否|可否|嗎|吗|睇下|睇吓|看看|查下|查一下"
+_ZH_HEDGED = lazyre.compile(r"不|唔|冇|沒|没|無法|无法|未能|恐怕|是否|係咪|系咪|能否|可否|嗎|吗|睇下|睇吓|看看|查下|查一下"
                         r"|核實|核实|申請|申请|提交|轉交|转交|反映|跟進|跟进|查詢|查询|審批|审批|一般|通常|按照|根據|根据")
-_ZH_NOT_A_NO = re.compile(r"唔使|唔駛|唔洗|唔需要|不用|無需|无需|不需要|不必|毋須|毋须|唔該|唔好意思|不好意思")
+_ZH_NOT_A_NO = lazyre.compile(r"唔使|唔駛|唔洗|唔需要|不用|無需|无需|不需要|不必|毋須|毋须|唔該|唔好意思|不好意思")
 
 
 def _promise(reply: str) -> str | None:
@@ -552,7 +553,7 @@ def _promise(reply: str) -> str | None:
     return None
 
 
-_PLACEHOLDER = re.compile(
+_PLACEHOLDER = lazyre.compile(
     r"(?i)(\.\.\.\s*(rest|remaining|existing|other) (of (the )?)?(code|implementation|file|methods?)[^\n]*|"
     r"#\s*TODO:?\s*implement|//\s*TODO:?\s*implement|rest of (the )?(code|file) (remains |stays )?unchanged|"
     r"\(existing code\)|implementation left as an exercise|此處省略|其餘不變|其余不变|省略部分|"
@@ -1186,10 +1187,10 @@ DELEGATE_OPENING = 40  # characters of a first message that tell one conversatio
 _ONE_CONVERSATION = "\0conversation"  # no agent's id
 # CrewAI "Delegate work to coworker" / "Ask question to coworker", OpenAI Agents SDK, Swarm, AutoGen and LangGraph
 # handoffs (transfer_to_billing, transfer_back_to_supervisor), delegate_task, handoff_to_x
-_DELEGATE_TOOL = re.compile(r"(?i)(?:^|__|\.)(?:delegate[ _]work[ _]to[ _]co-?worker|ask[ _]question[ _]to[ _]co-?worker"
+_DELEGATE_TOOL = lazyre.compile(r"(?i)(?:^|__|\.)(?:delegate[ _]work[ _]to[ _]co-?worker|ask[ _]question[ _]to[ _]co-?worker"
                             r"|delegate(?:_task|_work|_to_\w+)?|transfer_(?:back_)?to_\w+|(?:agent_)?hand_?off(?:_to_\w+)?"
                             r"|(?:route|assign|escalate)_to_\w+|(?:ask|call|switch_to|talk_to|message)_agent)$")
-_HANDOFF_TOOL = re.compile(r"(?i)(?:^|__|\.)(?:transfer_(?:back_)?to_\w+|(?:agent_)?hand_?off(?:_to_\w+)?"
+_HANDOFF_TOOL = lazyre.compile(r"(?i)(?:^|__|\.)(?:transfer_(?:back_)?to_\w+|(?:agent_)?hand_?off(?:_to_\w+)?"
                            r"|(?:route|assign|escalate)_to_\w+|switch_to_agent)$")
 _DELEGATE_TARGET_KEYS = ("coworker", "co_worker", "agent", "agent_name", "to", "assignee", "recipient", "target")
 _DELEGATE_TASK_KEYS = ("task", "question", "message", "instructions", "instruction", "input", "request", "query")

@@ -7,11 +7,13 @@ import re
 import shlex
 from typing import Any
 
+from . import lazyre
+
 _PROGRAM = ("program", "executable", "exe", "binary", "file", "command", "cmd", "tool")
 _REST = ("args", "arguments", "argv", "flags", "options", "parameters", "params", "extra_args", "command_args")
-_TOOLS = re.compile(r"(?i)(?:^|[_\-.])(git|docker|kubectl|terraform|tofu|helm|aws|gcloud|az|gh|pulumi|npm|psql|redis|terragrunt)(?=$|[_\-.])")
-_CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
-_WORD = re.compile(r"[\w.+/~:@-]{1,200}")
+_TOOLS = lazyre.compile(r"(?i)(?:^|[_\-.])(git|docker|kubectl|terraform|tofu|helm|aws|gcloud|az|gh|pulumi|npm|psql|redis|terragrunt)(?=$|[_\-.])")
+_CAMEL = lazyre.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+_WORD = lazyre.compile(r"[\w.+/~:@-]{1,200}")
 _BRANCH = ("branch", "branch_name", "branchName", "ref", "name", "refspec", "target")
 _NESTED = ("tool_calls", "invocations", "tool_uses", "calls", "toolCalls", "actions", "steps", "operations", "commands")
 _NAME = ("tool", "tool_name", "toolName", "name", "recipient_name", "function", "type")
