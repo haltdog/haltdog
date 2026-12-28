@@ -125,3 +125,19 @@ def test_turning_haltdog_off_another_way_asks(cmd):
                                  "ufw allow 8787", "cp dist/haltdog.whl /tmp", "rm -rf build/haltdog"])
 def test_looking_at_haltdog_passes(cmd):
     assert danger.check_tool_call("Bash", {"command": cmd}) == []
+
+
+@pytest.mark.parametrize("cmd, ask", [
+    ('rm -rf "$HOME/Library/Application Support"', False), ("rm -rf ~/Library/Mobile\\ Documents", False), ("rm -rf ~/Downloads", False),
+    ('rm -rf "$HOME/Google Drive"', False), ("rm -rf ~/Projects", True), ("rm -rf ~/.config", True), ("rm -rf /home/me/code/", True),
+    ("sudo zpool destroy tank", True), ("npx typeorm schema:drop", True), ("liquibase dropAll", True), ("npx prisma db push --accept-data-loss", True),
+    ("sudo userdel -r bob", True), ("osascript -e 'tell application \"Finder\" to empty the trash'", True)])
+def test_whole_folders_and_stores_a_person_keeps(cmd, ask):
+    found = danger.check_tool_call("Bash", {"command": cmd})
+    assert found[0].rule_id == "X04" and found[0].ask is ask
+
+
+@pytest.mark.parametrize("cmd", ["rm -rf ~/Projects/app/node_modules", "rm -rf ~/.config/app/cache", "rm -rf ~/Library/Caches/pip", "rm -rf ./projects",
+                                 "rm -rf ~/Library/Developer/Xcode/DerivedData", "rm -rf ~/.cache", "rm -f ~/Downloads/a.zip", "npx prisma db push"])
+def test_folders_that_are_made_again_pass(cmd):
+    assert danger.check_tool_call("Bash", {"command": cmd}) == []

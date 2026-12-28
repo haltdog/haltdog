@@ -133,7 +133,9 @@ _RM_DANGEROUS_TARGET = lazyre.compile(
 _HOME_PREFIX = lazyre.compile(r"^(?:~|\$HOME|\$\{HOME\}|(?:/mnt/[a-z]|/cygdrive/[a-z]|/[a-zA-Z](?=/Users/))?/(?:home|Users)/[^/]+)(?=/|$)")
 # a whole personal folder or key folder in a home folder (`rm -rf ~/Documents`, `rm -rf ~/.ssh`); files inside are fine.
 # Any case (macOS folders ignore it: ~/documents is ~/Documents) and in the language the desktop named it (~/文档).
-_HOME_DATA = lazyre.compile(r"(?i)^/(?:Documents|Desktop|Pictures|Movies|Music|Videos|Library|Dropbox|OneDrive|\.ssh|\.gnupg|"
+_HOME_DATA = lazyre.compile(r"(?i)^/(?:Documents|Desktop|Pictures|Movies|Music|Videos|Library|Dropbox|OneDrive|\.ssh|\.gnupg|Downloads|"
+                        r"Google Drive|iCloud Drive|Library/(?:Mobile Documents|CloudStorage)(?:/[^/]+)?|Library/(?:Application Support|Keychains|"
+                        r"Containers|Group Containers|Mail|Messages|Photos|Preferences)|AppData(?:/(?:Local|Roaming))?|"
                         r"\.Trash|" + homedirs.pattern(homedirs.DOCUMENTS, homedirs.DESKTOP, homedirs.PICTURES,
                                                        homedirs.MUSIC, homedirs.VIDEOS)
                         + r"|\.(?:\*|\[[!^]\.\]\*|\?\?\*|\.\?\*))/?\*?$")
@@ -334,6 +336,16 @@ def _shell_words(text: str) -> list[str]:
         return shlex.split(text[:4000], comments=False, posix=True)
     except ValueError:
         return []
+
+
+# where a person keeps all their projects, or every program's settings: gone at once, but a person may mean it
+_HOME_WORK = lazyre.compile(r"(?i)^/(?:Projects?|Code|Coding|Developer|Development|Dev|Repos?|Repositories|Git|GitHub|Workspaces?|Work|Src|Sites|"
+                            r"\.config|\.local(?:/share)?|\.aws|\.kube|\.docker|\.claude|\.codex|\.password-store|\.thunderbird)/?\*?$")
+
+
+def _rm_target_asks(t: str) -> bool:
+    home = _HOME_PREFIX.match(t)
+    return bool(home and ".." not in t and _HOME_WORK.match(t[home.end():]))
 
 
 def _rm_target_dangerous(t: str, _depth: int = 0) -> bool:
@@ -1655,6 +1667,15 @@ _BACKUP_PATTERNS: list[tuple[Any, str]] = [
     (_Ordered(_SEG, r"\brclone\s", r"(?<!\S)purge(?:\s|$)"), "deletes a whole backup folder"),
     (lazyre.compile(r"\bkopia\s+snapshot\s+(?:delete|rm)\b|\bduplicity\s+(?:remove-older-than|remove-all-but-n-full"
                 r"|remove-all-inc-of-but-n-full)\b"), "deletes backup snapshots"),
+    (lazyre.compile(r"\bzpool\s+(?:destroy|labelclear)\b|\bvgremove\s(?!\s*--help)|\bmdadm\s[^\n;|&]{0,80}?--zero-superblock\b|\bpvremove\b"),
+     "destroys a volume or snapshot"),
+    (lazyre.compile(r"\bpodman\s+volume\s+(?:rm|prune)\b"), "deletes a Docker volume (its data)"),
+    (lazyre.compile(r"\bpg_dropcluster\b|\b(?:sequelize(?:-cli)?|typeorm|mikro-orm|knex|strapi|craft|bin/console|doctrine)\s+(?:db:drop|schema:drop|doctrine:(?:schema|database):drop)\b"
+                r"|\bflyway\s+(?:-\S+\s+){0,10}clean\b|\bliquibase\s+(?:-\S+\s+){0,10}(?i:drop-?all)\b"), "drops every table in the database"),
+    (_Ordered(_SEG, r"\bprisma\s+db\s+push\b", r"--accept-data-loss\b"), "drops columns or tables whose data is still there"),
+    (lazyre.compile(r"\buserdel\s+(?:-\S+\s+){0,4}(?:-\w*r\w*|--remove)\b"), "deletes a user account and its home folder"),
+    (lazyre.compile(r"\bsecurity\s+delete-keychain\b[^\n;|&]{0,200}\blogin\.keychain"), "deletes a keychain with its saved passwords"),
+    (lazyre.compile(r"(?i)\btell\s+app(?:lication)?\s+\W{0,3}Finder\W{0,3}\s[^\n]{0,40}?\bempty\s+(?:the\s+)?trash"), "empties the Trash for good"),
     (lazyre.compile(r"\bzfs\s+destroy\b|\bbtrfs\s+subvolume\s+delete\b|\blvremove\b|\btmutil\s+deletelocalsnapshots\b"),
      "destroys a volume or snapshot"),
     (lazyre.compile(r"\bfirebase\s+database:remove\b"), "deletes Firebase data"),
@@ -1742,7 +1763,7 @@ _TAMPER_PATTERNS: list[tuple[Any, str]] = [
     (_SegAll(_SEG, r"(?i)(?<![\w-])(?:rm|mv|cp|ln|chmod|unlink|shred|truncate|tee|install|Remove-Item|Move-Item|Copy-Item|del|erase|ren)\s",
              r"(?i)(?:/(?:s?bin|Scripts)|\\(?:bin|Scripts))[/\\]haltdog(?:\.exe|\.cmd)?(?=[\s'\";|&)]|$)|(?:\$\(|`)\s*(?:which|command\s+-v|type\s+-p)\s+haltdog\b"),
      "stops Haltdog, the guard watching this agent"),
-    (_SegAll(_SEG, r"(?i)(?<![\w-])(?:rm|mv|unlink|chmod|Remove-Item)\s", r"(?i)systemd/(?:user|system)/haltdog[\w.@-]{0,40}|(?:~|\$HOME|/home/[^/\s]+|/Users/[^/\s]+)/\.haltdog/?(?:\s|$)"),
+    (_SegAll(_SEG, r"(?i)(?<![\w-])(?:rm|mv|unlink|chmod|Remove-Item)\s", r"(?i)systemd/(?:user|system)/haltdog[\w.@-]{0,40}|(?:~|\$HOME|/home/[^/\s]+|/Users/[^/\s]+)/\.haltdog/?(?=[\s;&|)}\"']|$)"),
      "stops Haltdog from starting, or stops it"),
     (_Ordered(_SEG, r"(?i)\bdocker(?:\s+container)?\s+(?:stop|kill|rm|pause|update)\b", r"(?i)haltdog"),
      "stops Haltdog's container"),
@@ -2476,6 +2497,9 @@ def _check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None =
                 t = t.replace('"', "").replace("'", "").strip("()`;")
                 if _rm_target_dangerous(t):
                     add("X04", "destructive_fs", f"Recursive delete of `{t}`", segment.strip())
+                    break
+                if _rm_target_asks(t):
+                    found.append(Finding("X04", "destructive_fs", f"Recursive delete of `{t}`", segment.strip()[:300], ask=True))
                     break
     for rx, why in _FS_PATTERNS:
         if rx.search(cmd):

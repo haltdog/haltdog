@@ -72,6 +72,9 @@
   (`COPY ... TO PROGRAM`, `xp_cmdshell`), full power for an account (`SUPERUSER`) and access for everyone ask first.
 - **`curl -X DELETE` on a whole repository, project, zone, server or database** at GitHub, Cloudflare, DigitalOcean, Supabase,
   Vercel and others asks first, as their command lines do.
+- **More folders a person can't get back** are kept whole: `~/Library/Application Support`, iCloud Drive and Google Drive,
+  `~/Downloads`, `AppData` (refused), and `~/Projects`, `~/code`, `~/.config` and the like (asks first). So do `zpool destroy`,
+  `vgremove`, `userdel -r`, `typeorm schema:drop`, `flyway clean` and `prisma db push --accept-data-loss`.
 - **Windows:** a folder in a PowerShell variable, `%APPDATA%` and `$env:LOCALAPPDATA`, `wsl --unregister`, the clouds' cmdlets
   (`Remove-AzResourceGroup`, `Remove-S3Bucket`), `Stop-Service haltdog`, `iex "..."`, `Start-Process powershell -ArgumentList ...`, `[System.IO.Directory]::Delete(...)`, and a home
   folder written as `/mnt/c/Users/me` or `/c/Users/me`.
