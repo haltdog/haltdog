@@ -13,7 +13,9 @@ import ipaddress
 import json
 import os
 import re
+import socket
 import ssl
+import sys
 import urllib.request
 from collections.abc import Mapping
 from pathlib import Path
@@ -135,12 +137,40 @@ def ssl_context() -> ssl.SSLContext:
     return ctx
 
 
+@functools.lru_cache(maxsize=1)
+def keep_alive() -> tuple[tuple[int, int, int], ...]:
+    """Socket options for a connection that says nothing for minutes, as the model makers' own libraries set them: a
+    router does not forget it while the model thinks, and one that died (the laptop slept, the network changed) is
+    noticed in about 90 seconds instead of ten minutes. Only the options this system takes."""
+    tcp = socket.IPPROTO_TCP
+    wanted = [(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)]
+    idle = getattr(socket, "TCP_KEEPIDLE", None) or getattr(socket, "TCP_KEEPALIVE", None)  # the second: macOS
+    for opt, value in ((idle, 30), (getattr(socket, "TCP_KEEPINTVL", None), 10), (getattr(socket, "TCP_KEEPCNT", None), 6),
+                       (getattr(socket, "TCP_USER_TIMEOUT", None), 90_000),  # Linux: data nobody acknowledges
+                       (0x80 if sys.platform == "darwin" else None, 90)):  # macOS: TCP_RXT_CONNDROPTIME, the same
+        if opt is not None:
+            wanted.append((tcp, opt, value))
+    taken = []
+    with contextlib.suppress(OSError), socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        for o in wanted:
+            with contextlib.suppress(OSError):
+                s.setsockopt(*o)
+                taken.append(o)
+    return tuple(taken)
+
+
 def client(**kw: Any):
     """An httpx client that follows this computer's proxy and certificates, and reaches this computer directly."""
     import httpx
 
     here = {f"all://{f'[{h}]' if ':' in h else h}": None for h in (*LOOPBACK, "host.docker.internal")}
-    return httpx.AsyncClient(verify=ssl_context(), mounts={**here, **kw.pop("mounts", {})}, **kw)
+    c = httpx.AsyncClient(verify=ssl_context(), mounts={**here, **kw.pop("mounts", {})}, **kw)
+    # httpx takes socket options only with a transport of one's own, and then no longer follows the proxy settings
+    for transport in (c._transport, *c._mounts.values()):  # noqa: SLF001
+        pool = getattr(transport, "_pool", None)
+        if hasattr(pool, "_socket_options"):
+            pool._socket_options = keep_alive()  # noqa: SLF001
+    return c
 
 
 # ---------------------------------------------------------------- when it does not work

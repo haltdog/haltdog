@@ -296,3 +296,30 @@ def test_no_advice_to_install_a_websocket_library():
         return server._own_business(logging.LogRecord("uvicorn.error", logging.WARNING, "", 0, text, None, None))
     assert not said("Unsupported upgrade request.") and not said("No supported WebSocket library detected. Please use")
     assert said("Invalid HTTP request received.")
+
+
+@pytest.mark.anyio
+async def test_a_connection_to_a_model_is_kept_alive_and_a_dead_one_noticed():
+    """The option httpx has no setting for beside a proxy; a new version of httpx that moves it is noticed here."""
+    import asyncio
+    import socket
+
+    from haltdog import net
+
+    async def answer(reader, writer):
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok")
+        await writer.drain()
+
+    server = await asyncio.start_server(answer, "127.0.0.1", 0)
+    client = net.client()
+    try:
+        async with client.stream("GET", f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/") as r:
+            sock = r.extensions["network_stream"].get_extra_info("socket")
+            assert sock.getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE)
+            if hasattr(socket, "TCP_KEEPIDLE"):
+                assert sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE) == 30
+            assert await r.aread() == b"ok"
+    finally:
+        await client.aclose()
+        server.close()

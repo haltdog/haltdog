@@ -71,6 +71,9 @@
   went unrecorded without a word, and after a restart Haltdog did not start at all, which cut every connected agent off from
   its model. Now stops, pauses and switches hold at once, what can't be written waits in memory (up to 5,000 calls) and is
   written when there is room, Haltdog starts on a copy in memory, and the dashboard, the self-check and your phone say so.
+- **A connection that died while a model was thinking is noticed in about 90 seconds**, not after ten minutes: the laptop slept or
+  changed networks, or a router forgot a connection that said nothing for a while. Haltdog now keeps its connections to model
+  makers alive the way their own libraries do.
 - Windows and Microsoft 365: deleting a user, a group, a mailbox, a site, a virtual machine or a disk with PowerShell asks.
 - **Claude at Google (Vertex AI) and at Amazon (Bedrock's `invoke`) is read** when a provider of yours points there: the path does
   not say `messages`, so its tool calls went by unread. Bedrock's `converse` and its streams have a form of their own that
