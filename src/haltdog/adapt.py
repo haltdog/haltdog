@@ -414,13 +414,12 @@ def learn(data_dir: Path, tool: str) -> None:
     mine = rows.get(tool)
     if not mine or mine.get("state") != "waiting":
         return
+    if mine.get("by") != OWN:  # first, so that a tool that "works" has its rule
+        path = Path(data_dir) / RECIPES
+        old = [r for r in _load(path, []) if isinstance(r, dict) and r.get("tool") != tool]
+        wire._atomic_write(path, json.dumps(old + mine.get("recipes", []), indent=1) + "\n")  # noqa: SLF001
     mine["state"] = "works"
     _save(data_dir, rows)
-    if mine.get("by") == OWN:
-        return
-    path = Path(data_dir) / RECIPES
-    old = [r for r in _load(path, []) if isinstance(r, dict) and r.get("tool") != tool]
-    wire._atomic_write(path, json.dumps(old + mine.get("recipes", []), indent=1) + "\n")  # noqa: SLF001
 
 
 def _changes(rows: list[dict[str, Any]]) -> list[wire.Change]:

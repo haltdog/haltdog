@@ -2,6 +2,7 @@
 model's pick from a numbered list. The model gets no value to see and can't do more than pick; the tool's calls decide."""
 
 import ast
+import asyncio
 import json
 import time
 from pathlib import Path
@@ -296,7 +297,11 @@ async def test_the_tools_own_calls_decide(tmp_path, monkeypatch, status, end):
         await _until(lambda: adapt.state(tmp_path / "data")["Goose"]["state"] == end)
         assert ("8787" in f.read_text() or "/as/" in f.read_text()) == (end != "failed")
         assert bool(adapt.recipes(tmp_path / "data")) == (end == "works")
-        assert "tool_adapted" in str(await wd.repo.list_audit(limit=20))
+        for _ in range(100):  # written last
+            if (said := str(await wd.repo.list_audit(limit=20)).count("tool_adapted")) == (1 if end == "waiting" else 2):
+                break
+            await asyncio.sleep(0.02)
+        assert said
 
 
 @pytest.mark.anyio
