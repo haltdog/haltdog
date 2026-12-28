@@ -9,6 +9,8 @@
  *                                  webhook lands.
  *   POST /api/pro/download  {key}  the Pro wheel, for `haltdog` (Plan page > Add license key) to install
  *   POST /api/pro/renew     {key}  the newest key of the same subscription, after Paddle renews it
+ *   After a full refund (endLicense) the first two say no and renew has nothing newer to give. Haltdog Pro checks keys
+ *   offline, so a copy already installed runs until its key's own end date.
  *   POST /api/pro/resend    {txn, email}  the order's key again, by email only (key-mail.js)
  *
  * Settings (Cloudflare Pages > Settings > Variables and Secrets):
@@ -17,7 +19,8 @@
  *   PRO_PUBLIC_KEYS   text    optional JSON {"k0": "<base64 raw public key>"} of older keys still accepted
  *   PRO_PRICE_IDS     text    optional comma-separated Pro price ids (default: every price of the order)
  *   FOUNDER_PRICE_IDS text    founder price ids (already set for the seat counter)
- * Binding: HALTDOG_KV (keys "lic:<txn>", "lic-sub:<subscription>", "lic-subof:<license id>", "pro-wheel-name",
+ * Binding: HALTDOG_KV (keys "lic:<txn>", "lic-sub:<subscription>", "lic-subof:<license id>", "lic-off:<license id>"
+ *          (when it was refunded), "pro-wheel-name",
  *          and "pro-wheel", the wheel as base64)
  */
 
@@ -158,6 +161,24 @@ export async function issueLicense(evt, env, nowSec = Math.floor(Date.now() / 10
   return key;
 }
 
+/** After a full refund: every key of this order's license made up to then stops working here. A month paid later gets a
+ * newer key, which works again. Returns the license id, or "" when the order has no key. */
+export async function endLicense(txn, env, atSec = Math.floor(Date.now() / 1000)) {
+  const kv = env.HALTDOG_KV;
+  const key = kv ? await kv.get(`lic:${txn}`) : null;
+  const id = key ? (await verifyLicense(key, env, 0)).payload?.id : "";
+  if (!id) return "";
+  await kv.put(`lic-off:${id}`, String(atSec), { expirationTtl: KEPT_S });
+  return id;
+}
+
+export const REFUNDED = "This order was refunded, so its license key has ended.";
+
+async function isRefunded(payload, env) {
+  const off = env.HALTDOG_KV ? await env.HALTDOG_KV.get(`lic-off:${payload.id}`) : null;
+  return Boolean(off) && Number(payload.iat || 0) <= Number(off);
+}
+
 function reply(data, status = 200) {
   return new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
 }
@@ -185,6 +206,8 @@ async function keyForOrder(request, env) {
   }
   // an order bought without the website's checkout (no nonce) is shown to its order id alone, for two days
   if (page.nonce && page.nonce !== nonce) return reply({ error: "Open this page in the browser you paid in." }, 403);
+  const shown = await verifyLicense(page.key, env, 0);
+  if (shown.payload && (await isRefunded(shown.payload, env))) return reply({ error: REFUNDED, refunded: true }, 403);
   return reply({ key: page.key });
 }
 
@@ -192,6 +215,7 @@ async function download(request, env) {
   const { key } = await body(request);
   const checked = await verifyLicense(key, env);
   if (checked.error) return reply({ error: checked.error }, 403);
+  if (await isRefunded(checked.payload, env)) return reply({ error: REFUNDED, refunded: true }, 403);
   const kv = env.HALTDOG_KV;
   const name = kv ? await kv.get("pro-wheel-name") : null;
   const data = name && WHEEL.test(name) ? await kv.get("pro-wheel") : null;
@@ -231,6 +255,8 @@ async function renew(request, env) {
   const kv = env.HALTDOG_KV;
   const sub = kv ? await kv.get(`lic-subof:${checked.payload.id}`) : null;
   const newest = sub ? await kv.get(`lic-sub:${sub}`) : null;
+  const next = newest ? (await verifyLicense(newest, env, 0)).payload : null;
+  if (await isRefunded(next || checked.payload, env)) return reply({ error: REFUNDED, refunded: true }, 403);
   return newest && newest !== String(key).replace(/\s+/g, "") ? reply({ key: newest }) : reply({ same: true });
 }
 
@@ -239,7 +265,9 @@ async function newestOf(key, env) {
   const checked = await verifyLicense(key, env, 0);
   const kv = env.HALTDOG_KV;
   const sub = !checked.error && kv ? await kv.get(`lic-subof:${checked.payload.id}`) : null;
-  return (sub && (await kv.get(`lic-sub:${sub}`))) || key;
+  const newest = (sub && (await kv.get(`lic-sub:${sub}`))) || key;
+  const { payload } = await verifyLicense(newest, env, 0);
+  return payload && (await isRefunded(payload, env)) ? "" : newest;
 }
 
 /** POST /api/pro/<what> */

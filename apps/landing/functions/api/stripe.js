@@ -10,11 +10,13 @@
  *   STRIPE_WEBHOOK_SECRET  secret  Stripe > Webhooks > (destination) > Signing secret
  *   STRIPE_PRICES          text    optional JSON {"founderMonthly": "price_…", …}, for a Stripe sandbox
  *   FOUNDER_SEATS_TOTAL    text    optional, default 50
- * Webhook events: checkout.session.completed, checkout.session.async_payment_succeeded, invoice.paid.
+ * Webhook events: checkout.session.completed, checkout.session.async_payment_succeeded, invoice.paid, charge.refunded.
+ * KV: "stripe-cus:<customer>" the customer's latest paid order, {order, first}, so a refund finds its key and seat.
  */
 
 import { handleEvent, hmacHex, json, safeEqual } from "./paddle-webhook.js";
 import { normEmail } from "./key-mail.js";
+import { endLicense } from "./pro.js";
 
 const STRIPE_VERSION = "2025-03-31.basil"; // the oldest API version with Managed Payments
 // live prices of "Haltdog Pro" (prod_VsAN0zjcUMnLGR); public ids, not secrets
@@ -43,6 +45,23 @@ function stripeEnv(env) {
   return { ...env, FOUNDER_PRICE_IDS: ids(true), PRO_PRICE_IDS: ids(false) };
 }
 
+// One visitor may open this many checkouts a minute. Counted in this worker's memory, not in KV: a flood must not use
+// up the KV writes that paid orders need. Each Cloudflare location counts for itself, so this only slows a flood.
+export const CHECKOUTS_PER_MINUTE = 8;
+const recentCheckouts = new Map();
+
+export function tooManyCheckouts(ip, now = Date.now()) {
+  if (!ip) return false;
+  // an IPv6 visitor holds a whole /64
+  const who = ip.includes(":") ? ip.split("::")[0].split(":").slice(0, 4).join(":") : ip;
+  if (recentCheckouts.size > 5000) recentCheckouts.clear();
+  const times = (recentCheckouts.get(who) || []).filter((t) => now - t < 60_000);
+  if (times.length >= CHECKOUTS_PER_MINUTE) return true;
+  times.push(now);
+  recentCheckouts.set(who, times);
+  return false;
+}
+
 /** POST /api/checkout */
 export async function checkoutPost({ request, env }) {
   if (!env.STRIPE_SECRET_KEY) return json({ error: "Checkout is not open yet." }, 503);
@@ -63,6 +82,9 @@ export async function checkoutPost({ request, env }) {
     if (taken >= Number(env.FOUNDER_SEATS_TOTAL || 50)) {
       return json({ error: "The founder seats are all taken.", sold_out: true }, 409);
     }
+  }
+  if (tooManyCheckouts(request.headers.get("cf-connecting-ip"))) {
+    return json({ error: "Too many tries from your network. Wait a minute and try again." }, 429);
   }
   const once = ONE_TIME_PLANS.includes(plan);
   const form = new URLSearchParams({
@@ -171,6 +193,38 @@ export function orderFromStripe(evt, env) {
 const takesFounderSeat = (evt, founderIds) =>
   evt.data.origin === "web" && evt.data.items.some((it) => founderIds.includes(it.price.id));
 
+const CUSTOMER_KEPT_S = 400 * 86400;
+
+/** Remembers which order a Stripe customer paid last. Each checkout makes its own customer. */
+async function rememberOrder(order, env) {
+  const { id, customer_id: customer, origin } = order.data;
+  if (!env.HALTDOG_KV || !/^cus_/.test(customer || "")) return;
+  await env.HALTDOG_KV.put(`stripe-cus:${customer}`, JSON.stringify({ order: id, first: origin === "web" }),
+    { expirationTtl: CUSTOMER_KEPT_S });
+}
+
+/** charge.refunded: a full refund ends the order's key, and a refunded first payment gives its founder seat back.
+ *  A part refund changes nothing. Safe to run again when Stripe repeats the event. */
+async function refunded(evt, env) {
+  const kv = env.HALTDOG_KV;
+  const charge = (evt.data && evt.data.object) || {};
+  const customer = idOf(charge.customer);
+  if (!kv || charge.refunded !== true || !customer) return { ok: true, ignored: true, type: evt.type };
+  let paidOrder = null;
+  try {
+    paidOrder = JSON.parse((await kv.get(`stripe-cus:${customer}`)) || "null");
+  } catch { /* unreadable: treated as unknown */ }
+  if (!paidOrder) return { ok: true, ignored: true, type: evt.type };
+  const ended = Boolean(await endLicense(paidOrder.order, env, Number(evt.created) || undefined));
+  let seat = false;
+  if (paidOrder.first && (await kv.get(`founder:${customer}`))) {
+    await kv.delete(`founder:${customer}`);
+    await kv.put("founder_count", String(Math.max(0, Number((await kv.get("founder_count")) || 0) - 1)));
+    seat = true;
+  }
+  return { ok: true, type: evt.type, ended, seat };
+}
+
 /** POST /api/stripe-webhook */
 export async function stripeWebhookPost({ request, env }) {
   if (!env.STRIPE_WEBHOOK_SECRET) return json({ error: "webhook secret not configured" }, 500);
@@ -184,8 +238,10 @@ export async function stripeWebhookPost({ request, env }) {
   } catch {
     return json({ error: "invalid json" }, 400);
   }
+  if (evt.type === "charge.refunded") return json(await refunded(evt, stripeEnv(env)));
   const order = orderFromStripe(evt, env);
   if (!order) return json({ ok: true, ignored: true, type: evt.type });
+  await rememberOrder(order, env); // first, so a retried event still leaves a refund its way back to the order
   const out = await handleEvent(order, stripeEnv(env), takesFounderSeat);
   return json(out, out.retry ? 500 : 200);
 }
