@@ -34,7 +34,8 @@ _BY_NAME = (
 _READ_CMD = re.compile(r"^\s*(?:cat|less|head|tail|ls|tree|wc|sed -n|git (?:status|log|diff|show))\b")
 _SEARCH_CMD = re.compile(r"^\s*(?:grep|rg|ag|find|fd|git grep)\b")
 _WEB_CMD = re.compile(r"^\s*(?:curl|wget)\b")
-_PATH_KEYS = ("file_path", "path", "filename", "file", "notebook_path", "target_file", "uri")
+_PATH_KEYS = ("file_path", "path", "filename", "file", "notebook_path", "target_file", "uri", "relative_path", "filepath",
+              "filePath")
 _SEARCH_KEYS = ("pattern", "query", "q", "search", "search_term")
 _HOST = re.compile(r"https?://(?:[^/@\s]*@)?([A-Za-z0-9.-]{1,80})")
 _SHOWN = 60

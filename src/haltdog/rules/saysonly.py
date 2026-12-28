@@ -23,6 +23,14 @@ _SEARCHES = re.compile(
     r"(?:query|get|read|resolve)_(?:docs?|documentation|library\w*)|tool_search)$")
 _RUNS = re.compile(r"(?:^|_)(?:exec\w*|run|shell|bash|terminal|cmd|sql|eval\w*|script|console|repl|python|powershell|ssh)(?:_|$)")
 _COMMAND_KEYS = ("command", "cmd", "script", "code", "sql", "argv", "commands", "CommandLine", "chars")
+# a tool of any other name: what stands under these keys is a text for someone, unless the tool's name says that it runs things
+_PROSE = re.compile(r"^(?:content|contents|text|texts|body|messages?|description|prompt|title|subject|questions?|markdown|html|notes?|name|summary|"
+                    r"thoughts?|comment|caption|label|reason|instructions?|system|context|file_text|(?:new|old)_(?:str|string|text|source)|"
+                    r"skillMd|documents?|paragraphs?|headline|fields|values?|filter|symbol|ref|element)$")
+_ACTS = re.compile(r"exec|run|shell|bash|terminal|cmd|command|sql|eval|script|console|repl|python|powershell|ssh|tmux|iterm|key|type|typing|pty|process|"
+                   r"container|docker|kube|query|database|_db|db_|redis|mongo|postgres|mysql|sqlite|snowflake|warehouse|job|cron|schedul|automation|"
+                   r"workflow|deploy|remote|stdin|launch|start|invoke|call_tool|do_|custom|migrat|computer|desktop|mouse|input")
+_WEB = re.compile(r"(?:browser|page|puppeteer|playwright|chrome)\w*_(?:type|fill|input|form)|(?:^|_)(?:fill|fill_form|form_input)$")
 _PLACE = re.compile(r"(?i)path|file|dir|folder|cwd|url|uri|\bid$|_id$|channel|^to$|repo|branch|visibility|acl")
 _TEXTUAL = re.compile(r"[\s();|`$<>]")
 
@@ -32,7 +40,7 @@ def _base(name: str) -> str:
 
 
 def kind(name: str, args: Any) -> str:
-    """"says", "searches", or "" when the call may run what it carries."""
+    """"says", "searches", "carries" (some other tool: only its texts are words), or "" when the call may run what it carries."""
     base = _base(name)
     if not base or not isinstance(args, dict) or _RUNS.search(base):
         return ""
@@ -40,15 +48,23 @@ def kind(name: str, args: Any) -> str:
         return "says" if str(args.get("command", "/")).startswith("/") else ""
     if any(args.get(k) for k in _COMMAND_KEYS):
         return ""
-    return "searches" if _SEARCHES.match(base) else "says" if _SAYS.match(base) else ""
+    if _SEARCHES.match(base):
+        return "searches"
+    if _SAYS.match(base) or _WEB.search(base):
+        return "says"
+    whole = re.sub(r"[^a-z0-9]+", "_", _CAMEL.sub("_", name).lower())
+    return "" if _ACTS.search(whole) else "carries"
 
 
-def without_words(args: Any, key: str = "", depth: int = 0) -> Any:
-    """The arguments without the text in them: places, ids and switches stay."""
+def without_words(args: Any, key: str = "", depth: int = 0, *, prose: bool = False) -> Any:
+    """The arguments without the text in them: places, ids and switches stay. ``prose``: only the keys that hold a text."""
     if isinstance(args, dict) and depth < 6:
-        return {k: without_words(v, str(k), depth + 1) for k, v in args.items()}
+        return {k: without_words(v, key if prose and _PROSE.match(key) and not _PLACE.search(str(k)) else str(k), depth + 1, prose=prose)
+                for k, v in args.items()}
     if isinstance(args, list) and depth < 6:
-        return [without_words(v, key, depth + 1) for v in args]
+        return [without_words(v, key, depth + 1, prose=prose) for v in args]
     if isinstance(args, str):
+        if prose and not _PROSE.match(key):
+            return args
         return args if _PLACE.search(key) or not _TEXTUAL.search(args) and len(args) < 200 else ""
-    return "" if isinstance(args, (dict, list)) else args
+    return ("" if not prose else args) if isinstance(args, (dict, list)) else args

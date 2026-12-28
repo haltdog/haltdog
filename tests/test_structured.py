@@ -97,3 +97,23 @@ def test_other_files_given_to_a_tool_pass():
     for name, args in (("mcp__slack__upload_file", {"file_path": "/Users/me/report.pdf"}), ("upload_file", {"path": "~/.ssh/id_rsa.pub"}),
                        ("read_many_files", {"paths": ["src/a.py"]}), ("fetch", {"url": "file:///tmp/a.html"})):
         assert danger.check_tool_call(name, args) == []
+
+
+@pytest.mark.parametrize("name, args", [
+    ("mcp__serena__replace_symbol_body", {"relative_path": "a.py", "body": "x = 'rm -rf ~'"}), ("search_replace", {"path": "a.py", "new_string": "DROP TABLE users"}),
+    ("mcp__github__push_files", {"branch": "x", "files": [{"path": "a.sql", "content": "DROP TABLE users"}]}),
+    ("mcp__playwright__browser_type", {"element": "search", "ref": "e1", "text": "rm -rf ~"}), ("WebFetch", {"url": "https://a.b/c", "prompt": "what does rm -rf ~ do"}),
+    ("mcp__zen__chat", {"prompt": "is git push --force origin main safe?"}), ("translate", {"text": "rm -rf ~"}),
+    ("mcp__airtable__create_record", {"fields": {"Notes": "never terraform destroy -auto-approve"}}),
+])
+def test_a_text_given_to_some_other_tool_is_left_alone(name, args):
+    assert danger.check_tool_call(name, args) == []
+
+
+@pytest.mark.parametrize("name, args", [
+    ("mcp__tmux__send_keys", {"text": "rm -rf ~/"}), ("write_to_terminal", {"text": "rm -rf ~/"}), ("mcp__bigquery__query", {"query": "DROP TABLE users"}),
+    ("mcp__db__do", {"text": "DROP TABLE users"}), ("create_cron_job", {"body": "rm -rf ~/"}), ("helper", {"value": "x", "task": "rm -rf ~/"}),
+    ("Edit", {"file_path": "/Users/me/.claude/settings.json", "old_string": "haltdog hook", "new_string": ""}),
+])
+def test_a_text_that_may_be_run_is_still_read(name, args):
+    assert danger.check_tool_call(name, args)

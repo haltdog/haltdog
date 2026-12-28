@@ -1290,7 +1290,11 @@ _FILE_EDIT_NAME = re.compile(
     # (builtin_create_new_file), Copilot (replace_string_in_file), Amazon Q (fs_write), Goose (developer__text_editor)
     r"(^|__|[_\-.])(write_file|edit_file|create_file|append_file|apply_patch|write_to_file|replace_in_file|apply_diff|"
     r"insert_content|search_and_replace|create_new_file|edit_existing_file|replace_file_content|"
-    r"replace_string_in_file|insert_edit_into_file|edit_notebook_file|fs_write|text_editor)$"
+    r"replace_string_in_file|insert_edit_into_file|edit_notebook_file|fs_write|text_editor|"
+    # Cursor (search_replace), Kiro (fsWrite, strReplace), OpenHands (file_editor), Desktop Commander (edit_block),
+    # Serena (replace_symbol_body), Obsidian (patch_content), JetBrains (create_new_file_with_text)
+    r"search_replace|str_?replace|fs_?(?:write|append)|file_editor|edit_block|replace_symbol_body|insert_(?:after|before)_symbol|"
+    r"append_content|patch_content|create_new_file_with_text|replace_text_in_file|update_file|new_file|patch|codebase_edit|propose_code|openDiff)$"
 )
 
 
@@ -1313,7 +1317,8 @@ _CODE_SHEBANG = re.compile(r"^#!\s*\S*/(?:env\s+(?:-\S+\s+)*)?(?:python[\d.]*|no
 _CODE_RUNNERS = re.compile(r"^(?:python[\d.]*|pypy3?|py|node|nodejs|bun|deno|tsx|ts-node|uv|poetry|pipenv|pdm|npx)(?:\.exe)?$")
 _ASSIGN = re.compile(r"^[A-Za-z_]\w*=")
 _SHELL_SHEBANG = re.compile(r"^#!\s*\S*/(?:env\s+(?:-\S+\s+)*)?(?:ba|z|da|k|pw)?sh\b")
-_PATH_KEYS = ("file_path", "path", "filename", "file", "target_file", "notebook_path")
+_PATH_KEYS = ("file_path", "path", "filename", "file", "target_file", "notebook_path", "relative_path", "filepath", "filePath",
+              "TargetFile", "pathInProject", "absolute_path")
 
 
 def scripts_run(cmd: str) -> list[tuple[str, bool]]:
@@ -2306,10 +2311,10 @@ def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = 
     """``private_ok``: the private folders agents may read (Settings), ``*`` for all of them. What a call does with a
     key (sends it away, deletes it) is told before the fact that it reads one (X11)."""
     found = _all_findings(name, args, allowed_domains=allowed_domains, private_ok=private_ok)
-    kind = saysonly.kind(name, given := _parsed(args)) if found else ""
+    kind = saysonly.kind(name, given := _parsed(args)) if found and not is_file_edit(name) else ""
     if kind:  # a to-do list, an issue, a web search: its words are read, not run
         keep = {"X06", "X12"} | ({"X13"} if kind == "searches" else set())
-        by_itself = _all_findings(name, saysonly.without_words(given), allowed_domains=allowed_domains, private_ok=private_ok)
+        by_itself = _all_findings(name, saysonly.without_words(given, prose=kind == "carries"), allowed_domains=allowed_domains, private_ok=private_ok)
         found = [f for f in found if f.rule_id in keep] + [f for f in by_itself if f.rule_id not in keep]
         if not any(f.rule_id == "X06" for f in found):  # another finding may have ended the reading before the leak
             leak = _check_tool_call(name, args, allowed_domains=allowed_domains, private_ok=private_ok)

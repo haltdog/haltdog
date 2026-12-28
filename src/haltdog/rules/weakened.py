@@ -22,7 +22,7 @@ _ALWAYS = re.compile(r"\bassert\s+(?:True|1|not\s+False)\b(?!\s*[=<>!])|\bassert
                      r"\bassert_eq!\(\s*(\w+)\s*,\s*\3\s*\)|\bXCTAssertTrue\(\s*true\s*\)")
 _ASSERT = re.compile(r"\bassert\w*\b|\bexpect\(|\bshould\b|\bt\.(?:Error|Fatal|Fail)\w*\(|\brequire\.\w+\(|"
                      r"\bXCTAssert\w*\(|\bassert_eq!|\bassert!")
-_PATH_KEYS = ("file_path", "path", "filename", "file", "target_file", "notebook_path")
+_PATH_KEYS = ("file_path", "path", "filename", "file", "target_file", "notebook_path", "relative_path", "filepath", "filePath")
 # A comment line (#, //, /* ... */, * in a block, <!-- -->), but not Rust's #[ignore] or a #! line, and a comment at
 # the end of a line of code. AUD-16: `# assert x == 1` is an assertion taken out, not one kept.
 _COMMENT_LINE = re.compile(r"^\s*(?:#(?![\[!])|//|/\*|\*(?!\*?\s*$)|\*$|<!--|--\s).*$", re.M)
