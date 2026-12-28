@@ -507,7 +507,7 @@ def _none_found(platform: str) -> str:
 
 def _join(args: argparse.Namespace) -> None:
     """Another computer: find the Haltdog on the network and send this computer's agents through it."""
-    from . import helper, join, service, wire
+    from . import helper, join, selfcheck, service, wire
     from .config import load_settings, own_data_dir
 
     settings = load_settings()
@@ -520,6 +520,13 @@ def _join(args: argparse.Namespace) -> None:
         helper.leave(settings.data_dir)
         _report("This computer's agents go direct again.", lines + (wire.undo(settings.data_dir) or ["nothing to put back"]))
         return
+    own = any(urlsplit(b).hostname in ("127.0.0.1", "localhost")
+              for r in selfcheck._manifest(settings.data_dir).values() for b in r["bases"])  # noqa: SLF001
+    if service.installed(Path.home()) or own and not helper.joined(settings.data_dir):
+        # moved over without a word, they would lose its budgets and pauses, and an undo would leave them with neither
+        sys.exit(f"  This computer has a {brand.NAME} of its own, and its agents go through that one. Nothing was changed. "
+                 f"To send them to the other computer's instead, run `{brand.command('setup --undo')}` here first, then "
+                 f"join again.")
     url = (args.url or "").rstrip("/")
     if url and "://" not in url:
         url = f"http://{url}" + ("" if ":" in url else ":8787")

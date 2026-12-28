@@ -612,7 +612,7 @@ class Watchdog:
                 for k, m in (value or {}).items():
                     if isinstance(m, dict) and k != "local":
                         self.machines[k] = {**self._machine_row(k, m.get("name") or k, m.get("ip") or "", False),
-                                            **{f: m[f] for f in ("status", "first_seen_ms", "last_seen_ms") if f in m}}
+                                            **{f: m[f] for f in ("status", "first_seen_ms", "last_seen_ms", "left_ms") if m.get(f)}}
                 continue
             if key == helper.SETTING:
                 self.helpers.load(value)
@@ -1289,7 +1289,7 @@ class Watchdog:
 
     async def _save_machines(self) -> None:
         await self.repo.set_settings({"machines": {
-            k: {f: m.get(f) for f in ("name", "ip", "status", "first_seen_ms", "last_seen_ms")}
+            k: {f: m.get(f) for f in ("name", "ip", "status", "first_seen_ms", "last_seen_ms", "left_ms")}
             for k, m in self.machines.items() if k != "local"}})
 
     async def _new_machine(self, m: dict[str, Any], agent: str, session_id: str) -> None:

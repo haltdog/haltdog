@@ -4,6 +4,7 @@ an agent's settings can be put back."""
 
 import json
 import os
+import sys
 from pathlib import Path
 
 import httpx
@@ -282,3 +283,28 @@ def test_a_whole_new_codex_config_without_the_address_asks(tmp_path):
     found = hook._guard_write("Write", {"file_path": str(cfg), "content": 'model = "gpt-5"\n'}, str(tmp_path))
     assert found and found[0].ask
     assert not hook._guard_write("Write", {"file_path": str(cfg), "content": cfg.read_text() + "# note\n"}, "")
+
+
+def test_the_local_network_is_found_with_a_vpn_on(monkeypatch):
+    """The way out goes through the VPN then: other computers can't reach that address."""
+    import socket
+
+    from haltdog import lan
+
+    if not hasattr(socket, "if_nameindex") or sys.platform == "win32":
+        pytest.skip("Windows names all of them by itself")
+    import fcntl
+
+    has = {"en0": "192.168.0.33", "eth1": "169.254.3.3", "utun4": "10.8.0.2", "docker0": "172.17.0.1", "wlan0": None}
+    monkeypatch.setattr(lan.socket, "if_nameindex", lambda: list(enumerate(has)))
+
+    def ioctl(_, __, name):
+        ip = has[name.rstrip(b"\0").decode()]
+        if ip is None:
+            raise OSError("no address")
+        return b"\0" * 20 + socket.inet_aton(ip) + b"\0" * 16
+
+    monkeypatch.setattr(fcntl, "ioctl", ioctl)
+    got = lan.lan_addresses()
+    assert "192.168.0.33" in got and not {"169.254.3.3", "10.8.0.2", "172.17.0.1"} & set(got)
+    assert lan.address_towards("127.0.0.1") == "127.0.0.1"

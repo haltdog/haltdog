@@ -80,7 +80,7 @@ def save(data_dir: Path, env: Mapping[str, str] | None = None) -> None:
     the file is the person's alone. A terminal with none of them clears what an earlier one left."""
     env = os.environ if env is None else env
     found = {v: _get(env, v) for v in (*_PROXIES, "NO_PROXY")} if proxied(env) else {}
-    found |= {v: env[v] for v in _CERTS if env.get(v) and Path(env[v]).exists()}
+    found |= {v: env[v] for v in _CERTS if env.get(v) and os.access(env[v], os.R_OK)}
     path = Path(data_dir) / FILE
     found = {k: v for k, v in found.items() if v}
     if not found:

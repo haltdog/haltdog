@@ -339,7 +339,8 @@ class ProveIn(BaseModel):
 async def prove_hub(body: ProveIn, request: Request) -> dict[str, Any]:
     """This is the Haltdog a computer joined, shown by the key it got then: asked before its agents are pointed at a
     new address of this one."""
-    got = wd_of(request).helpers.prove(body.id, body.nonce, body.host, lan_addresses())
+    got = wd_of(request).helpers.prove(body.id, body.nonce, body.host,
+                                      [*lan_addresses(), (request.scope.get("server") or ("",))[0]])
     if got is None:
         raise HTTPException(404, "not the one you joined")
     return {"proof": got}

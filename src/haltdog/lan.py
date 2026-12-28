@@ -12,8 +12,10 @@ import hmac
 import ipaddress
 import json
 import os
+import re
 import secrets
 import socket
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -103,6 +105,39 @@ class LanAccess:
         return ok
 
 
+_NOT_THE_LAN = re.compile(r"(?i)^(lo|docker|br-|bridge|veth|virbr|vmnet|vnic|utun|tun|tap|wg|tailscale|zt|ppp|ipsec|gif|stf|awdl|llw|ap\d|cni|flannel)")
+
+
+def address_towards(ip: str) -> str:
+    """This computer's own address on the way to ``ip`` (no packet is sent), or ""."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect((ip, 9))
+            return s.getsockname()[0]
+    except OSError:
+        return ""
+
+
+def _interface_addresses() -> list[str]:
+    """One address of each network card, on Linux and macOS: with a VPN on, the way out is not the local network."""
+    try:
+        import fcntl  # noqa: PLC0415 - not on Windows, where the computer's name leads to all of them
+
+        ask = {"linux": 0x8915, "darwin": 0xC0206921}[sys.platform]  # SIOCGIFADDR
+        names = [n for _, n in socket.if_nameindex() if not _NOT_THE_LAN.match(n)]
+    except (ImportError, KeyError, OSError):
+        return []
+    out = []
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        for name in names:
+            try:
+                got = fcntl.ioctl(s.fileno(), ask, name.encode()[:15].ljust(40, b"\0"))
+            except OSError:  # it has no address now
+                continue
+            out.append(socket.inet_ntoa(got[20:24]))
+    return out
+
+
 def lan_addresses() -> list[str]:
     """This computer's addresses on the local network (no packet is sent)."""
     found: list[str] = []
@@ -119,6 +154,10 @@ def lan_addresses() -> list[str]:
                 found.append(ip)
     except OSError:
         pass
+    for ip in _interface_addresses():
+        a = ipaddress.ip_address(ip)
+        if ip not in found and not a.is_loopback and not a.is_link_local:
+            found.append(ip)
     return found
 
 

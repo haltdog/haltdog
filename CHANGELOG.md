@@ -146,6 +146,12 @@
   comment, a search (`grep 'rm -rf /' src/`) or notes written to a Markdown or text file. It still counts when something
   in the same command could run the text, and in files that agents obey (`CLAUDE.md`, `AGENTS.md`, `SKILL.md`).
 - **Chinese dashboard:** 24 of 573 reasons for a stop, and some messages in Settings, were still in English.
+- **With a VPN on, or two networks,** the line to run on another computer showed only the address of the way out, which
+  the other computer may not reach. The addresses on the local network are there too now.
+- **`haltdog join` on a computer that has a Haltdog of its own** changes nothing and says what to do. It moved the agents
+  over before, and `join --undo` then left them going past both.
+- **`haltdog doctor` on a computer that joined another one** checks that one, and no longer says that its own is missing.
+- **`setup` no longer stops** at a certificate file that this user may not read.
 - **More than about 120 calls at the same time on a Mac.** A program that starts at login may open 256 files there, and
   a call takes two: further calls failed. Haltdog now asks for up to 8,192, on Linux too.
 - **On Windows, Haltdog no longer stops after three days.** Windows ends a task that `schtasks` made after 72 hours and
