@@ -211,6 +211,35 @@ def readable(cmd: str) -> str:
     return cmd.rstrip()
 
 
+# what stands around a Windows command and changes nothing about what it does
+_WIN_HINT = lazyre.compile(r"(?i)\bcmd(?:\.exe)?\s+/|\bpowershell|\bpwsh|system32\\|(?:^|\n)\s*@\w|\b[a-z]{2,12}\.exe\s")
+_WIN_AT = r"(?i)(?P<at>^|[;|&(\n{]\s*)"
+_WIN_SHELL = lazyre.compile(_WIN_AT + r"(?:@|start\s+(?:\"\"\s+)?(?:/(?:b|wait|min)\s+){0,3})?(?:(?:[a-z]:)?\\?(?:[\w.()-]+\\){1,6})?(?:cmd(?:\.exe)?(?:\s+/(?!c\b|k\b)[a-z](?::\w+)?){0,5}\s+/[ck]|"
+                            r"(?:powershell|pwsh)(?:\.exe)?(?:\s+-(?!c\b|command\b|e\b|ec\b|enc|f\b|file\b)[a-z]+(?:\s+(?![-\"'])(?:[\w.]+)(?=\s+-))?){0,8}(?:\s+-c(?:ommand)?\b|(?=\s+(?:[a-z]+-[a-z]|[&{]|\$|rm\b|ri\b|del\b|iwr\b|irm\b|iex\b))))\s+")
+_WIN_PATH = lazyre.compile(_WIN_AT + r"@?[\"']?(?:(?:[a-z]:|%SystemRoot%|%windir%|\$env:(?:SystemRoot|windir))\\(?:Windows\\)?(?:System32|SysWOW64|Sysnative)\\)?(?P<name>[a-z]{2,12})\.exe[\"']?(?=\s)")
+_WIN_QUIET = lazyre.compile(_WIN_AT + r"@(?=[a-z])")
+
+
+_WIN_BLOCK = lazyre.compile(r"(?i)(?P<at>^|[;\n]\s*)(?:&|try|if\s*\([^()\n]{0,200}\))\s*\{(?P<body>[^{}]{1,4000})\}")
+
+
+def windows(cmd: str) -> str:
+    """`cmd /c "sc stop WinDefend"`, `@sc.exe stop WinDefend` and `powershell Stop-Service WinDefend` as the command itself."""
+    if len(cmd) > _MAX or not (_WIN_HINT.search(cmd) or "{" in cmd):
+        return ""
+    if "{" in cmd:
+        cmd = _WIN_BLOCK.sub(r"\g<at>\g<body>\n", cmd)
+    for _ in range(4):
+        m = _WIN_SHELL.search(cmd)
+        if not m:
+            break
+        rest = cmd[m.end():]
+        q = rest[:1]
+        end = rest.rfind(q) if q in ("'", '"') else -1
+        cmd = cmd[:m.start()] + m["at"] + (rest[1:end] + rest[end + 1:] if end > 0 else rest)
+    return _WIN_QUIET.sub(r"\g<at>", _WIN_PATH.sub(r"\g<at>\g<name>", cmd))
+
+
 # `ssh host cmd`, `docker exec db cmd`, `kubectl exec pod -- cmd`: what is run in another place
 _WORD = lazyre.compile(r"(?P<word>(?:'[^']*+'|\"(?:[^\"\\]|\\[\s\S])*+\"|\\[\s\S]|[^\s'\"\\;|&(){}`])++)|(?P<end>[;|&\n(){}`])")
 _LEADS = {"sudo", "doas", "then", "do", "else", "if", "while", "until", "!"}

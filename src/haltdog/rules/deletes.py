@@ -229,6 +229,8 @@ def by_cli(cmd: str) -> str:
     for m in _CMDLET.finditer(cmd):
         kind = _words(m[2])
         what = _one(kind[-1]) if kind else ""
+        if what not in _BIG and len(kind) == 1:  # all in small letters: `remove-azresourcegroup`
+            what = max((w for w in _BIG if what.endswith(w)), key=len, default="")
         if what in _BIG and "-whatif" not in m[3].lower():
             return f"deletes {_a(what)} for good (`Remove-{m[1]}{m[2]}`)"
     for m in _WINDOWS_CMDLET.finditer(cmd):

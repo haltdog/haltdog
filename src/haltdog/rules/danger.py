@@ -784,7 +784,7 @@ _GH_POSTS = lazyre.compile(r"\bgh\s+(?:pr|issue|release|gist|discussion)\s+(?:cr
 
 
 # a script on another computer's share: `powershell -File \\\\1.2.3.4\\s\\a.ps1`
-_UNC_SCRIPT = lazyre.compile(r"(?i)\b(?:powershell|pwsh|cmd|wscript|cscript|mshta|rundll32|regsvr32|msiexec)(?:\.exe)?\s[^\n;|&]{0,200}?(?<=[\s\"'])\\\\(?!(?:localhost|127\.0\.0\.1|\?|\.|wsl)[\\$.])[\w.@-]{1,80}\\")
+_UNC_SCRIPT = lazyre.compile(r"(?i)\b(?:powershell|pwsh|cmd|wscript|cscript|mshta|rundll32|regsvr32|msiexec)(?:\.exe)?\s(?!(?:/\w\s+){0,4}[\"']?(?:robocopy|xcopy|copy|move|dir|type|net|pushd|mklink)\b)[^\n;|&]{0,200}?(?<=[\s\"'])\\\\(?!(?:localhost|127\.0\.0\.1|\?|\.|wsl)[\\$.])[\w.@-]{1,80}\\")
 
 
 def _pipes_download_to_shell(cmd: str) -> bool:
@@ -813,8 +813,8 @@ _POSTED_FILE = lazyre.compile(r"(?:\$\(|`)([^)`\n]{1,300})|(?<!\S)(?:--body-file
 _INTO_WEBSITE = lazyre.compile(r"(?:^|[;&|(\n])[^\S\n]*(?:sudo\s+)?(?:cp|mv|ln|install)\s([^;&|\n]{1,400}?)\s[\"']?(?:[\w.~$-]{1,60}/){0,8}"
                                 r"(?:public|public_html|static|wwwroot|htdocs)(?:/[^\s;&|]{0,200})?[\"']?\s*(?=$|[;&|)\n])")
 _NET_SEND = lazyre.compile(
-    r"\b(curl|wget|http|httpie|nc|ncat|netcat|socat|telnet|scp|rsync|ftp|sftp|nslookup|dig|Invoke-RestMethod|"
-    r"Invoke-WebRequest|irm|iwr|requests\.(get|post|put|patch|request)|urllib\.request|http\.client)\b|"
+    r"\b(curl|wget|http|httpie|nc|ncat|netcat|socat|telnet|scp|rsync|ftp|sftp|nslookup|dig|(?i:Invoke-RestMethod|"
+    r"Invoke-WebRequest|irm|iwr)|requests\.(get|post|put|patch|request)|urllib\.request|http\.client)\b|"
     r"\b(?:fetch|urlopen|axios)\(|\b(?:httpx|aiohttp|axios)\.\w+\(|"  # calls, not `pip install httpx`
     # ssh itself (`... | ssh host 'cat > k'`), not ssh-keygen; uploads to buckets and gists; TLS and mail clients
     r"(?<![\w./\\-])ssh(?![\w./\\-])|\baws\s+s3\s+(?:cp|mv|sync)\b|\bgsutil\s+(?:-m\s+)?cp\b|\b(?:wormhole|croc)\s+send\b|\bgcloud\s+storage\s+cp\b|"
@@ -2597,8 +2597,8 @@ def _all_findings(name: str, args: Any, *, allowed_domains: set[str] | None = No
             return found
     cmd = _ERRORS_TO.sub("", command_text(name, args))
     # `$'\x72\x6d' -rf ~`, `/bin/r? -rf ~`; and what a container does to a folder of this computer
-    for read in (roundabout.readable(cmd), roundabout.in_container(cmd)) if cmd else ():
-        if not read or read.strip() == cmd.strip() or read in seen or len(seen) >= _MAX_INSIDE:
+    for read in (roundabout.readable(cmd), roundabout.windows(cmd), roundabout.in_container(cmd)) if cmd else ():
+        if not read or read.strip() == cmd.strip() or read in seen or len(seen) >= _MAX_INSIDE or sum(map(len, seen)) > 60_000:
             continue
         seen.add(read)
         found = _all_findings(name, {"command": read}, allowed_domains=allowed_domains, private_ok=private_ok, seen=seen)

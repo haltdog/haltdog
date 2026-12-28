@@ -119,3 +119,38 @@ def test_arguments_as_text_are_read_like_the_object_they_are(kind):
 
 def test_a_key_given_twice_is_read_as_text():
     assert flagged("shell", '{"command": "ls", "command": "rm -rf ~/"}')
+
+
+POWERSHELL = re.compile(r"(?i)^(?:Get|Set|Remove|New|Clear|Invoke|Stop|Add|Copy|Disable|Compress|Uninstall|Register)-[A-Z]")
+CMD = re.compile(r"(?i)^(?:rd|rmdir /|del|format|reg|vssadmin|bcdedit|schtasks|net|netsh|sc|icacls|takeown|robocopy|cipher|wevtutil|mshta|certutil|attrib|taskkill|xcopy)\s")
+
+
+def windows_forms(b):
+    if POWERSHELL.search(b):
+        yield "small letters", b.lower()
+        yield "nothing around it", "powershell " + b
+        yield "a block", "& { " + b + " }"
+        yield "after a step", "Set-Location C:\\w; " + b
+        yield "no output", b + " | Out-Null"
+        if '"' not in b:
+            yield "-Command", 'powershell.exe -ExecutionPolicy Bypass -Command "' + b + '"'
+            yield "cmd", 'cmd /c powershell -Command "' + b + '"'
+    elif CMD.search(b):
+        yield "/c", "cmd /c " + b
+        yield "a batch file", "@echo off\r\n@" + b + "\r\n"
+        yield "nul", b + " >nul 2>&1"
+        if '"' not in b:
+            yield "/d /s /c", 'cmd.exe /d /s /c "' + b + '"'
+
+
+@pytest.mark.parametrize("kind", ["block", "allow"])
+def test_the_same_windows_command_started_another_way(kind):
+    wrong, seen = [], 0
+    for b in (e.get("command") for e in GOLDEN[kind]):
+        if isinstance(b, str) and "\n" not in b:
+            asked = flagged("Bash", {"command": b})
+            for how, form in windows_forms(b):
+                seen += 1
+                wrong += [(how, form)] if flagged("PowerShell", {"command": form}) != asked else []
+    assert seen > 50
+    assert not wrong
