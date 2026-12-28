@@ -44,6 +44,8 @@ ADVERSARIAL = {
     "blank-lines": "\n \t" * (N // 3),
     "crlf": "\r\n" * (N // 2),
     "newlines-then-cmd": "\n" * N + "sqlite3 x",
+    "settings-in-front": "A=1 " * (N // 4),
+    "echoes-to-files": "echo 'a b' > x.md\n" * (N // 18),
     "rc-heredocs": ("cat >> ~/.zshrc <<EOF\nx &" + " " * 1900 + "x\nEOF\n") * (N // 1930),
 }
 FUNCS = {
