@@ -82,6 +82,13 @@ def big(words: list[str]) -> str:
     return last if last in allowed else ""
 
 
+def _a(what: str) -> str:
+    what = {"d1": "database", "db": "database", "repo": "repository", "org": "organization", "organisation": "organization", "vm": "machine",
+            "group": "resource group", "r2": "bucket", "linode": "server", "droplet": "server", "website": "site", "application": "app",
+            "nodepool": "node pool"}.get(what, what)
+    return ("an " if what[0] in "aeio" else "a ") + what
+
+
 def _dry(args: dict[str, Any]) -> bool:
     return any(args.get(k) in (True, "true", "True", 1) for k in _DRY)
 
@@ -108,22 +115,22 @@ def by_tool(name: str, args: Any) -> str:
         kinds = _words(kind)
         if kinds and "kubectl" in every or "kube" in every or "k8s" in every:
             if kinds and _one(kinds[-1]) in _KUBE:
-                return f"deletes a {_one(kinds[-1])} for good with the `{name}` tool"
+                return f"deletes {_a(_one(kinds[-1]))} for good with the `{name}` tool"
         elif kinds and _one(kinds[-1]) in _BIG:
-            return f"deletes a {_one(kinds[-1])} for good with the `{name}` tool"
+            return f"deletes {_a(_one(kinds[-1]))} for good with the `{name}` tool"
     what = big(words)
     if what == "table" and any(_DOC.search(str(k)) for k in args):  # a table on a page
         what = ""
     if what == "group" and not re.search(r"(?i)azure|resource|\baz\b", every):  # a group of tabs or of labels
         what = ""
     if what:
-        return f"deletes a {what} for good with the `{name}` tool"
+        return f"deletes {_a(what)} for good with the `{name}` tool"
     for k in _ACTION:
         if isinstance(args.get(k), str) and len(args[k]) < 80:
             said = _words(args[k])
             what = big(said + (_words(kind) if len(said) == 1 else []))
             if what and what != "group":
-                return f"deletes a {what} for good with the `{name}` tool (`{args[k]}`)"
+                return f"deletes {_a(what)} for good with the `{name}` tool (`{args[k]}`)"
     return ""
 
 
@@ -145,7 +152,7 @@ def by_cli(cmd: str) -> str:
         near = {_one(w) for w in words[max(0, at - 1):at] + words[at + 1:at + 2]}
         if near & (_BIG - {"snapshot"}):
             what = sorted(near & _BIG)[0]
-            return f"deletes a {'database' if what == 'd1' else 'resource group' if what == 'group' else what} for good (`{m['cli']}`)"
+            return f"deletes {_a(what)} for good (`{m['cli']}`)"
     return ""
 
 
