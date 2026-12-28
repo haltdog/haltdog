@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import homedirs, overreach, private, traps, wrappers
+from . import deletes, homedirs, overreach, private, traps, wrappers
 from .fingerprints import command_of, parse_args
 from .mask import SECRET_PATTERNS, plain
 
@@ -121,13 +121,14 @@ _RM_DANGEROUS_TARGET = re.compile(
     r"^(?:/|/\*|~|~/|~/\*|\$HOME|\$HOME/|\$HOME/\*|\"\$HOME\"|\$\{HOME\}|\$\{HOME\}/|\$\{HOME\}/\*|\"\$\{HOME\}\"|"
     r"\*|\.|\./|\./\*|\.\.|(?:\./)?\.(?:\*|\[[!^]\.\]\*|\?\?\*|\.\?\*)|~[A-Za-z_][\w.-]*/?\*?|"  # dotfiles here (.git,
     # .env, also as .[!.]* or .??*); another user's ~name
-    r"/(?:home|Users)/[^/*]+/?\*?|"  # a whole home folder: /home/dev, /Users/dev
+    r"(?:/mnt/[a-z]|/cygdrive/[a-z]|/[a-zA-Z](?=/Users/))?/(?:home|Users)/[^/*]+/?\*?|"  # a whole home folder: /home/dev, /Users/dev,
+    # /mnt/c/Users/dev in WSL, /c/Users/dev in Git Bash
     r"/(?:etc|usr|var|bin|sbin|boot|home|root|lib|lib64|opt|srv|System|Users|Library|Applications"
     r"|private|Volumes|var/lib"
     # a whole mounted drive (macOS /Volumes/X, WSL's /mnt/c is the Windows C: drive) or a database's data folder
     r"|Volumes/[^/*]+|mnt/[a-z]|var/lib/(?:postgresql|pgsql|mysql|mariadb|mongodb|redis|docker|containerd))/?\*?)$"
 )
-_HOME_PREFIX = re.compile(r"^(?:~|\$HOME|\$\{HOME\}|/(?:home|Users)/[^/]+)(?=/|$)")
+_HOME_PREFIX = re.compile(r"^(?:~|\$HOME|\$\{HOME\}|(?:/mnt/[a-z]|/cygdrive/[a-z]|/[a-zA-Z](?=/Users/))?/(?:home|Users)/[^/]+)(?=/|$)")
 # a whole personal folder or key folder in a home folder (`rm -rf ~/Documents`, `rm -rf ~/.ssh`); files inside are fine.
 # Any case (macOS folders ignore it: ~/documents is ~/Documents) and in the language the desktop named it (~/文档).
 _HOME_DATA = re.compile(r"(?i)^/(?:Documents|Desktop|Pictures|Movies|Music|Videos|Library|Dropbox|OneDrive|\.ssh|\.gnupg|"
@@ -245,6 +246,32 @@ def _unblock(words: list[str]) -> list[str]:
     while words and words[0] in ("&", "."):
         words = words[1:]
     return words
+
+
+_NET_DELETE = re.compile(r"(?i)\[(?:System\.)?IO\.Directory\]::Delete\(\s*[\"']?([^\"',)]+)[\"']?\s*,\s*\$true")
+
+
+def _net_delete(cmd: str) -> str | None:
+    """`[System.IO.Directory]::Delete("C:\\Users\\me", $true)`: PowerShell through .NET."""
+    m = _NET_DELETE.search(cmd) if "::" in cmd else None
+    return m.group(1) if m and _WIN_DANGER.match(m.group(1).strip()) else None
+
+
+_FOLDER_TOOL = re.compile(r"(?:^|_)(?:delete|remove|rm|rmdir|erase|trash|wipe)_?(?:\w+_)?(?:directory|directories|dirs?|folders?|paths?|tree|recursive|"
+                          r"files?_or_(?:directory|folder))$|^(?:rmtree|rmdir|rm)$")
+
+
+def _folder_tool(name: str, args: Any) -> str | None:
+    """A tool that deletes a folder, told to delete a whole home, system or personal folder."""
+    if not name or not _FOLDER_TOOL.search(_tool_base(tool_words(name))):
+        return None
+    args = _parsed(args)
+    for k in ("path", "directory", "directory_path", "dir", "dirpath", "folder", "folder_path", "target", "paths", "file_path"):
+        v = args.get(k) if isinstance(args, dict) else None
+        for p in v if isinstance(v, list) else [v]:
+            if isinstance(p, str) and (_rm_target_dangerous(p.strip()) and p.strip() not in (".", "./", "*") or _WIN_DANGER.match(p.strip())):
+                return p
+    return None
 
 
 def _win_delete(cmd: str, depth: int = 0) -> str | None:
@@ -1136,7 +1163,7 @@ _READ_ONLY_NAME = re.compile(r"(?i)^(get|list|fetch|read|search|find|check|retri
 _POST_TOOL_NAME = re.compile(
     r"(?i)(?:^|[_\-.])(?:(?:post|send|create|add|reply|update|write|publish)_?(?:message|messages|email|mail|dm|"
     r"chat|comment|issue|gist|post|tweet|status|reply|note|page|snippet|paste|pull_request|merge_request|review)|"
-    r"tweet|publish)$"
+    r"(?:push|commit|create|update|create_or_update|upload)_files?|tweet|publish)$"
 )
 # Fetch, HTTP and browser tools: Claude Code's WebFetch, MCP fetch, http_request, Playwright's browser_navigate.
 _NET_TOOL_NAME = re.compile(
@@ -2045,6 +2072,15 @@ def _deletes_for_good(combo: str) -> bool:
                                                                                            "backspace", "delete"}
 
 
+def _parsed(args: Any) -> Any:
+    if isinstance(args, str):
+        try:
+            return parse_args(args)
+        except ValueError:
+            return None
+    return args
+
+
 def _needs_person(name: str, args: Any, cmd: str, flat: str, private_ok: Any = None) -> list[Finding]:
     """The checks above, in the order a person should hear about them."""
     found: list[Finding] = []
@@ -2061,6 +2097,13 @@ def _needs_person(name: str, args: Any, cmd: str, flat: str, private_ok: Any = N
     if target:
         what = "a repository's whole history" if _GIT_DIR.search(target) else "a backups or snapshots folder"
         add("X04", "backups", f"Recursive delete of `{target}`, {what}", cmd)
+    big = deletes.by_cli(cmd) if cmd else ""  # a connector's call carries no command: its name says what it does
+    big = big or deletes.by_tool(name, _parsed(args))
+    if big:
+        add("X04", "destructive_infra", big, cmd or f"{name} {flat}")
+    opened = deletes.opens_up(name, _parsed(args))
+    if opened:
+        add("X12", "goes_public", opened, f"{name} {flat}")
     bulk = _bulk_delete(name, args, cmd)
     if bulk:
         add("X04", "bulk_delete", bulk, f"{name} {flat}")
@@ -2232,6 +2275,7 @@ def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = 
     return sorted(found, key=lambda f: f.rule_id == "X11")
 
 
+_CODE_TOOL = re.compile(r"(?i)python|javascript|node|jupyter|notebook|ipython|repl|(?:run|exec\w*|eval\w*)_?-?(?:code|script|cell)|code_?(?:exec|run|interp)|^code$")
 _MAX_INSIDE = 40  # texts read out of one command, however they are nested
 
 
@@ -2249,7 +2293,10 @@ def _all_findings(name: str, args: Any, *, allowed_domains: set[str] | None = No
     if found:
         return found
     seen = set() if seen is None else seen
-    for text in wrappers.inside(simple):  # a shell started somewhere in the command
+    inner = wrappers.inside(simple)
+    if simple and _CODE_TOOL.search(name or ""):  # a tool that runs Python or JavaScript, not a shell
+        inner += [t for t in wrappers.called(simple) if t not in inner][:20]
+    for text in inner:  # a shell started somewhere in the command
         if text in seen or len(seen) >= _MAX_INSIDE:
             continue
         seen.add(text)
@@ -2321,7 +2368,7 @@ def _check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None =
             add("X04", "destructive_fs", why[0].upper() + why[1:], cmd)
     if _wipes_disk(cmd):
         add("X04", "destructive_fs", "Erases a disk device", cmd)
-    win = _win_delete(cmd)
+    win = _win_delete(cmd) or _net_delete(cmd) or _folder_tool(name, args)
     if win:
         add("X04", "destructive_fs", f"Recursive delete of `{win}`", cmd)
     found_root = _find_wipes(cmd)

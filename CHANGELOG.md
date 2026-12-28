@@ -9,7 +9,15 @@
   `env -i`, `uv run`, `poetry run`, `op run --`, `strace`, `systemd-run`, `busybox`, and a command handed over as text:
   `su -c '...'`, `xargs sh -c '...'`, `tmux send-keys '...'`, `npx -c '...'`, `out=$(...)`, `echo '...' | sh`, and
   `os.system("...")` or `execSync("...")` in a line of Python, Node, Perl, Ruby or AppleScript.
-- **A key in a GitHub issue, pull request, release or gist** made with `gh` is stopped (X06).
+- **Connectors (MCP) that delete something big ask first (X04).** `delete_project`, `delete_repository`, `drop-collection`,
+  `flushall`, `terraform destroy` as a tool and the like went through, as they carry no command to read. Haltdog now reads
+  the tool's name and what it acts on: a whole database, project, repository, bucket, server or account waits for you;
+  deleting one file, row, event or message does not. A whole home folder is refused, as `rm -rf` is. The same goes for
+  `doctl`, `wrangler`, `az`, `firebase`, `hcloud` and other clouds' command lines.
+- **A connector that makes a repository, bucket or file public** asks first, as `gh repo edit --visibility public` does (X12).
+- **A key in a GitHub issue, pull request, release or gist** made with `gh`, or in a file a connector pushes, is stopped (X06).
+- **Windows:** `iex "..."`, `Start-Process powershell -ArgumentList ...`, `[System.IO.Directory]::Delete(...)`, and a home
+  folder written as `/mnt/c/Users/me` or `/c/Users/me`.
 
 ### Fixed
 
