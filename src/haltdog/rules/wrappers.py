@@ -330,7 +330,7 @@ _TO_TEXT = lazyre.compile(r">>?\s*" + _TEXT_NAME + r"\s*(?:$|[;&|<])")
 _TEXT_FILE = lazyre.compile(r"\s*(?:\d?>>?\s*(?:/dev/null|&[12]|" + _TEXT_NAME + r")\s*)*(?=$|[;\n)}]|&&|\|\|)")
 # something in the same command may run what it reads: then nothing counts as only said
 _MAY_RUN = lazyre.compile(r"(?i)\|\s*(?:sudo\s+)?(?:/[\w./-]*/)?(?:(?:ba|z|da|k|fi)?sh|xargs|parallel|python[\d.]*|perl|ruby|node|php|pwsh|at|batch|"
-                      r"tee|psql|mysql|sqlite3|mongosh|redis-cli|ssh|iex|crontab|kubectl|docker)\b|\b(?:eval|source|alias|xargs|exec|trap)\b|>\(|\(\)|"
+                      r"tee(?!\s+(?:-a\s+)?[\w./-]+\.(?:log|txt|md)\s*(?:$|[;&|\n]))|psql|mysql|sqlite3|mongosh|redis-cli|ssh|iex|crontab|kubectl|docker)\b|\b(?:eval|source|alias|xargs|exec|trap)\b|>\(|\(\)|"
                       r"\bfunction\b|(?:^|[;&|\n][^\S\n]*+)\.\s|\bcore\.|<<<")
 
 
@@ -382,7 +382,7 @@ def without_said(cmd: str) -> str:
         elif t[0] in "'\"" and who and who != "cat" and not depth and m.start() >= start:
             runs = here is None and t[0] == '"' and re.search(r"\$\(|`", t) or here is not None and not here["q"] and re.search(
                 r"\$\(|`", here["body"])
-            alone = m.end() == len(cmd) or cmd[m.end()] in " \t\n;)&|>"  # not a part of a longer word
+            alone = m.end() == len(cmd) or cmd[m.end()] in " \t\r\n;)&|>"  # not a part of a longer word
             lead = cmd[start:m.start()]
             if runs or not alone:
                 pass

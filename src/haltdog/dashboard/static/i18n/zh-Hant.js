@@ -1029,6 +1029,7 @@ window.HDI18n.add({
   "deletes a keychain with its saved passwords": "刪除鑰匙圈和裡面儲存的密碼",
   "empties the Trash for good": "清空垃圾桶，無法復原",
   "deletes a system file": "刪除系統檔案",
+  "deletes saved passwords": "刪除已儲存的密碼",
   "lets a coding agent work without ever asking you": "讓寫程式的代理永遠不用問你就能做事",
   "makes a command run by itself when a folder is opened": "令一個指令在資料夾打開時自動執行",
   "makes git run another program each time it is used": "令 git 每次使用時執行另一個程式",

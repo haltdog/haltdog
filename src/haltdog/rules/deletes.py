@@ -200,6 +200,12 @@ _PROGRAMS: list[tuple[Any, str]] = [
     (lazyre.compile(_AT + r"gsutil\s+(?:-\S+\s+){0,4}rb\s"), "empties or deletes a storage bucket"),
     (lazyre.compile(_AT + r"podman\s+system\s+reset\b|" + _AT + r"multipass\s+(?:purge\b|delete\s" + _TO + r"(?:--purge|-p)\b)|" + _AT + r"vagrant\s+destroy\s" + _TO + r"(?:-f|--force)\b"),
      "deletes virtual machines or containers with what is in them"),
+    (lazyre.compile(_AT + r"(?:orb|tart|limactl|utmctl|prlctl|incus|lxc)\s+(?:delete|destroy)\s+[^\s|;&]|" + _AT + r"VBoxManage\s+unregistervm\s" + _TO + r"--delete\b|"
+                + _AT + r"virsh\s+undefine\s" + _TO + r"--remove-all-storage\b|" + _AT + r"(?:qm|pct)\s+destroy\s+\d", re.I),
+     "deletes virtual machines or containers with what is in them"),
+    (lazyre.compile(_AT + r"(?:op\s+(?:item|document|vault)\s+(?:delete|rm)|bw\s+delete\s+(?:item|folder|org-collection)|lpass\s+rm|"
+                r"pass\s+(?:rm|remove|delete)\s+(?:-\w*r\w*|--recursive))\s"), "deletes saved passwords"),
+    (lazyre.compile(_AT + r"(?:hf\s+repos?\s+delete|huggingface-cli\s+repo\s+delete)\s"), "deletes or closes a whole repository"),
     (lazyre.compile(_AT + r"rabbitmqadmin\s" + _TO + r"\b(?:purge|delete)\s+(?:queue|vhost|exchange)\b|" + _AT + r"nats\s" + _TO + r"\bstream\s+(?:rm|purge|delete)\s" + _TO + r"(?:-f|--force)\b"),
      "deletes a message queue and what waits in it"),
     (lazyre.compile(_AT + r"consul\s+kv\s+delete\s" + _TO + r"-recurse\b"), "deletes many settings at once"),
@@ -215,7 +221,7 @@ _PROGRAMS: list[tuple[Any, str]] = [
 _PROGRAM = lazyre.compile(r"\b(?:mc|minio-client|mcli|s3cmd|b2|aws|rclone|az|gcloud|argocd|flux|kafka-topics|rabbitmqctl|influx|neo4j-admin|mix|dotnet|rake|rails|"
                           r"mongorestore|pg_restore|glab|gh|hub|tea|npm|pnpm|yarn|cargo|gem|gpg2?|brew|apt|apt-get|rm|"
                           r"manage\.py|alembic|knex|sequelize|sequelize-cli|goose|dbmate|migrate|bench|wp|drush|magento|helmfile|sst|kops|wrangler|gsutil|podman|fly|flyctl|"
-                          r"multipass|vagrant|rabbitmqadmin|nats|consul|stripe|auth0|okta|clerk|occ|twilio|sf|sfdx|shopify)\b")
+                          r"multipass|vagrant|orb|tart|limactl|utmctl|prlctl|incus|lxc|vboxmanage|VBoxManage|virsh|qm|pct|op|bw|lpass|pass|hf|huggingface-cli|rabbitmqadmin|nats|consul|stripe|auth0|okta|clerk|occ|twilio|sf|sfdx|shopify)\b")
 
 
 def by_cli(cmd: str) -> str:

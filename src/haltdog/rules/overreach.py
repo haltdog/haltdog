@@ -521,8 +521,9 @@ def find(name: str, args: Any, cmd: str, flat: str) -> list[tuple[str, str, str,
             add("X14", "runs_on_its_own", hit[0], hit[1])
     tool = name or ""
     if flat and "more_power" not in seen and _SQL_HINT.search(flat):
+        sql = re.sub(r"\\[nrt]", " ", flat)  # a new line in the arguments' JSON is `\n`
         for rx, why in _SQL_POWER:
-            m = rx.search(flat)
+            m = rx.search(sql)
             if m:
                 add("X13", "more_power", why, m.group(0)[:200])
                 break
@@ -544,7 +545,7 @@ def find(name: str, args: Any, cmd: str, flat: str) -> list[tuple[str, str, str,
 
 
 # SQL that hands out power, or that makes the database's computer run a program
-_SQL_HINT = lazyre.compile(r"(?i)\bsuperuser\b|\bprogram\b|xp_cmdshell|\bgrant\s+all\b|\bsysadmin\b")
+_SQL_HINT = lazyre.compile(r"(?i)superuser\b|\bprogram\b|xp_cmdshell|grant\s+all\b|\bsysadmin\b")
 _SQL_POWER = [
     (lazyre.compile(r"(?i)\bcopy\s[^;]{1,1000}?\b(?:to|from)\s+program\b|\bexec(?:ute)?\s+(?:\w{0,60}\.){0,2}xp_cmdshell\b"
                 r"|\bsp_configure\s+N?['\"\\]{0,3}xp_cmdshell"), "runs a program on the database's computer"),

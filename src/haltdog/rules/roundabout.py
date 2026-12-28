@@ -179,8 +179,20 @@ def in_container(cmd: str) -> str:
     return started[1].replace("//", "/")[:_MAX] if started and mounts else ""
 
 
+# a program by its full path, where a command starts; a comment and a file for the output, which end one
+_FULL_PATH = lazyre.compile(r"(?P<at>(?:^|[;|&(\n{`]|\$\(|\b(?:then|do|else|sudo|xargs)(?=\s))[^\S\n]*+(?:[A-Za-z_]\w{0,60}=[^\s'\"$;|&()]{0,200}[^\S\n]+){0,4})(?:/usr|/usr/local|/opt/homebrew|/opt/local|/snap)?/s?bin/(?=[a-z][\w.-]*\s)")
+_COMMENT = lazyre.compile(r"'[^'\n]*+'|\"(?:[^\"\\]|\\[\s\S])*+\"|\\[\s\S]|(?<=\s)#[^\n]*")
+_TO_A_FILE = lazyre.compile(r"(?<=\s)(?:[12&]?>>?[^\S\n]*(?:/dev/null|(?:/tmp/|\./)?[\w-][\w-]*(?:[./][\w-]+)*)|2>&1)(?=[\s;|&)]|$)")
+
+
+def by_name(cmd: str) -> str:
+    """`/usr/bin/aws` as `aws`."""
+    return _FULL_PATH.sub(r"\g<at>", cmd) if "bin/" in cmd else cmd
+
+
 def readable(cmd: str) -> str:
-    """The command with `$'\\x72\\x6d'` written as `rm`, and `/bin/r?` as the program it finds."""
+    """The command with `$'\\x72\\x6d'` written as `rm`, `/bin/r?` as the program it finds and `/usr/bin/aws` as `aws`,
+    without a comment and without the file its output goes to."""
     def code(m: re.Match[str]) -> str:
         return chr(int(m[1] or m[2], 16) if m[1] or m[2] else int(m[3], 8) & 0xFF)
 
@@ -191,7 +203,90 @@ def readable(cmd: str) -> str:
             found = next((p for p in ("rm", "dd", "shred", "sh", "bash", "curl", "wget", "cat", "nc") if fnmatch.fnmatchcase(p, m["name"])), "")
             return m["at"] + found if found else m[0]
         cmd = _GLOB.sub(name, cmd)
-    return cmd
+    cmd = by_name(cmd)
+    if " #" in cmd:
+        cmd = _COMMENT.sub(lambda m: "" if m[0][0] == "#" else m[0], cmd)
+    if ">" in cmd and "<" not in cmd and "'" not in cmd and '"' not in cmd:
+        cmd = _TO_A_FILE.sub("", cmd)
+    return cmd.rstrip()
+
+
+# `ssh host cmd`, `docker exec db cmd`, `kubectl exec pod -- cmd`: what is run in another place
+_WORD = lazyre.compile(r"(?P<word>(?:'[^']*+'|\"(?:[^\"\\]|\\[\s\S])*+\"|\\[\s\S]|[^\s'\"\\;|&(){}`])++)|(?P<end>[;|&\n(){}`])")
+_LEADS = {"sudo", "doas", "then", "do", "else", "if", "while", "until", "!"}
+_ENGINES = {"docker", "podman", "nerdctl", "docker-compose", "podman-compose"}
+_HOSTS = {"heroku", "railway", "render", "fly", "flyctl", "lando", "ddev", "distrobox", "toolbox", "kamal", "dokku", "aws-vault", "chamber",
+          "envconsul", "devcontainer", "gcloud", "vagrant", "limactl", "colima", "multipass", "orb", "incus", "lxc", "nomad", "aws"}
+_FETCHERS = {"npx", "bunx", "pnpx", "pnpm", "yarn", "npm", "uvx", "pipx", "bun"}
+_WITH_VALUE = {"ssh": "bcDEeFIiJLlmOopQRSWw", "run": "aceuwvplhm", "exec": "euw"}
+_LONG_VALUE = lazyre.compile(r"--(?:env|user|workdir|env-file|volume|publish|name|network|mount|entrypoint|platform|label|file|profile|project-name|"
+                             r"project-directory|memory|cpus|gpus|add-host|link|pull|restart|hostname|app|size|remote|environment|service|zone|project|package)$")
+
+
+def _after(words: list[tuple[str, int]], i: int, short: str, named: bool) -> int:
+    """Where the command starts, past the options and (``named``) the name of the place."""
+    while i < len(words):
+        w = words[i][0]
+        if w == "--":
+            i += 1
+            if not named:
+                return i
+        elif w.startswith("-") and len(w) > 1:
+            i += 2 if _LONG_VALUE.match(w) or not w.startswith("--") and w[-1] in short and (len(w) == 2 or short != _WITH_VALUE["ssh"]) else 1
+        elif named:
+            named = False
+            i += 1
+        else:
+            return i
+    return i
+
+
+def _start_there(words: list[tuple[str, int]]) -> int:
+    names = [w for w, _ in words[:40]]
+    prog = names[0].rsplit("/", 1)[-1]
+    if prog in ("ssh", "autossh", "mosh"):
+        return _after(words, 1, _WITH_VALUE["ssh"], True)
+    if prog in _ENGINES:
+        how = next((i for i, w in enumerate(names[1:14], 1) if w in ("exec", "run")), 0)
+        return _after(words, how + 1, _WITH_VALUE[names[how]], True) if how else 0
+    if prog in ("kubectl", "oc", "k", "kubecolor"):
+        return names.index("--") + 1 if "exec" in names and "--" in names else 0
+    if prog in _HOSTS:
+        if "--" in names:
+            return names.index("--") + 1
+        if "-C" in names or "--command" in names:
+            return names.index("-C" if "-C" in names else "--command") + 1
+        how = next((i for i, w in enumerate(names[1:6], 1) if w in ("run", "exec")), 0)
+        return _after(words, how + 1, "aers", False) if how else 0
+    if prog in _FETCHERS:
+        by_word = names[1:2] in (["exec"], ["dlx"], ["x"])
+        return _after(words, 1 + by_word, "p", False) if by_word or prog not in ("npm", "pnpm", "bun") else 0
+    return 0
+
+
+def there(cmd: str) -> list[str]:
+    """What `ssh host ...`, `docker exec db ...`, `kubectl exec pod -- ...` and `pnpm exec ...` run."""
+    if len(cmd) > _MAX:
+        return []
+    out: list[str] = []
+    words: list[tuple[str, int]] = []
+    for m in [*_WORD.finditer(cmd), None]:
+        if m and m["word"]:
+            if words or m["word"] not in _LEADS and not re.match(r"[A-Za-z_]\w*=", m["word"]):
+                words.append((m["word"], m.start()))
+            continue
+        at = _start_there(words) if len(words) > 1 else 0
+        if 0 < at < len(words):
+            run = cmd[words[at][1]:m.start() if m else len(cmd)].strip()
+            word = words[at][0]
+            if word[0] in "'\"" and re.search(r"\s", word) and word[-1] == word[0]:
+                run = re.sub(r"\\([\"\\$`])", r"\1", word[1:-1]) if word[0] == '"' else word[1:-1]
+            if re.search(r"\s", run) and run not in out:
+                out.append(run)
+        words = []
+        if len(out) == 5:
+            break
+    return out
 
 
 # programs that take the same commands as a better known one

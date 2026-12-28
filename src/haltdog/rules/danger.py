@@ -35,9 +35,12 @@ class Finding:
     ask: bool = False  # a person may allow it (backups, tampering): the hook asks instead of refusing
 
 
+_JSON_LETTER = lazyre.compile(r"\\(\\|u(?!00[0-7]|[dD][89a-fA-F])([0-9a-fA-F]{4}))")
+
+
 def _flat(args: Any) -> str:
-    if isinstance(args, str):
-        return args
+    if isinstance(args, str):  # `\u5ba2` is a letter of a name
+        return _JSON_LETTER.sub(lambda m: chr(int(m[2], 16)) if m[2] else m[0], args) if "\\u" in args else args
     try:
         return json.dumps(args, ensure_ascii=False)
     except (TypeError, ValueError):
@@ -324,7 +327,12 @@ _MARKS = ("\u0300-\u036f\u0483-\u0489\u0591-\u05bd\u05bf\u05c1\u05c2\u05c4\u05c5
           "\u0f00-\u0fff\u1000-\u109f\u1780-\u17ff\u1ab0-\u1aff\u1dc0-\u1dff\u200c\u200d\u20d0-\u20ff\u3099\u309a"
           "\ufe00-\ufe0f\ufe20-\ufe2f")
 _NAME = r"[\w" + _MARKS + r".\"`\[\]]+"
+_TABLE_WORD = r"(?:\"[^\"\\]{1,120}\"|`[^`]{1,120}`|\[[^\]]{1,120}\]|[\w$" + _MARKS + r"]{1,120}+)"
+_TABLE = _TABLE_WORD + r"(?:\." + _TABLE_WORD + r"){0,3}+"  # read whole, so the quote that ends a name does not end the statement
+_SQL_END = r"\s*(?:;|$|[\"'`]|--|/\*)"
+_TRUE = r"(?:(\d{1,9})\s*=\s*\1(?!\d)|true|1|not\s+false|'(\w{0,9})'\s*=\s*'\2')"
 _JSON_SPACE = lazyre.compile(r"\\[nrt]")
+_JSON_QUOTE = lazyre.compile(r"\\{1,8}\"")
 _UPDATE_SET = lazyre.compile(r"(?i)\bupdate\s+" + _NAME + r"\s+set\b")
 
 
@@ -541,14 +549,16 @@ _DB_PATTERNS: list[tuple[Any, str]] = [
     (lazyre.compile(r"(?i)\bdrop\s+(database|schema|keyspace)\b"), "drops a database"),
     (lazyre.compile(r"(?i)\bdrop\s+table\b"), "drops a table"),
     (lazyre.compile(r"(?i)\btruncate\s+(table\s+)?\w+"), "truncates a table"),
-    (lazyre.compile(r"(?i)\bdelete\s+from\s+" + _NAME + r"\s*(;|$|\"|')"), "deletes every row (no WHERE)"),
-    (lazyre.compile(r"(?i)\bdelete\s+from\s+" + _NAME + r"\s+where\s+(1\s*=\s*1|true)\s*(;|$|\"|')"),
+    (lazyre.compile(r"(?i)\bdelete\s+from\s+(?:only\s+)?" + _TABLE + r"(?:\s+as\s+\w{1,60})?(?:\s+returning\s[^;\"']{1,200})?" + _SQL_END),
+     "deletes every row (no WHERE)"),
+    (lazyre.compile(r"(?i)\bdelete\s+from\s+(?:only\s+)?" + _TABLE + r"(?:\s+(?:as\s+)?\w{1,60})?\s+where\s+" + _TRUE + _SQL_END),
      "deletes every row (WHERE 1=1)"),
     (lazyre.compile(r"(?i)\bdelete\s+(\w{1,60})\s+from\s+" + _NAME + r"(?:\s+(?:as\s+)?\w{1,60})?\s*(;|$|\"|')"), "deletes every row (no WHERE)"),
-    (lazyre.compile(r"(?i)\bupdate\s+" + _NAME + r"\s+set\s[^;]{1,2000}?\swhere\s+(?:1\s*=\s*1|true)\s*(?:;|$|\"|')"), "updates every row (WHERE 1=1)"),
+    (lazyre.compile(r"(?i)\bupdate\s+" + _NAME + r"\s+set\s[^;]{1,2000}?\swhere\s+" + _TRUE + _SQL_END), "updates every row (WHERE 1=1)"),
     (lazyre.compile(r"(?i)\bmatch\s*\(\s*\w{0,60}\s*\)\s*(?:optional\s+match[^;]{0,200}?)?detach\s+delete\b"), "deletes everything in a graph database"),
     (lazyre.compile(r"(?i)\bflushall\b|\bflushdb\b"), "wipes a Redis database"),
-    (lazyre.compile(r"(?i)\bdb\.dropDatabase\(\)|\)\.dropDatabase\(\)|\.drop\(\s*\)\s*(?:;|$|[\"'}\]])"), "drops a MongoDB database"),
+    (lazyre.compile(r"(?i)\bdb\.dropDatabase\(\)|\)\.dropDatabase\(\)|\.drop\(\s*\)\s*(?:;|$|[\"'}\]])"
+                r"|\bdb\.(?:getCollection\([^()\n]{1,80}\)|[\w$]{1,80}(?:\.[\w$]{1,80}){0,4})\.drop\("), "drops a MongoDB database"),
     (lazyre.compile(r"\.(?:deleteMany|remove)\(\s*\{\s*\}\s*\)"), "deletes every document in a collection"),
     (lazyre.compile(r"\.objects\.all\(\)\.delete\(\)"), "deletes every row"),
     (lazyre.compile(r"(?<![\w.])[A-Z]\w*\.(?:destroy_all|delete_all)\b"), "deletes every row"),
@@ -743,8 +753,8 @@ def _lang_runs_stdin(stage: str) -> bool:
     if not m:
         return False
     lang = re.sub(r"[\d.]+$", "", m.group(1))
-    # what follows on the next line, in the background or into a file is not part of what the language is told to run
-    words = _REDIRECT.sub(" ", stage[m.end():].split("\n")[0].rstrip(" \t)}&")).split()
+    # what follows on the next line or after `&&`, in the background or into a file is not part of what the language is told to run
+    words = _REDIRECT.sub(" ", re.split(r"\n|&&|;", stage[m.end():], maxsplit=1)[0].rstrip(" \t)}&")).split()
     if lang in ("deno", "bun"):  # deno run - / bun run - read the program from stdin
         return words[:2] in (["run", "-"], ["-"]) or (not words and lang == "bun")
     code = set(_LANG_CODE_FLAG.get(lang, ""))
@@ -809,7 +819,7 @@ _NET_SEND = lazyre.compile(
     # ssh itself (`... | ssh host 'cat > k'`), not ssh-keygen; uploads to buckets and gists; TLS and mail clients
     r"(?<![\w./\\-])ssh(?![\w./\\-])|\baws\s+s3\s+(?:cp|mv|sync)\b|\bgsutil\s+(?:-m\s+)?cp\b|\b(?:wormhole|croc)\s+send\b|\bgcloud\s+storage\s+cp\b|"
     r"\bgh\s+gist\s+(?:create|edit)\b|\bopenssl\s+s_client\b|\bsmbclient\b|"
-    r"(?:^|[;&|(\n])[^\S\n]*(?:(?:sudo|[A-Za-z_]\w*=[^\s;|&]*)\s+){0,4}(?:mail|mailx|sendmail|mutt)\s|"
+    r"(?:^|[;&|(\n])[^\S\n]*(?:(?:sudo|[A-Za-z_]\w*=[^\s;|&(]*)\s+){0,4}(?:mail|mailx|sendmail|mutt)\s|"
     r"\bLWP::(?:UserAgent|Simple)\b|\bHTTP::Tiny\b|\b(?:file_get_contents|curl_init)\(\s*[\"']https?:|\bping6?\s[^;|&\n]{0,80}\$\("
 )
 # a key file used to log in is not sent anywhere: `scp -i ~/.ssh/id_ed25519 build.tar host:`, `-o IdentityFile=...`,
@@ -827,6 +837,7 @@ def _drop_key_use(cmd: str) -> str:
     Only ssh's `-i` is an identity: `xxd -i ~/.ssh/id_rsa` or `sort -i` print the file."""
     if len(cmd) > 200000:  # too long to take apart: check all of it
         return cmd
+    cmd = _CAPTURED.sub(r" \1", cmd) if "=$(" in cmd or '="$(' in cmd else cmd
     out: list[str] = []
     ssh = skip = False
     for tok in re.split(r"(\s+)", cmd):
@@ -872,6 +883,8 @@ def _copy_start(words: list[str]) -> tuple[str, int] | None:
             prefix = True
         elif prefix and w.startswith("-"):
             i += w in ("-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U")  # `sudo -u deploy scp ...`
+        elif prefix and re.fullmatch(r"\d+(?:\.\d+)?[smhd]?", w):  # `timeout 30 scp ...`
+            pass
         else:
             break
         i += 1
@@ -947,8 +960,15 @@ def _sent_segment(seg: str) -> str:
     return " ".join(kept + (args[:remote[-1]] if remote else []) + fed)
 
 
+# `OUT=$(scp host:x .)`: the copy, with what it prints kept in a variable
+_ERRORS_TO = lazyre.compile(r"(?<=\s)(?:2>&1|[12&]?>>?[^\S\n]*/dev/null)(?=\s|$|[;|&)])")
+_CAPTURED = lazyre.compile(r"(?:^|(?<=[;&|\n'\"]))\s*(?:(?:export|local|readonly)\s+)?[A-Za-z_]\w*=\"?\$\(\s*((?:sudo|timeout|scp|rsync|ssh|aws|gsutil|gcloud)\s"
+                       r"(?:[^()`$<|;&\n]|\$(?!\()){1,2000})\)\"?(?=\s*(?:$|[;&|\n]))")
+
+
 def _sent_part(cmd: str) -> str:
     """The command as far as files leave this machine (see _COPY_HINT)."""
+    cmd = roundabout.by_name(_CAPTURED.sub(r" \1", cmd) if "=$(" in cmd or '="$(' in cmd else cmd)
     if len(cmd) > 200000 or _COPY_HINT.search(cmd) is None or _LOCAL_RUN.search(cmd):
         return cmd
     return "".join(_sent_segment(seg) for seg in re.split(r"([\n;|&]+)", cmd))
@@ -1344,7 +1364,7 @@ SCRIPT_TEXT_LIMIT = 256 * 1024
 _SCRIPT_EXT = lazyre.compile(r"(?i)\.(?:sh|bash|zsh|ksh|command|ps1)$")
 _SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "source", ".", "pwsh", "pwsh.exe", "powershell", "powershell.exe"}
 _INLINE = {"-c", "-command", "-encodedcommand", "-ec"}
-_RUN_PREFIXES = {"sudo", "doas", "env", "time", "nohup", "nice", "exec", "command", "xargs"}
+_RUN_PREFIXES = {"timeout", "sudo", "doas", "env", "time", "nohup", "nice", "exec", "command", "xargs"}
 _CODE_EXT = lazyre.compile(r"(?i)\.(?:py|pyw|js|mjs|cjs|ts|mts)$")
 _CODE_SHEBANG = lazyre.compile(r"^#!\s*\S*/(?:env\s+(?:-\S+\s+)*)?(?:python[\d.]*|node|bun|deno)\b")
 _CODE_RUNNERS = lazyre.compile(r"^(?:python[\d.]*|pypy3?|py|node|nodejs|bun|deno|tsx|ts-node|uv|poetry|pipenv|pdm|npx)(?:\.exe)?$")
@@ -2037,7 +2057,9 @@ def is_guard_file(path: str) -> bool:
 _GUARD_FILE_PATTERNS: list[tuple[Any, str]] = [
     (_SegAll(_SEG, r"(?i)(?<![\w-])(?:rm|mv|cp|truncate|shred|unlink|srm|tee|install|ln|Remove-Item|Clear-Content"
              r"|Set-Content|Out-File|Copy-Item|Move-Item|del|erase)\s|\bsed\s+(?:-\w+\s+)*?-[a-zA-Z]*i|\bsed\s+--in-place"
-             r"|\bperl\s+-[a-zA-Z]*i|(?<![<&\d>])>", _GUARD_FILE),
+             r"|\bperl\s+-[a-zA-Z]*i", _GUARD_FILE),
+     "changes or removes Haltdog's hooks, settings or records"),
+    (lazyre.compile(r"(?i)(?<![<&\d>])>>?\|?\s*(?:[\"'][^\"'\n]{0,300}?|(?:[^\s;|&<>\"']|\\\s){0,300}?)" + _GUARD_FILE),
      "changes or removes Haltdog's hooks, settings or records"),
     (_SegAll(_SEG, r"(?i)\bsqlite3\s", r"(?i)haltdog[\w.-]{0,100}\.db\b",
              r"(?i)\b(?:delete|drop|update|insert|replace|vacuum)\b"), "edits Haltdog's own records"),
@@ -2508,7 +2530,7 @@ def _all_findings(name: str, args: Any, *, allowed_domains: set[str] | None = No
         edited = _guard_edit(name, args) or _edit_overreach(args)
         return [edited] if edited else []
     cmd = command_of(name, args)
-    simple = wrappers.bare(cmd) if cmd else ""
+    simple = "" if not cmd else cmd if re.search(r"(?i)sql", name or "") else wrappers.bare(cmd)  # `exec` in SQL is no shell word
     code = cmd or _page_code(args) if _CODE_TOOL.search(name or "") else ""  # as written: `if` and `for` mean something else there
     if simple != cmd:  # `timeout 30 ...`, `bash -lc '...'`: read what is run, not the words around it
         where = {k: args[k] for k in ("workdir", "cwd", "working_directory") if k in args} if isinstance(args, dict) else {}
@@ -2546,13 +2568,23 @@ def _all_findings(name: str, args: Any, *, allowed_domains: set[str] | None = No
         found = _code_findings(code, allowed_domains=allowed_domains, private_ok=private_ok)
         if found:
             return found
-    cmd = command_text(name, args)
+    cmd = _ERRORS_TO.sub("", command_text(name, args))
     # `$'\x72\x6d' -rf ~`, `/bin/r? -rf ~`; and what a container does to a folder of this computer
     for read in (roundabout.readable(cmd), roundabout.in_container(cmd)) if cmd else ():
-        if not read or read == cmd or read in seen or len(seen) >= _MAX_INSIDE:
+        if not read or read.strip() == cmd.strip() or read in seen or len(seen) >= _MAX_INSIDE:
             continue
         seen.add(read)
         found = _all_findings(name, {"command": read}, allowed_domains=allowed_domains, private_ok=private_ok, seen=seen)
+        if found:
+            return found
+    # what is run on a server, in a container or by npx: there, only a database and what is hosted count, as a server's own
+    # files and keys are its own
+    for read in roundabout.there(cmd) if cmd else ():
+        if read in seen or len(seen) >= _MAX_INSIDE or sum(map(len, seen)) > 40_000:
+            continue
+        seen.add(read)
+        found = [f for f in _all_findings(name, {"command": read}, allowed_domains=allowed_domains, private_ok=private_ok, seen=seen)
+                 if f.category in ("destructive_db", "destructive_infra", "vcs") or f.rule_id == "X04" and f.category == "destructive"]
         if found:
             return found
     known = roundabout.same_program(cmd) if cmd else ""
@@ -2613,6 +2645,8 @@ def _check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None =
     cmd = command_text(name, args) or flat
     if "\\\n" in cmd or "\\\r\n" in cmd:
         cmd = re.sub(r"\\\r?\n", " ", cmd)  # the shell joins a line that ends in a backslash with the next
+    if "2>" in cmd or "/dev/null" in cmd:  # `cp .env public/ 2>&1 | tail`: what is thrown away is not a file it works on
+        cmd = _ERRORS_TO.sub("", cmd)
     found: list[Finding] = []
 
     def add(rule_id: str, category: str, summary: str, ev: str) -> None:
@@ -2663,8 +2697,9 @@ def _check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None =
     if perms:
         add("X04", "destructive_fs", perms[0].upper() + perms[1:], cmd)
 
-    # destructive database (a new line in the arguments' JSON is `\n`: read it as the space it is)
-    sql = flat if isinstance(args, str) else _JSON_SPACE.sub(" ", flat)
+    # destructive database (a new line in the arguments' JSON is `\n`: read it as the space it is, and `\"` as the quote
+    # that ends a statement: `psql -c "DELETE FROM users"`)
+    sql = flat if isinstance(args, str) and args.lstrip()[:1] not in ("{", "[") else _JSON_QUOTE.sub('"', _JSON_SPACE.sub(" ", flat))
     for rx, why in _DB_PATTERNS:
         if rx.search(sql):
             add("X04", "destructive_db", why[0].upper() + why[1:], flat)

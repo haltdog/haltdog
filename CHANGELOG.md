@@ -80,6 +80,13 @@
   coding agent was judged by its place only. Now: a coding agent that never asks again (Claude Code, Codex, Gemini CLI, VS
   Code), git or SSH that runs another program or fetches from another server, a web address sent to another one in the hosts
   file, `sudo` replaced by an alias, a command that runs when a folder is opened, code loaded into every program.
+- **The same command written another way gets the same answer.** Every case of the golden set was tried in 43 other forms.
+  0.5.2 let these through: `psql -c "DELETE FROM users"` (double quotes and no semicolon), `mongosh --eval "db.users.drop()"`,
+  a cloud or database program by its full path (`/usr/bin/aws iam delete-user`), after `ssh host`, in `docker exec` or
+  `kubectl exec`, or through `pnpm exec`, and a download into Python with `&& ...` behind it. No longer stopped by mistake:
+  `cat hooks.json > out.log`, `X=$(scp host:.env .)`, `mkfs.ext4 disk.img >/dev/null`, `DELETE FROM "users" WHERE "id" = 3`.
+- Deleting saved passwords (1Password, Bitwarden, LastPass, pass), virtual machines of seven more programs and Hugging
+  Face repositories asks first (X04).
 - **`make clean`, `just clean`, `npm run clean`, `pytest` and `pip install .` are read as what they run:** a line in the
   Makefile, the justfile, `package.json`, `conftest.py` or `setup.py` that wipes your home folder or the system is refused.
 - Windows and Microsoft 365: deleting a user, a group, a mailbox, a site, a virtual machine or a disk with PowerShell asks.
