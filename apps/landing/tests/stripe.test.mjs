@@ -221,7 +221,7 @@ test("a full refund ends the key and gives the founder seat back, once", async (
     await kv.put("pro-wheel", Buffer.from("wheel").toString("base64"));
     await kv.put("founder_count", "7");
     assert.equal((await post("/api/pro/download", { key }, env)).status, 200);
-    assert.deepEqual(await (await deliver(refund(), env)).json(), { ok: true, type: "charge.refunded", ended: true, seat: true });
+    assert.deepEqual(await (await deliver(refund(), env)).json(), { ok: true, type: "charge.refunded", did: "ended", seat: true });
     assert.equal(await kv.get("founder_count"), "6");
     const no = await post("/api/pro/download", { key }, env);
     assert.equal(no.status, 403);
@@ -254,7 +254,7 @@ test("a month paid after a refunded month works again, and keeps its seat", asyn
   await deliver(paid("price_fm", { subscription: "sub_1" }), env);
   await deliver(renewal("sub_1", "price_fm", now + 30 * DAY), env);
   const second = await kv.get("lic-sub:sub_1");
-  assert.deepEqual(await (await deliver(refund({}, "evt_r1", now), env)).json(), { ok: true, type: "charge.refunded", ended: true, seat: false });
+  assert.deepEqual(await (await deliver(refund({}, "evt_r1", now), env)).json(), { ok: true, type: "charge.refunded", did: "ended", seat: false });
   assert.equal((await post("/api/pro/renew", { key: second }, env)).status, 403);
   // the refund was a month before the next payment
   const { payload } = await verifyLicense(second, env);
@@ -279,4 +279,87 @@ test("one network can't open checkouts without end", async () => {
   for (let i = 0; i < CHECKOUTS_PER_MINUTE; i++) assert.equal(tooManyCheckouts(`2001:db8:1:2::${i}`, 1000), false);
   assert.equal(tooManyCheckouts("2001:db8:1:2:9:9:9:9", 1000), true);
   assert.equal(tooManyCheckouts("2001:db8:1:2:9:9:9:9", 62_000), false);
+});
+
+const dispute = (what, status, id = `evt_dp_${what}_${status}`, extra = {}) => ({ id, type: `charge.dispute.${what}`,
+  created: Math.floor(Date.now() / 1000), data: { object: { id: "dp_1", object: "dispute", charge: "ch_1",
+    payment_intent: "pi_3UrTestTest", status, ...extra } } });
+
+async function sold() {
+  const s = await setup();
+  await deliver(paid("price_fm", { subscription: "sub_1" }), s.env);
+  s.key = await s.kv.get(`lic:${CS}`);
+  s.works = async () => (await post("/api/pro/renew", { key: s.key }, s.env)).status === 200;
+  assert.equal(await s.works(), true);
+  return s;
+}
+
+function fakeLookup(status = 200) {
+  const calls = [];
+  globalThis.fetch = async (url) => { calls.push(url); return new Response(JSON.stringify({ customer: "cus_1" }), { status }); };
+  return calls;
+}
+
+test("a disputed payment puts the key on hold; winning lifts it, losing frees the founder seat", async () => {
+  const won = await sold();
+  const calls = fakeLookup();
+  assert.equal((await (await deliver(dispute("created", "needs_response"), won.env)).json()).did, "held");
+  assert.equal(calls[0], "https://api.stripe.com/v1/payment_intents/pi_3UrTestTest");
+  assert.equal(await won.works(), false);
+  assert.match((await (await post("/api/pro/renew", { key: won.key }, won.env)).json()).error, /disputed/);
+  assert.equal(await won.kv.get("founder_count"), "1");
+  assert.equal((await (await deliver(dispute("closed", "won"), won.env)).json()).did, "resumed");
+  assert.equal(await won.works(), true);
+  // the "created" event arriving late must not hold the key again
+  await deliver(dispute("created", "needs_response", "evt_late"), won.env);
+  assert.equal(await won.works(), true);
+
+  const lost = await sold();
+  fakeLookup();
+  await deliver(dispute("created", "needs_response"), lost.env);
+  assert.deepEqual(await (await deliver(dispute("closed", "lost"), lost.env)).json(), { ok: true, type: "charge.dispute.closed", did: "held", seat: true });
+  assert.equal(await lost.works(), false);
+  assert.equal(await lost.kv.get("founder_count"), "0");
+});
+
+test("winning a dispute does not undo a refund, and a bank's early question holds nothing", async () => {
+  const s = await sold();
+  const calls = fakeLookup();
+  assert.equal((await (await deliver(dispute("created", "warning_needs_response"), s.env)).json()).ignored, true);
+  assert.equal(calls.length, 0);
+  assert.equal(await s.works(), true);
+  await deliver(refund(), s.env);
+  await deliver(dispute("closed", "won"), s.env);
+  assert.equal(await s.works(), false);
+});
+
+test("when Stripe can't name the payer, the dispute is sent again, then handled once", async () => {
+  const s = await sold();
+  fakeLookup(500);
+  assert.equal((await deliver(dispute("created", "needs_response"), s.env)).status, 500);
+  assert.equal(await s.works(), true);
+  fakeLookup();
+  assert.equal((await deliver(dispute("created", "needs_response"), s.env)).status, 200);
+  assert.equal((await (await deliver(dispute("created", "needs_response"), s.env)).json()).duplicate, true);
+  assert.equal(await s.works(), false);
+});
+
+test("the refund log holds no name, email, order or customer number", async () => {
+  const s = await sold();
+  await deliver(refund({ billing_details: { name: "Ann Buyer", email: "buyer@example.com" } }), s.env);
+  const log = await s.kv.get("money-log:evt_refund1");
+  assert.deepEqual(Object.keys(JSON.parse(log)), ["at", "type", "did", "seat", "order", "customer"]);
+  assert.doesNotMatch(log, /Ann|@|cs_test|cus_1/);
+});
+
+test("the same click sent twice asks Stripe for one checkout; a new click for a new one", async () => {
+  const { env } = await setup();
+  const calls = fakeStripe();
+  const click = (nonce, plan = "proMonthly") => post("/api/checkout", { plan, nonce }, env);
+  await click(NONCE); await click(NONCE); await click("f".repeat(32)); await click(NONCE, "founderMonthly");
+  const keys = calls.map((c) => c.headers["idempotency-key"]);
+  assert.equal(keys[0], keys[1]);
+  assert.equal(new Set(keys).size, 3);
+  assert.match(keys[0], /^checkout-[0-9a-f]{64}$/);
+  assert.ok(!keys[0].includes(NONCE));
 });

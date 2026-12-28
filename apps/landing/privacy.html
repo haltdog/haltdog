@@ -45,7 +45,8 @@
 <ul>
 <li><b>Purchases.</b> When you buy a plan, Stripe (through Link) collects your name, email address, billing address and payment details as Merchant of Record. We receive your name, email, country, the plan you bought and transaction status. We never receive your full card details. We email your license key to the email you paid with and, if you typed one before checkout, to one more address (the person who installs it). Our website keeps your email for one day to send it; after that it keeps only a one-way fingerprint (SHA-256) of each address, so you can ask for the key again at haltdog.com/success with your order number and the same email.</li>
 <li><b>Support.</b> If you email us, we receive your email address and whatever you choose to include.</li>
-<li><b>Website.</b> Our website is hosted on Cloudflare. Cloudflare processes technical data such as IP address and browser type to deliver and protect the site. We do not use advertising or analytics cookies or third-party trackers.</li>
+<li><b>Website.</b> Our website is hosted on Cloudflare. Cloudflare processes technical data such as IP address and browser type to deliver and protect the site. We do not use advertising or analytics cookies or third-party trackers. To stop abuse of the checkout, our website counts how often one network opens it: the IP address is held only briefly, in the server's memory, for this count, and we do not write it to a file or database. This applies to haltdog.com only; the Haltdog software on your computer sends us no telemetry.</li>
+<li><b>Refunds and disputes.</b> When a payment is refunded or disputed, Stripe tells our website. We keep a short record of what happened to the license key, with one-way fingerprints of the order and customer numbers, and no name, email or card details, for up to 400 days.</li>
 </ul>
 
 <h2 id="how-we-use-it">4. How we use it</h2>
