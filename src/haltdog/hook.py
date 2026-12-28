@@ -469,7 +469,7 @@ def _is_program(data: bytes) -> bool:
 
 
 def _script_findings(name: str, args: Any, cwd: Any) -> list[danger.Finding]:
-    """A command that runs a shell script (``bash teardown.sh``, ``./teardown.sh``) is checked against the
+    """A command that runs a script (``bash teardown.sh``, ``./teardown.sh``, ``python wipe.py``) is checked against the
     script's lines, read from disk: running a file runs what is in it."""
     if danger.is_file_edit(name) or danger.codex_patch(args) is not None:
         return []
@@ -489,9 +489,9 @@ def _script_findings(name: str, args: Any, cwd: Any) -> list[danger.Finding]:
         if _is_program(data):
             continue  # a program, not a script: its text is not what runs
         text = data.decode("utf-8", "replace").replace("\0", "")
-        if not by_shell and not danger.is_shell_script(run, text):
+        if not by_shell and not danger.is_shell_script(run, text) and not danger.is_code_file(run, text):
             continue
-        bad = danger.check_script(text)
+        bad = danger.check_script(text) if by_shell else danger.check_file(run, text)
         if bad:
             return [danger.ran_script(run, bad[0].rule_id, bad[0].summary)]
     from . import skillscan

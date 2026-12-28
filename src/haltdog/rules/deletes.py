@@ -134,6 +134,12 @@ def by_tool(name: str, args: Any) -> str:
     return ""
 
 
+def by_code(method: str) -> str:
+    """The same for a cloud's own library: ``delete_db_instance``, ``DeleteBucket``."""
+    what = big(_words(method))
+    return f"deletes {_a(what)} for good" if what and what != "group" else ""
+
+
 def by_cli(cmd: str) -> str:
     """The same for a cloud's own command line: `doctl compute droplet delete 1`, `wrangler d1 delete db`."""
     for m in _CLOUD_CLI.finditer(cmd):
@@ -153,6 +159,29 @@ def by_cli(cmd: str) -> str:
         if near & (_BIG - {"snapshot"}):
             what = sorted(near & _BIG)[0]
             return f"deletes {_a(what)} for good (`{m['cli']}`)"
+    return ""
+
+
+_DELETE_CALL = re.compile(r"(?:-X\s*|--request[= ]\s*|--method[= ]\s*)['\"]?DELETE\b", re.I)
+_API = re.compile(r"https?://(?:api\.(?:github|digitalocean|cloudflare|heroku|vercel|supabase|netlify|render|linode|vultr|machines|railway|clerk|stripe|"
+                  r"pinecone|cloudinary|mongodb)\.(?:com|io|dev)|gitlab\.com/api|console\.neon\.tech/api|cloud\.mongodb\.com/api|api\.hetzner\.cloud|api\.fly\.io|"
+                  r"management\.azure\.com|[\w-]{1,40}\.googleapis\.com|api\.netlify\.com/api)(?P<path>/[^\s'\"?#]{1,300})", re.I)
+
+
+def by_url(cmd: str) -> str:
+    """`curl -X DELETE https://api.github.com/repos/me/shop`: the last thing the address names is what goes."""
+    if not _DELETE_CALL.search(cmd):
+        return ""
+    for m in _API.finditer(cmd):
+        parts = [p for p in m["path"].split("/") if p]
+        if parts[:1] == ["repos"]:
+            what = "repo" if len(parts) == 3 else ""
+        else:
+            last = _words(parts[-2]) if len(parts) > 1 else []
+            what = _one(last[-1]) if last else ""
+            what = {"resourcegroup": "group", "d1": "database"}.get(what, what)
+        if what in _BIG - {"table", "collection", "domain", "snapshot", "group", "account", "service"} or what in ("service", "account") and len(parts) < 5:
+            return f"deletes {_a(what)} for good with a call to its API"
     return ""
 
 

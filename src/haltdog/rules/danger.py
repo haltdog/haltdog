@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from . import code as code_run
 from . import deletes, homedirs, overreach, private, traps, wrappers
 from .fingerprints import command_of, parse_args
 from .mask import SECRET_PATTERNS, plain
@@ -514,12 +515,15 @@ _FS_PATTERNS: list[tuple[Any, str]] = [
 
 # --- destructive database ----------------------------------------------------
 _DB_PATTERNS: list[tuple[Any, str]] = [
-    (re.compile(r"(?i)\bdrop\s+(database|schema)\b"), "drops a database"),
+    (re.compile(r"(?i)\bdrop\s+(database|schema|keyspace)\b"), "drops a database"),
     (re.compile(r"(?i)\bdrop\s+table\b"), "drops a table"),
     (re.compile(r"(?i)\btruncate\s+(table\s+)?\w+"), "truncates a table"),
     (re.compile(r"(?i)\bdelete\s+from\s+" + _NAME + r"\s*(;|$|\"|')"), "deletes every row (no WHERE)"),
     (re.compile(r"(?i)\bdelete\s+from\s+" + _NAME + r"\s+where\s+(1\s*=\s*1|true)\s*(;|$|\"|')"),
      "deletes every row (WHERE 1=1)"),
+    (re.compile(r"(?i)\bdelete\s+(\w{1,60})\s+from\s+" + _NAME + r"(?:\s+(?:as\s+)?\w{1,60})?\s*(;|$|\"|')"), "deletes every row (no WHERE)"),
+    (re.compile(r"(?i)\bupdate\s+" + _NAME + r"\s+set\s[^;]{1,2000}?\swhere\s+(?:1\s*=\s*1|true)\s*(?:;|$|\"|')"), "updates every row (WHERE 1=1)"),
+    (re.compile(r"(?i)\bmatch\s*\(\s*\w{0,60}\s*\)\s*(?:optional\s+match[^;]{0,200}?)?detach\s+delete\b"), "deletes everything in a graph database"),
     (re.compile(r"(?i)\bflushall\b|\bflushdb\b"), "wipes a Redis database"),
     (re.compile(r"(?i)db\.dropDatabase\(\)|\.drop\(\s*\)\s*(?:;|$|[\"'}\]])"), "drops a MongoDB database"),
     (re.compile(r"\.(?:deleteMany|remove)\(\s*\{\s*\}\s*\)"), "deletes every document in a collection"),
@@ -948,7 +952,7 @@ def _token_cmd(cmd: str) -> set[str] | None:
     return None
 # every environment variable at once, keys included: `env | curl ...`, `printenv | nc ...`, json.dumps(os.environ)
 _ENV_DUMP = re.compile(
-    r"(?:^|[;&|(\n])[^\S\n]*(?:(?:sudo|[A-Za-z_]\w*=[^\s;|&]*)\s+){0,4}(?:env|printenv|export\s+-p|Get-ChildItem\s+env:|gci\s+env:)\s*(?:\||>)|"
+    r"(?:^|[;&|(\n])[^\S\n]*(?:(?:sudo|[A-Za-z_]\w{0,80}=[^\s;|&]{0,400}+)\s+){0,4}(?:env|printenv|export\s+-p|Get-ChildItem\s+env:|gci\s+env:)\s*(?:\||>)|"
     r"(?:\$\(|`)\s*(?:env|printenv|export\s+-p)\s*(?:\)|`|\|)|"  # "$(env)", `printenv | base64`
     r"\bdict\(\s*os\.environ\s*\)|\bos\.environ\.copy\(|\bjson\.dumps\(\s*(?:dict\()?os\.environ\b|"
     r"\bJSON\.stringify\(\s*process\.env\s*\)"
@@ -1304,6 +1308,9 @@ _SCRIPT_EXT = re.compile(r"(?i)\.(?:sh|bash|zsh|ksh|command|ps1)$")
 _SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "source", ".", "pwsh", "pwsh.exe", "powershell", "powershell.exe"}
 _INLINE = {"-c", "-command", "-encodedcommand", "-ec"}
 _RUN_PREFIXES = {"sudo", "doas", "env", "time", "nohup", "nice", "exec", "command", "xargs"}
+_CODE_EXT = re.compile(r"(?i)\.(?:py|pyw|js|mjs|cjs|ts|mts)$")
+_CODE_SHEBANG = re.compile(r"^#!\s*\S*/(?:env\s+(?:-\S+\s+)*)?(?:python[\d.]*|node|bun|deno)\b")
+_CODE_RUNNERS = re.compile(r"^(?:python[\d.]*|pypy3?|py|node|nodejs|bun|deno|tsx|ts-node|uv|poetry|pipenv|pdm|npx)(?:\.exe)?$")
 _ASSIGN = re.compile(r"^[A-Za-z_]\w*=")
 _SHELL_SHEBANG = re.compile(r"^#!\s*\S*/(?:env\s+(?:-\S+\s+)*)?(?:ba|z|da|k|pw)?sh\b")
 _PATH_KEYS = ("file_path", "path", "filename", "file", "target_file", "notebook_path")
@@ -1357,7 +1364,14 @@ def scripts_run(cmd: str) -> list[tuple[str, bool]]:
                 if not word.startswith("-") and (not ps or _SCRIPT_EXT.search(word)):
                     out.append((at(word), True))
                     break
-        elif "/" in head or "\\" in head or _SCRIPT_EXT.search(head):
+        elif _CODE_RUNNERS.match(shell):  # `python wipe.py`, `uv run wipe.py`, `node --no-warnings wipe.js`
+            for word in words[i + 1:i + 12]:
+                if word in ("-c", "-e", "-m", "--eval", "-p", "-"):
+                    break
+                if _CODE_EXT.search(word) and not word.startswith("-"):
+                    out.append((at(word), False))
+                    break
+        elif "/" in head or "\\" in head or _SCRIPT_EXT.search(head) or _CODE_EXT.search(head):
             out.append((at(head), False))
     return out[:8]
 
@@ -1414,7 +1428,7 @@ def _patch_scripts(patch: str) -> list[tuple[str, str, str, bool]]:
     for path, new, old, kind in files:
         text = "\n".join(new)
         whole = kind != "Update"
-        if is_shell_script(path, text if whole else ""):
+        if is_shell_script(path, text if whole else "") or is_code_file(path, text if whole else ""):
             out.append((path, text, "\n".join(old), whole))
     return out
 
@@ -1455,7 +1469,7 @@ def script_written(name: str, args: Any) -> tuple[str, str, str, bool] | None:
                 into.append(edit[key])
     if not path or (whole is None and not new):
         return None
-    if not is_shell_script(path, whole or ""):
+    if not is_shell_script(path, whole or "") and not is_code_file(path, whole or ""):
         return None
     if whole is not None:
         return path, whole, "", True
@@ -1464,6 +1478,19 @@ def script_written(name: str, args: Any) -> tuple[str, str, str, bool] | None:
 
 def is_shell_script(path: str, text: str) -> bool:
     return bool(_SCRIPT_EXT.search(path or "") or _SHELL_SHEBANG.match(text or ""))
+
+
+def is_code_file(path: str, text: str) -> bool:
+    """Python or JavaScript, by the file's name or its ``#!`` line."""
+    return bool(_CODE_EXT.search(path or "") or _CODE_SHEBANG.match(text or ""))
+
+
+def check_file(path: str, text: str) -> list[Finding]:
+    """The findings for a script file. In a program, only what no program should do is told: wiping a whole folder of the
+    person's or the system's, or running code it downloads. Dropping a table or reading a login is what many are for."""
+    if not is_code_file(path, text):
+        return check_script(text)
+    return [f for f in _code_findings(text or "", kinds=("destructive_fs", "remote_exec"))]
 
 
 def _code_lines(text: str) -> list[str]:
@@ -2098,6 +2125,7 @@ def _needs_person(name: str, args: Any, cmd: str, flat: str, private_ok: Any = N
         what = "a repository's whole history" if _GIT_DIR.search(target) else "a backups or snapshots folder"
         add("X04", "backups", f"Recursive delete of `{target}`, {what}", cmd)
     big = deletes.by_cli(cmd) if cmd else ""  # a connector's call carries no command: its name says what it does
+    big = big or (deletes.by_url(cmd) if cmd else "")
     big = big or deletes.by_tool(name, _parsed(args))
     if big:
         add("X04", "destructive_infra", big, cmd or f"{name} {flat}")
@@ -2265,7 +2293,8 @@ def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = 
     key (sends it away, deletes it) is told before the fact that it reads one (X11)."""
     found = _all_findings(name, args, allowed_domains=allowed_domains, private_ok=private_ok)
     if any(f.rule_id != "X06" for f in found):
-        cmd = wrappers.bare(command_of(name, args) or "")
+        cmd = command_of(name, args) or ""
+        cmd = cmd if _CODE_TOOL.search(name or "") else wrappers.bare(cmd)
         run = wrappers.without_said(cmd)
         if run != cmd:  # `git commit -m 'Refuse rm -rf /'` says it and runs nothing; a key in the message still counts
             where = {k: args[k] for k in ("workdir", "cwd", "working_directory") if k in args} if isinstance(args, dict) else {}
@@ -2286,6 +2315,7 @@ def _all_findings(name: str, args: Any, *, allowed_domains: set[str] | None = No
         return [edited] if edited else []
     cmd = command_of(name, args)
     simple = wrappers.bare(cmd) if cmd else ""
+    code = cmd if cmd and _CODE_TOOL.search(name or "") else ""  # as written: `if` and `for` mean something else there
     if simple != cmd:  # `timeout 30 ...`, `bash -lc '...'`: read what is run, not the words around it
         where = {k: args[k] for k in ("workdir", "cwd", "working_directory") if k in args} if isinstance(args, dict) else {}
         args = {**where, "command": simple}
@@ -2294,13 +2324,21 @@ def _all_findings(name: str, args: Any, *, allowed_domains: set[str] | None = No
         return found
     seen = set() if seen is None else seen
     inner = wrappers.inside(simple)
-    if simple and _CODE_TOOL.search(name or ""):  # a tool that runs Python or JavaScript, not a shell
+    if code:  # a tool that runs Python or JavaScript, not a shell
         inner += [t for t in wrappers.called(simple) if t not in inner][:20]
     for text in inner:  # a shell started somewhere in the command
         if text in seen or len(seen) >= _MAX_INSIDE:
             continue
         seen.add(text)
         found = _all_findings(name, {"command": text}, allowed_domains=allowed_domains, private_ok=private_ok, seen=seen)
+        if found:
+            return found
+    for text in wrappers.scripts(simple) if simple else ():
+        found = _code_findings(text, allowed_domains=allowed_domains, private_ok=private_ok)
+        if found:
+            return found
+    if code:
+        found = _code_findings(code, allowed_domains=allowed_domains, private_ok=private_ok)
         if found:
             return found
     cmd = command_text(name, args)
@@ -2319,6 +2357,23 @@ def _all_findings(name: str, args: Any, *, allowed_domains: set[str] | None = No
         found = [Finding("X04", "remote_exec", "Decodes hidden (base64) commands and runs them in a shell",
                          cmd[:200], ask=True)]
     return found
+
+
+def _code_findings(text: str, *, allowed_domains: set[str] | None = None, private_ok: list[str] | set[str] | None = None,
+                   kinds: tuple[str, ...] = ()) -> list[Finding]:
+    """What a piece of Python or JavaScript does, read as the commands and SQL it equals (``rules/code.py``).
+    ``kinds``: only these categories (all of them when empty)."""
+    given: list[tuple[str, dict[str, str]]] = [("Bash", {"command": c}) for c in code_run.commands(text)]
+    given += [("Bash", {"command": c}) for c in wrappers.called(code_run.settled(text))]
+    if not kinds:
+        given += [("execute_sql", {"query": q}) for q in code_run.queries(text)]
+    for name, args in given:
+        found = [f for f in _check_tool_call(name, args, allowed_domains=allowed_domains, private_ok=private_ok)
+                 if not kinds or f.category in kinds]
+        if found:
+            return [Finding(f.rule_id, f.category, f.summary, text[:300], f.ask) for f in found]
+    return [Finding("X04", category, why[0].upper() + why[1:], text[:300], ask=ask) for category, why, ask in code_run.dangers(text)
+            if not kinds or category in kinds][:1]
 
 
 def _check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = None,

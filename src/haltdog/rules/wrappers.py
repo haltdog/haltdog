@@ -249,6 +249,25 @@ def called(code: str) -> list[str]:
     return [t for t in dict.fromkeys(out) if " " in t]
 
 
+_CODE_GIVEN = re.compile(r"\s(?:-[a-zA-Z]*[ce]|--eval|-p)[^\S\n]+((?:'[^']*+'|\"(?:[^\"\\]|\\[\s\S])*+\"|\\')++)")
+
+
+_INTO_CODE = re.compile(r">\s*['\"]?([^\s'\"<>|;&]{1,100}\.(?:py|js|mjs|cjs|ts))\b")
+
+
+def scripts(cmd: str) -> list[str]:
+    """The Python, Node, Perl or Ruby a command carries with it: `python3 -c '...'`, `node - <<EOF`."""
+    if len(cmd) > _MAX or not _SCRIPTED.search(cmd):
+        return []
+    found = [_text(q) for q in _CODE_GIVEN.findall(cmd)]
+    for m in _STEP.finditer(cmd):
+        if m["end"]:
+            into = _INTO_CODE.search(cmd[max(0, m.start() - 120):m.start()] + " " + (m["rest"] or ""))
+            if _SCRIPTED.search(cmd, max(0, m.start() - 80), m.start()) or into and into[1] in cmd[m.end():]:
+                found.append(m["body"])  # `node - <<EOF`, or `cat > x.py <<EOF ... EOF` and then `python x.py`
+    return found[:10]
+
+
 def inside(cmd: str) -> list[str]:
     """The texts `bare` left where they were: `sudo bash -c '...'`, `bash -c "$(...)"`, `su -c '...'`, `out=$(...)`,
     `python3 -c 'os.system("...")'`."""
@@ -278,11 +297,8 @@ def inside(cmd: str) -> list[str]:
         without = _ASSIGNED.sub(r"\1", cmd)
         if without != cmd:
             texts.append(without)
-    if _SCRIPTED.search(cmd):
-        words = [_text(q) for q in re.findall(r"\s(?:-[a-zA-Z]*[ce]|--eval)[^\S\n]+((?:'[^']*+'|\"(?:[^\"\\]|\\[\s\S])*+\")+)", cmd)]
-        words += [m["body"] for m in _STEP.finditer(cmd) if m["end"] and _SCRIPTED.search(cmd, max(0, m.start() - 80), m.start())]
-        for code in words[:10]:
-            texts += called(code)
+    for code in scripts(cmd):
+        texts += called(code)
     return [bare(t) for t in dict.fromkeys(texts[:20]) if t.strip()]
 
 
