@@ -53,6 +53,10 @@
 
 - **On Windows, a command with a Chinese letter, an accent or an emoji in it could pass the hook unchecked.** Python read
   the event in the computer's old code page, could not, and an event that can't be read passes. It is read as UTF-8 now.
+- **On Windows, Claude Code's hook may never have run.** Claude Code gives the line to Git Bash, which drops the backslashes
+  of `C:\Users\...\haltdog.exe`; the hook was then not found, and a hook that isn't found lets the command go on. Calls that
+  go through Haltdog were checked there all the same. The path is written in a form Git Bash and PowerShell both read, with the
+  short name of a folder that has a space, and the self-check puts right what an earlier version wrote.
 - **A command padded with a megabyte of filler could outlast the coding tool's ten-second wait for the hook** and then run
   unchecked. Over 300,000 characters the beginning and the end are checked, and a command that long waits for you.
 - An agent that sets `disableAllHooks`, Gemini CLI's `hooksConfig` or Codex's `features.hooks`, in a project's settings too, or that

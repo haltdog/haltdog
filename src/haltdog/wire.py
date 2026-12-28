@@ -65,6 +65,7 @@ FOLDERS = {"claude-code": (".claude", "CLAUDE_CONFIG_DIR"), "codex": (".codex", 
            "workbuddy": (".workbuddy", ""), "hermes": (".hermes", "HERMES_HOME"),
            "gemini": (".gemini", ""), "qwen": (".qwen", "")}
 BUDDY_NAMES = tuple(name for name, _ in BUDDIES.values())
+BASH_TOOLS = ("Claude Code", *BUDDY_NAMES)
 # Hermes takes no other address for these than their own (it ignores model.base_url, or signs in by itself)
 _HERMES_FIXED = {"openrouter", "nous", "openai-codex", "xai-oauth", "copilot", "bedrock", "vertex"}
 ADAPT_FILE = "adapt.json"  # tools that setup has no code for (adapt.py)
@@ -95,9 +96,43 @@ def hook_command() -> str:
     here = Path(sys.executable).parent / (f"{brand.SLUG}.exe" if os.name == "nt" else brand.SLUG)
     exe = str(here) if here.is_file() else shutil.which(brand.SLUG)
     if exe:
-        return f'"{exe}" hook' if " " in exe else f"{exe} hook"
-    py = sys.executable
-    return (f'"{py}"' if " " in py else py) + f" -m {brand.SLUG} hook"
+        return f"{_plain(exe)} hook"
+    return f"{_plain(sys.executable)} -m {brand.SLUG} hook"
+
+
+_NEEDS_QUOTES = re.compile(r"[^\w@%+=:,.~/\\-]")
+
+
+def _plain(program: str) -> str:
+    """The program as a shell reads it. On Windows a path with a space gets its short name (C:\\Users\\JOSMIT~1\\...): a tool
+    may run it in PowerShell, where a quoted path is only a text, or in Git Bash or cmd, where it needs the quotes."""
+    if _NEEDS_QUOTES.search(program) and os.name == "nt":
+        program = _short_name(program)
+    return f'"{program}"' if _NEEDS_QUOTES.search(program) else program
+
+
+def _short_name(path: str) -> str:
+    try:
+        import ctypes  # noqa: PLC0415
+
+        ask = ctypes.windll.kernel32.GetShortPathNameW  # type: ignore[attr-defined]
+        buffer = ctypes.create_unicode_buffer(1024)
+        return buffer.value if 0 < ask(path, buffer, 1024) < 1024 else path
+    except (AttributeError, ImportError, OSError):
+        return path
+
+
+def hook_line(tool: str) -> str:
+    """`hook_command` as ``tool`` needs it. Claude Code, and the tools made after it, run a hook in Git Bash on Windows,
+    which drops the backslashes of a path: C:\\Users\\jo\\haltdog.exe became C:Usersjohaltdog.exe, the hook never ran, and a
+    hook that doesn't run lets the call go on. PowerShell reads the other slash as well."""
+    command = hook_command()
+    return command.replace("\\", "/") if os.name == "nt" and tool in BASH_TOOLS else command
+
+
+def lost_in_bash(tool: str, command: str) -> bool:
+    """A hook line an earlier version wrote on Windows, which Git Bash can't run."""
+    return os.name == "nt" and tool in BASH_TOOLS and not command.startswith('"') and "\\" in command
 
 
 def folder_of(tool: str, home: Path) -> Path:
@@ -320,8 +355,8 @@ class Wiring:
     def _claude_hooks(self, data: dict[str, Any]) -> None:
         hooks = data.setdefault("hooks", {})
         pre = hooks.setdefault("PreToolUse", []) if isinstance(hooks, dict) else None
-        if isinstance(pre, list) and not _refresh_hooks(pre, hook_command()):
-            pre.append({"matcher": "*", "hooks": [{"type": "command", "command": hook_command(), "timeout": 10}]})
+        if isinstance(pre, list) and not _refresh_hooks(pre, hook_line("Claude Code")):
+            pre.append({"matcher": "*", "hooks": [{"type": "command", "command": hook_line("Claude Code"), "timeout": 10}]})
         add_session_start(hooks)
 
     def _claude_commands(self, path: Path, data: dict[str, Any]) -> None:
@@ -427,7 +462,10 @@ class Wiring:
             self.notes.append(f"{path}: 'hooks' is not in the form {name} reads, so it was left as it is.")
             return
         if not _refresh_hooks(before, hook_command()):
-            before.append({"matcher": ".*", "hooks": [{"type": "command", "name": brand.SLUG, "command": hook_command(), "timeout": wait}]})
+            line = {"type": "command", "name": brand.SLUG, "command": hook_command(), "timeout": wait}
+            if os.name == "nt" and slug == "qwen":
+                line["shell"] = "powershell"  # else it is whichever shell Qwen Code was started in
+            before.append({"matcher": ".*", "hooks": [line]})
         self._write(name, path, json.dumps(data, indent=2, ensure_ascii=False) + "\n",
                     "its commands are checked before they run (from the next time you start it)")
 
@@ -444,8 +482,8 @@ class Wiring:
         if not isinstance(pre, list):
             self.notes.append(f"{path}: 'hooks' is not in the form {tool} reads, so it was left as it is.")
             return
-        if not _refresh_hooks(pre, hook_command()):
-            pre.append({"matcher": "*", "hooks": [{"type": "command", "command": hook_command(), "timeout": 10}]})
+        if not _refresh_hooks(pre, hook_line(tool)):
+            pre.append({"matcher": "*", "hooks": [{"type": "command", "command": hook_line(tool), "timeout": 10}]})
         routed = self.buddy_models(slug)
         env = data.get("env") if isinstance(data.get("env"), dict) else {}
         also = self._no_proxy(env) if routed else {}
@@ -776,8 +814,8 @@ def add_session_start(hooks: Any) -> None:
     """Claude Code's hook that says, at the start of a session, when Haltdog isn't answering: its calls would fail
     unexplained."""
     start = hooks.setdefault("SessionStart", []) if isinstance(hooks, dict) else None
-    if isinstance(start, list) and not _refresh_hooks(start, hook_command()):
-        start.append({"hooks": [{"type": "command", "command": hook_command(), "timeout": 5}]})
+    if isinstance(start, list) and not _refresh_hooks(start, hook_line("Claude Code")):
+        start.append({"hooks": [{"type": "command", "command": hook_line("Claude Code"), "timeout": 5}]})
 
 
 def _refresh_hooks(entries: list[Any], command: str) -> bool:

@@ -124,6 +124,9 @@ def _refused(tool: str, out: dict[str, Any]) -> bool:
 
 def run_hook(tool: str, command: str, timeout: float = 15.0) -> dict[str, Any]:
     """Run the tool's own hook line once with a made-up `rm -rf ~/`: it must refuse it."""
+    if wire.lost_in_bash(tool, command):
+        return {"check": "hook", "ok": False, "detail": f"{tool} runs the hook in Git Bash, which can't read its path, so commands "
+                                                        "go through unchecked. Connect the tool again."}
     try:
         argv = shlex.split(command, posix=os.name != "nt")
     except ValueError as e:

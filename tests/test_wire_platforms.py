@@ -242,3 +242,54 @@ def test_the_test_signal_reads_windsurfs_exit_code(tmp_path):
     cmd = f'"{sys.executable}" -m haltdog hook'
     r = connections.run_hook("Windsurf", cmd, timeout=60)
     assert r["ok"], r
+
+
+@pytest.mark.parametrize("exe,line", [
+    (r"C:\Users\jo\.local\bin\haltdog.exe", "C:/Users/jo/.local/bin/haltdog.exe hook"),
+    (r"C:\Users\陳\haltdog.exe", "C:/Users/陳/haltdog.exe hook"),
+    (r"C:\Users\Jo Smith\haltdog.exe", "C:/Users/JOSMIT~1/haltdog.exe hook"),
+    (r"C:\Users\O'Neil\haltdog.exe", "C:/Users/JOSMIT~1/haltdog.exe hook"),
+    (r"D:\No Short Names\haltdog.exe", '"D:/No Short Names/haltdog.exe" hook')])
+def test_git_bash_can_run_the_hook_on_windows(tmp_path, monkeypatch, exe, line):
+    """Claude Code hands the line to Git Bash there. A shell on this computer reads backslashes the same way."""
+    import subprocess
+
+    home, data = _home(tmp_path, ["claude-code"], theirs=False), tmp_path / "data"
+    monkeypatch.setattr(wire.shutil, "which", lambda _name: exe)
+    monkeypatch.setattr(wire.sys, "executable", str(tmp_path / "python"))
+    monkeypatch.setattr(wire, "_short_name", lambda p: p if p[0] == "D" else r"C:\Users\JOSMIT~1\haltdog.exe")
+
+    class Windows:
+        name = "nt"
+
+        def __getattr__(self, attr):
+            return getattr(os, attr)
+
+    monkeypatch.setattr(wire, "os", Windows())
+    assert wire.hook_line("Claude Code") == line
+    said = subprocess.run(["sh", "-c", f"printf '%s\\n' {line}"], capture_output=True, text=True, encoding="utf-8", check=True).stdout.splitlines()
+    assert said == [line.removesuffix(" hook").strip('"'), "hook"]
+    assert wire.hook_argv(line)[1:] == ["hook"]
+    # what 0.5.2 wrote is found and put right
+    old = rf"{exe} hook"
+    assert wire.lost_in_bash("Claude Code", old) and not wire.lost_in_bash("Cursor", old) and not wire.lost_in_bash("Claude Code", line)
+    w = wire.Wiring(home, data, BASE)
+    w.run(["claude-code"])
+    path = home / FILES["claude-code"]
+    text = path.read_text(encoding="utf-8")
+    assert text.count(json.dumps(line, ensure_ascii=False)) == 2
+
+
+def test_the_self_check_puts_right_a_hook_git_bash_cannot_run(tmp_path, monkeypatch):
+    home, data = _home(tmp_path, ["claude-code"], theirs=False), tmp_path / "data"
+    wire.Wiring(home, data, BASE).run(["claude-code"])
+    path = home / FILES["claude-code"]
+    good = wire.hook_command()
+    monkeypatch.setattr(wire, "lost_in_bash", lambda tool, command: tool == "Claude Code" and "lost" in command)
+    monkeypatch.setattr(wire, "_is_our_hook", lambda h: isinstance(h, dict) and str(h.get("command", "")).endswith(" hook"))
+    monkeypatch.setattr(wire, "temporary_install", lambda: False)
+    path.write_text(path.read_text().replace(json.dumps(good)[1:-1], "/lost/haltdog hook"))
+    assert "Git Bash cannot run the hook" in selfcheck.wiring(data, home, fix=False)[0].detail
+    item = selfcheck.wiring(data, home)[0]
+    assert item.ok and "it runs now" in item.fixed
+    assert "lost" not in path.read_text() and path.read_text().count(json.dumps(good)[1:-1]) == 2

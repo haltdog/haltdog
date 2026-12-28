@@ -161,9 +161,12 @@ def _fix_hooks(tool: str, path: Path, data: dict[str, Any], data_dir: Path, home
     """Point Haltdog's own hook lines at this install; recorded like setup's changes so undo still works."""
     changed = False
     for h in _our_hooks(_hook_entries(tool, data)):
-        if not _runnable(str(h.get("command", ""))):
-            h["command"] = wire.hook_command()
+        if not _runnable(str(h.get("command", ""))) or wire.lost_in_bash(tool, str(h.get("command", ""))):
+            h["command"] = wire.hook_line(tool)
             changed = True
+    start = data["hooks"].get("SessionStart") if changed and tool == "Claude Code" else None
+    if isinstance(start, list):
+        wire._refresh_hooks(start, wire.hook_line(tool))  # noqa: SLF001
     if not changed or not _runnable(wire.hook_command()) or wire.temporary_install():
         return False
     w = wire.Wiring(home, data_dir, base)
@@ -259,6 +262,11 @@ def wiring(data_dir: Path, home: Path, fix: bool = True, providers: dict[str, An
                 problems.append("the Haltdog hook was taken out")
             elif _hooks_off(data):
                 problems.append("its hooks are turned off in that file, so commands go through unchecked")
+            elif any(wire.lost_in_bash(tool, str(h.get("command", ""))) for h in ours):
+                if fix and _fix_hooks(tool, path, data, data_dir, home, base):
+                    fixed = "Git Bash could not run the hook, so commands went through unchecked; it runs now."
+                else:
+                    problems.append("Git Bash cannot run the hook, so commands go through unchecked")
             elif any(not _runnable(str(h.get("command", ""))) for h in ours):
                 if fix and _fix_hooks(tool, path, data, data_dir, home, base):
                     fixed = "The hook named a Haltdog program that had moved; it now runs this one."
