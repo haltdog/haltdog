@@ -733,6 +733,7 @@ class Watchdog:
 
     async def _selfcheck_loop(self) -> None:
         await asyncio.sleep(2)  # let start-up finish first
+        wait = min(30, self.DISCOVER_S)  # the first time setup is still at work, so it looks again soon
         while True:
             try:
                 await self.run_selfcheck()
@@ -743,7 +744,8 @@ class Watchdog:
             self.adapt_tools()
             due = time.monotonic() + self.SELFCHECK_S
             while (left := due - time.monotonic()) > 0:
-                await asyncio.sleep(min(left, self.DISCOVER_S))
+                await asyncio.sleep(min(left, wait))
+                wait = self.DISCOVER_S
                 if await self._new_agent_tool():
                     break
                 self.adapt_tools()
@@ -791,9 +793,11 @@ class Watchdog:
                 for tool, r in rows.items():
                     if r.get("state") in ("waiting", "works") and not a.still_there(tool):
                         adapt.put_back(data_dir, tool, "out")
-                for tool in [only] if only else a.todo()[:1]:  # one at a time: this computer has other things to do
+                for tool in [only] if only else a.todo():
                     row = a.connect(tool)
                     loop.call_soon_threadsafe(self.spawn, self._adapted(tool, row))
+                    if row.get("model"):  # that took a while of this computer's time: the next one in ten minutes
+                        break
             except RuntimeError:  # Haltdog is stopping
                 pass
             except Exception as e:  # noqa: BLE001 - it is tried again when the settings change

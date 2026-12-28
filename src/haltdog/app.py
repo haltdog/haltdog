@@ -411,7 +411,8 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
             request.scope["headers"] = [*request.scope["headers"], (name, agent[:100].encode("utf-8", "replace"))]
             request.__dict__.pop("_headers", None)  # Starlette keeps the headers it already read
         answer = await proxy(provider, path, request)
-        request.app.state.wd.tool_called(agent, answer.status_code)
+        if request.method == "POST":  # a list of models says nothing about the calls that matter
+            request.app.state.wd.tool_called(agent, answer.status_code)
         return answer
 
     @app.api_route("/{provider}/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],

@@ -48,6 +48,8 @@
 
 ### Fixed
 
+- **More than about 120 calls at the same time on a Mac.** A program that starts at login may open 256 files there, and
+  a call takes two: further calls failed. Haltdog now asks for up to 8,192, on Linux too.
 - **On Windows, Haltdog no longer stops after three days.** Windows ends a task that `schtasks` made after 72 hours and
   does not start it on battery power, and agents that go through Haltdog could not reach their models then. The logon
   task now has neither limit. Run `npx haltdog setup` once more on a Windows computer to get the new task.

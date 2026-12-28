@@ -335,3 +335,16 @@ def test_settings_that_stand_for_millions_of_places_are_left_alone():
     assert adapt.parse(bomb, "yaml") is None
     many = "".join(f"- base_url: https://api.openai.com/v1 # {i}\n" for i in range(3000))
     assert adapt.write_value("m:\n" + many, "yaml", ("m", 5, "base_url"), "http://127.0.0.1:8787") is None
+
+
+def test_a_tool_whose_provider_can_not_be_reached_through_haltdog_goes_back(monkeypatch):
+    """It may use a proxy or certificate of its own. A network that is gone for a moment is no reason."""
+    now = [0.0]
+    monkeypatch.setattr(adapt.time, "monotonic", lambda: now[0])
+    w = adapt.Watch()
+    w.waiting["Goose"] = 0
+    assert [w.seen("Goose", 502) for _ in range(5)] == [""] * 5
+    now[0] = 61
+    assert w.seen("Goose", 502) == "failed" and w.waiting == {} == w.unreached
+    w.waiting["Goose"] = 0
+    assert w.seen("Goose", 504) == "" and w.seen("Goose", 200) == "works" and w.unreached == {}

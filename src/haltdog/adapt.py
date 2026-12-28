@@ -46,6 +46,7 @@ ROUTES = {"anthropic": "/anthropic", "openai": "/openai/v1", "gemini": "/gemini"
 MOST_BYTES, MOST_LINES, MOST_PLACES = 64_000, 160, 12
 OWN = "a recipe that comes with Haltdog"
 FAILS = 3  # calls that fail before the first good one: the settings go back
+UNREACHED_S = 60
 
 # tool -> the files its settings are in, under the home folder
 FILES: dict[str, tuple[str, ...]] = {
@@ -272,8 +273,9 @@ def picked(answer: str) -> str:
 
 
 def _host(address: Any) -> str:
+    """With its port: two models on this computer differ in nothing else."""
     try:
-        return (urlsplit(address).hostname or "") if isinstance(address, str) else ""
+        return urlsplit(address).netloc.rpartition("@")[2].lower() if isinstance(address, str) else ""
     except ValueError:
         return ""
 
@@ -628,6 +630,7 @@ class Watch:
 
     def __init__(self) -> None:
         self.waiting: dict[str, int] = {}  # tool -> calls that failed so far
+        self.unreached: dict[str, tuple[int, float]] = {}  # tool -> calls that reached nobody, since when
 
     def seen(self, tool: str, status: int) -> str:
         """"works", "failed", or "" while it is open. A bad key, a limit or trouble at the model's maker says nothing
@@ -636,7 +639,16 @@ class Watch:
             return ""
         if 200 <= status < 300:
             del self.waiting[tool]
+            self.unreached.pop(tool, None)
             return "works"
+        if status in (502, 504):
+            # its provider can't be reached from here, though the tool may know a way (a proxy or certificate of its
+            # own). Not at once: a network that is gone for a moment looks the same
+            n, since = self.unreached.get(tool, (0, time.monotonic()))
+            self.unreached[tool] = (n + 1, since)
+            if n + 1 >= FAILS and time.monotonic() - since >= UNREACHED_S:
+                del self.waiting[tool], self.unreached[tool]
+                return "failed"
         if status in (400, 404, 405, 415, 421, 422):
             self.waiting[tool] += 1
             if self.waiting[tool] >= FAILS:

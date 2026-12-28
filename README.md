@@ -98,7 +98,7 @@ never looks for updates by itself.
 
 Gemini CLI, Qwen Code, OpenCode, Goose, Aider, Continue and a few more are connected by themselves after setup, where
 their settings take an address: from a recipe, from the address they have, or with the help of an AI model on this computer
-(Ollama or LM Studio). The model sees the names in the settings file, never a value or a key, and picks a numbered line;
+(Ollama or LM Studio). The model sees the names in the settings file, never a value or a key, and only says which address is a model's;
 Haltdog writes its own address there, keeps a copy of the file and checks that nothing else changed. When the tool's first
 calls fail, the file goes back. Connect page > Other AI tools here shows each one, with **Take out**. `ai_help: off` uses
 no model, `ai_help: cloud` one of your choice with a key you give for it. The rules that stop an agent never use one.
