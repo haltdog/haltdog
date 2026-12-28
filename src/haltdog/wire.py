@@ -33,6 +33,7 @@ import shlex
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import tomllib
 from collections.abc import Iterator
@@ -45,6 +46,7 @@ from . import brand, net, upstreams
 from .lan import lan_addresses
 
 MANIFEST = "wired.json"
+_MANIFEST_LOCK = threading.RLock()  # adapt.py connects tools from a thread of its own
 SMALL_VAR = "ANTHROPIC_DEFAULT_HAIKU_MODEL"
 SMALL_CLAUDE = "claude-haiku-5-5"  # what Claude Code uses for it by itself (its docs, model-config, 2026-12-25)
 DIRECT_FILE = "claude-direct.json"  # settings for one Claude Code session that talks to Anthropic directly
@@ -58,6 +60,7 @@ FOLDERS = {"claude-code": (".claude", "CLAUDE_CONFIG_DIR"), "codex": (".codex", 
 BUDDY_NAMES = tuple(name for name, _ in BUDDIES.values())
 # Hermes takes no other address for these than their own (it ignores model.base_url, or signs in by itself)
 _HERMES_FIXED = {"openrouter", "nous", "openai-codex", "xai-oauth", "copilot", "bedrock", "vertex"}
+ADAPT_FILE = "adapt.json"  # tools that setup has no code for (adapt.py)
 AUTO_FILE = "auto-connect.json"  # the agent tools discover.py has already tried to connect by itself
 THROUGH, COMMANDS = "through", "commands"  # Claude Code: all of it through Haltdog, or only its commands checked
 
@@ -532,13 +535,14 @@ class Wiring:
         if not self.changes:
             return
         path = self.data_dir / MANIFEST
-        try:
-            old = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            old = []
-        old = old if isinstance(old, list) else []
-        self.data_dir.mkdir(parents=True, exist_ok=True)
-        _atomic_write(path, json.dumps(old + [c.__dict__ for c in self.changes], indent=2))
+        with _MANIFEST_LOCK:
+            try:
+                old = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                old = []
+            old = old if isinstance(old, list) else []
+            self.data_dir.mkdir(parents=True, exist_ok=True)
+            _atomic_write(path, json.dumps(old + [c.__dict__ for c in self.changes], indent=2))
 
 
 # Claude Code set to use a cloud's own service takes no notice of ANTHROPIC_BASE_URL
@@ -866,16 +870,17 @@ def revert(data_dir: Path, changes: list[Change]) -> list[str]:
             target.unlink(missing_ok=True)
         done.append(c.file)
     path = data_dir / MANIFEST
-    try:
-        rows = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return done
     gone = [c.__dict__ for c in changes if c.file in done]
-    left = [r for r in rows if r not in gone] if isinstance(rows, list) else []
-    if left:
-        _atomic_write(path, json.dumps(left, indent=2))
-    else:
-        path.unlink(missing_ok=True)
+    with _MANIFEST_LOCK:
+        try:
+            rows = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return done
+        left = [r for r in rows if r not in gone] if isinstance(rows, list) else []
+        if left:
+            _atomic_write(path, json.dumps(left, indent=2))
+        else:
+            path.unlink(missing_ok=True)
     return done
 
 
@@ -947,7 +952,7 @@ def undo(data_dir: Path) -> list[str]:
         except (OSError, ValueError) as exc:
             done.append(f"{tool}: could not restore {target} ({exc})")
     path.unlink(missing_ok=True)
-    for own in (DIRECT_FILE, AUTO_FILE):
+    for own in (DIRECT_FILE, AUTO_FILE, ADAPT_FILE):
         (data_dir / own).unlink(missing_ok=True)
     return done
 
@@ -1129,7 +1134,9 @@ def _take_out(tool: str, target: Path, current: str, before: str | None, bases: 
             out.append(line)
         text = "".join(out)
         return "" if not text.strip() and not before else text
-    return None
+    from . import adapt  # noqa: PLC0415 - it imports this file
+
+    return adapt.take_out(target, current, before, bases) if tool in adapt.FILES else None
 
 
 def shell_quote(text: str) -> str:

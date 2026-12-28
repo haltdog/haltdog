@@ -526,6 +526,37 @@
       reload();
     }));
   }
+  // Tools setup has no code for (adapt.py): how Haltdog connected them by itself, and the AI model that may help
+  async function loadHelped() {
+    const slot = $("#helped-slot");
+    if (!slot) return;
+    let h, s;
+    try { [h, s] = await Promise.all([api("/ai-help"), api("/settings")]); } catch (e) { return; }
+    if (!h.this_computer) { slot.innerHTML = ""; return; }
+    const label = { works: ["green", "Connected"], waiting: ["blue", "Waiting for its first call"], failed: ["orange", "Its first calls failed, so its settings are as they were"], nothing: ["grey", "Not connected"], out: ["grey", "Taken out"], "": ["grey", "Not tried yet"] };
+    const by = { "what worked here before": "What worked here before", "a recipe that comes with Haltdog": "A recipe that comes with Haltdog", "the address in its settings": "The address in its settings", "an AI model": "An AI model found the place" };
+    const on = (t) => t.state === "works" || t.state === "waiting";
+    const how = (t) => on(t) ? `<span>${esc(by[t.by] || "")}</span>${t.model ? ` · <span translate="no">${esc(t.model)}</span>` : ""}` : `<span>By hand: set its Base URL to the address below.</span>`;
+    const act = (t) => on(t) ? `<button class="link-btn" type="button" data-help-do="undo" data-tool="${esc(t.tool)}">Take out</button>` : `<button class="btn sm" type="button" data-help-do="connect" data-tool="${esc(t.tool)}"${h.busy ? " disabled" : ""}>${h.busy ? "Working…" : "Try now"}</button>`;
+    const row = (t) => `<div class="quiet-row"><span class="grow"><b translate="no">${esc(t.tool)}</b> ${status(...label[t.state])}<br><span class="sub">${how(t)}</span></span>${act(t)}</div>`;
+    const cloud = h.mode === "cloud" ? `<form id="help-cloud" class="grid g2" style="padding:0 22px 16px"><div><label class="f" for="hc-key">Its API key</label><input id="hc-key" type="password" name="ai_help_secret" value="${esc(s.ai_help_secret)}" autocomplete="off"></div><div><label class="f" for="hc-url">Address, if it isn't Anthropic's</label><input id="hc-url" name="ai_help_url" value="${esc(s.ai_help_url)}" placeholder="https://api.example.com/v1"></div><div><label class="f" for="hc-model">Model</label><input id="hc-model" name="ai_help_model" value="${esc(s.ai_help_model)}" placeholder="claude-haiku-5-5"></div><div style="align-self:end"><button class="btn primary" type="submit">Save</button></div></form>` : "";
+    const sees = h.mode === "off" ? "Off: only known addresses and recipes are used."
+      : h.model ? `<span>It sees the names in a settings file, never a value or a key, and only picks a line. Used now:</span> <span translate="no">${esc(h.model)}</span>`
+      : h.mode === "cloud" ? "It sees the names in a settings file, never a value or a key, and only picks a line. It needs a key."
+      : "No model runs on this computer now (Ollama or LM Studio). Known addresses and recipes work without one.";
+    const modes = [["local", "Only on this computer"], ["cloud", "A cloud model"], ["off", "Off"]].map(([v, t]) => `<option value="${v}"${h.mode === v ? " selected" : ""}>${t}</option>`).join("");
+    slot.innerHTML = `<div class="card flush"><div class="card-head" style="padding:20px 22px 0;margin:0"><h2>Other AI tools here</h2></div>
+      ${h.tools.map(row).join("") || `<div class="quiet-row"><span class="grow muted">No other AI tool that takes an address was found.</span></div>`}
+      <div class="field-row" style="margin:0 22px"><div class="t"><b>An AI model may help find the place</b><small>${sees}</small></div><select id="help-mode" aria-label="An AI model may help find the place" style="width:auto">${modes}</select></div>${cloud}</div>`;
+    const save = async (body) => { try { await api("/settings", { method: "PUT", body }); toast("Saved."); } catch (e) { toast(String(e.message || e)); } loadHelped(); };
+    $("#help-mode").onchange = (e) => save({ ai_help: e.target.value });
+    if ($("#help-cloud")) $("#help-cloud").onsubmit = (e) => { e.preventDefault(); save(Object.fromEntries(new FormData(e.target))); };
+    $$("[data-help-do]", slot).forEach((b) => b.onclick = async () => {
+      b.disabled = true;
+      try { await api(`/ai-help/${encodeURIComponent(b.dataset.tool)}/${b.dataset.helpDo}`, { method: "POST", body: {} }); toast(b.dataset.helpDo === "undo" ? "Its settings are as they were." : "Haltdog looks for the place now. This can take a few minutes."); } catch (e) { toast(String(e.message || e)); }
+      loadHelped();
+    });
+  }
   // ---------------- R1-04: the agent tools on this computer, and a test signal for each that costs nothing
   async function loadConnections(onConnectPage) {
     const slot = $("#conn-slot");
@@ -1378,7 +1409,7 @@ ${rulePackCard(pk)}
     const seen = ov.today.requests > 0;
     root.innerHTML = pageHead(seen ? `${window.HD.brand} is receiving traffic.` : "Waiting for the first request.", "Point your agent's base URL at Haltdog. Your API key goes to the provider.",
       `<div style="padding-top:14px">${seen ? status("green", `${plural(ov.today.requests, "call")} today`) : status("orange", "No calls yet")}</div>`) +
-      `<div id="conn-slot"></div><div class="card"><h2 style="margin-bottom:18px">Choose your tool</h2>
+      `<div id="conn-slot"></div><div id="helped-slot"></div><div class="card"><h2 style="margin-bottom:18px">Choose your tool</h2>
         <div class="seg tools" role="group" aria-label="Tool">${Object.entries(T).map(([k, v]) => `<button type="button" data-tab="${k}" aria-pressed="${k === connTab}">${v[0]}</button>`).join("")}</div>
         <div style="margin-top:18px">${codeBlock(T[connTab][0], T[connTab][1])}</div><p class="hint" style="margin-top:12px">${withCode(T[connTab][2])}</p>
         <p class="hint" style="margin-top:6px">Agents on another computer: turn on <a href="/settings#computers">Other computers</a>, then run <code>npx haltdog join</code> there. It connects all of them.</p></div>
@@ -1396,6 +1427,7 @@ ${rulePackCard(pk)}
         <tr><td>Ollama</td><td class="mono">${esc(base)}/ollama/v1/chat/completions</td></tr></tbody></table>`)}</div>`;
     $$("[data-tab]").forEach((b) => b.onclick = () => { connTab = b.dataset.tab; render(); });
     loadConnections(true);
+    loadHelped();
   };
 
   // ---------------- plan

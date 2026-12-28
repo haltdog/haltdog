@@ -465,6 +465,9 @@ def _setup(args: argparse.Namespace) -> None:
             lines.append("Cursor: its commands, MCP calls and the files it reads are checked. Its own chat and "
                          "Composer model traffic goes from Cursor's servers, not through Haltdog, so budgets and "
                          "loop stops don't cover it. `haltdog doctor` shows the full coverage map.")
+        if up and not (settings.data_dir / wire.AUTO_FILE).exists():  # from now on by itself, also for other tools
+            settings.data_dir.mkdir(parents=True, exist_ok=True)
+            (settings.data_dir / wire.AUTO_FILE).write_text("[]\n", encoding="utf-8")
         lines += _cut_off(base, settings)
     if args.no_service and _boot(base) is None:
         up = False

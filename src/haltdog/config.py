@@ -92,6 +92,12 @@ class Settings(BaseModel):
     timezone: str = ""
     # connect an agent tool installed after `haltdog setup`, and models added to one, without being asked
     auto_connect: bool = True
+    # An AI model that helps connect tools Haltdog has no code for (adapt.py): "local" (Ollama or LM Studio on this
+    # computer), "cloud" (with the key below; it sees names of settings, never values) or "off"
+    ai_help: Literal["local", "cloud", "off"] = "local"
+    ai_help_secret: str = ""  # the cloud model's key: Anthropic's, or of the address below
+    ai_help_url: str = ""  # another cloud: an address that speaks OpenAI's API
+    ai_help_model: str = ""  # needed with ai_help_url
     # with --lan: look every half hour which computers are on the local network and show those that work with agents
     # or could, also when nobody ran anything on them (network.py)
     find_computers: bool = True

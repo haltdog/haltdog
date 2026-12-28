@@ -307,7 +307,7 @@ def coverage(data_dir: Path, home: Path | None = None, seen: list[str] | None = 
     * ``not_protected``: installed and not connected, connected but broken, or traffic Haltdog cannot see.
 
     ``seen`` names agents whose calls arrived through the proxy (apps and SDKs setup does not know about)."""
-    from . import discover  # noqa: PLC0415
+    from . import adapt, discover  # noqa: PLC0415
 
     home = home or Path.home()
     manifest = _manifest(data_dir)
@@ -359,8 +359,11 @@ def coverage(data_dir: Path, home: Path | None = None, seen: list[str] | None = 
             cols["not_protected"].append({"tool": tool, "what": unseen,
                                           "detail": why + " Budgets, loop stops and your own stop don't cover it.",
                                           "fix": todo, "action": None})
+    adapted = {t for t, r in adapt.state(data_dir).items() if r.get("state") in ("waiting", "works")}
+    cols["through_proxy"] += [{"tool": name, "what": "model calls", "fix": None,
+                               "detail": f"Its calls go through {brand.NAME}."} for name in sorted(adapted)]
     cols["not_protected"] += [{"tool": name, "what": "everything it does", "detail": why, "fix": why, "action": None}
-                              for name, why in discover.others(home)]
+                              for name, why in discover.others(home) if name not in adapted]
     known = {c["tool"] for c in cols["through_proxy"]}
     for name in sorted(set(seen or []) - known)[:20]:
         cols["through_proxy"].append({"tool": name, "what": "model calls (seen today)",

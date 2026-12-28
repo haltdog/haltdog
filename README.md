@@ -94,6 +94,15 @@ starts it once to see that it loads on this computer, restarts Haltdog and waits
 doesn't, the version you had is put back. Agents wait a few seconds meanwhile. In Docker, pull the new image. Haltdog
 never looks for updates by itself.
 
+### Tools Haltdog has no code for
+
+Gemini CLI, Qwen Code, OpenCode, Goose, Aider, Continue and a few more are connected by themselves after setup, where
+their settings take an address: from a recipe, from the address they have, or with the help of an AI model on this computer
+(Ollama or LM Studio). The model sees the names in the settings file, never a value or a key, and picks a numbered line;
+Haltdog writes its own address there, keeps a copy of the file and checks that nothing else changed. When the tool's first
+calls fail, the file goes back. Connect page > Other AI tools here shows each one, with **Take out**. `ai_help: off` uses
+no model, `ai_help: cloud` one of your choice with a key you give for it. The rules that stop an agent never use one.
+
 ### Other computers: a Mac mini for agents
 
 On the computer that runs Haltdog: `npx haltdog setup --lan`. On each other computer: `npx haltdog join`. It
