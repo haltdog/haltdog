@@ -221,7 +221,7 @@ class EventSink:
         self.stats = {"written": 0, "sent_otlp": 0, "sent_syslog": 0, "dropped": 0, "failed": 0}
         self._said: set[str] = set()
         self._task: asyncio.Task | None = None
-        self._plan_cache: tuple[float, str] = (0.0, "free")
+        self._plan_cache: tuple[float, str] = (float("-inf"), "free")  # the clock starts at 0 when the computer does
 
     # ------------------------------------------------------------------ what may be sent
     def _plan(self) -> str:

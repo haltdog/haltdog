@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import os
 
+from pathlib import Path
+
 import pytest
 
-from haltdog import connections, running
+from haltdog import connections, hook, running
 
 
 @pytest.fixture
@@ -35,3 +37,13 @@ def _connected_tools_answer(request, monkeypatch):
 def _no_agents_of_this_computer(monkeypatch):
     """The office shows the agent programs that run on the computer: in a test, only those the test names."""
     monkeypatch.setattr(running, "processes", lambda: [])
+
+
+_HOME = Path.home()
+
+
+@pytest.fixture(autouse=True)
+def _the_hook_leaves_this_computer_alone(monkeypatch):
+    """A test that calls the hook without a data folder would leave a sign of life in the real one."""
+    real = hook._seen
+    monkeypatch.setattr(hook, "_seen", lambda *a: real(*a) if os.environ.get("HALTDOG_DATA_DIR") or Path.home() != _HOME else None)

@@ -153,6 +153,12 @@ def test_r303_jsonl_file_per_utc_day(tmp_path):
     assert a.stat().st_mode & 0o777 == 0o600 and sink.stats["written"] == 2
 
 
+def test_a_plan_is_known_right_after_the_computer_started(tmp_path, monkeypatch):
+    """The clock counts from the start: for the first minute the add-on's plan was read as free."""
+    monkeypatch.setattr(eventsink.time, "monotonic", lambda: 12.0)
+    assert eventsink.EventSink(tmp_path, otlp=True, plan=lambda: "pro").allowed("otlp")
+
+
 def test_r303_plans_offline_and_add_on_status(tmp_path):
     class Addon:
         def __init__(self, st):

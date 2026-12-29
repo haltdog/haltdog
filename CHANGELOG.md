@@ -35,6 +35,7 @@
   for one paused agent or task. It reaches the computers that joined within about 5 seconds, once they have this version: the
   hub signs what it says is paused, and can hold agents back there but nothing else. While all are paused, the dashboard names
   the computers it does not reach.
+- In the first minute after a computer started, security events were not sent out although the Pro add-on was on.
 - The check before each command leaves a sign of life: its time, its session and the tool's name, never the command. An agent that
   uses its own model does not pass through Haltdog, so until now nothing showed that it was working.
 - **A computer with two addresses is one computer** under "Work computers" (cable and Wi-Fi, or two on one card), with both
