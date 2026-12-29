@@ -20,7 +20,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from sqlalchemy.exc import DBAPIError
 
-from . import __version__, apikey, brand, net, redact
+from . import __version__, apikey, brand, joinpage, net, redact
 from .config import ProviderConfig, Settings, load_settings, own_data_dir
 from .core import Watchdog
 from .demo.fake_upstream import create_fake_app
@@ -44,7 +44,7 @@ BOOT = secrets.token_hex(6)
 
 RESERVED = {"api", "static", "healthz", "sessions", "agents", "rules", "providers", "alerts", "reports", "demo",
             "connect", "plan", "settings", "audit", "favicon.ico", "docs", "openapi.json", "redoc", "office", "login",
-            "as", "pro"}
+            "as", "pro", "join"}
 
 DEMO_PROVIDERS = {
     "demo-anthropic": ProviderConfig(base_url="http://demo-upstream", protocol="anthropic", label="Demo (Anthropic format)"),
@@ -276,6 +276,7 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
     lan = LanAccess(settings.data_dir) if settings.lan else None
     app.state.lan = lan
     app.state.invites = Invites(settings.data_dir)  # R2-05: team invite codes, an alternative to the LAN password
+    app.state.offers = joinpage.Offers(app.state.invites)
     api_key = apikey.load_or_make(settings.data_dir)
     app.state.api_token = api_key
     sessions = apikey.Sessions(settings.data_dir)
@@ -378,6 +379,33 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
         if lan is None or is_this_computer(request.client.host if request.client else None):
             return RedirectResponse(_next(next), status_code=303)
         return HTMLResponse(login_page(nxt=_next(next), lang=_language(request)), headers=page_headers())
+
+    def _joining(request: Request) -> tuple[str, dict[str, Any] | None]:
+        ip = request.client.host if request.client else ""
+        return ip, app.state.offers.at(ip) if lan is not None else None
+
+    @app.get("/join", include_in_schema=False)
+    async def join_here(request: Request):
+        """For the browser of a computer whose Connect button was pressed here (joinpage.py)."""
+        if is_this_computer(request.client.host if request.client else None):
+            return RedirectResponse("/office#computers", status_code=303)
+        ip, row = _joining(request)
+        lang, nonce = _language(request), secrets.token_urlsafe(16)
+        if row is not None:
+            row["lang"] = lang
+        return HTMLResponse(joinpage.page(row, app.state.offers.state(ip), request.headers.get("host", ""),
+                                          request.headers.get("user-agent", ""), lang, nonce),
+                            headers={**page_headers(nonce), "cache-control": "no-store"})
+
+    @app.get("/join/sh", include_in_schema=False)
+    @app.get("/join/ps", include_in_schema=False)
+    async def join_script(request: Request):
+        text = joinpage.script(request.url.path.endswith("ps"), request.headers.get("host", ""), _joining(request)[1])
+        return PlainTextResponse(text, headers={"cache-control": "no-store"})
+
+    @app.get("/join/state", include_in_schema=False)
+    async def join_state(request: Request):
+        return JSONResponse({"state": app.state.offers.state(_joining(request)[0])}, headers={"cache-control": "no-store"})
 
     @app.post("/login", include_in_schema=False)
     async def login(request: Request):

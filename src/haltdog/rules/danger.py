@@ -2568,8 +2568,13 @@ def _keys_in(text: str) -> list[str]:
     return [m.group(0)[:4000] for _, rx in SECRET_PATTERNS for m in _first(rx.finditer(text), 3) if not _placeholder(m.group(0))]
 
 
+_BLANK_LINES = lazyre.compile(r"\n(?:[ \t\r]*+\n){2,}+")
+
+
 def _ends(args: Any, deep: int = 0) -> Any:
     if isinstance(args, str):
+        if len(args) > _LONG and "\n\n\n" in args:  # half a million empty lines hide a command and cost two seconds
+            args = _BLANK_LINES.sub("\n\n", args)
         return args if len(args) <= _LONG else "\n".join([args[:_ENDS], *_keys_in(args[_ENDS:-_ENDS]), args[-_ENDS:]])
     if deep >= 20:
         return args

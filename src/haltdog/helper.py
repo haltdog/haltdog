@@ -272,6 +272,11 @@ class Helpers:
         mine = [r for r in self.rows.values() if r["at_ms"] and any(m is machine for m in self.machines(r))]
         return self.public(max(mine, key=lambda r: r["at_ms"])) if mine else None
 
+    def silent(self, machine: dict[str, Any] | None) -> bool:
+        """A helper was given its key when that computer joined and has never reported since."""
+        mine = [r for r in self.rows.values() if machine is not None and any(m is machine for m in self.machines(r))]
+        return bool(mine) and not any(r["at_ms"] for r in mine)
+
     @staticmethod
     def public(r: dict[str, Any]) -> dict[str, Any]:
         return {"agents": r["agents"], "tools": r["tools"], "connected": r["connected"], "at_ms": r["at_ms"],

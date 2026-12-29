@@ -17,7 +17,6 @@
   were checked. It is left as it is, with a note that says why, when it signs its calls with AWS keys, names several regions, or
   uses Bedrock's Mantle endpoint or Microsoft Foundry. A stop is answered with 400 there: 403 made Claude Code tell the person to
   sign in at Amazon or Google again.
-
 - **Report cards and their posts in Traditional and Simplified Chinese**, in all three sizes. They are in the language of the
   dashboard, with a switch next to the sizes; a card for Xiaohongshu no longer has to be in English. In the API: `lang=zh-Hant`
   or `lang=zh-Hans` on `/api/v1/reports/summary`, `/reports/incident/{id}/post` and the two `.svg` addresses.
@@ -43,6 +42,18 @@
 - The record of a stopped command, and its export, hide personal numbers written in the command. Only credentials were hidden.
 - With X09 on, a body Haltdog cannot read (a form, UTF-16 inside one, base64) is refused also when the check itself fails; it
   was sent on. A key written in UTF-16 inside a form is found with the default settings.
+- **Connecting another computer needs no long command any more.** Press **Connect**, open the short address it shows
+  (`192.168.1.20:8787/join`) in that computer's browser, and follow three steps there: copy, open Terminal, paste. The
+  page and the window on the hub say when it is done. It works for half an hour, for that computer's address only, with a
+  code for one computer. Node.js is not needed: the script gets uv, without a password. The network is trusted for that
+  half hour, as `haltdog join` over http always did; on a network with strangers use the line under **Other ways**.
+- **A computer that had just joined could be blocked at once:** pressing "Do it for me over SSH" in the window whose code it
+  had used took that code back, and blocked the computer with it. Now it stays, and a blocked computer shows **Blocked**
+  and **Allow again** in Work computers instead of "Not connected".
+- Before a Windows computer is connected, the window says that this is for agents in Windows itself, not in WSL or Docker.
+- The camera buttons of the 3D office covered the **List** button on a page with work computers.
+- A NAS or a router stays one when a port answers slowly, instead of turning into a work computer.
+- The router is not listed as a work computer when its DNS port does not answer.
 - Names the router knows are shown also when it answers name questions over UDP only; a name it makes out of the address
   (`192-168-0-67`) counts as none.
 

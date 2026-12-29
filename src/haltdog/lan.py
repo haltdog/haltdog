@@ -24,7 +24,8 @@ COOKIE = "haltdog_lan"
 COOKIE_DAYS = 30
 _ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"  # no 0/o, 1/l/i: read aloud or typed from a phone
 # Without a password from another computer: agents' calls, finding this Haltdog and joining it
-OPEN_PATHS = ("/healthz", "/api/v1/hello", "/api/v1/join", "/api/v1/machines/report", "/api/v1/machines/prove", "/login", "/favicon.ico")
+OPEN_PATHS = ("/healthz", "/api/v1/hello", "/api/v1/join", "/api/v1/machines/report", "/api/v1/machines/prove", "/login", "/favicon.ico",
+              "/join", "/join/sh", "/join/ps", "/join/state")  # what joinpage.py says there depends on the address
 
 
 def is_this_computer(host: str | None) -> bool:
