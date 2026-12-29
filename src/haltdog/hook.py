@@ -253,6 +253,8 @@ def decide(event: dict[str, Any], guarded: Iterable[str] = (),
     session = str(event.get("session_id") or event.get("conversation_id") or "")
     # Send test signal (connections.run_hook) checks the hook with a made-up call: nothing of it is recorded
     test = session == TEST_SESSION or os.environ.get(f"{brand.ENV_PREFIX}TEST_SIGNAL") == "1"
+    if not test:
+        _seen(label, session, name)
     found = verdict(name, args, cwd, guarded, domains, other)
     if found is None and _QUIET_FOUND[0] is not None and not test:
         rule_id, short = _QUIET_FOUND[0]
@@ -305,6 +307,50 @@ _ALERTING: list[set[str]] = [set()]  # the rules set to alert only, as the last 
 TEST_SESSION = "haltdog-test-signal"
 SHADOW_FILE = "hook-shadow.jsonl"
 _SHADOW_MAX = 512 * 1024
+SEEN_DIR = "hook-seen"  # one small file per tool: when the hook last checked a call of it
+SEEN_EVERY_S = 5.0
+
+
+def _seen(kind: str, session: str, tool: str) -> None:
+    """The sign of life of an agent whose model does not go through Haltdog: without it the dashboard would call it
+    idle while it works. Its time, session and the tool's name; never the command. Rewritten at most every 5 s."""
+    tmp = None
+    try:
+        data = Path(os.environ.get(f"{brand.ENV_PREFIX}DATA_DIR") or Path.home() / ".haltdog").expanduser()
+        path = data / SEEN_DIR / f"{''.join(c for c in kind if c.isalnum() or c in '-_')[:20] or 'hook'}.json"
+        now = time.time()
+        try:
+            if 0 <= now - path.stat().st_mtime < SEEN_EVERY_S:
+                return
+        except OSError:
+            path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(f".{os.getpid()}")
+        tmp.write_text(json.dumps({"ms": int(now * 1000), "session": session[:80], "name": str(tool)[:80]}),
+                       encoding="utf-8")
+        tmp.replace(path)
+    except Exception:  # noqa: BLE001 - recording never gets in the agent's way
+        if tmp is not None:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
+def seen(data_dir: Path) -> dict[str, dict[str, Any]]:
+    """What the hook left there, by tool: {"claude": {"ms", "session", "name"}, ...}."""
+    out: dict[str, dict[str, Any]] = {}
+    try:
+        files = sorted((data_dir / SEEN_DIR).glob("*.json"))[:50]
+    except OSError:
+        return out
+    for f in files:
+        try:
+            row = json.loads(f.read_text(encoding="utf-8"))
+            out[f.stem] = {"ms": int(row["ms"]), "session": str(row.get("session") or "")[:80],
+                           "name": str(row.get("name") or "")[:80]}
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            continue
+    return out
 
 
 def _record_shadow(kind: str, session: str, tool: str, short: str, rule_id: str, *, alert: bool = False,

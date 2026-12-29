@@ -23,6 +23,8 @@
 
 ### Fixed
 
+- The check before each command leaves a sign of life: its time, its session and the tool's name, never the command. An agent that
+  uses its own model does not pass through Haltdog, so until now nothing showed that it was working.
 - **A computer with two addresses is one computer** under "Work computers" (cable and Wi-Fi, or two on one card), with both
   addresses shown. It is told by its SSH host key, which SSH shows to anyone who connects; nobody logs in. **Connect** uses
   the address your SSH settings know.

@@ -307,6 +307,7 @@ class Watchdog:
         self.session_actor: dict[str, str] = {}
         self.known_sessions: set[str] = set()
         self.session_last: dict[str, float] = {}  # last call per task (time.time()), for forget_idle
+        self.hook_seen: dict[str, dict[str, Any]] = {}  # per tool: its last call the hook checked (read_hook_seen)
         self.tips_cache: dict[int, tuple[float, dict[str, Any]]] = {}  # days -> (time.time(), savings tips)
         self.price_extra = pricing.prices_from(settings.pricing)  # the user's own model prices (haltdog.yaml)
         self.known_actors: set[str] = set()
@@ -959,6 +960,14 @@ class Watchdog:
     HOOK_TOOLS = {"claude": "Claude Code", "cursor": "Cursor", "copilot": "Copilot CLI", "codex": "Codex",
                   "windsurf": "Windsurf", "gemini": "Gemini CLI", "qwen": "Qwen Code", "codebuddy": "CodeBuddy", "workbuddy": "WorkBuddy", "mcp": "MCP servers", "sdk": "Agent frameworks"}  # G1: wrap --mcp, adapters
 
+    def read_hook_seen(self) -> dict[str, dict[str, Any]]:
+        """When the hook last checked a call of each tool on this computer (hook.seen). An agent that uses its own
+        model never passes the proxy, so this is the only sign that it works. Kept in ``hook_seen``."""
+        from .hook import seen
+        now = now_ms()
+        self.hook_seen = {k: v for k, v in seen(self.settings.data_dir).items() if v["ms"] <= now + 60_000}
+        return self.hook_seen
+
     async def ingest_hook_shadow(self) -> int:
         """Watch only in the hook (D3-P1-09): what it would have asked about or blocked becomes a watch-only finding
         like the proxy's, under the tool's name. Returns how many were read."""
@@ -1028,9 +1037,11 @@ class Watchdog:
             tool=str(e.get("name") or "")[:80], source="hook", at=int(e.get("ms") or now_ms()) / 1000))
 
     async def _hook_shadow_loop(self) -> None:
+        self.read_hook_seen()
         while True:
             await asyncio.sleep(15)
             try:
+                self.read_hook_seen()
                 await self.ingest_hook_shadow()
             except asyncio.CancelledError:
                 raise
