@@ -77,6 +77,9 @@ jobs:
       - run: python -m pip install .
       - run: haltdog demo loop --seconds 2
       - run: python scripts/smoke_test.py --all --out smoke-result.json
+      - name: The hook in cmd, PowerShell and Git Bash, and the logon task
+        if: runner.os == 'Windows'
+        run: python scripts/windows_check.py
 
   sdk-compat:
     # The latest official anthropic, openai and ollama Python SDKs against a real Haltdog: every stop must be
