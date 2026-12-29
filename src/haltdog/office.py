@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import brand, discover, selfcheck
+from . import brand, discover, pausewatch, selfcheck
 from .helper import EVERY_S
 from .rules.engine import RULES
 from .rules.mask import mask
@@ -109,9 +109,10 @@ def _signs(wd: Any) -> dict[str, int]:
 
 
 def _running(desks: list[dict[str, Any]], key: str, here: dict[str, Any], connected: set[str], signs: dict[str, int],
-             now: float) -> None:
+             now: float, stopped: str = "") -> None:
     """The programs that run at one place, next to what Haltdog has heard of them: a desk that would be called idle
-    says it when nothing has come through since the program started, and a program with no desk gets one."""
+    says it when nothing has come through since the program started, and a program with no desk gets one. ``stopped``: why all
+    agents are paused, where that reaches the check before each command."""
     from .core import Watchdog  # noqa: PLC0415 - core imports much, and it may come to need this file
 
     # a computer that joined reports every ten minutes: what it was at then holds until the next report is due
@@ -152,6 +153,8 @@ def _running(desks: list[dict[str, Any]], key: str, here: dict[str, Any], connec
         if name in _CANNOT:
             d.update(status="outside", status_text="It is open. Its maker gives no way to send its work through Haltdog, so "
                                                    "Haltdog neither sees nor stops what it does.")
+        elif stopped and (name in connected or checked):
+            d.update(status="paused", status_text=f"Paused: {stopped}", last_ms=last)
         elif name not in connected and not last:
             d.update(status="outside", status_text="It is open and not connected to Haltdog.", connect=True)
         elif checked > d["last_ms"] and heard - checked / 1000 <= IDLE_S:
@@ -253,18 +256,20 @@ async def office(wd: Any, found: dict[str, Any] | None = None) -> dict[str, Any]
         if d["status"] != "paused" and any(o is not d and o["agent"] == d["agent"] and o["machine"] == d["machine"] for o in desks):
             desks.remove(d)  # it has a desk already, for its model calls
     found = found or {}
+    panic = wd.global_pause.reason if wd.global_pause else ""
     if here := found.get("here"):
         _running(desks, "local", here, set(selfcheck._manifest(Path(wd.settings.data_dir))), _signs(wd),
-                 now)  # noqa: SLF001
-    told: set[int] = set()
+                 now, panic)  # noqa: SLF001
+    told: set[tuple[str, int]] = set()
     for key, m in wd.machines.items():
         said = wd.helpers.of(m) if not m.get("local") and m.get("status") != "blocked" else None
-        if said and said["fresh"] and said["at_ms"] not in told:
-            told.add(said["at_ms"])
+        if said and said["fresh"] and (m.get("ip") or key, said["at_ms"]) not in told:
+            told.add((m.get("ip") or key, said["at_ms"]))
             keys = [k for k, o in wd.machines.items() if o is m or (o.get("ip") and o.get("ip") == m.get("ip"))]
             at = next((k for k in keys if any(d["machine"] == k for d in desks)), key)
             _running(desks, at, said, set(said["connected"]),
-                     {_name(t): ms for t, ms in said["checked"].items() if ms <= (now + 60) * 1000}, now)
+                     {_name(t): ms for t, ms in said["checked"].items() if ms <= (now + 60) * 1000}, now,
+                     panic if pausewatch.reaches(wd, m) else "")
     desks.sort(key=lambda d: (ORDER.index(d["status"]), -d["last_ms"]))
     used = {d["machine"] for d in desks}
     machines = _places(wd, used, found, now)

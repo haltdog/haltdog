@@ -108,6 +108,12 @@ def answer(wd: Any, kid: str, nonce: str, host: str, own: list[str]) -> dict[str
     return {"state": state, "proof": signed(r["hash"], nonce, host, state)}
 
 
+def reaches(wd: Any, machine: dict[str, Any]) -> bool:
+    """The helper on the computer at this place in the office asked a moment ago, so a pause holds there."""
+    return any(time.time() - wd.helpers.asked.get(kid, 0.0) <= REACHED_S and any(m is machine for m in wd.helpers.machines(r))
+               for kid, r in wd.helpers.rows.items())
+
+
 def missed(wd: Any) -> list[str]:
     """Computers a pause does not reach now: their Haltdog is older, or its helper is not running. Agents there that
     call their model through the hub are stopped all the same."""

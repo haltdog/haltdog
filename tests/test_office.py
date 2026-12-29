@@ -2,6 +2,7 @@
 show up on their own (a Mac mini set up last night) without anyone having to register them."""
 
 import json
+import time
 
 import httpx
 import pytest
@@ -228,3 +229,29 @@ async def test_every_work_computer_has_a_room_that_says_how_it_is(tmp_path):
         assert not wd.hook_pause()["tools"] and not wd.hook_pause([wd.machines["192.168.0.24"]])["tools"]
         d = (await client.get("/api/v1/office")).json()
         assert [(x["agent"], x["status"]) for x in d["desks"]] == [("Claude Code", "paused")]
+
+
+@pytest.mark.anyio
+async def test_after_panic_an_agent_seen_by_its_hook_only_is_paused_where_that_reaches(tmp_path, monkeypatch):
+    """The office called it working while its commands were refused; where a pause does not reach, it does not say paused."""
+    from haltdog import helper, hook
+
+    monkeypatch.setenv("HALTDOG_DATA_DIR", str(tmp_path))
+    async with running_app(tmp_path) as (app, client):
+        wd, now = app.state.wd, int(time.time() * 1000)
+        hook.decide({"hook_event_name": "PreToolUse", "tool_name": "Bash", "session_id": "s", "tool_input": {"command": "ls"}})
+        for n, ip in (("new", "10.0.0.2"), ("older", "10.0.0.3")):  # both reported in the same millisecond
+            wd.machines[n] = {"key": n, "name": n, "ip": ip, "status": "known", "local": False, "first_seen_ms": now, "last_seen_ms": now}
+            wd.helpers.rows[n] = {"hash": helper._hash(n), "ip": ip, "name": n, "agents": 1, "connected": ["CodeBuddy"], "at_ms": now,
+                                  "tools": [{"name": "CodeBuddy", "count": 1}], "checked": {"CodeBuddy": now}, "version": "1"}
+        wd.helpers.asked["new"] = time.time()
+
+        async def states():
+            d = (await client.get("/api/v1/office")).json()["desks"]
+            return {(x["agent"], x["machine"]): x["status"] for x in d}
+        at = [("Claude Code", "local"), ("CodeBuddy", "new"), ("CodeBuddy", "older")]
+        assert await states() == dict.fromkeys(at, "working")
+        await client.post("/api/v1/panic", json={"on": True})
+        assert await states() == dict(zip(at, ("paused", "paused", "working"), strict=True))
+        await client.post("/api/v1/panic", json={"on": False})
+        assert await states() == dict.fromkeys(at, "working")

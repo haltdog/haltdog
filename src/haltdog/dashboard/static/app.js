@@ -260,7 +260,7 @@
       p.dataset.on = ov.global_pause ? "1" : "";
       p.title = ov.global_pause ? "Resume every agent" : "Stop all agents now";
       let html = "";
-      if (ov.global_pause) html = `<div class="banner red">${icon("info")}<span class="grow">All connected agents are paused. New requests and commands are refused.${(ov.pause_misses || []).length ? ` <b>Not reached: agents with their own model on ${ov.pause_misses.map((n) => `<span translate="no">${esc(n)}</span>`).join(", ")}.</b> Stop them there, and update Haltdog on that computer.` : ""}</span><button class="btn primary" type="button" data-act="unpanic">Resume all agents</button></div>`;
+      if (ov.global_pause) html = `<div class="banner red">${icon("info")}<span class="grow">All connected agents are paused. New requests and commands are refused.${(ov.pause_misses || []).length ? ` <b>Agents with their own model may still go on at: ${ov.pause_misses.map((n) => `<span translate="no">${esc(n)}</span>`).join(", ")}</b> · Stop them there, and update Haltdog on that computer.` : ""}</span><button class="btn primary" type="button" data-act="unpanic">Resume all agents</button></div>`;
       else if (s.mode === "shadow") html = `<div class="banner orange">${icon("info")}<span class="grow">Watch only. Global rules record problems without stopping tasks.</span><button class="btn" type="button" data-act="protect">Turn on Protect</button></div>`;
       $("#global-banner").innerHTML = html;
       const n = (ov.needs || []).filter((x) => x.paused).length;
@@ -1045,7 +1045,7 @@
       return `<div class="section-head machine-head"><h2>${icon(m.local ? "office" : "grid")} ${esc(m.local ? "This computer" : m.name)}</h2>${badge}<span class="aside">${[m.local ? "" : where, m.state && !list.length ? "" : plural(list.length, "agent"), m.last_seen_ms ? ago(m.last_seen_ms) : ""].filter(Boolean).join(" · ")}</span>${acts}</div>
         ${!desks ? "" : list.length ? `<div class="agents">${list.map(desk).join("")}</div>` : `<div class="card tight"><p class="muted">${esc(PLACE[m.state] || "No agent has called from here recently.")}</p></div>`}`;
     };
-    const cov = d.coverage && d.coverage.expected ? ` ${num(d.coverage.active)} of ${plural(d.coverage.expected, "computer")} active in the last hour.` : "";
+    const cov = d.coverage && d.coverage.expected ? ` Computers active in the last hour: ${num(d.coverage.active)} of ${num(d.coverage.expected)}.` : "";
     const head = pageHead(title, cap(parts.join(" · ")) + "." + (in3d && d.coverage && d.coverage.active >= d.coverage.expected ? "" : cov), modes);
     if (!in3d) root.innerHTML = head + d.machines.map((m) => machine(m)).join("");
     else {
