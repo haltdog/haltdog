@@ -20,6 +20,7 @@ from . import brand, sshjoin
 from .lang import words
 
 OPEN_S = 1800
+_ALLOW = "If this Mac asks to find devices on the local network, press Allow: that is how it reaches the main computer."
 _ADDRESS = re.compile(r"[A-Za-z0-9.-]{1,253}(:\d{1,5})?|\[[0-9A-Fa-f:.]{2,45}\](:\d{1,5})?")
 
 
@@ -95,7 +96,7 @@ def page(row: dict[str, Any] | None, state: str, hub: str, agent: str, lang: str
         body = (f"<h1>{w('Connect this computer')}</h1>{only}<ol><li><button id=c data-line=\"{escape(line)}\" "
                 f"data-done=\"{w('Copied')}\">{w('Press here to copy')}</button><code>{escape(line)}</code></li>"
                 f"<li>{w(how)}</li><li>{w(paste)}</li></ol>"
-                f"<p class=n>{w('It takes a minute or two and asks for no password. This page tells you when it is done.')}</p>")
+                f"{('<p class=n>' + w(_ALLOW) + '</p>') if mac else ''}<p class=n>{w('It takes a minute or two and asks for no password. This page tells you when it is done.')}</p>")
     # copying must work on a page without https, where the clipboard interface is not there
     script_ = """const b=document.getElementById('c');if(b){b.onclick=()=>{const t=document.createElement('textarea');
 t.value=b.dataset.line;document.body.append(t);t.select();const ok=document.execCommand('copy');t.remove();

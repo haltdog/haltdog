@@ -45,6 +45,7 @@ async def test_the_whole_way(tmp_path):
             assert "This computer is connected" in (await there.get("/join", headers=MAC)).text
             row = (await client.get("/api/v1/computers")).json()["work"][0]
             assert row["through"] and not row["blocked"]
+            assert row["silent"]  # its helper has said nothing yet
             # pressing Connect once more doesn't throw it out
             await client.post("/api/v1/computers/oldmbp/offer")
             row = (await client.get("/api/v1/computers")).json()["work"][0]
@@ -80,5 +81,5 @@ def test_every_word_of_the_page_is_there_in_chinese():
         for agent in ("Windows NT", "Mac OS X", "X11; Linux"):
             for state, r in (("none", None), ("open", row), ("joined", row)):
                 body = re.search(r"<main>(.*)</main>", joinpage.page(r, state, "10.0.0.1:8787", agent, lang, "n"), re.S)[1]
-                said = re.sub(r"<code>.*?</code>|<[^>]+>|Haltdog|Windows|PowerShell|Terminal|Command|Enter|Ctrl|WSL|Docker|AI|\bV\b", "", body)
+                said = re.sub(r"<code>.*?</code>|<[^>]+>|Haltdog|Windows|PowerShell|Terminal|Mac|Command|Enter|Ctrl|WSL|Docker|AI|\bV\b", "", body)
                 assert not re.search(r"[A-Za-z]{2,}", said), said

@@ -1877,6 +1877,8 @@ window.HDI18n.add({
   "Without Node.js (npx is not found), run this one there instead. It gets uv, a small installer from astral.sh, and needs no password.": "没有 Node.js（找不到 npx）的话，改为在那里执行这一行。它会先获取 uv（astral.sh 的小型安装工具），不需要密码。",
   "That computer is connected.": "那台电脑已连接。",
   "That computer is not on the network now.": "那台电脑现在不在网络上。",
+  "The helper there has not reported yet.": "那里的小助手还未回报。",
+  "The helper there has not reported yet. If that Mac asks to find devices on the local network, press Allow.": "那里的小助手还未回报。如果那台 Mac 问你是否允许查找本地网络上的设备，请按“允许”。",
   "Do it for me over SSH": "用 SSH 帮我完成",
   "Works when this computer can already log in there with an SSH key. No password is tried and nothing else is done there.": "这台电脑本来就能用 SSH 密钥登录那台电脑时才可用。不会尝试任何密码，也不会在那里做其他事。",
   "Connecting over SSH.": "正在用 SSH 连接。",

@@ -804,6 +804,7 @@ class Finder:
                    "blocked": [k for k, o in self.wd.machines.items() if o.get("status") == "blocked" and o.get("ip")
                                and o["ip"] in (r.get("ip"), *r.get("also", []))],
                    "ssh": bool(r.get("ssh") and r.get("ip")), "said": self.wd.helpers.of(m),
+                   "silent": self.wd.helpers.silent(m),
                    "connecting": self.connecting.get(key)}
             tried = row["connecting"] or {}
             if row["through"] and tried.get("state") == "failed" and m["last_seen_ms"] >= tried["at_ms"]:
@@ -816,7 +817,7 @@ class Finder:
                 work.append({"key": f"helper:{kid}", "ip": r["ip"], "name": r["name"], "kind": "computer", "system": "",
                              "model": "", "what": "", "mark": "", "tools": [], "also": [], "last_seen_ms": r["at_ms"],
                              "through": all(m.get("status") != "blocked" for m in places), "machine": places[0]["name"],
-                             "ssh": False, "said": self.wd.helpers.public(r), "connecting": None, "blocked": []})
+                             "ssh": False, "said": self.wd.helpers.public(r), "connecting": None, "blocked": [], "silent": False})
         work.sort(key=lambda r: (r["through"], r["kind"] != "agents", r["name"].lower() or "~", r["ip"]))
         other.sort(key=lambda r: (r["name"].lower() or "~", r["ip"]))
         return {"on": self.on, "lan": bool(self.wd.settings.lan), "looking": bool(self.running and not self.running.done()),

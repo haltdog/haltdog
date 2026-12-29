@@ -49,6 +49,8 @@ _PAGES = {TRADITIONAL: {
         "在開啟的視窗按一下，同時按 Ctrl 和 V，再按 Enter。",
     "Click in the window that opened, press Command and V, then Enter.":
         "在開啟的視窗按一下，同時按 Command ⌘ 和 V，再按 Enter。",
+    "If this Mac asks to find devices on the local network, press Allow: that is how it reaches the main computer.":
+        "如果這部 Mac 問你是否允許尋找本地網絡上的裝置，請按「允許」，它要這樣才能連到主電腦。",
     "Paste it there and press Enter.":
         "在那裡貼上，再按 Enter。",
     "It takes a minute or two and asks for no password. This page tells you when it is done.":
@@ -92,6 +94,8 @@ _PAGES = {TRADITIONAL: {
         "在打开的窗口点一下，同时按 Ctrl 和 V，再按 Enter。",
     "Click in the window that opened, press Command and V, then Enter.":
         "在打开的窗口点一下，同时按 Command ⌘ 和 V，再按 Enter。",
+    "If this Mac asks to find devices on the local network, press Allow: that is how it reaches the main computer.":
+        "如果这台 Mac 问你是否允许查找本地网络上的设备，请按“允许”，它要这样才能连到主电脑。",
     "Paste it there and press Enter.":
         "在那里粘贴，再按 Enter。",
     "It takes a minute or two and asks for no password. This page tells you when it is done.":
