@@ -7,6 +7,7 @@ Supported:
 - OpenAI Responses API (``/v1/responses``), JSON and SSE (usage + function calls)
 - Gemini native (``:generateContent`` and ``:streamGenerateContent?alt=sse``)
 - Ollama native (``/api/chat`` and ``/api/generate``), JSON and NDJSON streams
+- Amazon Bedrock's runtime (``/model/{model}/converse`` and ``/invoke`` with Claude, and their streams): see bedrock.py
 
 Reasoning text (DeepSeek ``reasoning_content``, Ollama ``thinking``, ``<think>`` blocks) counts as
 the model being alive, but never as its answer: a model that thinks the same thoughts twice is not
@@ -24,6 +25,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from . import bedrock
 
 log = logging.getLogger("haltdog")
 
@@ -88,6 +90,7 @@ class RequestInfo:
     tier: str = ""  # how fast it asks to be served, when it says (Claude Code's /fast, OpenAI's service_tier)
     geo: str = ""  # Anthropic's inference_geo: "us" costs a tenth more
     helper: str = ""  # which of a task's subagents sent it (Claude Code names them); "" for the main conversation
+    frames: bool = False  # the answer comes as Amazon's binary event stream (bedrock.py)
     at_a_desk: bool = False  # from a coding agent its owner types to, so a new message means that they are there
 
     @property
@@ -183,7 +186,9 @@ def _ollama_native(path: str) -> str | None:
     return None
 
 
-def detect_kind(protocol: str, path: str) -> str:
+def detect_kind(protocol: str, path: str, body: bytes = b"") -> str:
+    if (aws := bedrock.call(path)) is not None:
+        return "other" if _aws_protocol(aws, body) is None else "chat"
     p = re.sub(r"/{2,}", "/", path.lower())
     if protocol == "ollama":
         return "generate" if _ollama_native(path) == "generate" else "chat"
@@ -198,21 +203,31 @@ def detect_kind(protocol: str, path: str) -> str:
 
 _SAYS_ANTHROPIC = re.compile(r"(?:^|/)v\d\w*/messages$|^messages$")  # not OpenAI's /v1/threads/{id}/messages
 _SAYS_OPENAI = re.compile(r"(?:^|/)(?:chat/completions|responses)$")
-# Claude at Google (Vertex AI) and Amazon (Bedrock): the body and the answer are Claude's own, the model is in the path
-_CLOUD_CLAUDE = re.compile(r"/publishers/anthropic/models/(?!count-tokens)([^/:]+):(?:stream)?rawpredict$|"
-                           r"(?:^|/)model/([^/]*anthropic[^/]*)/invoke$", re.I)
-# Amazon's other calls answer in a form of their own, which Haltdog does not read
-_NOT_READ = re.compile(r"(?:^|/)model/[^/]+/(?:invoke-with-response-stream|converse|converse-stream)$", re.I)
+# Claude at Google (Vertex AI): the body and the answer are Claude's own, the model is in the path
+_CLOUD_CLAUDE = re.compile(r"/publishers/anthropic/models/(?!count-tokens)([^/:]+):(?:stream)?rawpredict$", re.I)
 
 
-def not_read(path: str) -> bool:
-    return _NOT_READ.search(path.rstrip("/")) is not None
+def _aws_protocol(aws: tuple[str, str], body: bytes) -> str | None:
+    """What a call to Bedrock speaks: ``converse`` a form of its own, ``invoke`` that of the model's maker. Only
+    Claude's is read there (None for the others)."""
+    model, op = aws
+    if op.startswith("converse"):
+        return "bedrock"
+    return "anthropic" if bedrock.is_claude(model, body) else None
 
 
-def effective_protocol(protocol: str, path: str) -> str:
+def not_read(path: str, body: bytes = b"") -> bool:
+    """A call that can bring back a tool call Haltdog does not see: ``invoke`` with another maker's model and tools."""
+    aws = bedrock.call(path)
+    return aws is not None and _aws_protocol(aws, body) is None and b'"tool' in body
+
+
+def effective_protocol(protocol: str, path: str, body: bytes = b"") -> str:
     """What this call speaks. Many providers answer in more than one protocol at one address (DeepSeek, Ollama and most
     gateways also take Claude's, Anthropic and Gemini also OpenAI's), so the path decides where it says it: read as the
     wrong one, a dangerous tool call in the answer would not be seen."""
+    if (aws := bedrock.call(path)) is not None:
+        return _aws_protocol(aws, body) or protocol
     p = re.sub(r"/{2,}", "/", path.lower()).strip("/")
     if _SAYS_OPENAI.search(p) or protocol == "gemini" and "/openai/" in path.lower():
         return "openai"
@@ -299,12 +314,14 @@ def token_guess(body: bytes) -> int:
 
 
 def parse_request(protocol: str, path: str, query: str, body: bytes) -> RequestInfo:
-    protocol = effective_protocol(protocol, path)
-    kind = detect_kind(protocol, path)
+    protocol = effective_protocol(protocol, path, body)
+    kind = detect_kind(protocol, path, body)
     info = RequestInfo(protocol=protocol, kind=kind, body_hash=sha(body.decode("utf-8", "ignore"), 24))
     info.total_chars = len(body)
     info.input_tokens_guess = token_guess(body)
-    info.cache_1h = protocol == "anthropic" and _CACHE_1H.search(body[:20_000_000]) is not None
+    aws = bedrock.call(path) if kind == "chat" else None
+    info.frames = aws is not None and aws[1].endswith("-stream")
+    info.cache_1h = protocol in ("anthropic", "bedrock") and _CACHE_1H.search(body[:20_000_000]) is not None
     try:
         data = json.loads(body) if body else {}
     except RecursionError:  # nested deeper than Python parses: the gate still runs, and X09 reads every string
@@ -317,13 +334,17 @@ def parse_request(protocol: str, path: str, query: str, body: bytes) -> RequestI
         return info
     if not isinstance(data, dict):
         return info
+    if aws is not None:
+        name = bedrock.model_name(aws[0])
+        data = bedrock.request_as_claude(data, name, info.frames) if protocol == "bedrock" else {
+            **data, "model": name, "stream": info.frames}
     info.end_user = _end_user(data)
     info.customer = _end_user(data, person_only=True)
     info.max_output = _max_output(data)
     info.tier = _str(data.get("speed") if protocol == "anthropic" else data.get("service_tier")) or ""
     info.geo = (_str(data.get("inference_geo")) or "") if protocol == "anthropic" else ""
     try:
-        _parse_body(info, protocol, kind, path, data)
+        _parse_body(info, "anthropic" if protocol == "bedrock" else protocol, kind, path, data)
     except Exception:  # noqa: BLE001 - keep what was read; the gate still runs on it
         log.debug("could not read all of a %s request", protocol, exc_info=True)
     if b"\\ud" in body or b"\\uD" in body:
@@ -364,8 +385,8 @@ def _parse_body(info: RequestInfo, protocol: str, kind: str, path: str, data: di
     if protocol == "anthropic":
         info.model = _str(data.get("model"))
         info.stream = bool(data.get("stream"))
-        if not info.model and (at := _CLOUD_CLAUDE.search("/" + path.strip("/"))):  # `claude-opus-5-6@20261001`, `us.anthropic.claude-...-v1:0`
-            info.model = re.sub(r"^(?:.*%2f)?(?:[\w-]+\.)?anthropic\.|@[\w-]+$|-v\d+(?::|%3a)\d+$", "", at[1] or at[2], flags=re.I)
+        if not info.model and (at := _CLOUD_CLAUDE.search("/" + path.strip("/"))):  # `claude-opus-5-6@20261001`
+            info.model = re.sub(r"@[\w-]+$", "", at[1])
             info.stream = info.stream or ":streamrawpredict" in path.lower()
         info.system_text = _text_of(data.get("system"))
         info.tools_available = _count(data.get("tools"))
@@ -627,7 +648,8 @@ class ResponseAccumulator:
     """Collects usage, text, tool calls and stop reason from a response, JSON or SSE."""
 
     def __init__(self, protocol: str, kind: str) -> None:
-        self.protocol = protocol
+        self.converse = protocol == "bedrock"  # read as Claude's: bedrock.py turns its events and answers into those
+        self.protocol = "anthropic" if self.converse else protocol
         self.kind = kind
         self.usage = Usage()
         self.text_parts: list[str] = []
@@ -677,6 +699,8 @@ class ResponseAccumulator:
             for chunk in _dicts(data):
                 self.on_body(chunk)
             return
+        if self.converse:
+            data = bedrock.body_as_claude(data)
         if not isinstance(data, dict):
             return
         # "error": null is part of every OpenAI Responses object; only a real error counts
@@ -740,6 +764,10 @@ class ResponseAccumulator:
                 self.content_started = True
                 d = _dict(data.get("delta"))
                 if d.get("type") == "text_delta":
+                    at = _index(data.get("index", 0))
+                    if at not in self._blocks:  # Converse says nothing when a text begins
+                        self._blocks[at] = {"type": "text"}
+                        self.next_block = max(self.next_block, at + 1)
                     self.text_parts.append(_text_of(d.get("text")))
                 elif d.get("type") == "input_json_delta":
                     b = self._blocks.setdefault(_index(data.get("index", 0)), {"type": "tool_use", "json": ""})
@@ -953,6 +981,8 @@ def block_payload(protocol: str, kind: str, message: str, code: str) -> dict[str
         return {"type": "error", "error": {"type": "permission_error", "message": message}}
     if protocol == "gemini":
         return {"error": {"code": 403, "message": message, "status": "PERMISSION_DENIED"}}
+    if protocol == "bedrock":
+        return {"message": message}
     if protocol == "ollama":
         return {"error": message}  # Ollama clients raise ResponseError(error)
     return {"error": {"message": message, "type": "haltdog_blocked", "param": None, "code": code}}

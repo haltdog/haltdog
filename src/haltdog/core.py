@@ -1661,13 +1661,22 @@ class Watchdog:
 
     def note_not_read(self, ctx: CallContext) -> None:
         """An agent calls Amazon Bedrock in a form Haltdog does not read: say so once a day, as it looks protected."""
+        self._note_calls(ctx, "calls_not_read", (
+            f"{ctx.actor_name}: its calls to Amazon Bedrock go through unread. Pauses and budgets hold, but {brand.NAME} can't "
+            f"see a dangerous tool call in them: with this model, invoke answers in a form of its own. Use converse instead."))
+
+    def note_signed(self, ctx: CallContext) -> None:
+        """Amazon refused a call signed with AWS keys: the signature holds the address it was sent to, which was ours."""
+        self._note_calls(ctx, "calls_signed", (
+            f"{ctx.actor_name}: Amazon refused its calls to Bedrock. They are signed with AWS keys for {brand.NAME}'s address, "
+            f"not Amazon's. Give the agent a Bedrock API key instead (AWS_BEARER_TOKEN_BEDROCK)."))
+
+    def _note_calls(self, ctx: CallContext, event: str, what: str) -> None:
         if self._not_read.get(ctx.actor_id) == self.today:
             return
         self._not_read[ctx.actor_id] = self.today
-        what = (f"{ctx.actor_name}: its calls to Amazon Bedrock go through unread. Pauses and budgets hold, but {brand.NAME} "
-                f"can't see a dangerous tool call in them. Use an address that speaks Claude's Messages API.")
         log.warning(what)
-        self.spawn(self.repo.audit("system", "calls_not_read", {"agent": ctx.actor_name}))
+        self.spawn(self.repo.audit("system", event, {"agent": ctx.actor_name}))
         self.spawn(self.send_alert(Alert(
             kind="selfcheck", agent=ctx.actor_name, label="selfcheck", rule_id="", rule_name="Self-check", summary=what, session_id="",
             signal_id=None, spent_usd=0.0, saved_usd=0.0, kill_ms=None, dashboard_url=f"{self.settings.dashboard_url}/agents")))

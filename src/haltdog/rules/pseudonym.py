@@ -147,6 +147,8 @@ def _value_kinds(d: dict[str, Any]) -> dict[str, str]:
         kinds["data"] = _MEDIA + "raw" if fmt.lower() in _RAW_SOUND else _MEDIA
     if isinstance(mt, str) and kinds.get("data") == _MEDIA and _RAW_TYPE.match(mt.strip()):
         kinds["data"] = _MEDIA + "raw"
+    if isinstance(d.get("bytes"), str):  # Bedrock's Converse: {"image": {"format": "png", "source": {"bytes": ...}}}
+        kinds["bytes"] = _MEDIA + "raw"  # Word and Excel files too; one that holds plain text is read
     if isinstance(d.get("images"), list):
         kinds["images"] = _MEDIA
     if d.get("type") in _FILE_PARTS:
@@ -357,7 +359,8 @@ class Pseudonyms:
     @staticmethod
     def media_count(body: bytes) -> int:
         """D4B2-P1-06: how many images, PDFs or audio clips the request carries (left out of readable_text)."""
-        if not body or (b"base64" not in body and b"data" not in body and b"images" not in body):
+        if not body or (b"base64" not in body and b"data" not in body and b"images" not in body
+                        and b'"bytes"' not in body):
             return 0
         try:
             data = json.loads(body)
@@ -490,6 +493,8 @@ def _json_piece(key: Any) -> bool:
         return len(key) > 2 and key[2] == "tool"
     if key[0] == "r":
         return "arguments" in str(key[1])
+    if key[0] == "b":
+        return key[-1] == "toolUse"
     return False
 
 
@@ -524,6 +529,13 @@ def _delta_fields(protocol: str, event: str | None, data: dict[str, Any]) -> lis
         for part in parts or [] if isinstance(parts, list) else []:
             if isinstance(part, dict) and isinstance(part.get("text"), str):
                 out.append((("g", i, "thought" if part.get("thought") else "text"), part, "text"))
+    if protocol == "bedrock" and event == "contentBlockDelta" and isinstance(data.get("delta"), dict):  # Converse
+        delta, i = data["delta"], data.get("contentBlockIndex", 0)
+        if isinstance(delta.get("text"), str):
+            out.append((("b", i, "text"), delta, "text"))
+        for name, part in (("toolUse", "input"), ("reasoningContent", "text")):
+            if isinstance(delta.get(name), dict) and isinstance(delta[name].get(part), str):
+                out.append((("b", i, name), delta[name], part))
     if protocol == "ollama":
         msg = data.get("message")
         if isinstance(msg, dict):
@@ -538,7 +550,7 @@ def _delta_fields(protocol: str, event: str | None, data: dict[str, Any]) -> lis
 def _ends_block(protocol: str, event: str | None, data: dict[str, Any]) -> bool:
     """After this event no more pieces come for what was held: send it now."""
     kind = data.get("type")
-    if kind in ("content_block_stop", "message_delta", "message_stop"):
+    if kind in ("content_block_stop", "message_delta", "message_stop") or event in ("contentBlockStop", "messageStop"):
         return True
     if isinstance(kind, str) and kind.startswith("response.") and (kind.endswith(".done") or kind in (
             "response.completed", "response.incomplete", "response.failed")):

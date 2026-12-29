@@ -34,6 +34,7 @@ from ..config import ProviderConfig
 from ..core import Block, CallContext, Watchdog
 from ..rules import danger
 from ..rules.fingerprints import json_strings
+from . import bedrock
 from .protocols import (
     RESPONSES_CALLS,
     ResponseAccumulator,
@@ -232,6 +233,9 @@ class _SignOfLife:
 
     def __init__(self, ctx: CallContext) -> None:
         self.gemini = ctx.protocol == "gemini"
+        self.converse = ctx.protocol == "bedrock"
+        self.hold: _ToolHold | None = None  # Converse has no event for "still at work": see _inside
+        self.inside: Any = None  # the index of the tool call whose beginning the client was shown meanwhile
         self.anthropic = ctx.protocol == "anthropic"
         self.responses = ctx.protocol == "openai" and ctx.request.kind == "responses"
         self.at = time.monotonic()  # when the client was last sent anything
@@ -252,6 +256,8 @@ class _SignOfLife:
 
     def now(self) -> bytes:
         self.at = time.monotonic()
+        if self.converse:
+            return self._inside()
         if self.anthropic:
             return b'event: ping\ndata: {"type": "ping"}\n\n'
         if self.gemini:
@@ -263,6 +269,20 @@ class _SignOfLife:
         if self._number is not None:
             event["sequence_number"] = self._number
         return b"event: response.in_progress\ndata: " + json.dumps(event).encode() + b"\n\n"
+
+    def _inside(self) -> bytes:
+        """Converse: that a tool call has begun, then empty pieces of its input. Its end, without which no client
+        runs it, comes only once it is checked. AWS SDKs give up after a minute without a byte."""
+        hold, start = self.hold, b""
+        if hold is None or not hold.active:
+            return b""
+        if self.inside is None:
+            data = bedrock.parse_frame(hold.held[0])[1] if hold.held else None
+            if not isinstance(data, dict) or data.get("type") != "content_block_start":
+                return b""
+            self.inside, start = data.get("index", 0), hold.held.pop(0)
+        return start + bedrock.event_frame("contentBlockDelta", {"delta": {"toolUse": {"input": ""}},
+                                                                 "contentBlockIndex": self.inside})
 
 
 def _response_headers(resp: httpx.Response) -> dict[str, str]:
@@ -306,13 +326,22 @@ def _with_output_cap(body: bytes, protocol: str, kind: str, cap: int, base_url: 
         return None
     if not isinstance(data, dict) or cap <= 0:
         return None
-    if protocol == "anthropic":
+    if protocol in ("anthropic", "bedrock"):
+        whole = data
+        if protocol == "bedrock":  # Converse: the limit stands in inferenceConfig, Claude's thinking beside it
+            config = data["inferenceConfig"] if isinstance(data.get("inferenceConfig"), dict) else {}
+            extra = _dict(data.get("additionalModelRequestFields"))
+            key = "thinking" if "thinking" in extra else "reasoning_config"
+            data = {"max_tokens": config.get("maxTokens"), "thinking": extra.get(key)}
         data["max_tokens"] = _capped(data.get("max_tokens"), cap)
         thinking = data.get("thinking")
         if isinstance(thinking, dict) and isinstance(thinking.get("budget_tokens"), int):
             # thinking must stay under max_tokens, and at least 1,024 tokens
             data["max_tokens"] = max(data["max_tokens"], 1024 + 256)
             thinking["budget_tokens"] = max(1024, min(thinking["budget_tokens"], data["max_tokens"] - 256))
+        if protocol == "bedrock":
+            data, whole = whole, data
+            data["inferenceConfig"] = {**config, "maxTokens": whole["max_tokens"]}
     elif protocol == "openai" and kind == "responses":
         data["max_output_tokens"] = _capped(data.get("max_output_tokens"), cap)
     elif protocol == "openai":
@@ -378,14 +407,17 @@ def stopped_response(ctx: CallContext, block: Block, body: bytes = b"", query: s
     if text and not block.retry_after:
         info = ctx.request
         try:
+            speaks = "anthropic" if info.frames else ctx.protocol
             usage_chunk = info.stream and not ctx.hide_usage_chunk and _client_wants_usage(body)
-            built = customer_reply(ctx.protocol, info.kind, info.model, text, stream=info.stream,
+            built = customer_reply(speaks, info.kind, info.model, text, stream=info.stream,
                                    gemini_sse="alt=sse" in query.lower(), usage_chunk=usage_chunk)
         except Exception:  # noqa: BLE001 - the stop must hold: a broken reply falls back to the error
             log.exception("customer reply failed; sending the stop as an error")
             built = None
         if built is not None:
             content, media = built
+            if info.frames:
+                content, media = bedrock.from_sse(content, ctx.protocol == "bedrock"), bedrock.CONTENT_TYPE
             return Response(content, status_code=200, media_type=media,
                             headers={"x-should-retry": "false", brand.HEADER_PREFIX + "blocked": block.code,
                                      brand.HEADER_PREFIX + "reply": "customer"})
@@ -398,10 +430,11 @@ def _cut_event(ctx: CallContext, acc: ResponseAccumulator, block: Block, sent: b
     on, the reply is the whole answer; after, it ends the answer already showing (Anthropic, OpenAI chat). Where it
     cannot be added cleanly, or there is no reply, the error."""
     text = ctx.guard.customer_reply
+    speaks = _speaks(ctx)
     if text and not block.retry_after:
         try:
             if not sent:
-                built = customer_reply(ctx.protocol, ctx.request.kind, ctx.request.model, text, stream=True,
+                built = customer_reply(speaks, ctx.request.kind, ctx.request.model, text, stream=True,
                                        gemini_sse=True)
                 if built is not None:
                     return built[0]
@@ -411,14 +444,19 @@ def _cut_event(ctx: CallContext, acc: ResponseAccumulator, block: Block, sent: b
                     return tail
         except Exception:  # noqa: BLE001 - the stop must hold: a broken reply falls back to the error
             log.exception("customer reply failed in a stream; sending the stop as an error")
-    return sse_error_event(ctx.protocol, ctx.request.kind, block.message, block.code)
+    return sse_error_event(speaks, ctx.request.kind, block.message, block.code)
+
+
+def _speaks(ctx: CallContext) -> str:
+    """The protocol a stream's events are read and written in: Bedrock's Converse as Claude's (bedrock.py)."""
+    return "anthropic" if ctx.protocol == "bedrock" else ctx.protocol
 
 
 def _reply_tail(ctx: CallContext, acc: ResponseAccumulator, text: str) -> bytes | None:
     text = "\n\n" + text.strip()[:2000]
     ev = lambda name, data: (f"event: {name}\n" if name else "") + "data: " + json.dumps(  # noqa: E731
         data, ensure_ascii=False, separators=(",", ":")) + "\n\n"
-    if ctx.protocol == "anthropic" and ctx.request.kind == "chat":
+    if _speaks(ctx) == "anthropic" and ctx.request.kind == "chat":
         open_blocks = dict(acc._blocks)  # noqa: SLF001 - the blocks the client has open
         if any(b.get("type") != "text" for b in open_blocks.values()) or len(open_blocks) > 1:
             return None  # a tool call held back or half shown: an error is clearer than a patched answer
@@ -591,10 +629,19 @@ class Forwarder:
         return None
 
     async def handle(self, request: Request, provider_name: str, provider: ProviderConfig, path: str) -> Response:
+        out = await self._handle(request, provider_name, provider, path)
+        if isinstance(out, JSONResponse) and bedrock.call(path) is not None:
+            # an answer of ours, not the provider's: AWS SDKs look for the error's name in a header
+            body, status, name = bedrock.error_body(json.loads(out.body), out.status_code)
+            headers = {k: v for k, v in out.headers.items() if k not in ("content-length", "content-type")}
+            return JSONResponse(body, status_code=status, headers={**headers, "x-amzn-errortype": name})
+        return out
+
+    async def _handle(self, request: Request, provider_name: str, provider: ProviderConfig, path: str) -> Response:
         t_start = time.perf_counter()
         body = await request.body()
         if self.wd.key_checks:
-            speaks = effective_protocol(provider.protocol, path)
+            speaks = effective_protocol(provider.protocol, path, body)
             refused = self._check_key(request, provider_name, speaks)
             if refused is not None:
                 return block_response(speaks, "chat", refused)
@@ -615,7 +662,7 @@ class Forwarder:
             if plain is not None:
                 body = plain
         query = request.url.query
-        protocol = effective_protocol(provider.protocol, path)
+        protocol = effective_protocol(provider.protocol, path, body)
         ctx: CallContext | None = None
         kind = "chat"
         try:
@@ -640,7 +687,7 @@ class Forwarder:
                                         client=request.client.host if request.client else "")
                 other.raw_body = body
                 block = await self.wd.gate_other(other)
-                if not_read(path):
+                if not_read(path, body):
                     self.wd.note_not_read(other)
                 if block:
                     return await self._refuse(other, block, body, query)
@@ -719,7 +766,7 @@ class Forwarder:
                 body, bkey, fell_back = swapped
                 ctx.request.model = fell_back
 
-        url = provider.base_url.rstrip("/") + "/" + path.lstrip("/")
+        url = provider.base_url.rstrip("/") + "/" + bedrock.upstream_path(path.lstrip("/"))
         headers = _request_headers(request)
         if plain is not None:  # sent on as it was read
             headers = {k: v for k, v in headers.items() if k.lower() != "content-encoding"}
@@ -772,6 +819,9 @@ class Forwarder:
                     ctx.request.model = fell_back
                     continue
             break
+        if (resp.status_code == 403 and ctx is not None and bedrock.call(path) is not None
+                and request.headers.get("authorization", "").startswith("AWS4-HMAC-SHA256")):
+            self.wd.note_signed(ctx)
         out = await self._answer(ctx, resp, t_start)
         if fell_back:
             out.headers[FALLBACK_HEADER] = fell_back
@@ -790,6 +840,13 @@ class Forwarder:
             if ctx.pseudo is not None:
                 lines = restore_ndjson(ctx.pseudo, ctx.protocol, lines)
             return StreamingResponse(lines, status_code=resp.status_code, headers=headers)
+        if ctype.startswith(bedrock.CONTENT_TYPE) and encoding in ("identity", ""):
+            headers = _response_headers(resp)
+            headers[OVERHEAD_HEADER] = f"{ctx.gate_ms:.2f}"
+            frames = self._sse(ctx, resp, t_start, aws=True)
+            if ctx.pseudo is not None:
+                frames = bedrock.restore_frames(ctx.pseudo, frames)
+            return StreamingResponse(frames, status_code=resp.status_code, headers=headers)
         if "text/event-stream" in ctype and encoding in ("identity", ""):
             headers = _response_headers(resp)
             headers[OVERHEAD_HEADER] = f"{ctx.gate_ms:.2f}"  # checks before the stream; per-event work is not counted
@@ -970,10 +1027,15 @@ class Forwarder:
         headers[OVERHEAD_HEADER] = f"{ctx.gate_ms + (time.perf_counter() - t_end) * 1000:.2f}"
         return Response(content=raw, status_code=resp.status_code, headers=headers)
 
-    async def _sse(self, ctx: CallContext, resp: httpx.Response, t_start: float) -> AsyncIterator[bytes]:
+    async def _sse(self, ctx: CallContext, resp: httpx.Response, t_start: float, aws: bool = False) -> AsyncIterator[bytes]:
+        """``aws``: the events come in Amazon's binary frames, and what is said here goes out in them."""
         acc = ResponseAccumulator(ctx.protocol, ctx.request.kind)
-        framer = SSEFramer()
-        hold = _ToolHold(ctx.protocol, ctx.request.kind)
+        speaks = _speaks(ctx)
+        converse = ctx.protocol == "bedrock"
+        framer = bedrock.Framer() if aws else SSEFramer()
+        parse, readable = (bedrock.parse_frame, bedrock.text_of) if aws else (
+            parse_block, lambda raw: raw.decode("utf-8", "replace"))
+        hold = _ToolHold(speaks, ctx.request.kind)
         ttft: float | None = None
         blocked = False
         sent = False  # any of the provider's answer passed on to the client yet
@@ -981,6 +1043,19 @@ class Forwarder:
         status = resp.status_code
         held_bytes = 0
         life = _SignOfLife(ctx)
+        life.hold = hold
+
+        def out(events: bytes) -> bytes:
+            return bedrock.from_sse(events, converse) if aws and not (converse and events[:1] == b"\0") else events
+
+        def error(message: str, code: str) -> bytes:
+            return out(sse_error_event(speaks, ctx.request.kind, message, code))
+
+        def cut(block: Block) -> bytes:
+            if life.inside is not None:  # a tool call half shown: only an error keeps the client from running it
+                return error(block.message, block.code)
+            return out(_cut_event(ctx, acc, block, sent))
+
         watched = _Watched(_iter_raw(resp), self.wd, ctx)
         try:
             ended = False
@@ -989,7 +1064,7 @@ class Forwarder:
                     frames = framer.feed(await watched.next())
                     if framer.pending > MAX_EVENT_BYTES:
                         blocked = True
-                        yield sse_error_event(ctx.protocol, ctx.request.kind, _TOO_BIG, "stream_too_big")
+                        yield error(_TOO_BIG, "stream_too_big")
                         return
                 except StopAsyncIteration:
                     ended = True
@@ -997,16 +1072,16 @@ class Forwarder:
                     frames = [rest] if rest else []
                 except _Stopped as stop:
                     blocked = True  # a tool call held for checking is dropped with the rest
-                    yield _cut_event(ctx, acc, stop.block, sent)
+                    yield cut(stop.block)
                     return
                 for raw in frames:
                     try:
-                        event, data = parse_block(raw)
+                        event, data = parse(raw)
                         if isinstance(data, Unparsed) and guard_on and status < 400:
                             block = self.wd.guard_tool_calls(ctx, [_deep_call(data)])
                             if block is not None:
                                 blocked = True
-                                yield _cut_event(ctx, acc, block, sent)
+                                yield cut(block)
                                 return
                         before = len(acc.tool_calls)
                         if data is None and raw.lstrip(b"\xef\xbb\xbf \t\r\n")[:1] in (b"{", b"["):
@@ -1035,23 +1110,25 @@ class Forwarder:
                             held_bytes += len(raw)
                             if held_bytes > MAX_EVENT_BYTES:  # a tool call too big to hold and check
                                 blocked = True
-                                yield sse_error_event(ctx.protocol, ctx.request.kind, _TOO_BIG, "stream_too_big")
+                                yield error(_TOO_BIG, "stream_too_big")
                                 return
                             if not hold.releases(event, data):
                                 beat = life.due()
                                 if beat:
-                                    yield beat
+                                    sent = sent or converse  # there it is the beginning of the call itself
+                                    yield out(beat)
                                 continue
                             calls = self._completed_calls(acc, hold.start, data)
                             block = self.wd.guard_tool_calls(ctx, calls) if calls else None
                             if self._wants_person(block):
                                 answer: list[Block | None] = []
                                 async for ping in self._hold_for_person(ctx, calls, block, answer, life):
-                                    yield ping
+                                    sent = sent or converse
+                                    yield out(ping)
                                 block = answer[0]
                             if block is not None:
                                 blocked = True
-                                yield _cut_event(ctx, acc, block, sent)
+                                yield cut(block)
                                 return
                             watched.rebase()
                             for held in hold.held:
@@ -1059,6 +1136,7 @@ class Forwarder:
                                 yield held
                             hold.held.clear()
                             hold.active = False
+                            life.inside = None
                             life.passed(data)
                             continue
                         if isinstance(data, dict) and guard_on and status < 400:
@@ -1071,11 +1149,11 @@ class Forwarder:
                                 if self._wants_person(block):
                                     answer = []
                                     async for ping in self._hold_for_person(ctx, calls, block, answer, life):
-                                        yield ping
+                                        yield out(ping)
                                     block = answer[0]
                                 if block is not None:
                                     blocked = True
-                                    yield _cut_event(ctx, acc, block, sent)
+                                    yield cut(block)
                                     return
                                 watched.rebase()
                     except Exception:
@@ -1083,21 +1161,17 @@ class Forwarder:
                         # switches it off for the rest of the answer, where a later tool call would go unchecked
                         self.wd.stats["fail_open"] += 1
                         log.exception("stream guard failed on one event; checking it the crude way")
-                        if not hold.held and danger.looks_destructive(raw.decode("utf-8", "replace")):
+                        if not hold.held and danger.looks_destructive(readable(raw)):
                             blocked = True
-                            yield sse_error_event(ctx.protocol, ctx.request.kind,
-                                                  f"{brand.NAME} could not fully check a tool call that looks "
-                                                  f"destructive, so it was not run. Do not retry it; stop and tell "
-                                                  f"the user.", "dangerous_tool_call")
+                            yield error(f"{brand.NAME} could not fully check a tool call that looks destructive, so it "
+                                        f"was not run. Do not retry it; stop and tell the user.", "dangerous_tool_call")
                             return
                         if hold.held and hold.held[-1] is not raw:
                             hold.held.append(raw)  # the event that failed still goes to the client, after the held ones
-                        if hold.held and danger.looks_destructive(b"".join(hold.held).decode("utf-8", "replace")):
+                        if hold.held and danger.looks_destructive("".join(map(readable, hold.held))):
                             blocked = True
-                            yield sse_error_event(ctx.protocol, ctx.request.kind,
-                                                  f"{brand.NAME} could not fully check a tool call that looks "
-                                                  f"destructive, so it was not run. Do not retry it; stop and tell "
-                                                  f"the user.", "dangerous_tool_call")
+                            yield error(f"{brand.NAME} could not fully check a tool call that looks destructive, so it "
+                                        f"was not run. Do not retry it; stop and tell the user.", "dangerous_tool_call")
                             return
                         if hold.held:
                             for held in hold.held:
@@ -1105,6 +1179,7 @@ class Forwarder:
                                 yield held
                             hold.held.clear()
                             hold.active = False
+                            life.inside = None
                             continue
                         data = None
                     sent = True
@@ -1116,12 +1191,12 @@ class Forwarder:
                 calls = acc.tool_calls[hold.start:]
                 block = self.wd.guard_tool_calls(ctx, calls) if calls else None
                 if block is None and not calls and danger.looks_destructive(
-                        b"".join(hold.held).decode("utf-8", "replace")):  # pieces no parser could put together
+                        "".join(map(readable, hold.held))):  # pieces no parser could put together
                     block = Block(f"{brand.NAME} could not fully check a tool call that looks destructive, so it "
                                   f"was not run. Do not retry it; stop and tell the user.", "dangerous_tool_call", "X04")
                 if block is not None:
                     blocked = True
-                    yield _cut_event(ctx, acc, block, sent)
+                    yield cut(block)
                     return
             for held in hold.held:
                 sent = True

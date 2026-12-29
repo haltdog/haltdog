@@ -18,6 +18,8 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
+from .bedrock import claude_as_body
+
 MAX_CHARS = 1000
 
 
@@ -132,6 +134,8 @@ def customer_reply(protocol: str, kind: str, model: str | None, text: str, *, st
     model = model or "haltdog"
     if protocol == "anthropic" and kind == "chat":
         return _anthropic(model, text, stream)
+    if protocol == "bedrock":
+        return _j(claude_as_body(json.loads(_anthropic(model, text, False)[0]))).encode(), "application/json"
     if protocol == "openai" and kind == "chat":
         return _openai_chat(model, text, stream, usage_chunk)
     if protocol == "openai" and kind == "responses":

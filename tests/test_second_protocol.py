@@ -93,7 +93,7 @@ async def test_calls_that_cannot_be_read_are_said_once_a_day(tmp_path):
             told.append(alert.summary)
         wd.send_alert = tell
         for _ in range(3):
-            assert (await c.post("/anthropic/model/anthropic.claude-x/converse", json={"messages": []})).status_code == 200
+            assert (await c.post("/anthropic/model/meta.llama4-x-v1%3A0/invoke", json={"prompt": "hi", "tools": [{}]})).status_code == 200
         assert (await c.post("/anthropic/v1/messages/count_tokens", json=CHAT)).status_code == 200
         await wd.drain()
         assert len(told) == 1 and "go through unread" in told[0]

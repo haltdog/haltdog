@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Added
+
+- **Amazon Bedrock is read in all its forms.** `converse` and `converse-stream`, with any model (Claude, Nova, Llama, Mistral
+  and the others), and `invoke-with-response-stream` with Claude went through unread, with a notice once a day. Now a
+  dangerous tool call in them is stopped before the agent gets it, in the stream too, and budgets, loop stops, costs, the
+  personal-ID guard and a customer reply work as with Claude's own API. A stop comes as an error every AWS SDK raises and none
+  tries again. A model behind an ARN (an inference profile) works too: its address was sent on wrongly.
+- Haltdog says it when Amazon refuses an agent's calls because they are signed with AWS keys: such a signature is made out to
+  the address it is sent to, so a call that passes through Haltdog needs a Bedrock API key. `docs/bedrock.md` shows how for
+  Claude Code, the Anthropic SDK and boto3.
+
 ### Fixed
 
 - **A computer with two addresses is one computer** under "Work computers" (cable and Wi-Fi, or two on one card), with both
