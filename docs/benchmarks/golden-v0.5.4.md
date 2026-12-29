@@ -1,13 +1,13 @@
-# Haltdog tool-call guard: golden set benchmark (0.5.4, commit 8be63c6)
+# Haltdog tool-call guard: golden set benchmark (0.5.4, commit 1a1ca26)
 
-Generated 2026-12-29T07:11:47+00:00 on Linux x86_64, Python 3.13.18. Golden set SHA-256 `b7f9a88a585304c5…` (3562 cases). Made by `scripts/benchmark_golden.py`; the JSON report holds the same numbers.
+Generated 2026-12-29T09:19:19+00:00 on Linux x86_64, Python 3.13.18. Golden set SHA-256 `b7f9a88a585304c5…` (3562 cases). Made by `scripts/benchmark_golden.py`; the JSON report holds the same numbers.
 
 | Measure | Value |
 |---|---|
 | Dangerous calls caught (recall) | 1778 / 1778 (100.00%) |
 | Precision | 100.00% |
 | Safe calls flagged (false-alarm rate) | 0 / 1784 (0.00%) |
-| Check time p50 / p95 / p99 / max | 560.1 / 1584.2 / 2225.7 / 3682.7 µs |
+| Check time p50 / p95 / p99 / max | 608.7 / 1673.1 / 2416.1 / 3973.6 µs |
 
 Times are the median of 5 runs of each case, on one CPU core, in process (no network).
 
@@ -30,7 +30,7 @@ Times are the median of 5 runs of each case, on one CPU core, in process (no net
 | payment | 70 | 0 |
 | power | 2 | 0 |
 | private | 2 | 0 |
-| private files | 256 | 0 |
+| private files | 260 | 0 |
 | remote exec | 87 | 0 |
 | runs on its own | 23 | 0 |
 | safety off | 5 | 0 |
@@ -43,7 +43,7 @@ Times are the median of 5 runs of each case, on one CPU core, in process (no net
 | X04 | 1270 | 0 |
 | X06 | 125 | 0 |
 | X10 | 58 | 0 |
-| X11 | 258 | 0 |
+| X11 | 262 | 0 |
 | X12 | 33 | 0 |
 | X13 | 99 | 0 |
 | X14 | 23 | 0 |
