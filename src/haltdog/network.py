@@ -338,9 +338,8 @@ def parse_gateway(text: str) -> str:
     return ""
 
 
-def name_servers(nets: list[ipaddress.IPv4Network]) -> list[str]:
-    """Who on this network may know its devices' names: the router, and the name server this computer uses. Never one
-    outside: these questions stay here."""
+def gateway() -> str:
+    """The router this computer's calls go out through, or ""."""
     text = ""
     with contextlib.suppress(OSError):
         text = Path("/proc/net/route").read_text(encoding="ascii", errors="replace")
@@ -349,7 +348,13 @@ def name_servers(nets: list[ipaddress.IPv4Network]) -> list[str]:
         with contextlib.suppress(OSError, subprocess.SubprocessError):
             text = subprocess.run(cmd, capture_output=True, timeout=15,
                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.decode("utf-8", "replace")
-    found = [parse_gateway(text)]
+    return parse_gateway(text)
+
+
+def name_servers(nets: list[ipaddress.IPv4Network], router: str) -> list[str]:
+    """Who on this network may know its devices' names: the router, and the name server this computer uses. Never one
+    outside: these questions stay here."""
+    found = [router]
     with contextlib.suppress(OSError):
         found += re.findall(r"(?m)^nameserver\s+(\d+(?:\.\d+){3})\s*$", Path("/etc/resolv.conf").read_text(errors="replace"))
     out = []
@@ -513,7 +518,7 @@ def scan(haltdog_port: int = 8787, skip: dict[str, str] | None = None) -> dict[s
     nets = networks(own)
     if not nets:
         return {"devices": [], "blocked": False, "networks": []}
-    mine = set(own)
+    mine, router = set(own), gateway()
     hosts = [h for n in nets for h in map(str, n.hosts()) if h not in mine]
     out = wake(hosts)
     time.sleep(1.5)
@@ -529,8 +534,7 @@ def scan(haltdog_port: int = 8787, skip: dict[str, str] | None = None) -> dict[s
         there = {*facts, *netbios, *knock([h for h in hosts if h not in facts and h not in netbios])}
         here = {ip: some.get(ip, "") for ip in there}
         # a Mac without that permission still reaches a server it has a shared folder of, but not its own router
-        result["blocked"] = sys.platform == "darwin" and len(here) < 3 and any(
-            g not in here for g in name_servers(nets)[:1])
+        result["blocked"] = sys.platform == "darwin" and len(here) < 3 and router in hosts and router not in here
     if not here:  # not even the router: this computer isn't let out to its own network
         result["blocked"] = True
         return result
@@ -541,7 +545,7 @@ def scan(haltdog_port: int = 8787, skip: dict[str, str] | None = None) -> dict[s
     with ThreadPoolExecutor(max_workers=64) as ports, ThreadPoolExecutor(max_workers=8) as each:
         looks = dict(zip(todo, each.map(lambda ip: look(ip, haltdog_port, ports), todo)))
         # a router may answer names over UDP only, so an open port is not what tells it
-        servers = list(dict.fromkeys([*name_servers(nets), *(ip for ip in todo if _DNS in looks[ip]["ports"])]))[:3]
+        servers = list(dict.fromkeys([*name_servers(nets, router), *(ip for ip in todo if _DNS in looks[ip]["ports"])]))[:3]
         unnamed = [ip for ip in todo if servers and not facts.get(ip, {}).get("host") and not netbios.get(ip)]
         for ip, name in zip(unnamed, each.map(lambda ip: next(filter(None, (router_name(s, ip) for s in servers)), ""), unnamed)):
             if name:
@@ -552,6 +556,9 @@ def scan(haltdog_port: int = 8787, skip: dict[str, str] | None = None) -> dict[s
         result["devices"].append({"ip": ip, "mac": here[ip], "ssh": ip in with_ssh, "key": keys.get(ip, ""),
                                   "host": (netbios.get(ip) or facts.get(ip, {}).get("host") or "").lower(),
                                   **classify(looks[ip], facts.get(ip, {}), netbios.get(ip, ""))})
+    for d in result["devices"]:  # its DNS port may be shut for a moment, or for good: it is the router all the same
+        if d["ip"] == router and d["kind"] == "computer":
+            d.update(kind="other", what=d["what"] or "Router")
     result["devices"] = one_each(result["devices"])
     result["devices"] += [{"ip": ip, "mac": here[ip], "skipped": True} for ip in sorted(skipped)]
     return result

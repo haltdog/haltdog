@@ -404,7 +404,7 @@ def test_a_mac_that_only_reaches_its_file_server_is_kept_from_the_network(monkey
     monkeypatch.setattr(network.sys, "platform", "darwin")
     for name, value in {"lan_addresses": lambda: ["192.168.0.33"], "wake": lambda hosts: True, "neighbours": lambda routes=False: {},
                         "bonjour": lambda own, hosts: {}, "netbios_names": lambda hosts: {}, "host_keys": lambda hosts: {},
-                        "name_servers": lambda nets: ["192.168.0.1"], "router_name": lambda router, ip: "",
+                        "gateway": lambda: "192.168.0.1", "router_name": lambda router, ip: "",
                         "look": lambda ip, port, pool: _seen([445, 5000], nas="Synology")}.items():
         monkeypatch.setattr(network, name, value)
     monkeypatch.setattr(network.time, "sleep", lambda s: None)
@@ -413,3 +413,15 @@ def test_a_mac_that_only_reaches_its_file_server_is_kept_from_the_network(monkey
     assert got["blocked"] and [d["ip"] for d in got["devices"]] == ["192.168.0.171"]
     monkeypatch.setattr(network, "knock", lambda hosts: {"192.168.0.171", "192.168.0.1"})
     assert not network.scan()["blocked"]
+
+
+def test_the_router_is_no_work_computer_when_its_dns_port_is_shut(monkeypatch):
+    """Seen 2026-12-29: the router was a "work computer" in one look and none in the look before."""
+    for name, value in {"lan_addresses": lambda: ["192.168.0.33"], "wake": lambda hosts: True, "host_keys": lambda hosts: {},
+                        "neighbours": lambda routes=False: {"192.168.0.1": "aa:00:00:00:00:09", "192.168.0.50": "aa:00:00:00:00:01"},
+                        "bonjour": lambda own, hosts: {}, "netbios_names": lambda hosts: {}, "router_name": lambda router, ip: "NH8091",
+                        "gateway": lambda: "192.168.0.1", "look": lambda ip, port, pool: _seen([22])}.items():
+        monkeypatch.setattr(network, name, value)
+    monkeypatch.setattr(network.time, "sleep", lambda s: None)
+    got = {d["ip"]: (d["kind"], d["what"]) for d in network.scan()["devices"]}
+    assert got == {"192.168.0.1": ("other", "Router"), "192.168.0.50": ("computer", "")}
