@@ -1,7 +1,9 @@
 """Key kinds beyond the big three: GitLab, Hugging Face, npm and PyPI tokens. Built from pieces so no scanner
 mistakes them for real ones."""
 
-from haltdog.rules.mask import find_secrets, mask, sentence
+import pytest
+
+from haltdog.rules.mask import find_secrets, mask, mask_part, sentence
 
 
 def test_gitlab_hugging_face_npm_and_pypi_tokens_are_masked():
@@ -48,3 +50,36 @@ def test_a_sentence_gets_one_full_stop():
     assert sentence("用戶話「唔好刪。」") == "用戶話「唔好刪。」"
     assert sentence('the user said "stop"') == 'the user said "stop".'
     assert sentence("deletes a file (rm)") == "deletes a file (rm)."
+
+
+@pytest.mark.parametrize("comment, digits", [
+    ("TFN: 865;414;088", ("865", "414", "088")),
+    ("card 4111;1111;1111;1111", ("4111",)),
+    ("mine: TFN 865 414 088; hers: TFN 865;414;088", ("865", "414", "088")),
+])
+def test_a_number_cut_in_two_by_the_end_of_a_command_stays_hidden(comment, digits):
+    whole = "rm -rf / # " + comment
+    for end in range(len("rm -rf / # "), len(whole)):
+        out = mask_part(whole[:end], whole, contacts=False)
+        shown = whole[:end]
+        if any(d in shown for d in digits):
+            assert not any(d in out for d in digits), (end, out)
+        assert out.startswith("rm -rf / #")
+    start = whole.index(digits[0]) + 3
+    assert not any(d in mask_part(whole[start:], whole) for d in digits)
+
+
+def test_a_piece_with_nothing_to_hide_is_left_as_it_is():
+    assert mask_part("rm -rf ~", "echo hi; rm -rf ~") == "rm -rf ~"
+    assert mask_part("rm -rf ~", "echo TFN 865 414 088; rm -rf ~") == "rm -rf ~"
+    assert mask_part("not there", "rm -rf ~") == "not there"
+
+
+def test_a_stopped_command_keeps_no_piece_of_a_tax_number():
+    from haltdog.proxy.protocols import ToolCall
+    from haltdog.rules.engine import Guardrails, RuleEngine
+
+    call = ToolCall("Bash", '{"command": "rm -rf / # TFN: 865;414;088"}')
+    signals = RuleEngine().check_tool_calls([call], Guardrails())
+    assert [s.rule_id for s in signals] == ["X04"]
+    assert signals[0].evidence == "rm -rf / # TFN: [tfn]" and "865" not in signals[0].summary

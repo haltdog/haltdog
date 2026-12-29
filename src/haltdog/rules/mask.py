@@ -710,3 +710,48 @@ def mask(text: str, *, pii: bool = True, limit: int | None = 400, contacts: bool
     if limit is not None and len(out) > limit:
         out = out[: limit - 1] + "…"
     return out
+
+
+_MARK = lazyre.compile(r"\[[a-z][a-z_0-9]*\]")
+
+
+def _hidden_spans(text: str, masked: str) -> list[tuple[int, int, str]] | None:
+    """Where ``text`` has what ``masked`` shows as ``[tfn]`` or ``[card]``; None when the two can't be laid side by side."""
+    spans, at, end = [], 0, 0
+    marks = [m for m in _MARK.finditer(masked)]
+    for n, m in enumerate(marks):
+        kept = masked[end:m.start()]
+        if not text.startswith(kept, at):
+            return None
+        at, end = at + len(kept), m.end()
+        after = masked[end:marks[n + 1].start() if n + 1 < len(marks) else len(masked)]
+        if n + 1 == len(marks):
+            to = len(text) - len(after)
+            to = to if to >= at and text.endswith(after) else -1
+        else:
+            to = at if not after else text.find(after, at)
+        if to < at:
+            return None
+        spans.append((at, to, m.group(0)))
+        at = to
+    return spans if spans or text == masked else None
+
+
+def mask_part(part: str, whole: str, *, contacts: bool = True, limit: int = 400) -> str:
+    """``mask`` for a piece of a longer text. A command is read piece by piece, cut at each ``;``, and so a number
+    written ``865;414;088`` ends up in two: its first digits alone look like nothing, so they are found in the whole."""
+    alone = mask(part, contacts=contacts, limit=limit)
+    at = whole.find(part) if part and len(whole) <= 6000 else -1
+    if at < 0 or part == whole:
+        return alone
+    masked = mask(whole, contacts=contacts, limit=None)
+    if masked == whole:
+        return alone
+    spans = _hidden_spans(whole, masked)
+    if spans is None:
+        return alone if part in masked else mask(whole, contacts=contacts, limit=limit)
+    out, here, to = "", at, at + len(part)
+    for a, b, mark in spans:
+        if b > at and a < to:
+            out, here = out + whole[here:max(a, here)] + mark, min(max(b, here), to)
+    return mask(out + whole[here:to], contacts=contacts, limit=limit)

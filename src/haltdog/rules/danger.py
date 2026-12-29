@@ -15,13 +15,13 @@ import json
 import posixpath
 import re
 import shlex
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from . import lazyre
 from . import code as code_run
-from . import connectors, deletes, edits, homedirs, lasting, overreach, private, roundabout, saysonly, structured, tasks, traps, wrappers
+from . import connectors, deletes, edits, homedirs, lasting, overreach, ownhome, private, roundabout, saysonly, structured, tasks, traps, wrappers
 from .fingerprints import command_of, parse_args
 from .mask import SECRET_PATTERNS, plain, unescaped
 
@@ -2510,6 +2510,20 @@ def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = 
                     private_ok: list[str] | set[str] | None = None) -> list[Finding]:
     """``private_ok``: the private folders agents may read (Settings), ``*`` for all of them. What a call does with a
     key (sends it away, deletes it) is told before the fact that it reads one (X11)."""
+    found = _check_as_written(name, args, allowed_domains, private_ok)
+    again = ownhome.reread(args)
+    if again is None:
+        return found
+    args, usual, place = again  # a home folder that is not in /home, /Users or C:\\Users
+    known = {(f.rule_id, f.category) for f in found}
+    for f in _check_as_written(name, args, allowed_domains, private_ok):
+        if (f.rule_id, f.category) in known or (f.rule_id == "X04" and ownhome.one_part(place)):
+            continue
+        found.append(replace(f, summary=f.summary.replace(usual, place), evidence=f.evidence.replace(usual, place)))
+    return sorted(found, key=lambda f: f.rule_id == "X11")
+
+
+def _check_as_written(name: str, args: Any, allowed_domains: set[str] | None, private_ok: list[str] | set[str] | None) -> list[Finding]:
     args = _unwrapped(args)
     if _longest(args) > _LONG:
         return _check_long(name, args, allowed_domains, private_ok)

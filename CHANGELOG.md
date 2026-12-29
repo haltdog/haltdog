@@ -55,6 +55,10 @@
 - With `personal_id_action: replace`, a healthcare identifier in the answer is put back like the other numbers; the agent
   got `[IHI_1]`.
 - The record of a stopped command, and its export, hide personal numbers written in the command. Only credentials were hidden.
+  A number written with `;` between its digits is hidden there too, though the command is read one piece at a time.
+- **A home folder in an unusual place is known** (`/var/home/you` on Fedora Silverblue, `/data/you`, a build server's
+  `/var/lib/jenkins`, a Windows profile on another drive). Its keys, sign-ins and personal files were found as `~/.ssh/id_rsa` but not
+  written out in full, and deleting the whole folder was not stopped. Haltdog knows the home folder of the account it runs under.
 - With X09 on, a body Haltdog cannot read (a form, UTF-16 inside one, base64) is refused also when the check itself fails; it
   was sent on. A key written in UTF-16 inside a form is found with the default settings.
 - **Connecting another computer needs no long command any more.** Press **Connect**, open the short address it shows

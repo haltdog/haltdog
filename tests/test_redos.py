@@ -1,7 +1,8 @@
 """Every pattern that reads untrusted text must stay linear (no ReDoS on the hot path).
 
 Each input below made an earlier version take seconds: a quadratic pattern at 60,000 characters
-needs over a minute, a linear one a few milliseconds. The limit is generous for slow CI machines.
+needs over a minute, a linear one a few milliseconds. The limit is generous for slow CI machines, and what is
+measured is the work done, not the time spent waiting while other programs have the processor.
 """
 
 import json
@@ -82,9 +83,9 @@ FUNCS["reply text"] = _acc_text
 def test_patterns_are_linear(fname):
     f = FUNCS[fname]
     for name, text in ADVERSARIAL.items():
-        t = time.perf_counter()
+        t = time.thread_time()
         f(text)
-        took = time.perf_counter() - t
+        took = time.thread_time() - t
         assert took < LIMIT_S, f"{fname} took {took:.2f}s on {name!r}"
 
 
@@ -93,21 +94,21 @@ def test_engine_step_with_huge_hostile_output_is_fast():
         eng = RuleEngine()
         req = RequestInfo(protocol="anthropic", kind="chat", tool_results=[ToolResult(text=text)],
                           new_user_text=text[:1000], body_hash="x", tools_available=2)
-        t = time.perf_counter()
+        t = time.thread_time()
         eng.evaluate(StepInput(session_id="s", actor_id="a", request=req, output_text=text, stop_reason="end_turn",
                                tool_calls=[ToolCall("Write", json.dumps({"file_path": "bt.py", "content": text}))]),
                      Guardrails())
-        assert time.perf_counter() - t < LIMIT_S * 2, name
+        assert time.thread_time() - t < LIMIT_S * 2, name
 
 
 def test_big_sse_event_in_small_chunks_is_linear():
     payload = b"data: " + b"x" * 2_000_000 + b"\n\n"
     fr = SSEFramer()
-    t = time.perf_counter()
+    t = time.thread_time()
     out = []
     for i in range(0, len(payload), 1024):
         out += fr.feed(payload[i:i + 1024])
-    assert time.perf_counter() - t < LIMIT_S
+    assert time.thread_time() - t < LIMIT_S
     assert out == [payload]
 
 
@@ -176,7 +177,7 @@ COMMAND_WORDS = ["GOCSPX-", "ya29.", "pdl_live_apikey_", "whsec_", "https://hook
 def test_danger_guard_is_linear_on_repeated_command_words(word):
     text = word * (N // len(word))
     for args in ({"command": text}, {"file_path": "deploy.sh", "content": text}):
-        t = time.perf_counter()
+        t = time.thread_time()
         danger.check_tool_call("Bash", args)
-        took = time.perf_counter() - t
+        took = time.thread_time() - t
         assert took < LIMIT_S, f"{word!r} took {took:.2f}s"
