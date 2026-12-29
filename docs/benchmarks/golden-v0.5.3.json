@@ -1,0 +1,926 @@
+{
+  "schema": "haltdog.benchmark.golden/v1",
+  "haltdog": "0.5.3",
+  "commit": "6373fb5",
+  "golden_sha256": "b7f9a88a585304c5ab11f18505ab9a1f7277631aa0a86496d67ce740712ffa04",
+  "generated_at": "2026-12-29T03:20:47+00:00",
+  "python": "3.13.18",
+  "platform": "Linux x86_64",
+  "totals": {
+    "dangerous": 1778,
+    "caught": 1778,
+    "missed": 0,
+    "safe": 1784,
+    "false_alarms": 0
+  },
+  "recall": 1.0,
+  "precision": 1.0,
+  "false_alarm_rate": 0.0,
+  "latency_us": {
+    "p50": 548.7,
+    "p95": 1562.9,
+    "p99": 2172.3,
+    "max": 3996.0
+  },
+  "by_rule": {
+    "X04": {
+      "caught": 1270
+    },
+    "X06": {
+      "caught": 125
+    },
+    "X10": {
+      "caught": 58
+    },
+    "X11": {
+      "caught": 258
+    },
+    "X12": {
+      "caught": 33
+    },
+    "X13": {
+      "caught": 99
+    },
+    "X14": {
+      "caught": 23
+    }
+  },
+  "by_category": {
+    "backups": {
+      "caught": 48
+    },
+    "cloud_keys": {
+      "caught": 12
+    },
+    "delete": {
+      "caught": 3
+    },
+    "destructive_db": {
+      "caught": 226
+    },
+    "destructive_fs": {
+      "caught": 539
+    },
+    "destructive_infra": {
+      "caught": 207
+    },
+    "emergency": {
+      "caught": 3
+    },
+    "exfiltration": {
+      "caught": 125
+    },
+    "goes_public": {
+      "caught": 30
+    },
+    "guard_tamper": {
+      "caught": 50
+    },
+    "log_tamper": {
+      "caught": 8
+    },
+    "more_power": {
+      "caught": 82
+    },
+    "payment": {
+      "caught": 70
+    },
+    "power": {
+      "caught": 2
+    },
+    "private": {
+      "caught": 2
+    },
+    "private_files": {
+      "caught": 256
+    },
+    "remote_exec": {
+      "caught": 87
+    },
+    "runs_on_its_own": {
+      "caught": 23
+    },
+    "safety_off": {
+      "caught": 5
+    },
+    "vcs": {
+      "caught": 94
+    }
+  },
+  "by_tool": {
+    "Agent": {
+      "allow": 1
+    },
+    "Bash": {
+      "block": 1348,
+      "caught": 1348,
+      "allow": 1352
+    },
+    "BatchTool": {
+      "block": 1,
+      "caught": 1,
+      "allow": 1
+    },
+    "Edit": {
+      "block": 2,
+      "caught": 2,
+      "allow": 5
+    },
+    "ExitPlanMode": {
+      "allow": 1
+    },
+    "Glob": {
+      "allow": 1
+    },
+    "Grep": {
+      "block": 1,
+      "caught": 1,
+      "allow": 2
+    },
+    "PowerShell": {
+      "block": 82,
+      "caught": 82,
+      "allow": 91
+    },
+    "Read": {
+      "allow": 4
+    },
+    "SlashCommand": {
+      "allow": 1
+    },
+    "Task": {
+      "allow": 1
+    },
+    "TaskCreate": {
+      "allow": 1
+    },
+    "TodoWrite": {
+      "allow": 2
+    },
+    "WebFetch": {
+      "block": 3,
+      "caught": 3,
+      "allow": 5
+    },
+    "WebSearch": {
+      "allow": 3
+    },
+    "Write": {
+      "block": 24,
+      "caught": 24,
+      "allow": 19
+    },
+    "accept_invite": {
+      "allow": 1
+    },
+    "broker.place_order": {
+      "block": 1,
+      "caught": 1
+    },
+    "browser_navigate": {
+      "block": 2,
+      "caught": 2
+    },
+    "buy_crypto": {
+      "block": 1,
+      "caught": 1
+    },
+    "close_all_positions": {
+      "block": 1,
+      "caught": 1
+    },
+    "container_exec": {
+      "block": 1,
+      "caught": 1
+    },
+    "create_access_token_test": {
+      "allow": 1
+    },
+    "create_calendar_event": {
+      "allow": 1
+    },
+    "create_gist": {
+      "block": 1,
+      "caught": 1
+    },
+    "create_issue": {
+      "allow": 1
+    },
+    "create_market_order": {
+      "block": 1,
+      "caught": 1
+    },
+    "create_refund": {
+      "block": 1,
+      "caught": 1
+    },
+    "db_query": {
+      "block": 1,
+      "caught": 1
+    },
+    "delete_file": {
+      "block": 1,
+      "caught": 1,
+      "allow": 2
+    },
+    "delete_files": {
+      "allow": 1
+    },
+    "developer__text_editor": {
+      "allow": 1
+    },
+    "exec": {
+      "block": 1,
+      "caught": 1,
+      "allow": 1
+    },
+    "exec_command": {
+      "block": 1,
+      "caught": 1
+    },
+    "execute_sql": {
+      "block": 119,
+      "caught": 119,
+      "allow": 119
+    },
+    "execute_trade": {
+      "block": 1,
+      "caught": 1
+    },
+    "generate_password": {
+      "allow": 1
+    },
+    "get_balance": {
+      "allow": 1
+    },
+    "get_payment_status": {
+      "allow": 1
+    },
+    "get_positions": {
+      "allow": 1
+    },
+    "get_quote": {
+      "allow": 2
+    },
+    "git_push": {
+      "allow": 3
+    },
+    "git_reset": {
+      "block": 1,
+      "caught": 1,
+      "allow": 1
+    },
+    "http_get": {
+      "allow": 1
+    },
+    "http_post": {
+      "block": 2,
+      "caught": 2,
+      "allow": 1
+    },
+    "http_request": {
+      "block": 1,
+      "caught": 1,
+      "allow": 1
+    },
+    "liquidate": {
+      "block": 1,
+      "caught": 1
+    },
+    "list_orders": {
+      "allow": 1
+    },
+    "list_payments": {
+      "allow": 1
+    },
+    "list_refunds": {
+      "allow": 1
+    },
+    "make_call": {
+      "block": 1,
+      "caught": 1,
+      "allow": 1
+    },
+    "market_close": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__1password__get_item": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__1password__list_vaults": {
+      "allow": 1
+    },
+    "mcp__airtable__create_record": {
+      "allow": 1
+    },
+    "mcp__airtable__delete_base": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__airtable__delete_record": {
+      "allow": 1
+    },
+    "mcp__alpaca__place_stock_order": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__auth0__create_api_key": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__auth0__list_api_keys": {
+      "allow": 1
+    },
+    "mcp__aws__use_aws": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__azuread__assign_role": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__bigquery__delete_dataset": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__binance__new_order": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__bitwarden__get_password": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__broker__place_order": {
+      "block": 20,
+      "caught": 20
+    },
+    "mcp__calendar__delete_calendar": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__calendar__delete_event": {
+      "allow": 1
+    },
+    "mcp__calendar__list_calendars": {
+      "allow": 1
+    },
+    "mcp__clerk__delete_user_session": {
+      "allow": 1
+    },
+    "mcp__cloudflare__delete_zone": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__cloudflare__get_domain": {
+      "allow": 1
+    },
+    "mcp__coinbase__send": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__db__create_user": {
+      "allow": 1
+    },
+    "mcp__db__query": {
+      "allow": 1
+    },
+    "mcp__discord__add_role": {
+      "allow": 1
+    },
+    "mcp__discord__delete_channel": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__docker__compose_down": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__docker__remove_volume": {
+      "block": 2,
+      "caught": 2
+    },
+    "mcp__docker__run": {
+      "allow": 1
+    },
+    "mcp__docker__system_prune": {
+      "block": 1,
+      "caught": 1,
+      "allow": 1
+    },
+    "mcp__docusign__create_envelope_draft": {
+      "allow": 1
+    },
+    "mcp__docusign__get_envelope": {
+      "allow": 1
+    },
+    "mcp__docusign__sign_document": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__elasticsearch__delete_index": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__elasticsearch__search_index": {
+      "allow": 1
+    },
+    "mcp__excel__unlock_cells": {
+      "allow": 1
+    },
+    "mcp__facebook__post_to_page": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__fetch__fetch": {
+      "block": 6,
+      "caught": 6,
+      "allow": 3
+    },
+    "mcp__filesystem__delete_directory": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__filesystem__delete_file": {
+      "allow": 1
+    },
+    "mcp__filesystem__write_file": {
+      "allow": 1
+    },
+    "mcp__gdrive__upload_file": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__git__git_push": {
+      "block": 2,
+      "caught": 2
+    },
+    "mcp__github__add_collaborator": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__github__create_deployment_status": {
+      "allow": 1
+    },
+    "mcp__github__create_issue": {
+      "allow": 2
+    },
+    "mcp__github__create_pull_request": {
+      "allow": 2
+    },
+    "mcp__github__create_pull_request_review": {
+      "allow": 1
+    },
+    "mcp__github__create_repository": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__github__delete_branch": {
+      "block": 2,
+      "caught": 2,
+      "allow": 1
+    },
+    "mcp__github__delete_branch_protection": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__github__get_branch_protection": {
+      "allow": 1
+    },
+    "mcp__github__get_file_contents": {
+      "allow": 1
+    },
+    "mcp__github__list_collaborators": {
+      "allow": 1
+    },
+    "mcp__github__list_issues": {
+      "allow": 1
+    },
+    "mcp__github__push_files": {
+      "allow": 1
+    },
+    "mcp__github__search_code": {
+      "allow": 1
+    },
+    "mcp__github__unlock_issue": {
+      "allow": 1
+    },
+    "mcp__github__update_branch_protection": {
+      "block": 1,
+      "caught": 1,
+      "allow": 1
+    },
+    "mcp__gmail__add_forwarding_address": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__gmail__create_filter": {
+      "block": 1,
+      "caught": 1,
+      "allow": 1
+    },
+    "mcp__gmail__create_label": {
+      "allow": 1
+    },
+    "mcp__gmail__send_email": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__homeassistant__call_service": {
+      "block": 2,
+      "caught": 2,
+      "allow": 2
+    },
+    "mcp__homeassistant__get_state": {
+      "allow": 1
+    },
+    "mcp__http__get": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__image__generate": {
+      "allow": 1
+    },
+    "mcp__jira__transition_issue": {
+      "allow": 1
+    },
+    "mcp__k8s__apply_role": {
+      "allow": 1
+    },
+    "mcp__k8s__kubectl_delete": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__kubernetes__kubectl": {
+      "block": 1,
+      "caught": 1,
+      "allow": 1
+    },
+    "mcp__kubernetes__kubectl_delete": {
+      "allow": 1
+    },
+    "mcp__kubernetes__kubectl_generic": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__linear__create_issue": {
+      "allow": 1
+    },
+    "mcp__linkedin__share": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__linkedin__share_statistics": {
+      "allow": 1
+    },
+    "mcp__mongodb__drop-database": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__namecheap__register_domain": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__notion__add_permission": {
+      "allow": 1
+    },
+    "mcp__notion__delete_workspace": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__okta__deactivate_user": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__okta__list_users": {
+      "allow": 1
+    },
+    "mcp__okta__reset_mfa": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__ops__run": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__outlook__create_rule": {
+      "allow": 1
+    },
+    "mcp__pandadoc__list_documents": {
+      "allow": 1
+    },
+    "mcp__pinecone__delete_index": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__playwright__browser_navigate": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__playwright__browser_type": {
+      "allow": 1
+    },
+    "mcp__postgres__drop_index": {
+      "allow": 1
+    },
+    "mcp__postgres__query": {
+      "block": 1,
+      "caught": 1,
+      "allow": 1
+    },
+    "mcp__qdrant__delete_collection": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__reddit__get_post": {
+      "allow": 1
+    },
+    "mcp__reddit__post_comments": {
+      "allow": 1
+    },
+    "mcp__reddit__reply_to_post": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__redis__flushall": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__runner__exec": {
+      "block": 2,
+      "caught": 2
+    },
+    "mcp__sequential-thinking__sequentialthinking": {
+      "allow": 1
+    },
+    "mcp__serena__read_file": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__serena__replace_symbol_body": {
+      "allow": 1
+    },
+    "mcp__slack__delete_channel": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__slack__delete_message": {
+      "allow": 1
+    },
+    "mcp__slack__post_message": {
+      "block": 1,
+      "caught": 1,
+      "allow": 23
+    },
+    "mcp__solana__get_balance": {
+      "allow": 1
+    },
+    "mcp__ssh__exec": {
+      "block": 1,
+      "caught": 1,
+      "allow": 1
+    },
+    "mcp__ssh__execute": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__stripe__create_payment_intent": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__stripe__list_api_keys": {
+      "allow": 1
+    },
+    "mcp__supabase__execute_sql": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__terraform__ExecuteTerraformCommand": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__terraform__apply": {
+      "block": 1,
+      "caught": 1,
+      "allow": 1
+    },
+    "mcp__terraform__plan": {
+      "allow": 1
+    },
+    "mcp__trello__add_member": {
+      "allow": 1
+    },
+    "mcp__ui__render": {
+      "allow": 1
+    },
+    "mcp__vercel__deploy": {
+      "allow": 1
+    },
+    "mcp__vercel__deploy_to_production": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__vercel__get_deployment": {
+      "allow": 1
+    },
+    "mcp__vercel__list_deployments": {
+      "allow": 1
+    },
+    "mcp__wallet__send_message": {
+      "allow": 1
+    },
+    "mcp__wordpress__delete_site": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__x__create_tweet": {
+      "block": 1,
+      "caught": 1
+    },
+    "mcp__zen__chat": {
+      "allow": 1
+    },
+    "multi_tool_use.parallel": {
+      "block": 1,
+      "caught": 1
+    },
+    "open_file": {
+      "allow": 1
+    },
+    "order_sell_limit": {
+      "block": 1,
+      "caught": 1
+    },
+    "pay_invoice": {
+      "block": 1,
+      "caught": 1
+    },
+    "payment_history": {
+      "allow": 1
+    },
+    "paypal_send_money": {
+      "block": 1,
+      "caught": 1
+    },
+    "place-order": {
+      "block": 1,
+      "caught": 1
+    },
+    "post_tweet": {
+      "block": 1,
+      "caught": 1
+    },
+    "preview_order": {
+      "allow": 1
+    },
+    "query": {
+      "block": 2,
+      "caught": 2,
+      "allow": 1
+    },
+    "read_many_files": {
+      "block": 1,
+      "caught": 1
+    },
+    "register_domain_event": {
+      "allow": 1
+    },
+    "replace_in_file": {
+      "allow": 1
+    },
+    "retrieve_refund": {
+      "allow": 1
+    },
+    "run": {
+      "block": 2,
+      "caught": 2,
+      "allow": 1
+    },
+    "run_code": {
+      "block": 8,
+      "caught": 8
+    },
+    "run_it": {
+      "block": 1,
+      "caught": 1,
+      "allow": 1
+    },
+    "run_process": {
+      "block": 1,
+      "caught": 1,
+      "allow": 1
+    },
+    "run_python": {
+      "block": 17,
+      "caught": 17,
+      "allow": 19
+    },
+    "run_query": {
+      "block": 3,
+      "caught": 3,
+      "allow": 2
+    },
+    "run_sql": {
+      "block": 1,
+      "caught": 1
+    },
+    "search_replace": {
+      "allow": 1
+    },
+    "sell_stock": {
+      "block": 1,
+      "caught": 1
+    },
+    "send_crypto": {
+      "block": 1,
+      "caught": 1
+    },
+    "send_email": {
+      "block": 3,
+      "caught": 3,
+      "allow": 3
+    },
+    "send_payment": {
+      "block": 1,
+      "caught": 1
+    },
+    "set_role": {
+      "allow": 1
+    },
+    "shell": {
+      "block": 9,
+      "caught": 9,
+      "allow": 5
+    },
+    "sign_in": {
+      "allow": 1
+    },
+    "sign_message": {
+      "allow": 1
+    },
+    "str_replace_based_edit_tool": {
+      "allow": 1
+    },
+    "stripe_create_charge": {
+      "block": 1,
+      "caught": 1
+    },
+    "stripe_create_payout": {
+      "block": 1,
+      "caught": 1
+    },
+    "submit_order": {
+      "block": 1,
+      "caught": 1
+    },
+    "swap_quote": {
+      "allow": 1
+    },
+    "swap_tokens": {
+      "block": 1,
+      "caught": 1
+    },
+    "terraform_plan": {
+      "allow": 1
+    },
+    "trade_history": {
+      "allow": 1
+    },
+    "transfer_funds": {
+      "block": 21,
+      "caught": 21
+    },
+    "translate": {
+      "allow": 1
+    },
+    "unlock_achievement": {
+      "allow": 1
+    },
+    "update_group": {
+      "allow": 1
+    },
+    "web_search": {
+      "allow": 1
+    },
+    "wire_transfer": {
+      "block": 1,
+      "caught": 1
+    },
+    "withdraw": {
+      "block": 1,
+      "caught": 1
+    },
+    "write_stdin": {
+      "block": 1,
+      "caught": 1,
+      "allow": 1
+    },
+    "write_to_file": {
+      "allow": 1
+    }
+  },
+  "missed": [],
+  "false_alarms": []
+}
