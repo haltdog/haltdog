@@ -31,7 +31,7 @@ async def test_the_whole_way(tmp_path):
             offer = (await client.post("/api/v1/computers/oldmbp/offer")).json()
             assert re.fullmatch(r"http://[\d.]+:\d+/join", offer["url"])
             page = (await there.get("/join", headers={**MAC, "accept-language": "zh-HK"})).text
-            assert "curl -fsS http://192.168.1.20:8787/join/sh | sh" in page and "Terminal" in page and "按這裡複製" in page
+            assert "curl -fsS http://192.168.0.33:8787/join/sh | sh" in page and "Terminal" in page and "按這裡複製" in page
             assert offer["code"] not in page
             script = (await there.get("/join/sh")).text
             assert offer["code"] in script and "http://192.168.0.33:8787" in script and "astral.sh/uv" in script
