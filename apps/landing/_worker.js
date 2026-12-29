@@ -183,7 +183,8 @@ async function resendKey(request, env, newestKey = async (key) => key) {
     hashes = JSON.parse((await kv.get(`lic-mail:${txn}`)) || "[]");
   } catch { /* none */ }
   const key = await kv.get(`lic:${txn}`);
-  if (key && hashes.includes(await mailHash(email))) await sendKeyMail(env, email, await newestKey(key), txn);
+  const newest = key && hashes.includes(await mailHash(email)) ? await newestKey(key) : ""; // "" after a refund
+  if (newest) await sendKeyMail(env, email, newest, txn);
   return mailReply({ ok: true, message: SAME_ANSWER });
 }
 
@@ -199,6 +200,8 @@ async function resendKey(request, env, newestKey = async (key) => key) {
  *                                  webhook lands.
  *   POST /api/pro/download  {key}  the Pro wheel, for `haltdog` (Plan page > Add license key) to install
  *   POST /api/pro/renew     {key}  the newest key of the same subscription, after Paddle renews it
+ *   After a full refund (endLicense) the first two say no and renew has nothing newer to give. Haltdog Pro checks keys
+ *   offline, so a copy already installed runs until its key's own end date.
  *   POST /api/pro/resend    {txn, email}  the order's key again, by email only (key-mail.js)
  *
  * Settings (Cloudflare Pages > Settings > Variables and Secrets):
@@ -207,7 +210,8 @@ async function resendKey(request, env, newestKey = async (key) => key) {
  *   PRO_PUBLIC_KEYS   text    optional JSON {"k0": "<base64 raw public key>"} of older keys still accepted
  *   PRO_PRICE_IDS     text    optional comma-separated Pro price ids (default: every price of the order)
  *   FOUNDER_PRICE_IDS text    founder price ids (already set for the seat counter)
- * Binding: HALTDOG_KV (keys "lic:<txn>", "lic-sub:<subscription>", "lic-subof:<license id>", "pro-wheel-name",
+ * Binding: HALTDOG_KV (keys "lic:<txn>", "lic-sub:<subscription>", "lic-subof:<license id>", "lic-off:<license id>"
+ *          (when it was refunded), "pro-wheel-name",
  *          and "pro-wheel", the wheel as base64)
  */
 
@@ -348,6 +352,24 @@ async function issueLicense(evt, env, nowSec = Math.floor(Date.now() / 1000)) {
   return key;
 }
 
+/** After a full refund: every key of this order's license made up to then stops working here. A month paid later gets a
+ * newer key, which works again. Returns the license id, or "" when the order has no key. */
+async function endLicense(txn, env, atSec = Math.floor(Date.now() / 1000)) {
+  const kv = env.HALTDOG_KV;
+  const key = kv ? await kv.get(`lic:${txn}`) : null;
+  const id = key ? (await verifyLicense(key, env, 0)).payload?.id : "";
+  if (!id) return "";
+  await kv.put(`lic-off:${id}`, String(atSec), { expirationTtl: KEPT_S });
+  return id;
+}
+
+const REFUNDED = "This order was refunded, so its license key has ended.";
+
+async function isRefunded(payload, env) {
+  const off = env.HALTDOG_KV ? await env.HALTDOG_KV.get(`lic-off:${payload.id}`) : null;
+  return Boolean(off) && Number(payload.iat || 0) <= Number(off);
+}
+
 function reply(data, status = 200) {
   return new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
 }
@@ -375,6 +397,8 @@ async function keyForOrder(request, env) {
   }
   // an order bought without the website's checkout (no nonce) is shown to its order id alone, for two days
   if (page.nonce && page.nonce !== nonce) return reply({ error: "Open this page in the browser you paid in." }, 403);
+  const shown = await verifyLicense(page.key, env, 0);
+  if (shown.payload && (await isRefunded(shown.payload, env))) return reply({ error: REFUNDED, refunded: true }, 403);
   return reply({ key: page.key });
 }
 
@@ -382,6 +406,7 @@ async function download(request, env) {
   const { key } = await body(request);
   const checked = await verifyLicense(key, env);
   if (checked.error) return reply({ error: checked.error }, 403);
+  if (await isRefunded(checked.payload, env)) return reply({ error: REFUNDED, refunded: true }, 403);
   const kv = env.HALTDOG_KV;
   const name = kv ? await kv.get("pro-wheel-name") : null;
   const data = name && WHEEL.test(name) ? await kv.get("pro-wheel") : null;
@@ -421,6 +446,8 @@ async function renew(request, env) {
   const kv = env.HALTDOG_KV;
   const sub = kv ? await kv.get(`lic-subof:${checked.payload.id}`) : null;
   const newest = sub ? await kv.get(`lic-sub:${sub}`) : null;
+  const next = newest ? (await verifyLicense(newest, env, 0)).payload : null;
+  if (await isRefunded(next || checked.payload, env)) return reply({ error: REFUNDED, refunded: true }, 403);
   return newest && newest !== String(key).replace(/\s+/g, "") ? reply({ key: newest }) : reply({ same: true });
 }
 
@@ -429,7 +456,9 @@ async function newestOf(key, env) {
   const checked = await verifyLicense(key, env, 0);
   const kv = env.HALTDOG_KV;
   const sub = !checked.error && kv ? await kv.get(`lic-subof:${checked.payload.id}`) : null;
-  return (sub && (await kv.get(`lic-sub:${sub}`))) || key;
+  const newest = (sub && (await kv.get(`lic-sub:${sub}`))) || key;
+  const { payload } = await verifyLicense(newest, env, 0);
+  return payload && (await isRefunded(payload, env)) ? "" : newest;
 }
 
 /** POST /api/pro/<what> */
@@ -602,8 +631,10 @@ async function paddleWebhookPost({ request, env }) {
  *   STRIPE_WEBHOOK_SECRET  secret  Stripe > Webhooks > (destination) > Signing secret
  *   STRIPE_PRICES          text    optional JSON {"founderMonthly": "price_…", …}, for a Stripe sandbox
  *   FOUNDER_SEATS_TOTAL    text    optional, default 50
- * Webhook events: checkout.session.completed, checkout.session.async_payment_succeeded, invoice.paid.
+ * Webhook events: checkout.session.completed, checkout.session.async_payment_succeeded, invoice.paid, charge.refunded.
+ * KV: "stripe-cus:<customer>" the customer's latest paid order, {order, first}, so a refund finds its key and seat.
  */
+
 
 
 
@@ -635,6 +666,23 @@ function stripeEnv(env) {
   return { ...env, FOUNDER_PRICE_IDS: ids(true), PRO_PRICE_IDS: ids(false) };
 }
 
+// One visitor may open this many checkouts a minute. Counted in this worker's memory, not in KV: a flood must not use
+// up the KV writes that paid orders need. Each Cloudflare location counts for itself, so this only slows a flood.
+const CHECKOUTS_PER_MINUTE = 8;
+const recentCheckouts = new Map();
+
+function tooManyCheckouts(ip, now = Date.now()) {
+  if (!ip) return false;
+  // an IPv6 visitor holds a whole /64
+  const who = ip.includes(":") ? ip.split("::")[0].split(":").slice(0, 4).join(":") : ip;
+  if (recentCheckouts.size > 5000) recentCheckouts.clear();
+  const times = (recentCheckouts.get(who) || []).filter((t) => now - t < 60_000);
+  if (times.length >= CHECKOUTS_PER_MINUTE) return true;
+  times.push(now);
+  recentCheckouts.set(who, times);
+  return false;
+}
+
 /** POST /api/checkout */
 async function checkoutPost({ request, env }) {
   if (!env.STRIPE_SECRET_KEY) return json({ error: "Checkout is not open yet." }, 503);
@@ -655,6 +703,9 @@ async function checkoutPost({ request, env }) {
     if (taken >= Number(env.FOUNDER_SEATS_TOTAL || 50)) {
       return json({ error: "The founder seats are all taken.", sold_out: true }, 409);
     }
+  }
+  if (tooManyCheckouts(request.headers.get("cf-connecting-ip"))) {
+    return json({ error: "Too many tries from your network. Wait a minute and try again." }, 429);
   }
   const once = ONE_TIME_PLANS.includes(plan);
   const form = new URLSearchParams({
@@ -763,6 +814,38 @@ function orderFromStripe(evt, env) {
 const takesFounderSeat = (evt, founderIds) =>
   evt.data.origin === "web" && evt.data.items.some((it) => founderIds.includes(it.price.id));
 
+const CUSTOMER_KEPT_S = 400 * 86400;
+
+/** Remembers which order a Stripe customer paid last. Each checkout makes its own customer. */
+async function rememberOrder(order, env) {
+  const { id, customer_id: customer, origin } = order.data;
+  if (!env.HALTDOG_KV || !/^cus_/.test(customer || "")) return;
+  await env.HALTDOG_KV.put(`stripe-cus:${customer}`, JSON.stringify({ order: id, first: origin === "web" }),
+    { expirationTtl: CUSTOMER_KEPT_S });
+}
+
+/** charge.refunded: a full refund ends the order's key, and a refunded first payment gives its founder seat back.
+ *  A part refund changes nothing. Safe to run again when Stripe repeats the event. */
+async function refunded(evt, env) {
+  const kv = env.HALTDOG_KV;
+  const charge = (evt.data && evt.data.object) || {};
+  const customer = idOf(charge.customer);
+  if (!kv || charge.refunded !== true || !customer) return { ok: true, ignored: true, type: evt.type };
+  let paidOrder = null;
+  try {
+    paidOrder = JSON.parse((await kv.get(`stripe-cus:${customer}`)) || "null");
+  } catch { /* unreadable: treated as unknown */ }
+  if (!paidOrder) return { ok: true, ignored: true, type: evt.type };
+  const ended = Boolean(await endLicense(paidOrder.order, env, Number(evt.created) || undefined));
+  let seat = false;
+  if (paidOrder.first && (await kv.get(`founder:${customer}`))) {
+    await kv.delete(`founder:${customer}`);
+    await kv.put("founder_count", String(Math.max(0, Number((await kv.get("founder_count")) || 0) - 1)));
+    seat = true;
+  }
+  return { ok: true, type: evt.type, ended, seat };
+}
+
 /** POST /api/stripe-webhook */
 async function stripeWebhookPost({ request, env }) {
   if (!env.STRIPE_WEBHOOK_SECRET) return json({ error: "webhook secret not configured" }, 500);
@@ -776,8 +859,10 @@ async function stripeWebhookPost({ request, env }) {
   } catch {
     return json({ error: "invalid json" }, 400);
   }
+  if (evt.type === "charge.refunded") return json(await refunded(evt, stripeEnv(env)));
   const order = orderFromStripe(evt, env);
   if (!order) return json({ ok: true, ignored: true, type: evt.type });
+  await rememberOrder(order, env); // first, so a retried event still leaves a refund its way back to the order
   const out = await handleEvent(order, stripeEnv(env), takesFounderSeat);
   return json(out, out.retry ? 500 : 200);
 }

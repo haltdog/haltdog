@@ -179,6 +179,7 @@ export async function resendKey(request, env, newestKey = async (key) => key) {
     hashes = JSON.parse((await kv.get(`lic-mail:${txn}`)) || "[]");
   } catch { /* none */ }
   const key = await kv.get(`lic:${txn}`);
-  if (key && hashes.includes(await mailHash(email))) await sendKeyMail(env, email, await newestKey(key), txn);
+  const newest = key && hashes.includes(await mailHash(email)) ? await newestKey(key) : ""; // "" after a refund
+  if (newest) await sendKeyMail(env, email, newest, txn);
   return mailReply({ ok: true, message: SAME_ANSWER });
 }

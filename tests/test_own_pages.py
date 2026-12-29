@@ -73,7 +73,8 @@ async def test_the_api_page_names_every_address_in_plain_words(tmp_path):
         for path, ops in schema["paths"].items():
             for method, op in ops.items():
                 assert op.get("description"), f"{method} {path} has no docstring"
-        assert "x-haltdog-token" in html and "cdn" not in html.lower()
+        shown = re.sub(r'nonce="[^"]*"', "", html)  # random on every load: it can spell "cdn" by chance
+        assert "x-haltdog-token" in shown and "cdn" not in shown.lower()
 
 
 def test_the_fields_of_a_call_are_listed():
