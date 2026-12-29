@@ -903,7 +903,7 @@
   let netShown = "", netOpen = false, netJumped = false;
   function netCard(f) {
     if (!f) return "";
-    const from = (r) => [r.name || r.machine ? `<span class="mono">${esc(r.ip)}</span>` : "", r.system || r.what ? `<span>${esc(r.system || r.what)}</span>` : "", r.tools.length ? `<span translate="no">${esc(r.tools.join(", "))}</span>` : ""].filter(Boolean).join(" · ");
+    const from = (r) => [r.name || r.machine || r.also.length ? `<span class="mono">${esc([r.ip, ...r.also].join(", "))}</span>` : "", r.system || r.what ? `<span>${esc(r.system || r.what)}</span>` : "", r.tools.length ? `<span translate="no">${esc(r.tools.join(", "))}</span>` : ""].filter(Boolean).join(" · ");
     const name = (r) => `<b translate="no">${esc(r.machine || r.name || r.ip)}</b>`;
     const state = (r) => r.through ? status("green", "Connected") : r.tools.includes(window.HD.brand) ? status("green", "Has its own Haltdog") : status(r.kind === "agents" ? "orange" : "blue", "Not connected");
     const listOf = (tools) => tools.map((t) => t.count > 1 ? `${t.name} × ${t.count}` : t.name).join(" · ");

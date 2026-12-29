@@ -338,3 +338,78 @@ async def test_without_hardware_addresses_a_computer_is_known_by_its_name(tmp_pa
         assert list(f.rows) == ["nitro5"] and f.rows["nitro5"]["mark"] == "work"
         assert not f.merge([{**bare, "ip": "192.168.0.80"}], 3000) and f.rows["nitro5"]["ip"] == "192.168.0.80"
         assert not f.merge([{**bare, "ip": "192.168.0.80", "mac": "aa:00:00:00:00:02"}], 4000) and len(f.rows) == 1
+
+
+# --- one computer with two addresses (the real network, 2026-12-29: an iMac at .53 and .250, only .53 has a name)
+IMAC = _device("192.168.0.53", "", name="studio-server", host="studio-server", system="Linux", ssh=True, key="k1")
+IMAC2 = _device("192.168.0.250", "", host="", system="Linux", ssh=True, key="k1")
+
+
+def test_two_addresses_of_one_computer_are_one():
+    one = network.one_each([IMAC2, IMAC])
+    assert [(d["ip"], d["also"]) for d in one] == [("192.168.0.53", ["192.168.0.250"])]
+    card = {"mac": "80:4a:14:00:00:01"}
+    assert len(network.one_each([{**IMAC, **card}, {**IMAC2, **card}])) == 1
+    two_cards = [{**IMAC, **card}, {**IMAC2, "mac": "80:4a:14:00:00:02"}]
+    assert len(network.one_each(two_cards)) == 2  # may be copies of one virtual machine
+    assert len(network.one_each([two_cards[0], {**two_cards[1], "host": "studio-server"}])) == 1  # cable and Wi-Fi
+    assert len(network.one_each([IMAC, {**IMAC2, "host": "other"}])) == 2
+    assert len(network.one_each([{**IMAC, "key": ""}, {**IMAC2, "key": ""}])) == 2
+
+
+def test_the_host_key_and_the_router():
+    said = "# 10.0.0.1:22 SSH-2.0-OpenSSH_10.2\n10.0.0.1 ssh-ed25519 AAAA\n10.0.0.2 ssh-ed25519 AAAA\n10.0.0.3 ssh-ed25519 BBBB\n"
+    keys = network.parse_host_keys(said)
+    assert keys["10.0.0.1"] == keys["10.0.0.2"] != keys["10.0.0.3"]
+    assert network.parse_gateway("Iface Destination Gateway Flags RefCnt Use Metric Mask\neth0 00000000 0100A8C0 0003 0 0 0 00000000 0 0 0") == "192.168.0.1"
+    assert network.parse_gateway("Internet:\nDestination Gateway Flags Netif\ndefault link#24 UCSIg utun7\ndefault 192.168.0.1 UGScg en12") == "192.168.0.1"
+    assert network.parse_gateway("  0.0.0.0  0.0.0.0  192.168.0.1  192.168.0.33  25") == "192.168.0.1"
+    assert network.parse_gateway("nonsense") == ""
+
+
+@pytest.mark.anyio
+async def test_a_second_address_joins_the_row_it_belongs_to(tmp_path):
+    async with _app(tmp_path) as (app, _):
+        f = app.state.wd.finder
+        assert len(f.merge([{**IMAC, "key": "", "host": "", "name": ""}, {**IMAC2, "key": ""}], 1000)) == 2  # as 0.5.3 saw it
+        f.rows["192.168.0.250"]["mark"] = "work"
+        assert not f.merge(network.one_each([IMAC, IMAC2]), 2000)
+        assert list(f.rows) == ["studio-server"] and f.rows["studio-server"]["also"] == ["192.168.0.250"]
+        assert f.rows["studio-server"]["mark"] == "work"
+        assert not f.merge([IMAC2], 3000) and len(f.rows) == 1  # only the nameless one answered
+        assert not f.merge(network.one_each([IMAC, IMAC2]), 4000) and len(f.rows) == 1
+        assert not f.merge([{**IMAC, "key": ""}, {**IMAC2, "key": ""}], 5000) and len(f.rows) == 1  # keys not read this time
+        assert (await app.state.wd.finder.save()) is None and f.view()["work"][0]["name"] == "studio-server"
+        assert len(f.merge([IMAC, {**IMAC2, "key": "k2"}], 6000)) == 1 and len(f.rows) == 2  # another computer has it now
+
+
+def test_ssh_goes_to_the_address_it_knows(tmp_path):
+    from haltdog import sshjoin
+    (tmp_path / ".ssh").mkdir()
+    (tmp_path / ".ssh" / "config").write_text("Host imac\n  HostName 192.168.0.250\n")
+    got = sshjoin.names_for("192.168.0.53", "studio-server", tmp_path, lambda c, t: (0, "hostname 192.168.0.250\n"), ["192.168.0.250"])
+    assert got == ["imac", "192.168.0.53", "192.168.0.250", "studio-server.local"]
+
+
+@pytest.mark.parametrize(("says", "name"), [("192-168-0-67", ""), ("ip-192-168-0-67", ""), ("studio-server", "studio-server"),
+                                             ("192-168-0-670", "192-168-0-670")])
+def test_an_address_written_as_a_name_is_none(monkeypatch, says, name):
+    monkeypatch.setattr(network, "_udp", lambda *a: b"")
+    monkeypatch.setattr(network, "dns_records", lambda d: [([], network._PTR, [says, "lan"])])
+    assert network.router_name("192.168.0.1", "192.168.0.67") == name
+
+
+def test_a_mac_that_only_reaches_its_file_server_is_kept_from_the_network(monkeypatch):
+    """Seen 2026-12-29 with 0.5.3 as a login service: the NAS and nothing else, not even the router."""
+    monkeypatch.setattr(network.sys, "platform", "darwin")
+    for name, value in {"lan_addresses": lambda: ["192.168.0.33"], "wake": lambda hosts: True, "neighbours": lambda routes=False: {},
+                        "bonjour": lambda own, hosts: {}, "netbios_names": lambda hosts: {}, "host_keys": lambda hosts: {},
+                        "name_servers": lambda nets: ["192.168.0.1"], "router_name": lambda router, ip: "",
+                        "look": lambda ip, port, pool: _seen([445, 5000], nas="Synology")}.items():
+        monkeypatch.setattr(network, name, value)
+    monkeypatch.setattr(network.time, "sleep", lambda s: None)
+    monkeypatch.setattr(network, "knock", lambda hosts: {"192.168.0.171"})
+    got = network.scan()
+    assert got["blocked"] and [d["ip"] for d in got["devices"]] == ["192.168.0.171"]
+    monkeypatch.setattr(network, "knock", lambda hosts: {"192.168.0.171", "192.168.0.1"})
+    assert not network.scan()["blocked"]

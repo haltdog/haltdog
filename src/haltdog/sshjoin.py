@@ -11,7 +11,7 @@ import logging
 import re
 import shutil
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from . import __version__, brand
@@ -40,13 +40,13 @@ def _run(cmd: list[str], text: str) -> tuple[int, str]:
     return p.returncode, (p.stdout + b"\n" + p.stderr).decode("utf-8", "replace")[-20_000:]
 
 
-def names_for(ip: str, name: str, home: Path, run: Runner = _run) -> list[str]:
+def names_for(ip: str, name: str, home: Path, run: Runner = _run, also: Sequence[str] = ()) -> list[str]:
     """What to call the computer: first the names in the person's own SSH settings that lead to it (they carry the
     user name and key), then its address and its .local name. Not the bare name: a device can call itself what it
-    likes, and that could be the name of a server elsewhere."""
+    likes, and that could be the name of a server elsewhere. ``also``: its other addresses."""
     ssh = shutil.which("ssh") or "ssh"
     local = f"{name}.local" if name and _WORD.fullmatch(name) and "." not in name and "@" not in name else ""
-    same = {ip.lower(), *([local.lower()] if local else [])}
+    same = {ip.lower(), *also, *([local.lower()] if local else [])}
     out: list[str] = []
     try:
         text = (home / ".ssh" / "config").read_text(encoding="utf-8", errors="replace")
@@ -60,7 +60,7 @@ def names_for(ip: str, name: str, home: Path, run: Runner = _run) -> list[str]:
         host = re.search(r"^hostname (\S+)$", said, re.M | re.I)
         if code == 0 and host and host[1].lower() in same:
             out.append(alias)
-    return list(dict.fromkeys([*out, ip, *([local] if local else [])]))
+    return list(dict.fromkeys([*out, ip, *also, *([local] if local else [])]))
 
 
 def script(windows: bool, url: str, code: str) -> str:
@@ -106,13 +106,14 @@ def why(code: int, said: str) -> str:
     return "The set-up there stopped before the end."
 
 
-def connect(ip: str, name: str, windows: bool, url: str, code: str, home: Path, run: Runner = _run) -> tuple[bool, str]:
+def connect(ip: str, name: str, windows: bool, url: str, code: str, home: Path, run: Runner = _run,
+            also: Sequence[str] = ()) -> tuple[bool, str]:
     """(connected, what to tell the person)."""
     ssh = shutil.which("ssh") or "ssh"
     text = script(windows, url, code)
     shell = ["powershell", "-NoProfile", "-NonInteractive", "-Command", "-"] if windows else ["sh", "-s"]
     said = NO_ANSWER
-    for host in names_for(ip, name, home, run):
+    for host in names_for(ip, name, home, run, also):
         got, out = run([ssh, *_OPTIONS, "--", host, *shell], text)
         out = out.replace(code, "…")
         if got == 0 and re.search(rf"joined {re.escape(brand.NAME)}", out):

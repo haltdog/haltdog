@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **A computer with two addresses is one computer** under "Work computers" (cable and Wi-Fi, or two on one card), with both
+  addresses shown. It is told by its SSH host key, which SSH shows to anyone who connects; nobody logs in. **Connect** uses
+  the address your SSH settings know.
+- On a Mac that keeps Haltdog from the local network, the page says so also when one device still answers (a server with a
+  shared folder open); 0.5.3 said that there was no other work computer.
+- Names the router knows are shown also when it answers name questions over UDP only; a name it makes out of the address
+  (`192-168-0-67`) counts as none.
+
 ## 0.5.3 (2026-12-29)
 
 ### Added

@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import errno
+import hashlib
 import ipaddress
 import json
 import logging
@@ -320,8 +321,86 @@ def router_name(router: str, ip: str) -> str:
     name = ".".join(reversed(ip.split("."))) + ".in-addr.arpa"
     for _, kind, value in dns_records(_udp(router, 53, dns_query([(name, _PTR)], recursive=True))):
         if kind == _PTR and value:
-            return value[0]
+            # some routers make a name out of the address (192-168-0-67): that is none, and changes with it
+            return "" if re.search(re.sub(r"\D", "[-_.]?", ip) + r"(?!\d)", value[0]) else value[0]
     return ""
+
+
+def parse_gateway(text: str) -> str:
+    """The router's address in /proc/net/route (Linux) or `netstat -rn` (macOS, Windows), or ""."""
+    for line in text.splitlines():
+        w = line.split()
+        with contextlib.suppress(ValueError, OSError):
+            if len(w) > 7 and w[1] == w[7] == "00000000":
+                return socket.inet_ntoa(struct.pack("<I", int(w[2], 16)))
+            if len(w) > 2 and (w[0] == "default" or w[:2] == ["0.0.0.0", "0.0.0.0"]):  # noqa: S104 - a table's word
+                return str(ipaddress.IPv4Address(w[1] if w[0] == "default" else w[2]))
+    return ""
+
+
+def name_servers(nets: list[ipaddress.IPv4Network]) -> list[str]:
+    """Who on this network may know its devices' names: the router, and the name server this computer uses. Never one
+    outside: these questions stay here."""
+    text = ""
+    with contextlib.suppress(OSError):
+        text = Path("/proc/net/route").read_text(encoding="ascii", errors="replace")
+    if not text:
+        cmd = ["netstat", "-rn"] if os.name == "nt" else ["/usr/sbin/netstat", "-rnf", "inet"]
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            text = subprocess.run(cmd, capture_output=True, timeout=15,
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.decode("utf-8", "replace")
+    found = [parse_gateway(text)]
+    with contextlib.suppress(OSError):
+        found += re.findall(r"(?m)^nameserver\s+(\d+(?:\.\d+){3})\s*$", Path("/etc/resolv.conf").read_text(errors="replace"))
+    out = []
+    for a in dict.fromkeys(found):
+        with contextlib.suppress(ValueError):
+            if any(ipaddress.IPv4Address(a) in n for n in nets):
+                out.append(a)
+    return out
+
+
+def parse_host_keys(text: str) -> dict[str, str]:
+    """address -> a short fingerprint of the SSH host key, from what ssh-keyscan prints."""
+    out = {}
+    for line in text.splitlines():
+        w = line.split()
+        if len(w) >= 3 and not line.startswith("#") and w[1] == "ssh-ed25519":
+            out[w[0]] = hashlib.sha256(w[2].encode()).hexdigest()[:24]
+    return out
+
+
+def host_keys(hosts: list[str]) -> dict[str, str]:
+    """The public key each computer's SSH shows to anyone who connects; nobody logs in."""
+    scan_ = shutil.which("ssh-keyscan")
+    if not scan_ or not hosts:
+        return {}
+    try:
+        p = subprocess.run([scan_, "-T", "3", "-t", "ed25519", *hosts], capture_output=True, timeout=20,
+                           stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    return parse_host_keys(p.stdout.decode("ascii", "replace"))
+
+
+def one_each(devices: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A computer with two addresses (cable and Wi-Fi, or two on one card) once, the others in ``also``. Told by its SSH
+    host key. Copies of one virtual machine share that key too, so two names, or two hardware addresses without one
+    common name, stay two."""
+    out: list[dict[str, Any]] = []
+    for d in sorted(devices, key=lambda d: not d.get("host")):  # with a name first; else in the order they came
+        for a in out:
+            names, cards = {a.get("host"), d.get("host")} - {"", None}, {a.get("mac"), d.get("mac")} - {"", None}
+            if d.get("key") and a.get("key") == d["key"] and len(names) < 2 and (
+                    len(cards) < 2 or a.get("host") and a.get("host") == d.get("host")):
+                a["also"] = [*a.get("also", []), d["ip"]]
+                a["tools"] = list(dict.fromkeys([*a["tools"], *d["tools"]]))
+                a["kind"] = "agents" if "agents" in (a["kind"], d["kind"]) else a["kind"]
+                a.update({k: d[k] for k in ("mac", "name", "system", "model", "what") if d.get(k) and not a.get(k)})
+                break
+        else:
+            out.append(dict(d))
+    return out
 
 
 # ---------------------------------------------------------------- what it is
@@ -449,6 +528,9 @@ def scan(haltdog_port: int = 8787, skip: dict[str, str] | None = None) -> dict[s
         some = neighbours(routes=True)
         there = {*facts, *netbios, *knock([h for h in hosts if h not in facts and h not in netbios])}
         here = {ip: some.get(ip, "") for ip in there}
+        # a Mac without that permission still reaches a server it has a shared folder of, but not its own router
+        result["blocked"] = sys.platform == "darwin" and len(here) < 3 and any(
+            g not in here for g in name_servers(nets)[:1])
     if not here:  # not even the router: this computer isn't let out to its own network
         result["blocked"] = True
         return result
@@ -458,15 +540,19 @@ def scan(haltdog_port: int = 8787, skip: dict[str, str] | None = None) -> dict[s
         facts, netbios = bonjour(on_net, todo), netbios_names(todo)
     with ThreadPoolExecutor(max_workers=64) as ports, ThreadPoolExecutor(max_workers=8) as each:
         looks = dict(zip(todo, each.map(lambda ip: look(ip, haltdog_port, ports), todo)))
-        router = next((ip for ip in todo if _DNS in looks[ip]["ports"]), "")
-        unnamed = [ip for ip in todo if router and not facts.get(ip, {}).get("host") and not netbios.get(ip)]
-        for ip, name in zip(unnamed, each.map(lambda ip: router_name(router, ip), unnamed)):
+        # a router may answer names over UDP only, so an open port is not what tells it
+        servers = list(dict.fromkeys([*name_servers(nets), *(ip for ip in todo if _DNS in looks[ip]["ports"])]))[:3]
+        unnamed = [ip for ip in todo if servers and not facts.get(ip, {}).get("host") and not netbios.get(ip)]
+        for ip, name in zip(unnamed, each.map(lambda ip: next(filter(None, (router_name(s, ip) for s in servers)), ""), unnamed)):
             if name:
                 facts.setdefault(ip, {"services": set()})["host"] = name
+    with_ssh = [ip for ip in todo if _SSH in looks[ip]["ports"]]
+    keys = host_keys(with_ssh)
     for ip in todo:
-        result["devices"].append({"ip": ip, "mac": here[ip], "ssh": _SSH in looks[ip]["ports"],
+        result["devices"].append({"ip": ip, "mac": here[ip], "ssh": ip in with_ssh, "key": keys.get(ip, ""),
                                   "host": (netbios.get(ip) or facts.get(ip, {}).get("host") or "").lower(),
                                   **classify(looks[ip], facts.get(ip, {}), netbios.get(ip, ""))})
+    result["devices"] = one_each(result["devices"])
     result["devices"] += [{"ip": ip, "mac": here[ip], "skipped": True} for ip in sorted(skipped)]
     return result
 
@@ -560,6 +646,9 @@ class Finder:
                     not o.get("name") or not d.get("name") or o["name"].lower() == clean_name(d["name"]).lower())), None)
                 if before:  # the same one, now known by something better
                     self.rows[key] = self.rows.pop(before)
+            if key not in self.rows and d.get("ssh") and not d.get("host"):  # only its second address answered this time
+                key = next((k for k, o in self.rows.items() if d["ip"] in o.get("also", []) and (
+                    not d.get("key") or d["key"] == o.get("ssh_key"))), key)
             r = self.rows.get(key)
             if d.get("skipped"):
                 if r is not None:
@@ -569,12 +658,24 @@ class Finder:
                 r = self.rows[key] = {"first_seen_ms": now, "last_seen_ms": now}
             if r.get("kind") in WORK and not d.get("answered"):
                 continue  # asleep: the address table still lists it, but nothing there answers
+            if d.get("key") or not d.get("ssh"):
+                r["also"] = d.get("also") or []
+            elif d["ip"] in r.get("also", []):  # its key could not be read now: both addresses stay
+                r["also"] = [a for a in dict.fromkeys([r.get("ip"), *r["also"]]) if a and a != d["ip"]]
+            r["ssh_key"] = d.get("key") or r.get("ssh_key") or ""
             r.update(ip=d["ip"], mac=d.get("mac") or "", looked_ms=now, last_seen_ms=now, kind=d["kind"], ssh=bool(d.get("ssh")),
                      system=d.get("system") or r.get("system") or "", model=clean_name(d.get("model") or "")[:60],
                      tools=[clean_name(t)[:40] for t in d.get("tools") or []][:10], what=d.get("what") or "",
                      name=clean_name(d.get("name") or "")[:80] or r.get("name") or "")
             for k, other in list(self.rows.items()):  # the address was another device's before
-                if k != key and other.get("ip") == d["ip"]:
+                if k == key or other.get("ip") not in (d["ip"], *r.get("also", [])):
+                    continue
+                if other["ip"] != d["ip"] and (not other.get("name") or other["name"] == r["name"]):
+                    for f in ("mark", "told", "machine"):  # listed apart until now: this same computer
+                        if other.get(f) and not r.get(f):
+                            r[f] = other[f]
+                    del self.rows[k]
+                else:
                     other["ip"] = ""
         for r in self.rows.values():
             self._bind(r, now)
@@ -596,7 +697,7 @@ class Finder:
     def _bind(self, r: dict[str, Any], now: int) -> None:
         """Which of the office's machines this device is. Told by the address only while it is fresh: a router gives an
         old address to another device, which must not pass for one that goes through Haltdog."""
-        at = [m for m in self.wd.machines.values() if not m.get("local") and r.get("ip") and m.get("ip") == r["ip"]
+        at = [m for m in self.wd.machines.values() if not m.get("local") and r.get("ip") and m.get("ip") in (r["ip"], *r.get("also", []))
               and now - (m.get("last_seen_ms") or 0) < 86_400_000]
         if at:
             r["machine"] = max(at, key=lambda m: m.get("last_seen_ms") or 0)["key"]
@@ -664,7 +765,8 @@ class Finder:
             code, invite = invites.create(name[:80], 1, 1)
             await self.wd.repo.audit("dashboard", "computer_connect", {"computer": name, "address": r["ip"]})
             ok, why = await asyncio.to_thread(self.join_over_ssh, r["ip"], r.get("name") or "", r.get("system") == "Windows",
-                                              f"http://{here}:{port}", code, Path.home())
+                                              f"http://{here}:{port}", code, Path.home(),
+                                              **({"also": r["also"]} if r.get("also") else {}))
         except Exception as e:  # noqa: BLE001 - said on the page
             log.warning("connecting a computer failed: %r", e)
         finally:
@@ -685,7 +787,7 @@ class Finder:
             self._bind(r, now)
             m = self._machine(r)
             row = {"key": key, **{k: r.get(k) or "" for k in ("ip", "name", "kind", "system", "model", "what", "mark")},
-                   "tools": r.get("tools") or [], "last_seen_ms": r.get("last_seen_ms"),
+                   "tools": r.get("tools") or [], "also": r.get("also") or [], "last_seen_ms": r.get("last_seen_ms"),
                    "through": bool(m and m.get("status") != "blocked"
                                    and (m.get("last_seen_ms") or 0) > (m.get("left_ms") or 0)), "machine": m["name"] if m else "",
                    "ssh": bool(r.get("ssh") and r.get("ip")), "said": self.wd.helpers.of(m),
@@ -699,7 +801,7 @@ class Finder:
             places = self.wd.helpers.machines(r)
             if r["at_ms"] and places and not any(id(m) in listed for m in places):
                 work.append({"key": f"helper:{kid}", "ip": r["ip"], "name": r["name"], "kind": "computer", "system": "",
-                             "model": "", "what": "", "mark": "", "tools": [], "last_seen_ms": r["at_ms"],
+                             "model": "", "what": "", "mark": "", "tools": [], "also": [], "last_seen_ms": r["at_ms"],
                              "through": all(m.get("status") != "blocked" for m in places), "machine": places[0]["name"],
                              "ssh": False, "said": self.wd.helpers.public(r), "connecting": None})
         work.sort(key=lambda r: (r["through"], r["kind"] != "agents", r["name"].lower() or "~", r["ip"]))
