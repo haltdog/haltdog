@@ -128,8 +128,9 @@ async def test_a_dangerous_call_in_a_stream_is_stopped(tmp_path, cut):
 async def test_a_dangerous_call_in_a_whole_answer_is_stopped(tmp_path):
     async with running_app(tmp_path, serve(whole(BAD)), mode="enforce") as (_, c):
         r = await c.post(NOVA + "converse", json=ASK)
-    assert r.status_code == 403 and "Haltdog" in r.json()["message"]
-    assert r.headers["x-amzn-errortype"] == "AccessDeniedException"
+    # not 403: Claude Code takes that for a sign-in at AWS that ran out (seen with 2.1.358)
+    assert r.status_code == 400 and "Haltdog" in r.json()["message"]
+    assert r.headers["x-amzn-errortype"] == "ValidationException"
     async with running_app(tmp_path / "2", serve(whole(FINE)), mode="enforce") as (_, c):
         assert (await c.post(NOVA + "converse", json=ASK)).json() == whole(FINE)
 
@@ -176,6 +177,13 @@ async def test_a_model_s_arn_reaches_amazon_as_it_was_sent(tmp_path):
         await c.post(CLAUDE + "converse", json=ASK)
     assert up.requests[0].url.raw_path.decode() == f"/model/{ARN}/converse"
     assert up.requests[1].url.raw_path.decode() == "/model/us.anthropic.claude-sonnet-5-6-v1%3A0/converse"
+
+
+async def test_profiles_are_asked_for_where_amazon_lists_them():
+    base = "https://bedrock-runtime.eu-west-1.amazonaws.com"
+    assert bedrock.base_for(base, "inference-profiles") == "https://bedrock.eu-west-1.amazonaws.com"
+    assert bedrock.base_for(base, "model/x/converse") == base
+    assert bedrock.base_for("https://gw.corp.example", "inference-profiles") == "https://gw.corp.example"
 
 
 async def test_the_customer_gets_the_reply_in_amazon_s_form(tmp_path):

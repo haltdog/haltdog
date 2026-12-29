@@ -25,9 +25,8 @@ CONTENT_TYPE = "application/vnd.amazon.eventstream"
 STOPPED = "validationException"  # the error in a stream that every AWS SDK raises and none tries again
 _CALL = re.compile(r"(?:^|/)model/(.+)/(invoke|invoke-with-response-stream|converse|converse-stream)/?$", re.I)
 _VERSION = re.compile(rb'"anthropic_version"\s*:\s*"bedrock-')
-_ERRORS = {400: "ValidationException", 403: "AccessDeniedException", 413: "ValidationException",
-           429: "ThrottlingException", 503: "ServiceUnavailableException", 504: "ModelTimeoutException",
-           529: "ServiceUnavailableException"}
+_ERRORS = {400: "ValidationException", 413: "ValidationException",
+           429: "ThrottlingException", 503: "ServiceUnavailableException", 504: "ModelTimeoutException"}
 
 
 # ------------------------------------------------------------------------------------------------ the address
@@ -54,6 +53,13 @@ def upstream_path(path: str) -> str:
     """The path as Amazon needs it: the web server decoded it, and an ARN's slash must go out encoded again."""
     m = _CALL.search(path)
     return path if m is None else path[: m.start(1)] + quote(unquote(m[1]), safe="") + path[m.end(1):]
+
+
+def base_for(base_url: str, path: str) -> str:
+    """Amazon lists models and profiles at another host than it runs them; Claude Code asks for both at one address."""
+    if re.match(r"/*(?:inference-profiles|foundation-models)(?:/|$)", path):
+        return re.sub(r"^(https://bedrock)-runtime(\.[\w-]+\.amazonaws\.com)", r"\1\2", base_url)
+    return base_url
 
 
 # ------------------------------------------------------------------------------------------------ frames
@@ -340,7 +346,9 @@ def error_body(payload: Any, status: int) -> tuple[dict[str, Any], int, str]:
     """(body, status, the name AWS SDKs raise it by) for an error of Haltdog's: Amazon's own ones have a ``message``."""
     data = dict(payload) if isinstance(payload, dict) else {}
     data["message"] = str(_of(data.get("error")).get("message") or data.get("message") or "")
-    return data, 503 if status == 529 else status, _ERRORS.get(status, "InternalServerException")
+    # 403 means "your AWS sign-in is no good" there: Claude Code then says so, and may run the person's sign-in command
+    status = {403: 400, 529: 503}.get(status, status)
+    return data, status, _ERRORS.get(status, "InternalServerException")
 
 
 async def restore_frames(table: Pseudonyms, chunks: AsyncIterator[bytes]) -> AsyncIterator[bytes]:

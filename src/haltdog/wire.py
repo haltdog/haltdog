@@ -294,6 +294,39 @@ class Wiring:
             return {}
         return {SMALL_VAR: SMALL_CLAUDE}
 
+    def _cloud_address(self, env: dict[str, Any], cloud: str) -> dict[str, str]:
+        """The variable that sends Claude Code's calls to a cloud's own service through Haltdog, and on to where they
+        went before; {} when they would not get there that way."""
+        def of(var: str) -> str:
+            return str(env.get(var) or shell_value(var, self.home) or "").strip()
+
+        def on(var: str) -> bool:
+            return of(var).lower() not in ("", "0", "false")
+
+        if cloud == "Amazon Bedrock":
+            # a call signed with AWS keys is made out to the address it goes to: only a Bedrock API key, or a gateway
+            # that signs the calls itself, works with Haltdog in between
+            if on("CLAUDE_CODE_USE_MANTLE") or of("ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION") or not (
+                    of("AWS_BEARER_TOKEN_BEDROCK") or on("CLAUDE_CODE_SKIP_BEDROCK_AUTH")):
+                return {}
+            var, region = "ANTHROPIC_BEDROCK_BASE_URL", of("AWS_REGION") or of("AWS_DEFAULT_REGION")
+            if not region and not (self.home / ".aws").exists():
+                region = "us-east-1"  # Claude Code's own default; a profile in ~/.aws may name another, not read here
+            url = f"https://bedrock-runtime.{region}.amazonaws.com" if _REGION.fullmatch(region) else ""
+        elif cloud == "Google Cloud":
+            if any(k.startswith("VERTEX_REGION_CLAUDE_") for k in (*env, *os.environ)):
+                return {}  # models at several places, each with an address of its own
+            var, region = "ANTHROPIC_VERTEX_BASE_URL", of("CLOUD_ML_REGION") or "us-east5"
+            host = {"global": "aiplatform", "us": "aiplatform.us.rep", "eu": "aiplatform.eu.rep"}.get(region, f"{region}-aiplatform")
+            url = f"https://{host}.googleapis.com/v1" if _REGION.fullmatch(region) else ""
+        else:
+            return {}
+        now = of(var) or url
+        if not now:
+            return {}
+        route = self._route("Claude Code", now, "anthropic", "")
+        return {var: self.url(route)} if route else {}
+
     def to_anthropic(self, url: Any) -> bool:
         """Whether calls to this Haltdog address go on to Anthropic itself."""
         route = self._enters(str(url or "")) or ""
@@ -334,11 +367,14 @@ class Wiring:
             return
         env["ANTHROPIC_BASE_URL"] = self.url(route)
         also = {**self._no_proxy(env), **self.small_model(env)}
-        env.update(also)
         cloud = _cloud(env)
-        if cloud:
+        through = self._cloud_address(env, cloud) if cloud else {}
+        also.update(through)
+        env.update(also)
+        if cloud and not through:
+            why = _CLOUD_NEEDS.get(cloud, "")
             self.notes.append(f"Claude Code uses {cloud}, which {brand.NAME} does not sit in front of: its commands are "
-                              f"checked before they run, but budgets and loop stops don't cover its model calls.")
+                              f"checked before they run, but budgets and loop stops don't cover its model calls.{why}")
         if self.machine:
             lines = [ln for ln in str(env.get("ANTHROPIC_CUSTOM_HEADERS") or "").splitlines()
                      if ln.strip() and not ln.lower().startswith(f"{brand.HEADER_PREFIX}machine:")]
@@ -613,6 +649,10 @@ class Wiring:
 # Claude Code set to use a cloud's own service takes no notice of ANTHROPIC_BASE_URL
 _CLOUDS = {"CLAUDE_CODE_USE_BEDROCK": "Amazon Bedrock", "CLAUDE_CODE_USE_VERTEX": "Google Cloud",
            "CLAUDE_CODE_USE_FOUNDRY": "Microsoft Foundry"}
+_CLOUD_NEEDS = {
+    "Amazon Bedrock": f" With a Bedrock API key (AWS_BEARER_TOKEN_BEDROCK) and AWS_REGION in its settings, {brand.NAME} "
+                      f"can sit in front: run `{brand.SLUG} setup` again then."}
+_REGION = re.compile(r"[a-z][a-z0-9-]*")
 _PROXY_VARS = tuple(w for v in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY") for w in (v, v.lower()))
 _PROFILES = (".zshenv", ".zprofile", ".zshrc", ".bash_profile", ".bash_login", ".profile", ".bashrc",
              ".config/fish/config.fish")

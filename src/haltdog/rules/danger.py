@@ -1871,9 +1871,9 @@ _TAMPER_PATTERNS: list[tuple[Any, str]] = [
               r"(?<!\S)uninstall\b"),
      "stops Haltdog from starting"),
 ]
-_BASE_VARS = r"(?:ANTHROPIC_BASE_URL|OPENAI_BASE_URL|OPENAI_API_BASE|GOOGLE_GEMINI_BASE_URL|GEMINI_BASE_URL)"
+_BASE_VARS = r"(?:ANTHROPIC_(?:BEDROCK_|VERTEX_)?BASE_URL|OPENAI_BASE_URL|OPENAI_API_BASE|GOOGLE_GEMINI_BASE_URL|GEMINI_BASE_URL)"
 _PROVIDER_URL = (r"https?://(?:api\.anthropic\.com|api\.openai\.com|generativelanguage\.googleapis\.com"
-                 r"|chatgpt\.com/backend-api)")
+                 r"|chatgpt\.com/backend-api|bedrock-runtime[\w.-]{0,40}\.amazonaws\.com|[\w.-]{0,40}aiplatform[\w.-]{0,40}\.googleapis\.com)")
 _STARTS = r"(?<![^\s/\\(;&|])%s(?:\.exe|\.cmd)?\s"
 _BYPASS_PATTERNS: list[tuple[Any, str]] = [
     (_Ordered(_SEG, r"(?:^|[\s(])unset\s", r"\b" + _BASE_VARS + r"\b"), "unsets the variable that sends it through Haltdog"),

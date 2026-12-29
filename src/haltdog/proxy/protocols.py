@@ -207,6 +207,10 @@ _SAYS_OPENAI = re.compile(r"(?:^|/)(?:chat/completions|responses)$")
 _CLOUD_CLAUDE = re.compile(r"/publishers/anthropic/models/(?!count-tokens)([^/:]+):(?:stream)?rawpredict$", re.I)
 
 
+def at_google(path: str) -> bool:
+    return _CLOUD_CLAUDE.search("/" + path.strip("/")) is not None
+
+
 def _aws_protocol(aws: tuple[str, str], body: bytes) -> str | None:
     """What a call to Bedrock speaks: ``converse`` a form of its own, ``invoke`` that of the model's maker. Only
     Claude's is read there (None for the others)."""

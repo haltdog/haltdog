@@ -17,7 +17,8 @@ npx haltdog setup --undo      # puts every file back
 - The dashboard speaks English, Traditional Chinese and Simplified Chinese.
 - Fails open: if Haltdog has an internal error, traffic passes through untouched.
 - Providers: Anthropic (Claude Code included), OpenAI (Chat Completions and Responses), Gemini (native and
-  OpenAI-compatible), DeepSeek, Ollama, plus any OpenAI- or Anthropic-compatible endpoint.
+  OpenAI-compatible), DeepSeek, Ollama, plus any OpenAI- or Anthropic-compatible endpoint. Also
+  [Amazon Bedrock](docs/bedrock.md) and Claude on Google Cloud.
 
 Made by LEAF GLOW PTY LTD, Sydney, Australia. Core licensed under Apache-2.0.
 

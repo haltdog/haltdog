@@ -18,6 +18,5 @@ From the proxy config it takes:
 | `router_settings.fallbacks` | `fallback_models` (the first fallback of each) |
 | keys (`os.environ/...`) | not copied: your agents keep sending their own keys |
 
-Bedrock and Vertex models are listed without an address: Haltdog speaks to them only through a gateway you add
-under `providers:`. LiteLLM's virtual keys and per-key budgets map to Haltdog's agents and projects
+Bedrock and Vertex models are listed without an address: add your region's under `providers:` ([Bedrock](../bedrock.md)). LiteLLM's virtual keys and per-key budgets map to Haltdog's agents and projects
 (`x-haltdog-agent`, `x-haltdog-project`) and their budgets in the dashboard.

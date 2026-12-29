@@ -62,6 +62,8 @@ async def test_a_dangerous_call_is_stopped_in_whatever_the_path_speaks(tmp_path,
         r = await c.post(f"/{path}", json={**ASKS[speaks], **({"stream": True} if stream and speaks != "gemini" else {})})
     assert "rm -rf ~/" not in r.text.replace("\\", "") or "Haltdog" in r.text, r.text
     assert "Haltdog" in r.text
+    if not stream:  # Claude Code on a cloud takes 403 for a sign-in there that ran out, and says so
+        assert r.status_code == (400 if "awPredict" in path or "/model/" in path else 403)
 
 
 @pytest.mark.parametrize(("protocol", "path", "want"), [

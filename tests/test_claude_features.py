@@ -17,7 +17,7 @@ VAR = wire.SMALL_VAR
 
 @pytest.fixture
 def place(tmp_path, monkeypatch):
-    for var in ("ANTHROPIC_BASE_URL", VAR, "ANTHROPIC_SMALL_FAST_MODEL", *wire._CLOUDS, *wire._PROXY_VARS):
+    for var in ("ANTHROPIC_BASE_URL", VAR, "ANTHROPIC_SMALL_FAST_MODEL", "AWS_REGION", "AWS_DEFAULT_REGION", *wire._CLOUDS, *wire._PROXY_VARS):
         monkeypatch.delenv(var, raising=False)
     home, data = tmp_path / "home", tmp_path / "home" / ".haltdog"
     (home / ".claude").mkdir(parents=True)
@@ -269,3 +269,60 @@ def test_an_agent_cannot_turn_its_own_model_calls_off(place):
     cmd = ("curl -X POST http://127.0.0.1:8787/api/v1/connections/connect -H 'content-type: application/json' "
            "-d '{\"tool\":\"Claude Code\",\"model_calls\":false}'")
     assert "X10" in [f.rule_id for f in danger.check_tool_call("Bash", {"command": cmd})]
+
+
+AWS = {"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_BEARER_TOKEN_BEDROCK": "k"}
+GCP = {"CLAUDE_CODE_USE_VERTEX": "1"}
+
+
+@pytest.mark.parametrize(("env", "var", "want"), [
+    ({**AWS, "AWS_REGION": "eu-west-1"}, "ANTHROPIC_BEDROCK_BASE_URL", "https://bedrock-runtime.eu-west-1.amazonaws.com"),
+    (AWS, "ANTHROPIC_BEDROCK_BASE_URL", "https://bedrock-runtime.us-east-1.amazonaws.com"),
+    ({"CLAUDE_CODE_USE_BEDROCK": "1", "CLAUDE_CODE_SKIP_BEDROCK_AUTH": "1", "ANTHROPIC_BEDROCK_BASE_URL": "https://gw.corp.example/bedrock"},
+     "ANTHROPIC_BEDROCK_BASE_URL", "https://gw.corp.example/bedrock"),
+    (GCP, "ANTHROPIC_VERTEX_BASE_URL", "https://us-east5-aiplatform.googleapis.com/v1"),
+    ({**GCP, "CLOUD_ML_REGION": "global"}, "ANTHROPIC_VERTEX_BASE_URL", "https://aiplatform.googleapis.com/v1"),
+    ({**GCP, "CLOUD_ML_REGION": "eu"}, "ANTHROPIC_VERTEX_BASE_URL", "https://aiplatform.eu.rep.googleapis.com/v1")])
+def test_claude_code_on_a_cloud_goes_through_haltdog_and_on_to_the_same_place(place, env, var, want):
+    from haltdog import upstreams
+
+    path, home, data = place
+    before = json.dumps({"env": env})
+    path.write_text(before)
+    w = _setup(home, data)
+    url = _env(path)[var]
+    assert url.startswith(BASE + "/") and upstreams.original(url[len(BASE):], upstreams.load(data)) == want
+    assert not w.notes and VAR not in _env(path)
+    first = path.read_text()
+    _setup(home, data)
+    assert path.read_text() == first
+    assert wire.undo(data) and path.read_text() == before
+
+
+@pytest.mark.parametrize("env", [
+    {"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_REGION": "us-east-1"}, {**AWS, "CLAUDE_CODE_USE_MANTLE": "1"}, {**AWS, "AWS_REGION": "x/y.evil"},
+    {**AWS, "ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION": "us-west-2"}, {**GCP, "VERTEX_REGION_CLAUDE_HAIKU_4_5": "us-east5"},
+    {"CLAUDE_CODE_USE_FOUNDRY": "1"}])
+def test_a_cloud_that_would_not_be_reached_that_way_is_left_alone_and_said(place, env):
+    path, home, data = place
+    path.write_text(json.dumps({"env": env}))
+    w = _setup(home, data)
+    assert not {"ANTHROPIC_BEDROCK_BASE_URL", "ANTHROPIC_VERTEX_BASE_URL"} & _env(path).keys()
+    [note] = w.notes
+    assert "does not sit in front of" in note and ("AWS_BEARER_TOKEN_BEDROCK" in note) == ("CLAUDE_CODE_USE_BEDROCK" in env)
+
+
+def test_a_region_in_an_aws_profile_is_asked_for_not_guessed(place):
+    path, home, data = place
+    (home / ".aws").mkdir()
+    path.write_text(json.dumps({"env": AWS}))
+    assert "AWS_REGION" in _setup(home, data).notes[0]
+    assert "ANTHROPIC_BEDROCK_BASE_URL" not in _env(path)
+
+
+@pytest.mark.parametrize("cmd", [
+    "unset ANTHROPIC_BEDROCK_BASE_URL && claude -p hi", "env -u ANTHROPIC_VERTEX_BASE_URL claude",
+    "ANTHROPIC_BEDROCK_BASE_URL=https://bedrock-runtime.us-east-1.amazonaws.com claude -p hi",
+    "ANTHROPIC_VERTEX_BASE_URL=https://aiplatform.googleapis.com/v1 claude -p hi"])
+def test_an_agent_can_t_send_a_cloud_s_calls_past_haltdog(cmd):
+    assert any(f.rule_id == "X10" for f in danger.check_tool_call("Bash", json.dumps({"command": cmd})))

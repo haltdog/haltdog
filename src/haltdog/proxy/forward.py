@@ -39,6 +39,7 @@ from .protocols import (
     RESPONSES_CALLS,
     ResponseAccumulator,
     ToolCall,
+    at_google,
     _dict,
     _dicts,
     block_payload,
@@ -635,6 +636,8 @@ class Forwarder:
             body, status, name = bedrock.error_body(json.loads(out.body), out.status_code)
             headers = {k: v for k, v in out.headers.items() if k not in ("content-length", "content-type")}
             return JSONResponse(body, status_code=status, headers={**headers, "x-amzn-errortype": name})
+        if isinstance(out, JSONResponse) and out.status_code == 403 and at_google(path):
+            out.status_code = 400  # like bedrock.error_body: 403 would send the person to sign in at Google again
         return out
 
     async def _handle(self, request: Request, provider_name: str, provider: ProviderConfig, path: str) -> Response:
@@ -766,7 +769,7 @@ class Forwarder:
                 body, bkey, fell_back = swapped
                 ctx.request.model = fell_back
 
-        url = provider.base_url.rstrip("/") + "/" + bedrock.upstream_path(path.lstrip("/"))
+        url = bedrock.base_for(provider.base_url, path).rstrip("/") + "/" + bedrock.upstream_path(path.lstrip("/"))
         headers = _request_headers(request)
         if plain is not None:  # sent on as it was read
             headers = {k: v for k, v in headers.items() if k.lower() != "content-encoding"}

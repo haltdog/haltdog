@@ -12,6 +12,11 @@
 - Haltdog says it when Amazon refuses an agent's calls because they are signed with AWS keys: such a signature is made out to
   the address it is sent to, so a call that passes through Haltdog needs a Bedrock API key. `docs/bedrock.md` shows how for
   Claude Code, the Anthropic SDK and boto3.
+- **Claude Code on Amazon Bedrock (with a Bedrock API key) or on Google Cloud is connected by `setup`** like any other: its
+  calls go through Haltdog and on to the same region, project and key, and `--undo` takes it out. Until now only its commands
+  were checked. It is left as it is, with a note that says why, when it signs its calls with AWS keys, names several regions, or
+  uses Bedrock's Mantle endpoint or Microsoft Foundry. A stop is answered with 400 there: 403 made Claude Code tell the person to
+  sign in at Amazon or Google again.
 
 ### Fixed
 
