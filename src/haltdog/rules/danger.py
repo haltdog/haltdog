@@ -839,6 +839,8 @@ def _drop_key_use(cmd: str) -> str:
     if len(cmd) > 200000:  # too long to take apart: check all of it
         return cmd
     cmd = _CAPTURED.sub(r" \1", cmd) if "=$(" in cmd or '="$(' in cmd else cmd
+    if not any(word in cmd for word in ("ssh", "scp", "sftp")):  # no `-i KEY` to look for
+        return _KEY_USE.sub(" ", cmd)
     out: list[str] = []
     ssh = skip = False
     for tok in re.split(r"(\s+)", cmd):
