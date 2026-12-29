@@ -73,8 +73,11 @@ def script(windows: bool, url: str, code: str) -> str:
                 f"elseif (Get-Command uv -ErrorAction SilentlyContinue) {{ uv tool install --quiet --force {pip}; "
                 f"& (Join-Path (uv tool dir --bin) '{brand.SLUG}.exe') join {url} --invite {code} }} "
                 f"else {{ Write-Output 'haltdog-needs-npx'; exit 3 }}; exit $LASTEXITCODE\n")
+    # a computer with neither gets uv, in that user's own folder: it was asked for with the button
     return (f'PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.volta/bin"; export PATH\n'
             f'for d in "$HOME"/.nvm/versions/node/*/bin; do [ -d "$d" ] && PATH="$PATH:$d"; done\n'
+            f"if ! command -v npx >/dev/null 2>&1 && ! command -v uv >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then "
+            f"curl -LsSf https://astral.sh/uv/install.sh </dev/null | sh >/dev/null 2>&1; fi\n"
             f"if command -v npx >/dev/null 2>&1; then npx -y {spec} join {url} --invite {code} </dev/null\n"
             f"elif command -v uv >/dev/null 2>&1; then uv tool install --quiet --force {pip} </dev/null && "
             f'"$(uv tool dir --bin)/{brand.SLUG}" join {url} --invite {code} </dev/null\n'
@@ -85,7 +88,7 @@ def why(code: int, said: str) -> str:
     """What went wrong, in words a person can act on."""
     low = said.lower()
     if "haltdog-needs-npx" in low:
-        return "That computer has neither Node.js (npx) nor uv, so nothing could be installed there."
+        return "That computer has no Node.js (npx) and could not get uv, so nothing could be installed there."
     if f"has a {brand.NAME} of its own".lower() in low:
         return (f"That computer has a {brand.NAME} of its own, and its agents go through that one. Nothing was changed. To "
                 f"send them here instead, run `{brand.SLUG} setup --undo` there first.")

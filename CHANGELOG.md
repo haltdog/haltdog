@@ -9,6 +9,8 @@
   the address your SSH settings know.
 - On a Mac that keeps Haltdog from the local network, the page says so also when one device still answers (a server with a
   shared folder open); 0.5.3 said that there was no other work computer.
+- **A computer without Node.js can join too:** the Connect window has a second line for it, which gets uv first, and
+  **Do it for me over SSH** does the same on a Mac or Linux computer.
 - The router is not listed as a work computer when its DNS port does not answer.
 - Names the router knows are shown also when it answers name questions over UDP only; a name it makes out of the address
   (`192-168-0-67`) counts as none.
