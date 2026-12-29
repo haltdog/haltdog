@@ -11,6 +11,7 @@ from html import escape
 from typing import Any
 
 from .. import brand
+from .words import say
 
 TRY = f"Try it: npx {brand.SLUG}"
 TAIL = f"{brand.TAGLINE.replace('The sleep', 'Sleep')} {TRY}"
@@ -24,9 +25,29 @@ def _plural(n: int, one: str, many: str | None = None) -> str:
     return f"{n:,} {one if n == 1 else (many or one + 's')}"
 
 
-def week_post(numbers: dict[str, Any] | None, days: int = 7) -> str:
+def _tail(lang: str) -> str:
+    return say(brand.TAGLINE.replace("The sleep", "Sleep"), lang) + say("Try it: npx {}", lang, brand.SLUG)
+
+
+def _week_post_zh(n: dict[str, Any], stops: int, saved: float, days: int, lang: str) -> str:
+    span = say("this week", lang) if days == 7 else say("in the last {} days", lang, days)
+    if not stops:
+        return say("{who} watched every call my AI agents made {span}.", lang, who=brand.NAME, span=span) + _tail(lang)
+    parts = [say("{who} stopped {n} runaway tasks {span}", lang, who=brand.NAME, n=f"{stops:,}", span=span)]
+    extra = [say(t, lang, f"{int(n[k]):,}") for k, t in (("loops", "{} loops"), ("dangerous", "{} dangerous actions"))
+             if int(n.get(k) or 0)]
+    if extra:
+        parts.append(say("caught {}", lang, "、".join(extra)))
+    if saved >= 0.01:
+        parts.append(say("saved about {}", lang, _money(saved)))
+    return "，".join(parts) + "。" + _tail(lang)
+
+
+def week_post(numbers: dict[str, Any] | None, days: int = 7, lang: str = "en") -> str:
     n = numbers or {}
     stops, saved = int(n.get("stops") or 0), float(n.get("saved_usd") or 0)
+    if lang != "en":
+        return _week_post_zh(n, stops, saved, days, lang)
     span = "this week" if days == 7 else f"in the last {days} days"
     if not stops:
         return f"My AI agents ran {span} with {brand.NAME} watching every call. {TAIL}"
@@ -42,10 +63,15 @@ def week_post(numbers: dict[str, Any] | None, days: int = 7) -> str:
     return f"{text} {TAIL}"
 
 
-def incident_post(signal: dict[str, Any], rule_name: str, kill_ms: float | None = None) -> str:
+def incident_post(signal: dict[str, Any], rule_name: str, kill_ms: float | None = None, lang: str = "en") -> str:
     disp = signal.get("disposition")
     what = {"blocked": "blocked the action before it ran", "paused": "stopped the task"}.get(disp, "flagged it")
-    speed = f" in {kill_ms:.1f} ms" if isinstance(kill_ms, (int, float)) and 0 < kill_ms < 10_000 else ""
+    timed = isinstance(kill_ms, (int, float)) and 0 < kill_ms < 10_000
+    if lang != "en":
+        speed = "，" + say("in {} ms", lang, f"{kill_ms:.1f}") if timed else ""
+        return (say("{who} caught an AI agent: {rule}.", lang, who=brand.NAME, rule=say(rule_name, lang))
+                + say(what, lang) + speed + "。" + _tail(lang))
+    speed = f" in {kill_ms:.1f} ms" if timed else ""
     return f"{brand.NAME} caught an AI agent: {rule_name}. It {what}{speed}. {TAIL}"
 
 

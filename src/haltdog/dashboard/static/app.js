@@ -1189,8 +1189,11 @@ ${rulePackCard(pk)}
     const tabQ = new URLSearchParams(location.search).get("tab");
     if (tabQ === "health" || tabQ === "month") reportTab = tabQ;
     const showName = localStorage.getItem("hd-card-name") === "1";
-    const SIZES = { link: ["Link preview", 1200, 630], x: ["X post · 16:9", 1200, 675], tall: ["Instagram · 3:4", 1080, 1440] };
+    const SIZES = { link: ["Link preview", 1200, 630], x: ["X post · 16:9", 1200, 675], tall: ["Instagram, Xiaohongshu · 3:4", 1080, 1440] };
     const size = SIZES[localStorage.getItem("hd-card-size")] ? localStorage.getItem("hd-card-size") : "link";
+    // a card is a picture: its language is chosen here, and is the dashboard's own until someone picks another
+    const CARD_LANGS = LANGS.filter(([k]) => k !== "auto"), page = document.documentElement.lang;
+    const lang = [localStorage.getItem("hd-card-lang"), page].find((l) => CARD_LANGS.some(([k]) => k === l)) || "en";
     const [, cw, ch] = SIZES[size], dims = `${cw} × ${ch}`;
     const frame = (src, title, meta, dl, share) => `<div class="card report-frame${size === "tall" ? " tall" : ""}"><img src="${src}" alt="${esc(title)} card" width="${cw}" height="${ch}">
       <div class="report-foot"><div class="t"><b>${esc(title)}</b><small>${esc(meta)}</small></div><button class="btn primary" type="button" data-share="${esc(share)}">Share</button><a class="btn" href="${src}" download="${esc(dl)}.svg" data-shared>Download SVG</a><button class="btn" type="button" data-png="${src}" data-name="${esc(dl)}">Download PNG</button></div>
@@ -1200,26 +1203,28 @@ ${rulePackCard(pk)}
     if (reportTab === "health") body = await healthReport();
     else if (reportTab === "month") body = await monthStatement();
     else if (reportTab === "week") {
-      const n = await api("/reports/summary?days=7").catch(() => null);  // the card's own numbers (D3B-P1-07)
+      const n = await api(`/reports/summary?days=7&lang=${lang}`).catch(() => null);  // the card's own numbers (D3B-P1-07)
       shareHint = n && n.pro_hint;
-      body = frame(`/api/v1/reports/summary.svg?days=7&size=${size}&ts=${Date.now()}`, "Weekly summary", `${dims} · Names hidden`, `haltdog-week-${size}`, (n && n.post_text) || weekShareText(n)) +
+      body = frame(`/api/v1/reports/summary.svg?days=7&size=${size}&lang=${lang}&ts=${Date.now()}`, "Weekly summary", `${dims} · Names hidden`, `haltdog-week-${size}`, (n && n.post_text) || weekShareText(n)) +
         `<div class="card tight"><div class="row"><img src="/api/v1/reports/badge.svg?days=30&ts=${Date.now()}" alt="Haltdog badge: stops and savings in the last 30 days" height="20"><div style="flex:1;min-width:220px"><b>README badge</b><div class="muted" style="font-size:14px">Stops and savings in the last 30 days. Numbers only.</div></div><a class="btn" href="/api/v1/reports/badge.svg?days=30" download="haltdog-badge.svg" data-shared>Download badge</a><button class="btn" type="button" data-copy="![Haltdog](haltdog-badge.svg)" data-copied="Markdown copied">Copy Markdown</button></div></div>`;
     }
     else {
       const list = want ? [...stops.filter((s) => s.id === want), ...stops.filter((s) => s.id !== want)] : stops;
-      const posts = await Promise.all(list.slice(0, 6).map((s) => api(`/reports/incident/${encodeURIComponent(s.id)}/post`).catch(() => null)));
+      const posts = await Promise.all(list.slice(0, 6).map((s) => api(`/reports/incident/${encodeURIComponent(s.id)}/post?lang=${lang}`).catch(() => null)));
       shareHint = (posts.find((x) => x && x.pro_hint) || {}).pro_hint || null;
-      body = list.length ? list.slice(0, 6).map((s, i) => frame(`/api/v1/reports/incident/${encodeURIComponent(s.id)}.svg?show_agent=${showName}&size=${size}`, `${s.agent || "Agent"} · ${s.rule_name || s.rule_id}`, `${dims} · ${showName ? "Names shown, client names taken out" : "Names hidden"} · ${ago(s.created_ms)}`, `haltdog-${s.id}-${size}`, (posts[i] && posts[i].text) || incidentShareText(s))).join("")
+      body = list.length ? list.slice(0, 6).map((s, i) => frame(`/api/v1/reports/incident/${encodeURIComponent(s.id)}.svg?show_agent=${showName}&size=${size}&lang=${lang}`, `${s.agent || "Agent"} · ${s.rule_name || s.rule_id}`, `${dims} · ${showName ? "Names shown, client names taken out" : "Names hidden"} · ${ago(s.created_ms)}`, `haltdog-${s.id}-${size}`, (posts[i] && posts[i].text) || incidentShareText(s))).join("")
         : `<div class="card"><div class="empty">${icon("chart", "ic-big")}<h2>No stops in the last 24 hours</h2><p>Run the demo to see a caught-in-the-act card.</p><div class="row"><a class="btn primary" href="/demo">Try the demo</a></div></div></div>`;
     }
     root.innerHTML = pageHead("Agent names are hidden by default.", "Reports omit prompts, commands, file paths, code and keys.") +
       `<div id="share-hint"></div><div class="row between"><div class="seg" role="group" aria-label="Card type"><button type="button" data-tab="week" aria-pressed="${reportTab === "week"}">Weekly summary</button><button type="button" data-tab="act" aria-pressed="${reportTab === "act"}">Caught in the act</button><button type="button" data-tab="health" aria-pressed="${reportTab === "health"}">Agent health</button><button type="button" data-tab="month" aria-pressed="${reportTab === "month"}">Month statement</button></div>
         <div class="seg" role="group" aria-label="Card size">${Object.entries(SIZES).map(([k, v]) => `<button type="button" data-size="${k}" aria-pressed="${k === size}">${esc(v[0])}</button>`).join("")}</div>
+        <div class="seg" role="group" aria-label="Card language">${CARD_LANGS.map(([k, t]) => `<button type="button" data-card-lang="${k}" aria-pressed="${k === lang}" lang="${k}" translate="no">${t}</button>`).join("")}</div>
         <label class="row nowrap" style="gap:6px"><span>Show agent names</span><span class="switch"><input type="checkbox" role="switch" id="show-name"${showName ? " checked" : ""}><span class="track"></span></span></label></div>
       ${body}
       <div class="card tight"><div class="row"><div style="flex:1;min-width:220px"><b>Masked JSON</b><div class="muted" style="font-size:14px">Daily spending, events and actions. No prompts.</div></div><a class="btn" href="/api/v1/export?days=7" download>Last 7 days</a><a class="btn" href="/api/v1/export?days=30" download>Last 30 days</a></div></div>`;
     $$("[data-tab]").forEach((b) => b.onclick = () => { reportTab = b.dataset.tab; history.replaceState(null, "", "/reports"); render(); });
     $$("[data-size]").forEach((b) => b.onclick = () => { localStorage.setItem("hd-card-size", b.dataset.size); render(); });
+    $$("[data-card-lang]").forEach((b) => b.onclick = () => { localStorage.setItem("hd-card-lang", b.dataset.cardLang); render(); });
     $("#show-name").onchange = (e) => { localStorage.setItem("hd-card-name", e.target.checked ? "1" : "0"); if (reportTab === "act") render(); else toast(e.target.checked ? "Names will show on caught-in-the-act cards." : "Names hidden."); };
     $$("[data-png]").forEach((b) => b.onclick = () => { svgToPng(b.dataset.png, b.dataset.name); afterShare(shareHint); });
     $$("[data-shared]").forEach((b) => b.addEventListener("click", () => setTimeout(() => afterShare(shareHint), 300)));
@@ -1533,7 +1538,7 @@ ${rulePackCard(pk)}
             <label class="f" for="s-share_hide_words" style="margin-top:8px">Words to hide on shared cards</label><input id="s-share_hide_words" type="text" name="share_hide_words" value="${esc((s.share_hide_words || []).join(", "))}" placeholder="Client names, brands">
             <p class="hint">Project names and ids (client_42, cus_…, emails, web addresses) are always taken out of an agent name on a card.</p></div>
           <div class="card"><h2 style="margin-bottom:16px">Appearance</h2><div class="seg fill" role="group" aria-label="Appearance">${["system", "light", "dark"].map((k) => `<button type="button" data-theme-set="${k}" aria-pressed="${pref === k}">${cap(k)}</button>`).join("")}</div>
-            <div class="field-row stack" style="border:0;margin-top:8px;padding-bottom:0"><div class="t"><b>Language</b><small>Automatic follows your browser. Alerts and report cards stay in English.</small></div><div class="seg" role="group" aria-label="Language">${LANGS.map(([k, t]) => `<button type="button" data-lang-set="${k}" aria-pressed="${(s.language || "auto") === k}"${k === "auto" ? "" : ` lang="${k}" translate="no"`}>${t}</button>`).join("")}</div></div>
+            <div class="field-row stack" style="border:0;margin-top:8px;padding-bottom:0"><div class="t"><b>Language</b><small>Automatic follows your browser. Alerts stay in English.</small></div><div class="seg" role="group" aria-label="Language">${LANGS.map(([k, t]) => `<button type="button" data-lang-set="${k}" aria-pressed="${(s.language || "auto") === k}"${k === "auto" ? "" : ` lang="${k}" translate="no"`}>${t}</button>`).join("")}</div></div>
             <input type="hidden" name="language" value="${esc(s.language || "auto")}">
             <div class="field-row" style="border:0;margin-top:8px;padding-bottom:0"><div class="t"><b>Show money in</b><small>Providers bill in US$. Limits are typed in this currency too, at your rate.</small></div><div class="seg" role="group" aria-label="Currency">${[["USD", "US$"], ["AUD", "A$"]].map(([k, t]) => `<button type="button" data-cur="${k}" aria-pressed="${(s.currency || "USD") === k}">${t}</button>`).join("")}</div></div>
             <input type="hidden" name="currency" value="${esc(s.currency || "USD")}">

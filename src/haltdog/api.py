@@ -28,6 +28,7 @@ from .office import office, this_computer
 from .money import fmt as money_fmt
 from .report.card import SIZES as CARD_SIZES
 from .report.card import incident_card_svg, summary_card_svg, summary_numbers
+from .report.words import LANGS as CARD_LANGS
 from .report.share import badge_svg, incident_post, week_post
 from .report.statement import FOUNDER_USD, month_days, month_statement, statement_csv
 from .report.tips import compute as savings_tips
@@ -1577,6 +1578,12 @@ def _card_size(size: str) -> str:
     return size
 
 
+def _card_lang(lang: str) -> str:
+    if lang not in CARD_LANGS:
+        raise HTTPException(400, f"lang must be one of {', '.join(CARD_LANGS)}")
+    return lang
+
+
 def _picture(svg: str, name: str = "", **headers: str) -> Response:
     """An SVG can hold scripts: opened by itself, this one may not run any."""
     if name:
@@ -1587,7 +1594,8 @@ def _picture(svg: str, name: str = "", **headers: str) -> Response:
 
 
 @router.get("/reports/incident/{signal_id}.svg")
-async def incident_card(signal_id: str, request: Request, show_agent: bool = False, size: str = "link") -> Response:
+async def incident_card(signal_id: str, request: Request, show_agent: bool = False, size: str = "link",
+                        lang: str = "en") -> Response:
     """One stop as a picture to share. No prompts, commands or paths."""
     wd = wd_of(request)
     sig = await wd.repo.get_signal(signal_id)
@@ -1600,7 +1608,7 @@ async def incident_card(signal_id: str, request: Request, show_agent: bool = Fal
     name = safe_name(wd.actor_names.get(sess.get("actor_id", ""), ""), wd.share_hide()) if show_agent else None
     svg = incident_card_svg(sig, sess, stop, agent_name=name or None,
                             rule_name=RULES.get(sig["rule_id"], {}).get("name", sig["rule_id"]),
-                            size=_card_size(size))
+                            size=_card_size(size), lang=_card_lang(lang))
     return _picture(svg, f"incident-{signal_id}")
 
 
@@ -1614,18 +1622,18 @@ def _share_hint() -> dict[str, Any] | None:
 
 
 @router.get("/reports/summary")
-async def summary_numbers_route(request: Request, days: int = 7) -> dict[str, Any]:
+async def summary_numbers_route(request: Request, days: int = 7, lang: str = "en") -> dict[str, Any]:
     """The weekly summary card's numbers, for its share text (D3B-P1-07), and the post text to copy (R3-02)."""
     wd = wd_of(request)
     days = max(1, min(days, 90))
     rows = await wd.repo.meter_range(_days(days))
     sigs = await wd.repo.list_signals(since_ms=now_ms() - days * 86_400_000, limit=5000)
     numbers = summary_numbers(rows, sigs)
-    return {"days": days, **numbers, "post_text": week_post(numbers, days), "pro_hint": _share_hint()}
+    return {"days": days, **numbers, "post_text": week_post(numbers, days, _card_lang(lang)), "pro_hint": _share_hint()}
 
 
 @router.get("/reports/incident/{signal_id}/post")
-async def incident_post_route(signal_id: str, request: Request) -> dict[str, Any]:
+async def incident_post_route(signal_id: str, request: Request, lang: str = "en") -> dict[str, Any]:
     """R3-02: words to post next to a caught-in-the-act card: no agent, project, task or client name."""
     wd = wd_of(request)
     sig = await wd.repo.get_signal(signal_id)
@@ -1634,7 +1642,7 @@ async def incident_post_route(signal_id: str, request: Request) -> dict[str, Any
     acts = await wd.repo.list_actions(session_id=sig["session_id"], limit=50)
     stop = next((a for a in acts if a["kind"] in ("pause", "block") and a.get("rule_id") == sig["rule_id"]), None)
     rule = RULES.get(sig["rule_id"], {}).get("name", sig["rule_id"])
-    return {"text": incident_post(sig, rule, (stop or {}).get("latency_ms")), "pro_hint": _share_hint()}
+    return {"text": incident_post(sig, rule, (stop or {}).get("latency_ms"), _card_lang(lang)), "pro_hint": _share_hint()}
 
 
 @router.get("/reports/badge.svg")
@@ -1649,13 +1657,13 @@ async def report_badge(request: Request, days: int = 30) -> Response:
 
 
 @router.get("/reports/summary.svg")
-async def summary_card(request: Request, days: int = 7, size: str = "link") -> Response:
+async def summary_card(request: Request, days: int = 7, size: str = "link", lang: str = "en") -> Response:
     """The last days as a picture to share. Numbers only."""
     wd = wd_of(request)
     rows = await wd.repo.meter_range(_days(max(1, min(days, 90))))
     since = now_ms() - days * 86_400_000
     sigs = await wd.repo.list_signals(since_ms=since, limit=5000)
-    return _picture(summary_card_svg(rows, sigs, days, size=_card_size(size)))
+    return _picture(summary_card_svg(rows, sigs, days, size=_card_size(size), lang=_card_lang(lang)))
 
 
 @router.get("/reports/weekly")

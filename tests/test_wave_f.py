@@ -331,6 +331,47 @@ def test_r302_post_text_is_de_identified():
         assert word not in text
 
 
+@pytest.mark.parametrize("lang", ["zh-Hant", "zh-Hans"])
+def test_cards_and_posts_in_chinese(lang):
+    """A person with the dashboard in Chinese got an English card to post on Xiaohongshu."""
+    import re
+
+    from haltdog.report import words
+    from haltdog.rules.engine import RULES
+
+    english = re.compile(r"^[^\u4e00-\u9fff]*[a-z]{3,} [a-z]{3,}[^\u4e00-\u9fff]*$")  # a line with no Chinese in it
+    for rule, about in RULES.items():
+        for label in card.LABEL_HEADLINES:
+            sig = {"rule_id": rule, "label": label, "disposition": "paused", "created_ms": 1_766_620_800_000,
+                   "summary": "acme ran rm -rf /srv/acme"}
+            for size in card.SIZES:
+                svg = card.incident_card_svg(sig, {"cost_usd": 3.2, "steps": 40}, {"latency_ms": 0.42}, size=size, lang=lang)
+                shown = re.findall(r">([^<>]+)</text>", svg)
+                assert "acme" not in svg and ">npx haltdog</tspan>" in svg
+                assert not [t for t in shown if english.search(t)], shown
+                for line in shown:
+                    assert line[0] not in "，。、；：？！）" and line[-1] not in "（「", line
+        post = share.incident_post({"disposition": "blocked", "summary": "acme"}, about["name"], 0.42, lang)
+        assert not re.search(r"[a-z]{3,} [a-z]{3,}", post.replace("npx haltdog", "")) and "acme" not in post, post
+    for size in card.SIZES:
+        svg = card.summary_card_svg([{"day": "2026-12-28", "cost_usd": 1}, {"day": "2027-01-03", "cost_usd": 2}], [], 7, size, lang)
+        assert "2026 年 12 月 28 – 2027 年 1 月 3 日" not in svg and "2026 年 12 月 28 日 – 2027 年 1 月 3 日" in svg
+        assert not [t for t in re.findall(r">([^<>]+)</text>", svg) if english.search(t)]
+    week = share.week_post({"stops": 3, "saved_usd": 412.5, "loops": 2, "dangerous": 1}, lang=lang)
+    assert "3" in week and "US$412" in week and week.endswith("npx haltdog")
+    assert "AI" in share.week_post(None, 30, lang) and "30" in share.week_post(None, 30, lang)
+    assert words.say("no such line", lang) == "no such line"
+
+
+async def test_the_card_language_is_chosen_in_the_address(tmp_path):
+    async with running_app(tmp_path, _OK) as (app, client):
+        week = await client.get("/api/v1/reports/summary?days=7&lang=zh-Hant")
+        assert "AI 代理" in week.json()["post_text"]
+        assert "失控任務" in (await client.get("/api/v1/reports/summary.svg?lang=zh-Hant&size=tall")).text
+        assert "runaway" in (await client.get("/api/v1/reports/summary.svg")).text  # as before when nothing is said
+        assert (await client.get("/api/v1/reports/summary.svg?lang=fr")).status_code == 400
+
+
 def test_r302_badge():
     svg = share.badge_svg(12, 340.0)
     assert svg.startswith("<svg") and "12 stops · US$340 saved (30 d)" in svg and "#2EA043" in svg

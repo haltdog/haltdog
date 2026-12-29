@@ -18,6 +18,10 @@
   uses Bedrock's Mantle endpoint or Microsoft Foundry. A stop is answered with 400 there: 403 made Claude Code tell the person to
   sign in at Amazon or Google again.
 
+- **Report cards and their posts in Traditional and Simplified Chinese**, in all three sizes. They are in the language of the
+  dashboard, with a switch next to the sizes; a card for Xiaohongshu no longer has to be in English. In the API: `lang=zh-Hant`
+  or `lang=zh-Hans` on `/api/v1/reports/summary`, `/reports/incident/{id}/post` and the two `.svg` addresses.
+
 ### Fixed
 
 - **A computer with two addresses is one computer** under "Work computers" (cable and Wi-Fi, or two on one card), with both

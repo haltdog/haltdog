@@ -3,7 +3,7 @@
 Cards never include prompts, file paths, commands, keys or customer names. By default the
 agent is shown as "an AI agent"; the owner can opt in to show the agent's name.
 Sizes: "link" 1200×630 (X, LinkedIn and Reddit link previews), "x" 1200×675 (16:9, an image post on X)
-and "tall" 1080×1440 (3:4, Instagram and Xiaohongshu).
+and "tall" 1080×1440 (3:4, Instagram and Xiaohongshu). In English or in either Chinese script (words.py).
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ from typing import Any
 
 from .. import brand
 from ..rules.engine import RULES
+from .words import say
 
 LABEL_HEADLINES = {
     "stuck_in_loop": "Loop stopped",
@@ -54,6 +55,9 @@ BLUE = "#8FB8FF"
 RULE = "#3A4D70"
 MONO = "ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace"  # R3-02: npx haltdog
 FONT = "-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
+# Chinese letters have shapes of their own in each script, so each card names its script's fonts first
+CJK = {"zh-Hant": "'PingFang TC', 'PingFang HK', 'Microsoft JhengHei', 'Noto Sans TC', 'Noto Sans CJK TC', ",
+       "zh-Hans": "'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', 'Noto Sans CJK SC', "}
 
 
 SIZES = {"link": (1200, 630), "x": (1200, 675), "tall": (1080, 1440)}
@@ -88,15 +92,21 @@ def _cut(text: str, places: int) -> str:
     return out
 
 
-def _day(dt: datetime) -> str:
+def _day(dt: datetime, lang: str = "en") -> str:
+    if lang != "en":
+        return f"{dt.year} 年 {dt.month} 月 {dt.day} 日"
     return f"{dt.day} {dt:%b %Y}"
 
 
-def _range(first: str, last: str) -> str:
+def _range(first: str, last: str, lang: str = "en") -> str:
     try:
         a, b = datetime.fromisoformat(first), datetime.fromisoformat(last)
     except ValueError:
         return ""
+    if lang != "en":
+        end = f"{b.year} 年 " if b.year != a.year else ""
+        end += f"{b.month} 月 " if (a.year, a.month) != (b.year, b.month) else ""
+        return f"{_day(a, lang) if end else _day(a, lang)[:-2]} – {end}{b.day} 日"
     if (a.year, a.month) == (b.year, b.month):
         return f"{a.day} – {b.day} {b:%b %Y}"
     if a.year == b.year:
@@ -104,8 +114,13 @@ def _range(first: str, last: str) -> str:
     return f"{_day(a)} – {_day(b)}"
 
 
+_CLOSING = frozenset("，。、；：？！）」』》】〉…”’")  # no line of Chinese begins with one of these
+_OPENING = frozenset("（「『《【〈“‘")  # ... or ends with one of these
+
+
 def _tokens(text: str) -> list[tuple[str, bool]]:
-    """Words, with each CJK character a word of its own (they break anywhere), and whether a space came first."""
+    """Words, with each CJK character a word of its own (they break anywhere), and whether a space came first. A
+    closing mark stays with what is before it, an opening one with what follows."""
     out: list[tuple[str, bool]] = []
     word, space = "", False
     for ch in text:
@@ -114,12 +129,22 @@ def _tokens(text: str) -> list[tuple[str, bool]]:
                 out.append((word, space))
                 word = ""
             space = True
-        elif _vis(ch) == 2:
-            if word:
+        elif ch in _CLOSING and (word or out) and not (space and not word):
+            if not word:
+                word, space = out.pop()
+            out.append((word + ch, space))
+            word, space = "", False
+        elif ch in _OPENING:
+            if word and word[-1] not in _OPENING:
                 out.append((word, space))
                 word, space = "", False
-            out.append((ch, space))
-            space = False
+            word += ch
+        elif _vis(ch) == 2:
+            if word and word[-1] not in _OPENING:
+                out.append((word, space))
+                word, space = "", False
+            out.append((word + ch, space))
+            word, space = "", False
         else:
             word += ch
     if word:
@@ -172,14 +197,14 @@ def _size(size: str) -> tuple[int, int]:
     return SIZES.get(size, SIZES["link"])
 
 
-def _frame(body: str, size: str = "link", when: str = "") -> str:
+def _frame(body: str, size: str = "link", when: str = "", lang: str = "en") -> str:
     w, h = _size(size)
     dy = (h - 630) // 2 if size == "x" else 0  # 16:9: the same layout, centred in the taller card
     foot = h - 90 if size != "tall" else h - 130
     tag_size, url_size = (24, 22) if size != "tall" else (30, 28)
     if dy:
         body = f'<g transform="translate(0,{dy})">{body}</g>'
-    return f"""<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}" font-family="{FONT}">
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}" font-family="{CJK.get(lang, "")}{FONT}"{f' xml:lang="{lang}"' if lang != "en" else ""}>
 <defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="{BG_A}"/><stop offset="1" stop-color="{BG_B}"/></linearGradient></defs>
 <rect width="{w}" height="{h}" rx="28" fill="url(#bg)"/>
 <g transform="translate(72,62)"><rect width="48" height="48" rx="13" fill="{RED}"/><rect x="15" y="13" width="7" height="22" rx="3.5" fill="#fff"/><rect x="26" y="13" width="7" height="22" rx="3.5" fill="#fff"/>
@@ -187,45 +212,47 @@ def _frame(body: str, size: str = "link", when: str = "") -> str:
 <text x="{w - 72}" y="97" font-size="{tag_size}" fill="{MUTED}" text-anchor="end">{escape(when)}</text>
 {body}
 <line x1="72" y1="{foot}" x2="{w - 72}" y2="{foot}" stroke="{RULE}" stroke-width="2"/>
-<text x="72" y="{foot + 50}" font-size="{tag_size}" fill="{INK}">{escape(brand.TAGLINE.replace("The sleep", "Sleep"))}</text>
+<text x="72" y="{foot + 50}" font-size="{tag_size}" fill="{INK}">{escape(say(brand.TAGLINE.replace("The sleep", "Sleep"), lang))}</text>
 <text x="{w - 72}" y="{foot + 50}" font-size="{url_size}" fill="{MUTED}" text-anchor="end"><tspan font-family="{MONO}" font-weight="700" fill="{GREEN}">npx {brand.SLUG}</tspan> · haltdog.com</text>
 </svg>"""
 
 
 def incident_card_svg(signal: dict[str, Any], session: dict[str, Any], stop: dict[str, Any] | None,
-                      *, agent_name: str | None = None, rule_name: str | None = None, size: str = "link") -> str:
+                      *, agent_name: str | None = None, rule_name: str | None = None, size: str = "link",
+                      lang: str = "en") -> str:
     label = signal.get("label", "")
-    headline = LABEL_HEADLINES.get(label, "Agent stopped")
+    title = headline = say(LABEL_HEADLINES.get(label, "Agent stopped"), lang)
     kill_ms = (stop or {}).get("latency_ms")
     speed = ""
     if isinstance(kill_ms, (int, float)):
-        speed = f"in {kill_ms:.1f} ms" if kill_ms >= 0.1 else f"in {kill_ms:.2f} ms"
-        headline += f" {speed}"
-    who = agent_name or "An AI agent"
-    desc = RULES.get(signal.get("rule_id", ""), {}).get("desc", "") or (rule_name or "")
-    when = _day(datetime.fromtimestamp((signal.get("created_ms") or 0) / 1000, tz=timezone.utc))
+        speed = say("in {} ms", lang, f"{kill_ms:.1f}" if kill_ms >= 0.1 else f"{kill_ms:.2f}")
+        headline += f" {speed}" if lang == "en" else f"，{speed}"
+    who = agent_name or say("An AI agent", lang)
+    desc = say(RULES.get(signal.get("rule_id", ""), {}).get("desc", "") or (rule_name or ""), lang)
+    when = _day(datetime.fromtimestamp((signal.get("created_ms") or 0) / 1000, tz=timezone.utc), lang)
     spent = session.get("cost_usd") or 0.0
     steps = session.get("steps") or 0
     tokens = (session.get("input_tokens") or 0) + (session.get("output_tokens") or 0) + \
         (session.get("cache_read_tokens") or 0) + (session.get("cache_write_tokens") or 0)
     outcome = "Blocked" if signal.get("disposition") == "blocked" or label == "policy_violation" else \
         "Stopped" if signal.get("disposition") == "paused" else "Flagged"
+    outcome, spend, calls, used = (say(x, lang) for x in (outcome, "Spend", "Calls", "Tokens"))
     tok = f"{tokens / 1e6:,.1f}M" if tokens >= 1e6 else f"{tokens / 1000:,.0f}k" if tokens >= 1000 else f"{tokens}"
 
     if size == "tall":
-        return _incident_tall(LABEL_HEADLINES.get(label, "Agent stopped"), speed, who, desc, when,
-                              [("Spend", _money(spent), INK), ("Outcome", outcome, GREEN), ("Calls", f"{steps:,}", INK),
-                               ("Tokens", tok, INK)])
+        return _incident_tall(title, speed, who, desc, when,
+                              [(spend, _money(spent), INK), (say("Outcome", lang), outcome, GREEN),
+                               (calls, f"{steps:,}", INK), (used, tok, INK)], lang)
 
     def stat(x: int, name: str, value: str, color: str = INK) -> str:
         return (f'<text x="{x}" y="400" font-size="24" fill="{MUTED}">{escape(name)}</text>'
                 f'<text x="{x}" y="462" font-size="50" font-weight="700" fill="{color}">{escape(value)}</text>')
 
-    sub = _wrap(f"{who}  ·  {desc}", 82, 2)  # 1056 px at 27 px: about 82 half-width places a line
+    sub = _wrap(f"{who}  ·  {desc}", 82 if lang == "en" else 76, 2)  # 1056 px at 27 px: about 82 half-width places a line, 78 when all is Chinese
     body = f"""<text x="72" y="236" font-size="{_fit(_vis(headline), 72)}" font-weight="700" fill="{INK}" letter-spacing="-1">{escape(headline)}</text>
 {"".join(f'<text x="72" y="{290 + i * 36}" font-size="27" fill="{MUTED}">{escape(t)}</text>' for i, t in enumerate(sub))}
-{stat(72, "Spend", _money(spent))}{stat(352, "Outcome", outcome, GREEN)}{stat(632, "Calls", f"{steps:,}")}{stat(872, "Tokens", tok)}"""
-    return _frame(body, size, when)
+{stat(72, spend, _money(spent))}{stat(352, say("Outcome", lang), outcome, GREEN)}{stat(632, calls, f"{steps:,}")}{stat(872, used, tok)}"""
+    return _frame(body, size, when, lang)
 
 
 def _stats_grid(stats: list[tuple[str, str, str]], top: int) -> str:
@@ -233,13 +260,13 @@ def _stats_grid(stats: list[tuple[str, str, str]], top: int) -> str:
     for i, (name, value, color) in enumerate(stats):
         x, y = 72 + (i % 2) * 468, top + (i // 2) * 190
         out.append(f'<text x="{x}" y="{y}" font-size="30" fill="{MUTED}">{escape(name)}</text>'
-                   f'<text x="{x}" y="{y + 78}" font-size="{_fit(len(value), 72, 430, 0.6)}" font-weight="700" '
+                   f'<text x="{x}" y="{y + 78}" font-size="{_fit(_vis(value), 72, 430, 0.6)}" font-weight="700" '
                    f'fill="{color}">{escape(value)}</text>')
     return "".join(out)
 
 
 def _incident_tall(headline: str, speed: str, who: str, desc: str, when: str,
-                   stats: list[tuple[str, str, str]]) -> str:
+                   stats: list[tuple[str, str, str]], lang: str = "en") -> str:
     lines = _wrap(headline, 16, 2)
     y = 400 - 60 * (len(lines) - 1)
     head = "".join(f'<text x="72" y="{y + i * 118}" font-size="{_fit(max(map(_vis, lines)), 104, 936, 0.56)}" '
@@ -250,16 +277,17 @@ def _incident_tall(headline: str, speed: str, who: str, desc: str, when: str,
 {f'<text x="72" y="{y_speed}" font-size="64" font-weight="700" fill="{RED}">{escape(speed)}</text>' if speed else ''}
 {"".join(f'<text x="72" y="{y_speed + 90 + i * 46}" font-size="32" fill="{INK if i == 0 else MUTED}">{escape(t)}</text>' for i, t in enumerate(sub))}
 {_stats_grid(stats, 930)}"""
-    return _frame(body, "tall", when)
+    return _frame(body, "tall", when, lang)
 
 
 def summary_card_svg(meter_rows: list[dict[str, Any]], signals: list[dict[str, Any]], days: int,
-                     size: str = "link") -> str:
+                     size: str = "link", lang: str = "en") -> str:
     n = summary_numbers(meter_rows, signals)
     cost, saved, reqs, stops, loops, danger = (n["cost_usd"], n["saved_usd"], n["requests"], n["stops"], n["loops"],
                                                n["dangerous"])
     rows = meter_rows[-14:]
-    when = _range(str(rows[0].get("day", "")), str(rows[-1].get("day", ""))) if rows else f"Last {days} days"
+    when = _range(str(rows[0].get("day", "")), str(rows[-1].get("day", "")), lang) \
+        if rows else say("Last {} days", lang, days)
     peak = max([float(r.get("cost_usd") or 0) for r in rows] + [float(r.get("saved_usd") or 0) for r in rows] + [0.01])
     x0, x1, base, top = (730, 1128, 474, 290) if size != "tall" else (72, 1008, 1210, 980)
     slot = (x1 - x0) / max(1, len(rows))
@@ -272,25 +300,32 @@ def summary_card_svg(meter_rows: list[dict[str, Any]], signals: list[dict[str, A
             bars.append(f'<rect x="{cx - bw - 2 + j * (bw + 4):.1f}" y="{base - h:.1f}" width="{bw:.1f}" height="{h:.1f}" rx="{bw / 2 - 1:.1f}" fill="{col}"/>')
         if len(rows) <= 7 or i % 2 == (len(rows) - 1) % 2:
             bars.append(f'<text x="{cx:.1f}" y="{base + 34}" font-size="{19 if size != "tall" else 24}" fill="{MUTED}" text-anchor="middle">{escape(str(r.get("day", ""))[8:].lstrip("0"))}</text>')
-    head = f"{_plural(stops, 'runaway task', 'runaway tasks')} stopped"
-    if size == "tall":
+    if lang == "en":
+        head = f"{_plural(stops, 'runaway task', 'runaway tasks')} stopped"
         what = f"{'runaway task' if stops == 1 else 'runaway tasks'} stopped"
-        sub = _wrap(f"{_plural(loops, 'loop', 'loops')}  ·  {_plural(danger, 'dangerous action', 'dangerous actions')}"
-                    f"  ·  {reqs:,} model calls", 50, 2)
+        parts = [_plural(loops, "loop", "loops"), _plural(danger, "dangerous action", "dangerous actions"),
+                 f"{reqs:,} model calls"]
+    else:
+        head, what = say("{} runaway tasks stopped", lang, f"{stops:,}"), say("runaway tasks stopped", lang)
+        parts = [say(t, lang, f"{v:,}") for t, v in (("{} loops", loops), ("{} dangerous actions", danger),
+                                                     ("{} model calls", reqs))]
+    facts, est, spend = "  ·  ".join(parts), say("Saved · estimate", lang), say("AI spend", lang)
+    if size == "tall":
+        sub = _wrap(facts, 50, 2)
         body = f"""<text x="72" y="400" font-size="{_fit(len(f'{stops:,}'), 220, 936, 0.6)}" font-weight="700" fill="{INK}" letter-spacing="-4">{stops:,}</text>
-<text x="72" y="490" font-size="{_fit(len(what), 64, 936)}" font-weight="700" fill="{INK}">{escape(what)}</text>
+<text x="72" y="490" font-size="{_fit(_vis(what), 64, 936)}" font-weight="700" fill="{INK}">{escape(what)}</text>
 {"".join(f'<text x="72" y="{560 + i * 46}" font-size="32" fill="{MUTED}">{escape(t)}</text>' for i, t in enumerate(sub))}
-<text x="72" y="740" font-size="30" fill="{GREEN}">Saved · estimate</text>
+<text x="72" y="740" font-size="30" fill="{GREEN}">{est}</text>
 <text x="72" y="822" font-size="{_fit(len(_money(saved)), 76, 430, 0.6)}" font-weight="700" fill="{GREEN}">{escape(_money(saved))}</text>
-<text x="540" y="740" font-size="30" fill="{BLUE}">AI spend</text>
+<text x="540" y="740" font-size="30" fill="{BLUE}">{spend}</text>
 <text x="540" y="822" font-size="{_fit(len(_money(cost)), 76, 430, 0.6)}" font-weight="700" fill="{BLUE}">{escape(_money(cost))}</text>
 <g>{''.join(bars)}</g>"""
-        return _frame(body, "tall", when)
-    body = f"""<text x="72" y="236" font-size="{_fit(len(head), 72)}" font-weight="700" fill="{INK}" letter-spacing="-1">{escape(head)}</text>
-<text x="72" y="294" font-size="27" fill="{MUTED}">{_plural(loops, "loop", "loops")}  ·  {_plural(danger, "dangerous action", "dangerous actions")}  ·  {reqs:,} model calls</text>
-<text x="72" y="398" font-size="25" fill="{GREEN}">Saved · estimate</text>
+        return _frame(body, "tall", when, lang)
+    body = f"""<text x="72" y="236" font-size="{_fit(_vis(head), 72)}" font-weight="700" fill="{INK}" letter-spacing="-1">{escape(head)}</text>
+<text x="72" y="294" font-size="27" fill="{MUTED}">{facts}</text>
+<text x="72" y="398" font-size="25" fill="{GREEN}">{est}</text>
 <text x="72" y="468" font-size="62" font-weight="700" fill="{GREEN}">{escape(_money(saved))}</text>
-<text x="400" y="398" font-size="25" fill="{BLUE}">AI spend</text>
+<text x="400" y="398" font-size="25" fill="{BLUE}">{spend}</text>
 <text x="400" y="468" font-size="62" font-weight="700" fill="{BLUE}">{escape(_money(cost))}</text>
 <g>{''.join(bars)}</g>"""
-    return _frame(body, size, when)
+    return _frame(body, size, when, lang)
