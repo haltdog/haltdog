@@ -397,3 +397,19 @@ def test_an_address_written_as_a_name_is_none(monkeypatch, says, name):
     monkeypatch.setattr(network, "_udp", lambda *a: b"")
     monkeypatch.setattr(network, "dns_records", lambda d: [([], network._PTR, [says, "lan"])])
     assert network.router_name("192.168.0.1", "192.168.0.67") == name
+
+
+def test_a_mac_that_only_reaches_its_file_server_is_kept_from_the_network(monkeypatch):
+    """Seen 2026-12-29 with 0.5.3 as a login service: the NAS and nothing else, not even the router."""
+    monkeypatch.setattr(network.sys, "platform", "darwin")
+    for name, value in {"lan_addresses": lambda: ["192.168.0.33"], "wake": lambda hosts: True, "neighbours": lambda routes=False: {},
+                        "bonjour": lambda own, hosts: {}, "netbios_names": lambda hosts: {}, "host_keys": lambda hosts: {},
+                        "name_servers": lambda nets: ["192.168.0.1"], "router_name": lambda router, ip: "",
+                        "look": lambda ip, port, pool: _seen([445, 5000], nas="Synology")}.items():
+        monkeypatch.setattr(network, name, value)
+    monkeypatch.setattr(network.time, "sleep", lambda s: None)
+    monkeypatch.setattr(network, "knock", lambda hosts: {"192.168.0.171"})
+    got = network.scan()
+    assert got["blocked"] and [d["ip"] for d in got["devices"]] == ["192.168.0.171"]
+    monkeypatch.setattr(network, "knock", lambda hosts: {"192.168.0.171", "192.168.0.1"})
+    assert not network.scan()["blocked"]

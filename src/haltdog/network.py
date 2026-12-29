@@ -528,6 +528,9 @@ def scan(haltdog_port: int = 8787, skip: dict[str, str] | None = None) -> dict[s
         some = neighbours(routes=True)
         there = {*facts, *netbios, *knock([h for h in hosts if h not in facts and h not in netbios])}
         here = {ip: some.get(ip, "") for ip in there}
+        # a Mac without that permission still reaches a server it has a shared folder of, but not its own router
+        result["blocked"] = sys.platform == "darwin" and len(here) < 3 and any(
+            g not in here for g in name_servers(nets)[:1])
     if not here:  # not even the router: this computer isn't let out to its own network
         result["blocked"] = True
         return result
