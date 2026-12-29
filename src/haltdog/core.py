@@ -307,6 +307,7 @@ class Watchdog:
         self.session_actor: dict[str, str] = {}
         self.known_sessions: set[str] = set()
         self.session_last: dict[str, float] = {}  # last call per task (time.time()), for forget_idle
+        self._hook_pause: str | None = None  # what write_hook_pause wrote last
         self.hook_seen: dict[str, dict[str, Any]] = {}  # per tool: its last call the hook checked (read_hook_seen)
         self.tips_cache: dict[int, tuple[float, dict[str, Any]]] = {}  # days -> (time.time(), savings tips)
         self.price_extra = pricing.prices_from(settings.pricing)  # the user's own model prices (haltdog.yaml)
@@ -960,6 +961,36 @@ class Watchdog:
     HOOK_TOOLS = {"claude": "Claude Code", "cursor": "Cursor", "copilot": "Copilot CLI", "codex": "Codex",
                   "windsurf": "Windsurf", "gemini": "Gemini CLI", "qwen": "Qwen Code", "codebuddy": "CodeBuddy", "workbuddy": "WorkBuddy", "mcp": "MCP servers", "sdk": "Agent frameworks"}  # G1: wrap --mcp, adapters
 
+    def write_hook_pause(self) -> None:
+        """Panic and pauses for the hook on this computer (hook._paused). An agent that uses its own model never passes
+        the proxy: without this it worked on while the dashboard said that all agents are paused."""
+        from .hook import PAUSED_FILE
+        tools: dict[str, str] = {}
+        for actor_id, p in self.paused_actors.items():
+            m = self.machines.get(self.actor_machine.get(actor_id) or "")
+            for kind, name in self.HOOK_TOOLS.items():
+                if actor_id == f"hook-{slug(kind)}" or (self.actor_names.get(actor_id) == name
+                                                        and (m is None or m.get("local"))):
+                    tools[kind] = p.reason
+        tasks = {sid[5:]: p.reason for sid, p in self.paused_sessions.items() if sid.startswith("hook-")}
+        state = {"all": self.global_pause.reason if self.global_pause else None, "tools": tools, "tasks": tasks}
+        path = self.settings.data_dir / PAUSED_FILE
+        try:
+            if not (state["all"] or tools or tasks):
+                path.unlink(missing_ok=True)
+                self._hook_pause = None
+                return
+            text = json.dumps({**state, "url": self.dashboard_link()})
+            if text == self._hook_pause and path.is_file():
+                return
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(text, encoding="utf-8")
+            tmp.replace(path)
+            self._hook_pause = text
+        except OSError as e:
+            log.warning("the hook could not be told what is paused: %r", e)
+
     def read_hook_seen(self) -> dict[str, dict[str, Any]]:
         """When the hook last checked a call of each tool on this computer (hook.seen). An agent that uses its own
         model never passes the proxy, so this is the only sign that it works. Kept in ``hook_seen``."""
@@ -1038,10 +1069,12 @@ class Watchdog:
 
     async def _hook_shadow_loop(self) -> None:
         self.read_hook_seen()
+        self.write_hook_pause()
         while True:
             await asyncio.sleep(15)
             try:
                 self.read_hook_seen()
+                self.write_hook_pause()  # a pause a rule set, too
                 await self.ingest_hook_shadow()
             except asyncio.CancelledError:
                 raise
@@ -1168,6 +1201,8 @@ class Watchdog:
         self._subscribers.discard(q)
 
     def publish(self, event: dict[str, Any]) -> None:
+        if event.get("type") in ("global_pause", "pause", "resume"):
+            self.write_hook_pause()
         for q in list(self._subscribers):
             try:
                 q.put_nowait(event)

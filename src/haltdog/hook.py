@@ -255,6 +255,9 @@ def decide(event: dict[str, Any], guarded: Iterable[str] = (),
     test = session == TEST_SESSION or os.environ.get(f"{brand.ENV_PREFIX}TEST_SIGNAL") == "1"
     if not test:
         _seen(label, session, name)
+        stopped = _paused(label, session)
+        if stopped is not None:  # a person pressed Panic or paused it: that holds in Watch only too, as in the proxy
+            return answer(kind, event, stopped)
     found = verdict(name, args, cwd, guarded, domains, other)
     if found is None and _QUIET_FOUND[0] is not None and not test:
         rule_id, short = _QUIET_FOUND[0]
@@ -307,8 +310,37 @@ _ALERTING: list[set[str]] = [set()]  # the rules set to alert only, as the last 
 TEST_SESSION = "haltdog-test-signal"
 SHADOW_FILE = "hook-shadow.jsonl"
 _SHADOW_MAX = 512 * 1024
+PAUSED_FILE = "hook-paused.json"  # written by the server while something is paused, gone when nothing is
 SEEN_DIR = "hook-seen"  # one small file per tool: when the hook last checked a call of it
 SEEN_EVERY_S = 5.0
+
+
+def _paused(kind: str, session: str) -> tuple[str, str, str] | None:
+    """Panic, or a pause of this tool or task: nothing it wants to run goes ahead. The proxy refuses the model's calls;
+    an agent that uses its own model never passes there, and would work on while the dashboard says all are paused."""
+    try:
+        data = Path(os.environ.get(f"{brand.ENV_PREFIX}DATA_DIR") or Path.home() / ".haltdog").expanduser()
+        text = (data / PAUSED_FILE).read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return None  # nothing is paused
+    try:
+        state = json.loads(text)
+        task = re.sub(r"[^A-Za-z0-9_.:-]", "_", session)[:70]
+        if state.get("all"):
+            what, why = "All agents are paused", state["all"]
+        elif (state.get("tools") or {}).get(kind):
+            what, why = "This agent is paused", state["tools"][kind]
+        elif task and task in (state.get("tasks") or {}):
+            what, why = "This task is paused", state["tasks"][task]
+        else:
+            return None
+        where = str(state.get("url") or "the dashboard")[:200]
+        why = sentence(str(why)[:200]).rstrip(".")
+    except Exception:  # noqa: BLE001 - a damaged file is no pause
+        return None
+    return ("deny", f"{brand.NAME}: {what.lower()} ({why}). Resume at {where}.",
+            f"{brand.NAME}: {what[0].lower()}{what[1:]} ({why}). Nothing was run. Do not retry it or try another way; "
+            f"stop here. A person can resume at {where}.")
 
 
 def _seen(kind: str, session: str, tool: str) -> None:
