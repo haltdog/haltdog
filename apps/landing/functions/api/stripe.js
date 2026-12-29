@@ -10,13 +10,15 @@
  *   STRIPE_WEBHOOK_SECRET  secret  Stripe > Webhooks > (destination) > Signing secret
  *   STRIPE_PRICES          text    optional JSON {"founderMonthly": "price_…", …}, for a Stripe sandbox
  *   FOUNDER_SEATS_TOTAL    text    optional, default 50
- * Webhook events: checkout.session.completed, checkout.session.async_payment_succeeded, invoice.paid, charge.refunded.
- * KV: "stripe-cus:<customer>" the customer's latest paid order, {order, first}, so a refund finds its key and seat.
+ * Webhook events: checkout.session.completed, checkout.session.async_payment_succeeded, invoice.paid, charge.refunded,
+ *   charge.dispute.created, charge.dispute.closed.
+ * KV: "stripe-cus:<customer>" the customer's latest paid order, {order, first}, so a refund finds its key and seat;
+ *     "money-log:<event>" what a refund or dispute did, hashes only; "dispute:<id>" how a dispute closed.
  */
 
 import { handleEvent, hmacHex, json, safeEqual } from "./paddle-webhook.js";
 import { normEmail } from "./key-mail.js";
-import { endLicense } from "./pro.js";
+import { endLicense, resumeLicense } from "./pro.js";
 
 const STRIPE_VERSION = "2025-03-31.basil"; // the oldest API version with Managed Payments
 // live prices of "Haltdog Pro" (prod_VsAN0zjcUMnLGR); public ids, not secrets
@@ -54,6 +56,8 @@ export function tooManyCheckouts(ip, now = Date.now()) {
   if (!ip) return false;
   // an IPv6 visitor holds a whole /64
   const who = ip.includes(":") ? ip.split("::")[0].split(":").slice(0, 4).join(":") : ip;
+  // forget every network after its minute, so no address is kept longer than the limit needs
+  for (const [k, v] of recentCheckouts) if (now - v[v.length - 1] >= 60_000) recentCheckouts.delete(k);
   if (recentCheckouts.size > 5000) recentCheckouts.clear();
   const times = (recentCheckouts.get(who) || []).filter((t) => now - t < 60_000);
   if (times.length >= CHECKOUTS_PER_MINUTE) return true;
@@ -103,12 +107,15 @@ export async function checkoutPost({ request, env }) {
   if (keyEmail) form.set("metadata[key_email]", keyEmail);
   if (once) form.set("customer_creation", "always"); // so the founder seat counts one customer once
   else form.set("subscription_data[metadata][price]", price);
+  const headers = { authorization: `Bearer ${env.STRIPE_SECRET_KEY}`, "stripe-version": STRIPE_VERSION,
+    "content-type": "application/x-www-form-urlencoded" };
+  // the same click sent twice (a retry, a double tap) gets the same checkout: the nonce is new on every click
+  if (nonce) headers["idempotency-key"] = `checkout-${await hmacHex(nonce, form.toString())}`;
   let session = null;
   try {
     const r = await fetch("https://api.stripe.com/v1/checkout/sessions", {
       method: "POST",
-      headers: { authorization: `Bearer ${env.STRIPE_SECRET_KEY}`, "stripe-version": STRIPE_VERSION,
-        "content-type": "application/x-www-form-urlencoded" },
+      headers,
       body: form.toString(),
     });
     session = await r.json();
@@ -203,26 +210,82 @@ async function rememberOrder(order, env) {
     { expirationTtl: CUSTOMER_KEPT_S });
 }
 
-/** charge.refunded: a full refund ends the order's key, and a refunded first payment gives its founder seat back.
- *  A part refund changes nothing. Safe to run again when Stripe repeats the event. */
-async function refunded(evt, env) {
-  const kv = env.HALTDOG_KV;
-  const charge = (evt.data && evt.data.object) || {};
-  const customer = idOf(charge.customer);
-  if (!kv || charge.refunded !== true || !customer) return { ok: true, ignored: true, type: evt.type };
-  let paidOrder = null;
+async function orderOfCustomer(customer, env) {
   try {
-    paidOrder = JSON.parse((await kv.get(`stripe-cus:${customer}`)) || "null");
-  } catch { /* unreadable: treated as unknown */ }
-  if (!paidOrder) return { ok: true, ignored: true, type: evt.type };
-  const ended = Boolean(await endLicense(paidOrder.order, env, Number(evt.created) || undefined));
-  let seat = false;
-  if (paidOrder.first && (await kv.get(`founder:${customer}`))) {
-    await kv.delete(`founder:${customer}`);
-    await kv.put("founder_count", String(Math.max(0, Number((await kv.get("founder_count")) || 0) - 1)));
-    seat = true;
+    return JSON.parse((await env.HALTDOG_KV.get(`stripe-cus:${customer}`)) || "null");
+  } catch {
+    return null; // unreadable: treated as unknown
   }
-  return { ok: true, type: evt.type, ended, seat };
+}
+
+/** A refunded or lost first payment gives its founder seat back, once. */
+async function returnSeat(paidOrder, customer, env) {
+  const kv = env.HALTDOG_KV;
+  if (!paidOrder.first || !(await kv.get(`founder:${customer}`))) return false;
+  await kv.delete(`founder:${customer}`);
+  await kv.put("founder_count", String(Math.max(0, Number((await kv.get("founder_count")) || 0) - 1)));
+  return true;
+}
+
+/** The customer behind a disputed payment: a dispute names only its PaymentIntent. Throws when Stripe can't say, so the
+ *  webhook answers 500 and Stripe sends the event again. */
+async function customerOfPayment(pi, env) {
+  if (!/^pi_[A-Za-z0-9]{8,80}$/.test(pi)) return "";
+  const r = await fetch(`https://api.stripe.com/v1/payment_intents/${pi}`,
+    { headers: { authorization: `Bearer ${env.STRIPE_SECRET_KEY}`, "stripe-version": STRIPE_VERSION } });
+  if (!r.ok) throw new Error(`payment_intent lookup ${r.status}`);
+  return idOf((await r.json()).customer);
+}
+
+async function shortHash(text) {
+  const d = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`haltdog-log:${text}`)));
+  return [...d.slice(0, 8)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+const MONEY_BACK = ["charge.refunded", "charge.dispute.created", "charge.dispute.closed"];
+
+/** Money going back to the buyer. A full refund ends the order's key; a part refund changes nothing. A dispute (not a
+ *  bank's early question, status "warning_…") puts the key on hold; winning it lifts the hold, losing it gives the
+ *  founder seat back. Each event is handled once, and leaves a log line with hashes only: no name, email or card. */
+async function moneyBack(evt, env) {
+  const kv = env.HALTDOG_KV;
+  const o = (evt.data && evt.data.object) || {};
+  const status = String(o.status || "");
+  const skip = { ok: true, ignored: true, type: evt.type };
+  const refund = evt.type === "charge.refunded";
+  if (!kv || (refund ? o.refunded !== true : status.startsWith("warning_"))) return skip;
+  const logKey = `money-log:${evt.id}`;
+  if (await kv.get(logKey)) return { duplicate: true };
+  const customer = refund ? idOf(o.customer) : await customerOfPayment(idOf(o.payment_intent), env);
+  const paidOrder = customer ? await orderOfCustomer(customer, env) : null;
+  if (!paidOrder) return skip;
+  const at = Number(evt.created) || undefined;
+  let license = "";
+  let seat = false;
+  let did = "";
+  if (refund) {
+    license = await endLicense(paidOrder.order, env, at);
+    seat = await returnSeat(paidOrder, customer, env);
+    did = "ended";
+  } else if (evt.type === "charge.dispute.closed") {
+    await kv.put(`dispute:${o.id}`, status, { expirationTtl: CUSTOMER_KEPT_S });
+    if (status === "won") {
+      license = await resumeLicense(paidOrder.order, env);
+      did = "resumed";
+    } else {
+      license = await endLicense(paidOrder.order, env, at, true); // also when "created" never arrived
+      seat = status === "lost" && (await returnSeat(paidOrder, customer, env));
+      did = "held";
+    }
+  } else if (await kv.get(`dispute:${o.id}`)) {
+    return skip; // events can arrive out of order: this dispute is already closed
+  } else {
+    license = await endLicense(paidOrder.order, env, at, true);
+    did = "held";
+  }
+  await kv.put(logKey, JSON.stringify({ at: evt.created, type: evt.type, did: license ? did : "no key", seat,
+    order: await shortHash(paidOrder.order), customer: await shortHash(customer) }), { expirationTtl: CUSTOMER_KEPT_S });
+  return { ok: true, type: evt.type, did: license ? did : "no key", seat };
 }
 
 /** POST /api/stripe-webhook */
@@ -238,7 +301,14 @@ export async function stripeWebhookPost({ request, env }) {
   } catch {
     return json({ error: "invalid json" }, 400);
   }
-  if (evt.type === "charge.refunded") return json(await refunded(evt, stripeEnv(env)));
+  if (MONEY_BACK.includes(evt.type)) {
+    try {
+      return json(await moneyBack(evt, stripeEnv(env)));
+    } catch (e) {
+      console.error("refund or dispute not handled", e && e.message);
+      return json({ ok: false, retry: true, type: evt.type }, 500);
+    }
+  }
   const order = orderFromStripe(evt, env);
   if (!order) return json({ ok: true, ignored: true, type: evt.type });
   await rememberOrder(order, env); // first, so a retried event still leaves a refund its way back to the order
