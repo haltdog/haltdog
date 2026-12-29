@@ -69,22 +69,34 @@ _NINO = lazyre.compile(r"(?i)(?<![A-Za-z0-9-])(?!BG|GB|NK|KN|TN|NT|ZZ)[A-CEGHJ-P
                    r"[ -]?\d{2}[ -]?[A-D](?![A-Za-z0-9])")
 # An older 8-digit TFN (D3-P1-08): counted only next to its label, as eight digits are common
 _TFN8 = lazyre.compile(r"(?<![\d-])\d{3}[ -]?\d{3}[ -]?\d{2}(?![\d-])")
-# Individual Healthcare Identifier (Medicare's IHI): 16 digits starting 800360, Luhn check
-_IHI = lazyre.compile(r"(?<![\d-])8003[ -]?60\d{2}[ -]?\d{4}[ -]?\d{4}(?![\d-])")
 # a BSB and account number written without a label, "062-000 12345678": masked when stored, not refused
 _BSB_BARE = lazyre.compile(r"(?<![\d-])\d{3}-\d{3}[ ]{1,3}\d{6,10}(?![\d-])")
 # D4B2-P2-03: ... and counted next to a bank's name ("CommBank 062 000 1234 5678", "Westpac BSB/acc 032000/123456")
-_BSB_ACCOUNT = lazyre.compile(r"(?i)(?<![\d-])(\d{3}[- ]?\d{3})[ \t,/]{1,3}(?:(?:acc(?:ount)?|a/c)\.?(?: no\.?| number)?"
+_BSB_ACCOUNT = lazyre.compile(r"(?i)(?<![\d-])(\d{3}[-./_ ]?\d{3})[ \t,/]{1,3}(?:(?:acc(?:ount)?|a/c)\.?(?: no\.?| number)?"
                           r"[:#\s]{0,3})?(\d{4}[ ]?\d{2,6})(?![\d-])")
+# a UK account number written right after its sort code
+_SORT_ACCOUNT = lazyre.compile(r"(?i)(?<![A-Za-z0-9_])sort[ -]?code[:#=\s]{0,3}\d{2}[-./_ ]?\d{2}[-./_ ]?\d{2}[ \t,/]{1,3}(\d{8})(?!\d)")
 # D4B2-P2-03: a TFN typed across two or three lines ("TFN: 123 456\n782"); counted only right after its label
 _TFN_LINES = lazyre.compile(r"(?<![\d-])\d{3}[ \t]*(?:-|\r?\n)?[ \t]*\d{3}[ \t]*(?:-|\r?\n)?[ \t]*\d{3}(?![\d-])")
 # Any other way to split one ("123.456.782", "12 34 56 78 2", "123 / 456 / 782"): counted only right after its label
-_ODD_SEP = r"(?:[ \t]{0,3}[-./_|,:·•*][ \t]{0,3}|[ \t]{1,4})?"
+_ODD_SEP = r"(?:[ \t]{0,3}[-./_|,:;·•*'’`+~\\()]{1,3}[ \t]{0,3}|[ \t]{1,4})?"
 _TFN_ODD = lazyre.compile(r"(?<!\d)(?<!\d[-./_ ])\d(?:" + _ODD_SEP + r"\d){8}(?![-./_]?\d)")
 _MEDICARE_ODD = lazyre.compile(r"(?<!\d)(?<!\d[-./_ ])[2-6](?:" + _ODD_SEP + r"\d){9,10}(?![-./_]?\d)")
+# The older 8-digit TFN split the same ways, in its own groups only (3-3-2), so a date after "tax file" is not one
+_TFN8_ODD = lazyre.compile(r"(?<!\d)(?<!\d[-./_ ])\d{3}" + _ODD_SEP + r"\d{3}" + _ODD_SEP + r"\d{2}(?![-./_]?\d)")
+# An IHI's own start and check digit are proof enough without a label, however it is split
+_IHI_ODD = lazyre.compile(r"(?<!\d)(?<!\d[-./_ ])" + _ODD_SEP.join("800360") + r"(?:" + _ODD_SEP + r"\d){10}(?![-./_]?\d)")
+# A card in the groups it is printed in (4-4-4-4, Amex 4-6-5, Diners 4-6-4) or in one piece, whatever digits stand
+# next to it: an expiry date or a CVV behind the number made one long number of it that failed the check digit
+_CARD_GROUPS = lazyre.compile(r"(?<!\d)(?=(\d{4}([ \-._·•])\d{4}\2\d{4}\2\d{4}(?!\d)|3\d{3}([ \-._·•])\d{6}\3\d{4,5}(?!\d)"
+                              r"|\d{13,19}(?![A-Za-z0-9_])))")
+_CARD_ODD = lazyre.compile(r"(?<!\d)(?=(\d{4}" + _ODD_SEP + r"\d{4}" + _ODD_SEP + r"\d{4}" + _ODD_SEP + r"\d{4}(?!\d)"
+                           r"|3\d{3}" + _ODD_SEP + r"\d{6}" + _ODD_SEP + r"\d{4,5}(?!\d)))")
+_CARD_LABEL = lazyre.compile(r"(?i)card|visa|amex|american express|unionpay|jcb|diners|(?<![a-z])pan(?![a-z])|卡號|卡号|信用卡|银行卡|銀行卡")
 _BANK_LABELLED = [
-    ("bsb", lazyre.compile(r"(?i)(?<![A-Za-z0-9_])BSB(?: number| no\.?)?[:#\s]{0,3}\d{3}[- ]?\d{3}(?!\d)")),
-    ("sort_code", lazyre.compile(r"(?i)(?<![A-Za-z0-9_])sort[ -]?code[:#\s]{0,3}\d{2}[- ]?\d{2}[- ]?\d{2}(?!\d)")),
+    ("bsb", lazyre.compile(r"(?i)(?<![A-Za-z0-9_])BSB(?: number| no\.?| code)?[:#=\s]{0,3}\d{3} ?[-./_|·•\\]? ?\d{3}(?!\d)"
+                           r"|(?<![A-Za-z0-9_])bank (?:account )?(?:details?|account)[:#=\s]{0,3}\d{3}-\d{3}(?![-\d])")),
+    ("sort_code", lazyre.compile(r"(?i)(?<![A-Za-z0-9_])sort[ -]?code[:#=\s]{0,3}\d{2}[-./_ ]?\d{2}[-./_ ]?\d{2}(?!\d)")),
     # English or Chinese label (D3B-P0-04: 戶口號碼, 帳戶, 账号...), the number with or without dashes or spaces
     ("account_number", lazyre.compile(r"(?i)(?:(?<![A-Za-z0-9_])(?:account|acct|acc\.?|a/c)(?: number| no\.?| num\.?)?|"
                                   r"(?:銀行|银行)?(?:戶口|户口|帳戶|账户|戶頭|户头)(?:號碼|号码|號|号)?|帳號|账号)"
@@ -152,7 +164,7 @@ def _validated(rx: re.Pattern[str], ok, label: str):  # type: ignore[no-untyped-
 
 
 _IBAN_SUB = _validated(_IBAN, _iban_ok, "[iban]")
-_IHI_SUB = _validated(_IHI, lambda t: _ihi_ok(_digits(t)), "[ihi]")
+_IHI_SUB = _validated(_IHI_ODD, lambda t: _ihi_ok(_digits(t)), "[ihi]")
 _PII_VALIDATED = [
     _validated(_MEDICARE, lambda t: _medicare_ok(_digits(t)), "[medicare]"),
     _validated(_TFN, lambda t: _tfn_ok(_digits(t)), "[tfn]"),
@@ -282,7 +294,7 @@ _MEDICARE_LABEL = lazyre.compile(r"(?i)" + _A + r"medicare")
 _AU_LABEL = lazyre.compile(_TFN_LABEL.pattern + "|" + _MEDICARE_LABEL.pattern.removeprefix("(?i)"))
 _NINO_LABEL = lazyre.compile(r"(?i)" + _A + r"(nino|ni (number|no)|national insurance)")
 _HKID_LABEL = lazyre.compile(r"(?i)(" + _A + r"hkid|identity card|" + _A + r"ID card|身份證|身份证)")
-_BANK_CONTEXT = lazyre.compile(r"(?i)(" + _A + r"bsb" + _Z + r"|sort[ -]?code|" + _A + r"bank|" + _A + r"iban" + _Z
+_BANK_CONTEXT = lazyre.compile(r"(?i)(" + _A + r"bsb" + _Z + r"|sort[ -]?code|" + _A + r"[a-z]{0,12}bank|" + _A + r"iban" + _Z
                            + r"|" + _A + r"swift" + _Z + r"|" + _A + r"bic" + _Z + r"|routing|銀行|银行|戶口|户口|帳號|账号"
                            # Hong Kong banks by name (D3B-P0-04)
                            + r"|帳戶|账户|" + _A + r"(hsbc|hang seng|bochk|boc|standard chartered|dbs|citibank|bea|fps"
@@ -290,7 +302,8 @@ _BANK_CONTEXT = lazyre.compile(r"(?i)(" + _A + r"bsb" + _Z + r"|sort[ -]?code|" 
                            + r"|payme|za ?bank|mox|welab|livi|airstar|fusion bank|ant bank"
                            # D4B2-P2-03: Australian banks
                            + r"|commbank|commonwealth bank|cba|nab|national australia bank|westpac|anz|macquarie"
-                           + r"|bendigo|suncorp|bankwest|st\.? george)" + _Z
+                           + r"|bendigo|suncorp|bankwest|st\.? george|ing|boq|virgin money|newcastle permanent|great southern|mystate"
+                           r"|auswide|imb|judo|qudos|credit union|building society)" + _Z
                            + r"|匯豐|汇丰|恒生|恆生|中銀|中银|渣打|星展|東亞|东亚|轉數快|转数快)")
 _COMPANY_LABEL = lazyre.compile(r"(?i)" + _A + r"(acn|abn|arbn|arsn|company (number|no))" + _Z)
 _ABN_HEAD = lazyre.compile(r"\d\d ?$")
@@ -328,9 +341,39 @@ def _labelled(text: str, m: re.Match[str], label: re.Pattern[str]) -> bool:
     return bool(re.search(r"[ -]", m.group(0))) or bool(label.search(text, max(0, m.start() - 40), m.start()))
 
 
+# ... or its label right behind it: "865.414.088 (TFN)", "865414088 is my TFN"
+_LABEL_BEHIND = r"\s{0,2}[(\[（]?\s?(?:(?:is|was|as) )?(?:(?:my|your|his|her|their|the|our) )?"
+_TFN_BEHIND = lazyre.compile(r"(?i)" + _LABEL_BEHIND + r"(?:tfn|tax file|稅號|税号|報稅號|报税号)")
+_MEDICARE_BEHIND = lazyre.compile(r"(?i)" + _LABEL_BEHIND + r"medicare")
+
+
+def _next_to(text: str, m: re.Match[str], label: re.Pattern[str], behind: re.Pattern[str]) -> bool:
+    return bool(label.search(text, max(0, m.start() - 40), m.start()) or behind.match(text, m.end()))
+
+
 def _tfn8_found(text: str, m: re.Match[str]) -> bool:
-    """An 8-digit TFN counts only with its label just before it (spacing alone is not enough for eight digits)."""
-    return _tfn8_ok(_digits(m.group(0))) and bool(_TFN_LABEL.search(text, max(0, m.start() - 40), m.start()))
+    """An 8-digit TFN counts only with its label next to it (spacing alone is not enough for eight digits)."""
+    return _tfn8_ok(_digits(m.group(0))) and _next_to(text, m, _TFN_LABEL, _TFN_BEHIND)
+
+
+def _tfn_found(text: str, m: re.Match[str]) -> bool:
+    return _tfn_ok(_digits(m.group(0))) and not _company_number(text, m) \
+        and (_labelled(text, m, _TFN_LABEL) or bool(_TFN_BEHIND.match(text, m.end())))
+
+
+def _medicare_found(text: str, m: re.Match[str]) -> bool:
+    return _medicare_ok(_digits(m.group(0))) \
+        and (_labelled(text, m, _MEDICARE_LABEL) or bool(_MEDICARE_BEHIND.match(text, m.end())))
+
+
+def _cards(text: str) -> list[tuple[int, int]]:
+    """Where payment card numbers are, by the groups they are printed in: also with an expiry date, a CVV or a row
+    number next to them, and split by dots, or by anything at all after a word such as "card"."""
+    found = [m.span(1) for m in _CARD_GROUPS.finditer(text) if _card_like(_digits(m.group(1)))]
+    if _CARD_LABEL.search(text):
+        found += [m.span(1) for m in _CARD_ODD.finditer(text) if _card_like(_digits(m.group(1)))
+                  and _CARD_LABEL.search(text, max(0, m.start() - 40), m.start())]
+    return sorted(set(found))
 
 
 def _tfn_lines_found(text: str, m: re.Match[str]) -> bool:
@@ -339,12 +382,13 @@ def _tfn_lines_found(text: str, m: re.Match[str]) -> bool:
 
 
 def _odd_found(text: str, m: re.Match[str]) -> bool:
-    """An Australian number split in an unusual way: a valid check digit, and its label just before it."""
+    """An Australian number split in an unusual way: a valid check digit, and its label next to it."""
     d = _digits(m.group(0))
-    near = max(0, m.start() - 40), m.start()
+    if len(d) == 8:
+        return _tfn8_found(text, m)
     if len(d) == 9:
-        return _tfn_ok(d) and bool(_TFN_LABEL.search(text, *near)) and not _company_number(text, m)
-    return _medicare_ok(d) and bool(_MEDICARE_LABEL.search(text, *near))
+        return _tfn_ok(d) and _next_to(text, m, _TFN_LABEL, _TFN_BEHIND) and not _company_number(text, m)
+    return _medicare_ok(d) and _next_to(text, m, _MEDICARE_LABEL, _MEDICARE_BEHIND)
 
 
 def _near_bank(text: str, m: re.Match[str]) -> bool:
@@ -354,7 +398,7 @@ def _near_bank(text: str, m: re.Match[str]) -> bool:
 def _mask_tfn8(text: str) -> str:
     text = _TFN_LINES.sub(lambda m: "[tfn]" if _tfn_lines_found(text, m) else m.group(0), text)
     if _AU_LABEL.search(text):
-        for rx, label in ((_TFN_ODD, "[tfn]"), (_MEDICARE_ODD, "[medicare]")):
+        for rx, label in ((_TFN_ODD, "[tfn]"), (_TFN8_ODD, "[tfn]"), (_MEDICARE_ODD, "[medicare]")):
             text = rx.sub(lambda m, t=text, to=label: to if _odd_found(t, m) else m.group(0), text)
     return _TFN8.sub(lambda m: "[tfn]" if _tfn8_found(text, m) else m.group(0), text)
 
@@ -382,7 +426,8 @@ def _card_like(d: str) -> bool:
 # Every identifier X09 looks for holds six digits close together (spaces or dashes between them), or starts
 # like an IBAN. Only the text around such spots is scanned in full: most prompts and code have few of them.
 _ID_CANDIDATE = lazyre.compile(r"\d[ -]?\d[ -]?\d(?:[ -]|[ \t]*\r?\n[ \t]*)?\d[ -]?\d[ -]?\d"
-                           r"|\d(?:" + _ODD_SEP + r"\d){8}|[A-Za-z]{2}\d{2} ?[A-Za-z0-9]{4}")
+                           r"|\d(?:" + _ODD_SEP + r"\d){7}|\d{3} ?[./_|·•\\] ?\d{3}(?!\d)"
+                           r"|\d\d[./_]\d\d[./_]\d\d(?!\d)|[A-Za-z]{2}\d{2} ?[A-Za-z0-9]{4}")
 _ID_MARGIN = 160  # covers the longest identifier (an IBAN) and the label or bank words looked for around it
 ID_KINDS = ("tax file number", "Medicare number", "Individual Healthcare Identifier", "IBAN", "card number",
             "UK National Insurance number", "HKID number", "bank account details")
@@ -475,21 +520,22 @@ def _scan_ids(text: str) -> list[str]:
     def seen(rx: re.Pattern[str], ok) -> bool:  # type: ignore[no-untyped-def]
         return any(ok(m) for m in rx.finditer(text))
 
-    if seen(_TFN, lambda m: _tfn_ok(_digits(m.group(0))) and _labelled(text, m, _TFN_LABEL)
-            and not _company_number(text, m)) or seen(_TFN8, lambda m: _tfn8_found(text, m)) \
+    if seen(_TFN, lambda m: _tfn_found(text, m)) or seen(_TFN8, lambda m: _tfn8_found(text, m)) \
             or seen(_TFN_LINES, lambda m: _tfn_lines_found(text, m)) \
-            or _TFN_LABEL.search(text) and seen(_TFN_ODD, lambda m: _odd_found(text, m)):
+            or _TFN_LABEL.search(text) and (seen(_TFN_ODD, lambda m: _odd_found(text, m))
+                                            or seen(_TFN8_ODD, lambda m: _odd_found(text, m))):
         found.append("tax file number")
-    if seen(_IHI, lambda m: _ihi_ok(_digits(m.group(0)))):
+    if seen(_IHI_ODD, lambda m: _ihi_ok(_digits(m.group(0)))):
         found.append("Individual Healthcare Identifier")
-    if seen(_MEDICARE, lambda m: _medicare_ok(_digits(m.group(0))) and _labelled(text, m, _MEDICARE_LABEL)) \
+    if seen(_MEDICARE, lambda m: _medicare_found(text, m)) \
             or _MEDICARE_LABEL.search(text) and seen(_MEDICARE_ODD, lambda m: _odd_found(text, m)):
         found.append("Medicare number")
     ibans = [m.span() for m in _IBAN.finditer(text) if _iban_ok(m.group(0))]
     if ibans:
         found.append("IBAN")
     if seen(_CARD, lambda m: _card_like(_digits(m.group(0))) and not _ihi_ok(_digits(m.group(0)))
-            and not any(a <= m.start() < b for a, b in ibans)):
+            and not any(a <= m.start() < b for a, b in ibans)) \
+            or any(not any(a <= c < b for a, b in ibans) for c, _end in _cards(text)):
         found.append("card number")
     if seen(_NINO, lambda m: _labelled(text, m, _NINO_LABEL)):  # spaced, or labelled: not a part number
         found.append("UK National Insurance number")
@@ -515,7 +561,7 @@ def personal_id_spans(text: str, limit: int = _MAX_SCAN) -> list[tuple[int, int,
         return []
     found: list[tuple[int, int, str]] = []
     for m in _TFN.finditer(text):
-        if _tfn_ok(_digits(m.group(0))) and _labelled(text, m, _TFN_LABEL) and not _company_number(text, m):
+        if _tfn_found(text, m):
             found.append((m.start(), m.end(), "TFN"))
     for m in _TFN8.finditer(text):
         if _tfn8_found(text, m):
@@ -524,16 +570,17 @@ def personal_id_spans(text: str, limit: int = _MAX_SCAN) -> list[tuple[int, int,
         if _tfn_lines_found(text, m):
             found.append((m.start(), m.end(), "TFN"))
     if _AU_LABEL.search(text):
-        found += [(m.start(), m.end(), code) for rx, code in ((_TFN_ODD, "TFN"), (_MEDICARE_ODD, "MEDICARE"))
+        found += [(m.start(), m.end(), code) for rx, code in ((_TFN_ODD, "TFN"), (_TFN8_ODD, "TFN"), (_MEDICARE_ODD, "MEDICARE"))
                   for m in rx.finditer(text) if _odd_found(text, m)]
     for m in _BSB_ACCOUNT.finditer(text):
         if _near_bank(text, m):
             found += [(m.start(1), m.end(1), "BSB"), (m.start(2), m.end(2), "ACCOUNT")]
-    for m in _IHI.finditer(text):
+    found += [(*m.span(1), "ACCOUNT") for m in _SORT_ACCOUNT.finditer(text)]
+    for m in _IHI_ODD.finditer(text):
         if _ihi_ok(_digits(m.group(0))):
             found.append((m.start(), m.end(), "IHI"))
     for m in _MEDICARE.finditer(text):
-        if _medicare_ok(_digits(m.group(0))) and _labelled(text, m, _MEDICARE_LABEL):
+        if _medicare_found(text, m):
             found.append((m.start(), m.end(), "MEDICARE"))
     ibans = [m.span() for m in _IBAN.finditer(text) if _iban_ok(m.group(0))]
     found += [(a, b, "IBAN") for a, b in ibans]
@@ -543,6 +590,7 @@ def personal_id_spans(text: str, limit: int = _MAX_SCAN) -> list[tuple[int, int,
             while b > a and not text[b - 1].isdigit():  # the pattern may take a trailing space or dash
                 b -= 1
             found.append((a, b, "CARD"))
+    found += [(a, b, "CARD") for a, b in _cards(text) if not any(i <= a < j for i, j in ibans)]
     for m in _NINO.finditer(text):
         if _labelled(text, m, _NINO_LABEL):
             found.append((m.start(), m.end(), "NINO"))
@@ -571,7 +619,7 @@ def personal_id_spans(text: str, limit: int = _MAX_SCAN) -> list[tuple[int, int,
     return spans
 
 
-_TRAILING_NUMBER = lazyre.compile(r"\d[\d -]*\d$")
+_TRAILING_NUMBER = lazyre.compile(r"\d[\d \-./_|·•\\]*\d$")
 _MASK_CODE = {"FPS": "fps", "TFN": "tfn", "IHI": "ihi", "MEDICARE": "medicare", "IBAN": "iban", "CARD": "card", "NINO": "nino", "HKID": "hkid",
               "BSB": "bsb", "SORTCODE": "sort_code", "ACCOUNT": "account_number"}
 
@@ -606,7 +654,9 @@ def _phone_or_id(m: re.Match[str]) -> str:
     return m.group(0) if _ID_LABEL.search(before) else "[phone]"
 
 
-def mask(text: str, *, pii: bool = True, limit: int | None = 400) -> str:
+def mask(text: str, *, pii: bool = True, limit: int | None = 400, contacts: bool = True) -> str:
+    """The text with credentials and personal data hidden. ``contacts=False`` keeps email addresses and phone
+    numbers: the evidence of a finding has to show where something was being sent."""
     if not text:
         return ""
     out = text
@@ -638,8 +688,13 @@ def mask(text: str, *, pii: bool = True, limit: int | None = 400) -> str:
         out = _IBAN_SUB(out)  # before cards: an IBAN's digits can pass the card check
         out = _IHI_SUB(out)  # before cards too: an IHI is 16 digits that pass the Luhn check
     out = _CARD.sub(_card, out)
+    end = len(out)
+    for a, b in reversed(_cards(out)):
+        if b <= end:  # finds can overlap: the later one is taken
+            out, end = out[:a] + "[card]" + out[b:], a
     if pii:
         out = _BSB_ACCOUNT.sub(lambda m: "[bsb] [account_number]" if _near_bank(out, m) else m.group(0), out)
+        out = _SORT_ACCOUNT.sub("[sort_code] [account_number]", out)
         for name, rx in _BANK_LABELLED:
             out = rx.sub(f"[{name}]", out)
         out = _BSB_BARE.sub("[bsb] [account_number]", out)
@@ -647,6 +702,8 @@ def mask(text: str, *, pii: bool = True, limit: int | None = 400) -> str:
         for sub in _PII_VALIDATED:
             out = sub(out)
         for name, rx in PII_PATTERNS:
+            if name != "hkid" and not contacts:
+                continue
             out = rx.sub(_phone_or_id if name == "phone" else f"[{name}]", out)
     if escaped:
         out = out.replace("\x1f", "")

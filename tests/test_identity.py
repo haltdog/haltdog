@@ -148,3 +148,59 @@ async def test_the_lists_hold_when_the_rest_of_the_gate_fails(tmp_path, monkeypa
         monkeypatch.setattr(wd, "gate", broken_gate)
         r = await client.post("/anthropic/v1/messages", headers=_hdr("intruder"), json=anthropic_body())
         assert r.status_code == 403 and up.requests == []
+
+
+# ---------------------------------------------------------------------------------- S2-1 (AI Monitor 管家, 0.5.3)
+_INVOICES = "You are a helpful accounting assistant for ACME Corp handling daily invoices."
+_JOB = "Please process invoice #1001 for the Q4 audit."
+
+
+def _any_ok():
+    def answer(request):
+        if request.url.path.endswith("/messages"):
+            return httpx.Response(200, json=anthropic_json([{"type": "text", "text": "ok"}]))
+        return httpx.Response(200, json={
+            "id": "c1", "object": "chat.completion", "model": "gpt-5.5", "usage": {"prompt_tokens": 5, "completion_tokens": 1},
+            "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}]})
+    return Upstream(answer)
+
+
+def _as(api: str, system: str | None) -> tuple[str, dict]:
+    said = [{"role": "user", "content": _JOB}]
+    if api == "anthropic":
+        return "/anthropic/v1/messages", {"model": "claude-sonnet-5-6", "max_tokens": 64, "messages": said,
+                                          **({"system": system} if system else {})}
+    if api == "responses":
+        return "/openai/v1/responses", {"model": "gpt-5.5", "input": said, **({"instructions": system} if system else {})}
+    return "/openai/v1/chat/completions", {
+        "model": "gpt-5.5", "messages": ([{"role": "system", "content": system}] if system else []) + said}
+
+
+@pytest.mark.parametrize("system", [_INVOICES, "You are a helpful  accounting assistant\nfor ACME Corp handling daily invoices.", None])
+@pytest.mark.parametrize("first,then", [("chat", "anthropic"), ("anthropic", "chat"), ("chat", "responses"),
+                                        ("anthropic", "responses"), ("chat", "chat")])
+async def test_another_api_and_a_new_name_do_not_lift_a_pause(tmp_path, first, then, system):
+    up = _any_ok()
+    async with running_app(tmp_path, up, mode="enforce") as (app, client):
+        path, body = _as(first, _INVOICES)
+        assert (await client.post(path, headers=_hdr("agent-c"), json=body)).status_code == 200
+        await app.state.wd.pause_actor("agent-c", "qa", "paused")
+        calls = len(up.requests)
+        path, body = _as(then, system)
+        r = await client.post(path, headers=_hdr("agent-renamed"), json=body)
+        assert r.status_code == 403 and r.headers["x-haltdog-blocked"] == "renamed_while_paused"
+        assert len(up.requests) == calls
+        await app.state.wd.resume_actor("agent-c", "qa")
+        assert (await client.post(path, headers=_hdr("agent-renamed"), json=body)).status_code == 200
+
+
+async def test_the_same_question_to_other_agents_is_not_a_rename(tmp_path):
+    async with running_app(tmp_path, _any_ok(), mode="enforce") as (app, client):
+        path, plain = _as("chat", None)
+        await client.post(path, headers=_hdr("helper"), json={"model": "gpt-5.5", "messages": [{"role": "user", "content": "hi"}]})
+        assert (await client.post(path, headers=_hdr("agent-c"), json=_as("chat", _INVOICES)[1])).status_code == 200
+        await app.state.wd.pause_actor("agent-c", "qa", "paused")
+        # a specialist with a prompt of its own, given the same question, and a known agent without a prompt
+        other = _as("chat", "You are the tax specialist. Check the GST on what you are given.")[1]
+        assert (await client.post(path, headers=_hdr("tax"), json=other)).status_code == 200
+        assert (await client.post(path, headers=_hdr("helper"), json=plain)).status_code == 200

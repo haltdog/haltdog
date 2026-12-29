@@ -136,6 +136,11 @@ def clean_name(value: str | None) -> str:
     return " ".join(text.split())[:100]
 
 
+def _same_words(text: str) -> str:
+    """The start of a text for telling a conversation by, however its lines and spaces were written."""
+    return " ".join(text[:2000].split())
+
+
 _MEANINGFUL_START = 40  # characters of system prompt + first message before a conversation counts as one
 _OWNERS_KEPT = 20_000
 _SESSION_RENAME_WINDOW_MS = 3_600_000  # a stopped task restarted under a new task id within an hour stays stopped
@@ -1395,6 +1400,14 @@ class Watchdog:
         # same conversation is not a new conversation.
         key = self._conv_key(ctx)
         owner = self.conv_owner.get(key)
+        opening = self._opening_key(ctx)
+        if owner is None and opening is not None:
+            if not info.system_text.strip():
+                owner = self.conv_owner.get(opening)
+                if owner is not None and ctx.actor_id != owner[0] and actor_seen <= owner[4]:
+                    owner = None  # an agent that was calling before: two of them may be given the same question
+            if owner is None:
+                self.conv_owner.setdefault(opening, (ctx.actor_id, ctx.actor_name, ctx.project, ctx.session_id, now))
         if owner is None:
             self.conv_owner[key] = (ctx.actor_id, ctx.actor_name, ctx.project, ctx.session_id, now)
             while len(self.conv_owner) > _OWNERS_KEPT:
@@ -1436,12 +1449,22 @@ class Watchdog:
 
     @staticmethod
     def _conv_key(ctx: CallContext) -> str:
-        """Which conversation a call belongs to, whatever names it carries: its protocol, system prompt and first
-        message. The end user keeps a support bot's customers apart; for any other agent a new X-Haltdog-User on
+        """Which conversation a call belongs to, whatever names it carries: its system prompt and first
+        message, not the API it is sent to: the same conversation goes on when an agent moves it from OpenAI's API to
+        Anthropic's (S2-1). The end user keeps a support bot's customers apart; for any other agent a new X-Haltdog-User on
         the same conversation is not a new conversation."""
         info = ctx.request
         return info.conversation_key if ctx.guard.customer_reply else sha(
-            f"{info.protocol}|{info.system_text[:2000]}|{info.first_user_text[:2000]}", 20)
+            f"{_same_words(info.system_text)}|{_same_words(info.first_user_text)}", 20)
+
+    @staticmethod
+    def _opening_key(ctx: CallContext) -> str | None:
+        """The conversation by its first message alone, for a call without a system prompt: leaving that out makes
+        no new conversation. None for a short opening, which many conversations share, and for a support bot."""
+        first = ctx.request.first_user_text
+        if ctx.guard.customer_reply or len(first.strip()) < _MEANINGFUL_START:
+            return None
+        return sha(f"opening|{_same_words(first)}", 20)
 
     def _stopped_owner(self, actor_id: str, project: str | None, session_id: str) -> bool:
         if actor_id in self.paused_actors or (project and project in self.paused_projects) \
@@ -2449,10 +2472,17 @@ class Watchdog:
                 try:
                     outgoing = Pseudonyms.readable_text(body)
                 except (ValueError, RecursionError):
+                    # D5-N2: X09 refuses a body it can't read as JSON (a form, UTF-16 in a multipart part, base64) when
+                    # the gate works, so it does here too; empty bodies hold nothing
+                    if on and body.strip():
+                        found = "data it could not read"
                     try:
-                        outgoing = body.decode("utf-8")
+                        outgoing = body.decode("utf-8").replace("\x00", "")
                     except UnicodeDecodeError:
                         found = "data it could not read"
+            if not found and on and getattr(self.settings, "personal_id_media", "warn") == "refuse" \
+                    and Pseudonyms.media_count(body):
+                found = "an attachment it cannot read for personal IDs"
             if found:
                 pass
             elif len(outgoing) > self._ID_SCAN_LIMIT:
@@ -2619,7 +2649,7 @@ class Watchdog:
                 # only credentials were to be replaced, in a body Python cannot read as JSON (nested too deep):
                 # it goes as it is when no credential is in it at all, else it is refused
                 try:
-                    raw = body.decode("utf-8", "replace")
+                    raw = body.decode("utf-8", "replace").replace("\x00", "")  # UTF-16 inside a form
                     found = "a credential it could not replace" if secret_spans(raw, len(raw)) else ""
                 except Exception:  # noqa: BLE001
                     found = "data it could not check"

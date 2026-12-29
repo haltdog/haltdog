@@ -25,6 +25,20 @@
   the address your SSH settings know.
 - On a Mac that keeps Haltdog from the local network, the page says so also when one device still answers (a server with a
   shared folder open); 0.5.3 said that there was no other work computer.
+- **A paused agent cannot carry on by changing its API as well as its name.** A conversation was told by its opening words and
+  the API it used, so one moved from OpenAI's API to Anthropic's under a new agent name went on. It is told by the words
+  alone now, also when the system prompt is left out or its spaces differ. The same question given to another agent, with a
+  prompt of its own or calling since before, is still no rename.
+- **More ways to write a personal ID are found (X09).** A card number with its expiry date or CVV behind it
+  (`4111 1111 1111 1111 12/27 123`) was missed, as were cards split by dots; tax file, Medicare and healthcare numbers split
+  by `;`, `'`, `\`, `+` or brackets; an old 8-digit tax file number with dots; a label behind the number (`865 414 088 (TFN)`);
+  `BSB: 014.002`; and accounts next to ING, BOQ, ubank, Rabobank, Virgin Money, Newcastle Permanent and other bank names.
+  The record hides them the same way, with X09 off too. None of 22,142 ordinary files on a computer is newly flagged.
+- With `personal_id_action: replace`, a healthcare identifier in the answer is put back like the other numbers; the agent
+  got `[IHI_1]`.
+- The record of a stopped command, and its export, hide personal numbers written in the command. Only credentials were hidden.
+- With X09 on, a body Haltdog cannot read (a form, UTF-16 inside one, base64) is refused also when the check itself fails; it
+  was sent on. A key written in UTF-16 inside a form is found with the default settings.
 - Names the router knows are shown also when it answers name questions over UDP only; a name it makes out of the address
   (`192-168-0-67`) counts as none.
 

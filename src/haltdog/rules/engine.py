@@ -653,7 +653,7 @@ class RuleEngine:
             for f in findings:
                 if f.rule_id in guard.disabled_rules:
                     continue
-                out.append(SignalDraft(f.rule_id, CRITICAL, f.summary, mask(f.evidence, pii=False, limit=240)))
+                out.append(SignalDraft(f.rule_id, CRITICAL, f.summary, mask(f.evidence, contacts=False, limit=240)))
             if guard.guarded_tools and "X08" not in guard.disabled_rules:
                 name = (call.name or "").lower()
                 pat = next((p for p in sorted(guard.guarded_tools) if fnmatch.fnmatchcase(name, p)), None)
