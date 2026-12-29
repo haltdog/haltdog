@@ -63,16 +63,17 @@ def week_post(numbers: dict[str, Any] | None, days: int = 7, lang: str = "en") -
     return f"{text} {TAIL}"
 
 
-def incident_post(signal: dict[str, Any], rule_name: str, kill_ms: float | None = None, lang: str = "en") -> str:
+def incident_post(signal: dict[str, Any], rule_name: str, kill_ms: float | None = None, lang: str = "en",
+                  demo: bool = False) -> str:
     disp = signal.get("disposition")
     what = {"blocked": "blocked the action before it ran", "paused": "stopped the task"}.get(disp, "flagged it")
     timed = isinstance(kill_ms, (int, float)) and 0 < kill_ms < 10_000
     if lang != "en":
         speed = "，" + say("in {} ms", lang, f"{kill_ms:.1f}") if timed else ""
-        return (say("{who} caught an AI agent: {rule}.", lang, who=brand.NAME, rule=say(rule_name, lang))
+        return ((say("Simulated demo", lang) + "：" if demo else "") + say("{who} caught an AI agent: {rule}.", lang, who=brand.NAME, rule=say(rule_name, lang))
                 + say(what, lang) + speed + "。" + _tail(lang))
     speed = f" in {kill_ms:.1f} ms" if timed else ""
-    return f"{brand.NAME} caught an AI agent: {rule_name}. It {what}{speed}. {TAIL}"
+    return f"{'Simulated demo: ' if demo else ''}{brand.NAME} caught an AI agent: {rule_name}. It {what}{speed}. {TAIL}"
 
 
 def badge_svg(stops: int, saved_usd: float, days: int = 30) -> str:

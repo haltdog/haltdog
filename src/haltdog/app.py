@@ -221,8 +221,13 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
                 act = next((a for a in acts if a["kind"] in ("pause", "block") and a["by"] == "rule"), None)
                 stop = next((s for s in sigs if act and s["rule_id"] == act["rule_id"]
                              and s["disposition"] in ("paused", "blocked")), None)
+                sess = await repo.get_session(session_id) or {}
+                # the answer that held the refused command was paid for too: the same figures as the task's own page
+                paid = {"cost": round(float(sess["cost_usd"] or 0), 2), "steps": int(sess["steps"] or 0),
+                        "tokens": sum(int(sess.get(k) or 0) for k in ("input_tokens", "output_tokens", "cache_read_tokens",
+                                                                       "cache_write_tokens"))} if sess else {}
                 return {
-                    "rule_id": stop and stop["rule_id"], "label": stop and stop["label"],
+                    **paid, "rule_id": stop and stop["rule_id"], "label": stop and stop["label"],
                     "summary": stop and stop["summary"], "signal_id": stop and stop["id"],
                     "kill_ms": act and act["latency_ms"], "saved_usd": act and act["saved_usd"],
                 }

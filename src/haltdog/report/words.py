@@ -27,6 +27,7 @@ _WORDS: dict[str, tuple[str, str]] = {
     "Personal data kept back": ("個人資料沒有送出", "个人信息没有送出"),
     "Key kept from the model": ("密鑰沒有交給模型", "密钥没有交给模型"),
     "Agent stopped": ("停止了代理", "停止了智能体"),
+    "Simulated demo": ("模擬示範", "模拟演示"),
     "An AI agent": ("一個 AI 代理", "一个 AI 智能体"),
     "in {} ms": ("用時 {} 毫秒", "用时 {} 毫秒"),
     "Outcome": ("結果", "结果"),

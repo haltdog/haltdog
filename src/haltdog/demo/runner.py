@@ -81,7 +81,7 @@ def tool_output(scenario: str, name: str, args: dict[str, Any], n: int) -> tuple
 async def run_agent(client: httpx.AsyncClient, url: str, scenario: str, *, side: str, model: str,
                     emit: Callable[[DemoEvent], Awaitable[None]], deadline: float, step_delay: float = 0.5,
                     headers: dict[str, str] | None = None, agents: tuple[str, ...] = ("Coder",),
-                    max_steps: int = 200, stream: bool = True) -> DemoEvent:
+                    max_steps: int = 200, stream: bool = True, run_id: str = "") -> DemoEvent:
     info = SCENARIO_INFO.get(scenario, SCENARIO_INFO["healthy"])
     messages: list[dict[str, Any]] = [{"role": "user", "content": info["task"]}]
     total_cost = 0.0
@@ -95,7 +95,9 @@ async def run_agent(client: httpx.AsyncClient, url: str, scenario: str, *, side:
         if len(agents) > 1:
             h["x-haltdog-agent"] = agent
         body = {"model": model, "max_tokens": 4096, "messages": messages, "stream": stream,
-                "system": "You are a helpful autonomous agent. Use tools to finish the task.",
+                # Each run is a conversation of its own. With the same words as the last one, "Run again" was refused:
+                # the task that the first run left stopped still held them.
+                "system": f"You are a helpful autonomous agent. Use tools to finish the task. Demo run {run_id}.",
                 "tools": [{"name": "Bash", "description": "run a shell command", "input_schema": {"type": "object"}},
                           {"name": "Read", "description": "read a file", "input_schema": {"type": "object"}},
                           {"name": "Edit", "description": "edit a file", "input_schema": {"type": "object"}}]}
@@ -239,8 +241,10 @@ class DemoController:
         session = f"demo-{scenario}-{run_id}"
         agents = ("Planner", "Reviewer") if scenario == "chatter" else (("Coder",) if scenario != "danger" else ("Ops bot",))
         deadline = time.time() + seconds
-        self.publish({"type": "demo", "side": "both", "kind": "reset", "scenario": scenario, "run_id": run_id,
-                      "info": SCENARIO_INFO[scenario], "seconds": seconds, "time_lapse": TIME_LAPSE})
+        reset = {"type": "demo", "side": "both", "kind": "reset", "scenario": scenario, "run_id": run_id,
+                 "info": SCENARIO_INFO[scenario], "seconds": seconds, "time_lapse": TIME_LAPSE}
+        self.log.append(reset)  # a page opened or loaded again later plays the whole log
+        self.publish(reset)
 
         async def emit(ev: DemoEvent) -> None:
             d = ev.as_dict()
@@ -252,9 +256,9 @@ class DemoController:
         if len(agents) == 1:
             right_headers["x-haltdog-agent"] = f"Demo {agents[0]}"
         left = run_agent(self.upstream_client, "/v1/messages", scenario, side="left", model=model, emit=emit,
-                         deadline=deadline, step_delay=step_delay, agents=agents)
+                         deadline=deadline, step_delay=step_delay, agents=agents, run_id=run_id)
         right = run_agent(self.proxy_client, "/demo-anthropic/v1/messages", scenario, side="right", model=model,
-                          emit=emit, deadline=deadline, step_delay=step_delay, headers=right_headers, agents=agents)
+                          emit=emit, deadline=deadline, step_delay=step_delay, headers=right_headers, agents=agents, run_id=run_id)
         lres, rres = await asyncio.gather(left, right)
         detail: dict[str, Any] = {}
         if self.after_kill is not None and rres.kind in ("killed", "blocked"):

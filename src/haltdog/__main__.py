@@ -12,6 +12,7 @@ import os
 import re
 import sys
 import tempfile
+import textwrap
 import time
 import urllib.error
 import urllib.request
@@ -157,16 +158,29 @@ def _demo(args: argparse.Namespace) -> None:
                         tag = f"{red}UNPROTECTED{reset}" if side == "left" else f"{green}WITH {brand.NAME.upper()}{reset}"
                         print(f"  {tag:<28} step {ev['step']:>3}  ${ev['cost']:>8,.2f}  {dim}{ev.get('tool') or ev.get('text')}{reset}")
                     elif kind in ("killed", "blocked") and side == "right":
-                        print(f"\n  {red}{bold}■ STOPPED by {brand.NAME}{reset}  {ev['text'][:140]}\n")
+                        what = re.split(r" (?:A person|Do not|It costs)\b", ev["text"])[0]  # the rest is for the agent
+                        lines = textwrap.wrap(what, 88, break_long_words=False, break_on_hyphens=False)
+                        print(f"\n  {red}{bold}■ STOPPED by {brand.NAME}{reset}")
+                        print("".join(f"    {line}\n" for line in lines))
                     elif kind == "danger_ran":
                         print(f"\n  {red}{bold}💥 {ev['text']}{reset}\n")
                     elif kind == "summary":
                         left, right = ev["left"], ev["right"]
                         print(f"\n{bold}Result{reset}")
-                        print(f"  Without {brand.NAME}: ${left['cost']:,.2f} in {left['sim_minutes']:.0f} simulated min "
-                              f"→ ${left['overnight']:,.0f} over an 8-hour night")
-                        print(f"  With {brand.NAME}:    ${right['cost']:,.2f}, stopped by {right.get('rule_id')} "
-                              f"in {right.get('kill_ms') or 0:.2f} ms · saved (est.) ${right.get('saved_usd') or 0:,.2f}\n")
+                        stopped = right.get("outcome") in ("killed", "blocked")
+                        danger = ev["scenario"] == "danger"
+                        print(f"  Without {brand.NAME}: ${left['cost']:,.2f} in {left['sim_minutes']:.0f} simulated min"
+                              + (", home directory deleted" if danger else
+                                 f" → ${left['overnight']:,.0f} over an 8-hour night" if stopped else ", finished"))
+                        print(f"  With {brand.NAME}:    ${right['cost']:,.2f}, "
+                              + (f"stopped by {right.get('rule_id')} in {right.get('kill_ms') or 0:.2f} ms" if stopped
+                                 else "finished, nothing to stop"))
+                        saved = max(0.0, left["cost"] - right["cost"])
+                        if stopped:
+                            print("  The home directory survived.\n" if danger else
+                                  f"  ${saved:,.2f} saved in this simulation\n")
+                        else:
+                            print()
                         done.set()
 
     asyncio.run(main())

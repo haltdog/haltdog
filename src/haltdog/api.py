@@ -27,7 +27,7 @@ from .lang import LANGUAGES
 from .office import office, this_computer
 from .money import fmt as money_fmt
 from .report.card import SIZES as CARD_SIZES
-from .report.card import incident_card_svg, summary_card_svg, summary_numbers
+from .report.card import incident_card_svg, is_demo, summary_card_svg, summary_numbers, without_demo
 from .report.words import LANGS as CARD_LANGS
 from .report.share import badge_svg, incident_post, week_post
 from .report.statement import FOUNDER_USD, month_days, month_statement, statement_csv
@@ -1666,13 +1666,20 @@ def _share_hint() -> dict[str, Any] | None:
                     "Teams, Discord and email alerts and an audit pack your auditor can check offline."}
 
 
+async def _real_days(wd: Watchdog, days: int) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The last days' figures and stops, without the built-in demo's."""
+    since = now_ms() - days * 86_400_000
+    rows, sigs = await wd.repo.meter_range(_days(days)), await wd.repo.list_signals(since_ms=since, limit=5000)
+    demos = [s for s in await wd.repo.list_sessions(since_ms=since, limit=5000) if is_demo(s)]
+    return without_demo(rows, sigs, demos) if demos else (rows, sigs)
+
+
 @router.get("/reports/summary")
 async def summary_numbers_route(request: Request, days: int = 7, lang: str = "en") -> dict[str, Any]:
     """The weekly summary card's numbers, for its share text (D3B-P1-07), and the post text to copy (R3-02)."""
     wd = wd_of(request)
     days = max(1, min(days, 90))
-    rows = await wd.repo.meter_range(_days(days))
-    sigs = await wd.repo.list_signals(since_ms=now_ms() - days * 86_400_000, limit=5000)
+    rows, sigs = await _real_days(wd, days)
     numbers = summary_numbers(rows, sigs)
     return {"days": days, **numbers, "post_text": week_post(numbers, days, _card_lang(lang)), "pro_hint": _share_hint()}
 
@@ -1687,7 +1694,8 @@ async def incident_post_route(signal_id: str, request: Request, lang: str = "en"
     acts = await wd.repo.list_actions(session_id=sig["session_id"], limit=50)
     stop = next((a for a in acts if a["kind"] in ("pause", "block") and a.get("rule_id") == sig["rule_id"]), None)
     rule = RULES.get(sig["rule_id"], {}).get("name", sig["rule_id"])
-    return {"text": incident_post(sig, rule, (stop or {}).get("latency_ms"), _card_lang(lang)), "pro_hint": _share_hint()}
+    demo = is_demo(await wd.repo.get_session(sig["session_id"]) or {})
+    return {"text": incident_post(sig, rule, (stop or {}).get("latency_ms"), _card_lang(lang), demo), "pro_hint": _share_hint()}
 
 
 @router.get("/reports/badge.svg")
@@ -1695,8 +1703,7 @@ async def report_badge(request: Request, days: int = 30) -> Response:
     """R3-02: a README badge, ``haltdog | 12 stops · US$340 saved (30 d)``. Numbers only."""
     wd = wd_of(request)
     days = max(1, min(days, 90))
-    rows = await wd.repo.meter_range(_days(days))
-    sigs = await wd.repo.list_signals(since_ms=now_ms() - days * 86_400_000, limit=5000)
+    rows, sigs = await _real_days(wd, days)
     n = summary_numbers(rows, sigs)
     return _picture(badge_svg(int(n["stops"]), float(n["saved_usd"]), days), "badge", **{"cache-control": "max-age=300"})
 
@@ -1705,9 +1712,8 @@ async def report_badge(request: Request, days: int = 30) -> Response:
 async def summary_card(request: Request, days: int = 7, size: str = "link", lang: str = "en") -> Response:
     """The last days as a picture to share. Numbers only."""
     wd = wd_of(request)
-    rows = await wd.repo.meter_range(_days(max(1, min(days, 90))))
-    since = now_ms() - days * 86_400_000
-    sigs = await wd.repo.list_signals(since_ms=since, limit=5000)
+    days = max(1, min(days, 90))
+    rows, sigs = await _real_days(wd, days)
     return _picture(summary_card_svg(rows, sigs, days, size=_card_size(size), lang=_card_lang(lang)))
 
 

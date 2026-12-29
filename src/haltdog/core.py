@@ -3208,6 +3208,8 @@ class Watchdog:
                     pass  # the gate's project or total budget check already holds it
                 elif d.rule_id in ("U02", "B03"):
                     q.pop()  # the agent asks the person, or one customer is held: not a stop of the agent
+                elif ctx.provider in ("demo-anthropic", "demo-openai"):
+                    q.pop()  # the built-in demo stops every time: a fourth run in an hour is no reason to pause its agent
                 elif len([t for t in q if time.time() - t < 3600]) >= 3:
                     reason = "stopped 3 times within an hour"
                     if ctx.project and ctx.project not in self.paused_projects:

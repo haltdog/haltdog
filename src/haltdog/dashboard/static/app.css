@@ -470,6 +470,18 @@ dialog.sheet .foot { display: flex; justify-content: flex-end; gap: 10px; margin
 .ticker .ok { color: var(--green-text); }
 .result { display: grid; grid-template-columns: minmax(0, 1fr) 210px; gap: 24px; align-items: center; }
 .result h2 { font-size: 22px; }
+/* a finished demo: the two sides and the result fit one laptop screen, the choice of the next scenario follows */
+.demo-done { display: flex; flex-direction: column; }
+.demo-done > * { order: 2; }
+.demo-done > .demo-pick, .demo-done > #run-row { order: 3; }
+.demo-done > .acc { order: 4; }
+.demo-done > #demo-head { order: 1; }
+.demo-done .page-head { margin-bottom: 8px; }
+.demo-done .vs .card { padding: 16px 24px; }
+.demo-done .vs .big { font-size: 40px; margin-top: 8px; }
+.demo-done .vs .state { margin-top: 8px; }
+.demo-done .result { padding-top: 16px; padding-bottom: 16px; }
+.phone code { font: inherit; background: none; padding: 0; }
 .phone.mini { width: 190px; height: 300px; border-radius: 34px; border-width: 3px; }
 .phone.mini .clock { font-size: 38px; margin-top: 34px; }
 .phone.mini .notif { top: 96px; left: 8px; right: 8px; padding: 8px; font-size: 9.5px; border-radius: 12px; }

@@ -1444,7 +1444,7 @@ window.HDI18n.add({
   "Press Run demo": "按“运行示范”",
   "Run demo": "运行示范",
   "Step-by-step comparison": "逐步比较",
-  "Last 11 calls on each side": "两边最近 11 次调用",
+  "The latest calls on each side": "两边最近的调用",
   "Without": "没有",
   "With": "有",
   "Record a 40-second clip": "录制 40 秒短片",

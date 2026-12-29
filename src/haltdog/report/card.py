@@ -8,6 +8,7 @@ and "tall" 1080×1440 (3:4, Instagram and Xiaohongshu). In English or in either 
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from datetime import datetime, timezone
 from html import escape
@@ -181,6 +182,42 @@ def _wrap(text: str, width: int, max_lines: int = 3) -> list[str]:
     return lines
 
 
+def _brief(text: str, places: int) -> str:
+    """A rule's description for a card, which has two or three lines: no brackets, whole sentences while they fit, else up to
+    the last comma that does. It used to end in the middle of a bracket: "or cloud resources (S3, Kubernetes, …"."""
+    text = re.sub(r"\s*\([^()]*\)|（[^（）]*）", "", text)
+    out = ""
+    for sentence in re.findall(r".+?(?:[.!?](?=\s|$)|[。！？]|$)\s*", text):
+        if _vis(out + sentence.rstrip()) > places:
+            break
+        out += sentence
+    if out:
+        return out.strip()
+    head = _cut(text, places - 2)
+    cut = max(head.rfind(c) for c in ",;，；、")
+    return head[:cut if cut > 0 else len(head)].rstrip() + " …"[_vis(text[:1]) - 1:]
+
+
+def is_demo(session: dict[str, Any]) -> bool:
+    """A task of the built-in demo: simulated agents, a made-up provider, no real money."""
+    return str(session.get("provider") or "").startswith("demo-")
+
+
+def without_demo(meter_rows: list[dict[str, Any]], signals: list[dict[str, Any]],
+                 demos: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """What a weekly card, its post and the badge say to others is about real agents: the demo's stops and its made-up
+    money are taken out."""
+    ids = {d["id"] for d in demos}
+    rows = [dict(r) for r in meter_rows]
+    for d in demos:
+        day = datetime.fromtimestamp((d.get("started_ms") or 0) / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
+        row = next((r for r in rows if str(r.get("day")) == day), None)
+        if row is not None:
+            for key, of in (("cost_usd", "cost_usd"), ("saved_usd", "saved_usd"), ("requests", "steps")):
+                row[key] = max(0, (row.get(key) or 0) - (d.get(of) or 0))
+    return rows, [s for s in signals if s.get("session_id") not in ids]
+
+
 def summary_numbers(meter_rows: list[dict[str, Any]], signals: list[dict[str, Any]]) -> dict[str, Any]:
     """What the weekly summary card shows, also for its share text (D3B-P1-07: they said different things)."""
     return {"cost_usd": round(sum(float(r.get("cost_usd") or 0) for r in meter_rows), 2),
@@ -230,6 +267,8 @@ def incident_card_svg(signal: dict[str, Any], session: dict[str, Any], stop: dic
     who = agent_name or say("An AI agent", lang)
     desc = say(RULES.get(signal.get("rule_id", ""), {}).get("desc", "") or (rule_name or ""), lang)
     when = _day(datetime.fromtimestamp((signal.get("created_ms") or 0) / 1000, tz=timezone.utc), lang)
+    if is_demo(session):  # a picture leaves the page that said so
+        when = f"{say('Simulated demo', lang)}  ·  {when}"
     spent = session.get("cost_usd") or 0.0
     steps = session.get("steps") or 0
     tokens = (session.get("input_tokens") or 0) + (session.get("output_tokens") or 0) + \
@@ -248,7 +287,8 @@ def incident_card_svg(signal: dict[str, Any], session: dict[str, Any], stop: dic
         return (f'<text x="{x}" y="400" font-size="24" fill="{MUTED}">{escape(name)}</text>'
                 f'<text x="{x}" y="462" font-size="50" font-weight="700" fill="{color}">{escape(value)}</text>')
 
-    sub = _wrap(f"{who}  ·  {desc}", 82 if lang == "en" else 76, 2)  # 1056 px at 27 px: about 82 half-width places a line, 78 when all is Chinese
+    line = 82 if lang == "en" else 76
+    sub = _wrap(f"{who}  ·  {_brief(desc, 2 * line - _vis(who) - 14)}", line, 2)  # 1056 px at 27 px: about 82 half-width places a line, 78 when all is Chinese
     body = f"""<text x="72" y="236" font-size="{_fit(_vis(headline), 72)}" font-weight="700" fill="{INK}" letter-spacing="-1">{escape(headline)}</text>
 {"".join(f'<text x="72" y="{290 + i * 36}" font-size="27" fill="{MUTED}">{escape(t)}</text>' for i, t in enumerate(sub))}
 {stat(72, spend, _money(spent))}{stat(352, say("Outcome", lang), outcome, GREEN)}{stat(632, calls, f"{steps:,}")}{stat(872, used, tok)}"""
@@ -272,7 +312,7 @@ def _incident_tall(headline: str, speed: str, who: str, desc: str, when: str,
     head = "".join(f'<text x="72" y="{y + i * 118}" font-size="{_fit(max(map(_vis, lines)), 104, 936, 0.56)}" '
                    f'font-weight="700" fill="{INK}" letter-spacing="-2">{escape(t)}</text>' for i, t in enumerate(lines))
     y_speed = y + 118 * (len(lines) - 1) + 104
-    sub = _wrap(who, 50, 1) + _wrap(desc, 50, 3)
+    sub = _wrap(who, 50, 1) + _wrap(_brief(desc, 136), 50, 3)
     body = f"""{head}
 {f'<text x="72" y="{y_speed}" font-size="64" font-weight="700" fill="{RED}">{escape(speed)}</text>' if speed else ''}
 {"".join(f'<text x="72" y="{y_speed + 90 + i * 46}" font-size="32" fill="{INK if i == 0 else MUTED}">{escape(t)}</text>' for i, t in enumerate(sub))}

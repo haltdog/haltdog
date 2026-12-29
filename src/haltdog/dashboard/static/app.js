@@ -1177,7 +1177,7 @@ ${rulePackCard(pk)}
   // ---------------- alerts
   function phone(d, mini = false) {
     return `<div class="phone${mini ? " mini" : ""}" role="img" aria-label="Example Telegram alert on a phone"><div class="clock">9:41</div><div class="notif"><div class="n-app"><span class="tg">T</span>Telegram<small>now</small></div>
-      <b class="t">${esc(window.HD.brand)} stopped ${esc(d.agent)}</b><div class="l">${esc(d.summary)}</div><div class="l">${money(d.spent)} spent · ${money(d.saved)} saved (est.)</div>${d.killms != null ? `<div class="l"><b>Stopped in ${ms(d.killms)}</b></div>` : ""}
+      <b class="t">${esc(window.HD.brand)} stopped ${esc(d.agent)}</b><div class="l">${esc(d.summary)}</div><div class="l">${money(d.spent)} spent${d.saved > 0 ? ` · ${money(d.saved)} saved (est.)` : ""}</div>${d.killms != null ? `<div class="l"><b>Stopped in ${ms(d.killms)}</b></div>` : ""}
       <div class="acts"><span>Resume</span><span>+10 steps</span><span>Right call</span><span>False alarm</span></div></div></div>`;
   }
   PAGES.alerts = async () => {
@@ -1349,7 +1349,7 @@ ${rulePackCard(pk)}
   let demoScenario = "loop", demoSeconds = 30, demoLast = null, demoRunning = false;
   PAGES.demo = async () => {
     root.innerHTML = `<div id="demo-head">${pageHead("Try a runaway task safely.", "Simulated agents only. No API key, real commands or charges.")}</div>
-      <div class="card"><div class="row nowrap" style="align-items:flex-end;gap:16px"><div style="flex:1"><label class="f" for="demo-scen">Scenario</label><select id="demo-scen">${Object.entries(SCEN).map(([k, v]) => `<option value="${k}"${k === demoScenario ? " selected" : ""}>${v[0]}</option>`).join("")}</select></div>
+      <div class="card demo-pick"><div class="row nowrap" style="align-items:flex-end;gap:16px"><div style="flex:1"><label class="f" for="demo-scen">Scenario</label><select id="demo-scen">${Object.entries(SCEN).map(([k, v]) => `<option value="${k}"${k === demoScenario ? " selected" : ""}>${v[0]}</option>`).join("")}</select></div>
         <div style="width:132px"><label class="f" for="demo-secs">Duration</label><select id="demo-secs">${[20, 30, 45].map((n) => `<option value="${n}"${n === demoSeconds ? " selected" : ""}>${n} s</option>`).join("")}</select></div></div>
         <p class="muted" id="demo-desc" style="margin-top:14px">${esc(SCEN[demoScenario][1])}</p></div>
       <div class="vs">
@@ -1359,7 +1359,7 @@ ${rulePackCard(pk)}
       <div id="demo-result" hidden></div>
       <div class="row" style="justify-content:center" id="run-row"><button class="btn primary lg" type="button" id="demo-run" style="min-width:150px">Run demo</button></div>
       <div class="acc">
-        ${accItem("cmp", "Step-by-step comparison", "Last 11 calls on each side", `<div class="grid g2"><div><b>Without</b><div class="ticker" id="l-tick"></div></div><div><b>With</b><div class="ticker" id="r-tick"></div></div></div>`)}
+        ${accItem("cmp", "Step-by-step comparison", "The latest calls on each side", `<div class="grid g2"><div><b>Without</b><div class="ticker" id="l-tick"></div></div><div><b>With</b><div class="ticker" id="r-tick"></div></div></div>`)}
         ${accItem("rec", "Record a 40-second clip", "", `<p class="muted" style="margin-bottom:14px">Choose Stuck test loop and 30 s. Start a screen recording (Shift + Command + 5 on a Mac), then run the demo. Set up Telegram on the Alerts page first and a real phone alert arrives at the moment of the stop.</p>${codeBlock("Terminal", "haltdog demo loop")}`)}
       </div>`;
     $("#demo-scen").onchange = (e) => { demoScenario = e.target.value; $("#demo-desc").textContent = SCEN[demoScenario][1]; };
@@ -1382,8 +1382,8 @@ ${rulePackCard(pk)}
     if (ev.kind === "reset") {
       demoRunning = true; demoLast = { seconds: ev.seconds || demoSeconds };
       ["l", "r"].forEach((x) => { $(`#${x}-meter`).textContent = "$0.00"; $(`#${x}-state`).textContent = "Running"; $(`#${x}-facts`).textContent = "Starting…"; $(`#${x}-tick`).innerHTML = ""; $(`#${x}-bar`).style.width = "0"; });
-      $("#left").classList.remove("burnt");
-      $("#demo-result").hidden = true; $("#run-row").hidden = false; $("#demo-run").disabled = true;
+      $("#left").classList.remove("burnt"); root.classList.remove("demo-done");
+      $("#demo-result").hidden = true; $("#demo-run").disabled = true;
       $("#demo-head").innerHTML = pageHead("Try a runaway task safely.", "Simulated agents only. No API key, real commands or charges.");
       if (ev.scenario && SCEN[ev.scenario]) { demoScenario = ev.scenario; $("#demo-scen").value = ev.scenario; $("#demo-desc").textContent = SCEN[ev.scenario][1]; }
       return;
@@ -1421,8 +1421,9 @@ ${rulePackCard(pk)}
     res.innerHTML = `<div class="card result"><div><h2>${esc(head)}</h2><p class="muted" style="margin-top:10px">${esc(text)}</p>
       <div class="row" style="margin-top:22px">${ev.session_id ? `<a class="btn" href="/sessions/${encodeURIComponent(ev.session_id)}">Open the trace</a>` : ""}${stopped ? `<a class="btn" href="/reports">Get the report card</a>` : ""}</div>
       <div class="row" style="margin-top:18px"><button class="btn primary" type="button" id="demo-again">Run again</button></div></div>
-      ${stopped ? `<div>${phone({ agent: "Demo agent", summary: R.summary || R.text, spent: R.cost, saved: saved || R.saved_usd, killms: R.kill_ms }, true)}</div>` : ""}</div>`;
-    res.hidden = false; $("#run-row").hidden = true;
+      ${stopped ? `<div>${phone({ agent: "Demo agent", summary: R.summary || R.text, spent: R.cost, saved, killms: R.kill_ms }, true)}</div>` : ""}</div>`;
+    res.hidden = false;
+    root.classList.add("demo-done"); // smaller, and the choice of scenario goes below: the whole result fits one screen
     $("#demo-again").onclick = runDemo;
   }
 
@@ -1724,11 +1725,28 @@ ${rulePackCard(pk)}
     if (t.tagName === "DETAILS") t.open = true;
     t.scrollIntoView({ block: "start" });
   };
-  api("/settings").then(setCur, () => {}).finally(() => render().then(() => { toHash(); return refreshTop(); }));
+  // the last demo is shown again after a reload, once the page is there to show it on
+  const lastDemo = () => view === "demo" && api("/demo/last").then((d) => {
+    if (d.running || (d.summary && d.summary.kind === "summary")) (d.log || []).forEach(demoEvent);
+  }).catch(() => { });
+  api("/settings").then(setCur, () => {}).finally(() => render().then(() => { toHash(); lastDemo(); return refreshTop(); }));
   showApprovals();
   connect();
-  if (view === "demo") api("/demo/last").then((d) => {
-    if (d.running) { demoRunning = true; (d.log || []).forEach(demoEvent); const b = $("#demo-run"); if (b) b.disabled = true; }
-    else if (d.summary && d.summary.kind === "summary") { (d.log || []).forEach(demoEvent); }
-  }).catch(() => { });
+  // `~/` in a sentence is shown as code, wherever the sentence stands. After the translation, which needs the line whole;
+  // what people, agents and commands wrote is left alone, as there.
+  const PLAIN = 'script,style,svg,pre,code,textarea,.mono,.say,.ev,[translate="no"]';
+  const ticks = (node) => {
+    if (node.nodeType === 1) { if (!node.matches(PLAIN)) Array.from(node.childNodes).forEach(ticks); return; }
+    if (node.nodeType !== 3 || !/`[^`]+`/.test(node.data)) return;
+    node.replaceWith(...node.data.split(/`([^`]+)`/).map((t, i) => {
+      if (i % 2 === 0) return t;
+      const c = document.createElement("code"); c.textContent = t; return c;
+    }).filter((t) => t !== ""));
+  };
+  new MutationObserver((changes) => {
+    for (const c of changes) for (const n of c.type === "characterData" ? [c.target] : c.addedNodes) {
+      const el = n.nodeType === 1 ? n : n.parentElement;
+      if (n.isConnected && el && !el.closest(PLAIN)) ticks(n);
+    }
+  }).observe(document.body, { subtree: true, childList: true, characterData: true });
 })();

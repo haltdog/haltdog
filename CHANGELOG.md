@@ -88,6 +88,13 @@
 - Fewer wrong stops: a lead agent that hands different work items to others in turn is no "ping-pong" (C1); a date or a year is
   not a Medicare, tax file or business number; `amount` in a tool that has nothing to do with money is no payment, while more names
   for an amount are known in one that has.
+- **The live demo can be run again.** A second run of the same scenario was refused at once, as the task the first one left stopped
+  still held it; after three runs its agent was paused as well. Its figures now agree with the task page and the report card (the
+  answer that held a refused command was paid for too), the result fits one laptop screen, and a reload keeps it.
+- A report card and its post say **Simulated demo** when they come from the demo, and the weekly card, its post and the badge leave
+  the demo's stops and made-up money out. A card's description no longer ends in the middle of a bracket.
+- `haltdog demo` in a terminal shows the whole reason of a stop, and what was saved in the simulation instead of a separate estimate.
+- Commands and paths in the dashboard's sentences are shown as code instead of between backticks.
 - A NAS or a router stays one when a port answers slowly, instead of turning into a work computer.
 - The router is not listed as a work computer when its DNS port does not answer.
 - Names the router knows are shown also when it answers name questions over UDP only; a name it makes out of the address
