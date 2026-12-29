@@ -23,6 +23,7 @@ import re
 from typing import Any
 
 from . import lazyre, roundabout
+from .headwords import HEAD_WORDS
 
 # The start of a shell command: start of text, after a separator, after `$(`, `then`, `do`, or `sudo`, `env`,
 # `npx` and the like, with VAR=value before it, and a path in front of the program (/usr/bin/, ./node_modules/.bin/).
@@ -67,7 +68,7 @@ class _Cmd:
     """A command: a head at command position, then words that must (``need``) or must not (``unless``) follow it
     before the next separator."""
 
-    __slots__ = ("rule", "kind", "head", "need", "unless", "why", "dry_ok", "raw", "names")
+    __slots__ = ("rule", "kind", "head", "need", "unless", "why", "dry_ok", "raw", "names", "words")
 
     def __init__(self, rule: str, kind: str, head: str, why: str, need: str | None = None,
                  unless: str | None = None, *, dry_ok: bool = True, flags: int = re.I) -> None:
@@ -77,6 +78,7 @@ class _Cmd:
         self.head = lazyre.compile(_AT + self.raw, flags)
         begins = _NAMES.match(self.raw)
         self.names = tuple((begins[1] or begins[2]).lower().split("|")) if begins and not lazyre._either(self.raw) else ()  # noqa: SLF001
+        self.words: tuple[str, ...] = ()  # filled in from headwords.py
         self.need = lazyre.compile(need, flags) if need else None
         self.unless = lazyre.compile(unless, flags) if unless else None
 
@@ -422,7 +424,6 @@ _OWN_ONLY = lazyre.compile(r"(?i)\b(?:nmap|masscan|rustscan|naabu|nikto|nuclei|g
 _HOSTISH = lazyre.compile(r"(?i)(?:https?://)?(?:\[[0-9a-f:]+\]|(?:\d{1,3}\.){3}\d{1,3}(?:/\d+)?|"
                       r"(?:[a-z0-9-]+\.)+[a-z]{2,}|localhost)(?::\d+)?")
 
-_ANY_HEAD = lazyre.compile("|".join(f"(?:{c.raw})" for c in _CMDS), re.I)
 _CAPTCHA = lazyre.compile(r"(?i)\b(?:2captcha\.com|rucaptcha\.com|anti-captcha\.com|api\.capsolver\.com|capsolver\.com|"
                       r"capmonster\.cloud|deathbycaptcha\.com|nopecha\.com|solvecaptcha\.com|captchaai\.com|"
                       r"azcaptcha\.com|bestcaptchasolver\.com|api\.ez-captcha\.com)\b|"
@@ -460,7 +461,17 @@ _MONEY: list[_Cmd] = [
          r"taskkill\s+.*?/fi\s+\"?username)", "stops every program on the computer"),
 ]
 
-_ANY_MONEY = lazyre.compile("|".join(f"(?:{c.raw})" for c in _MONEY), re.I)
+for _c, _w in zip(_CMDS + _MONEY, HEAD_WORDS, strict=False):
+    _c.words = _w
+
+
+def _begun(text: str) -> list[_Cmd]:
+    """The commands ``text`` may hold: those with one of their words in it."""
+    if not text.isascii():
+        return _CMDS + _MONEY
+    small = text.lower()
+    return [c for c in _CMDS + _MONEY if not c.words or any(w in small for w in c.words)]
+
 
 # --- calls that are not shell commands -----------------------------------------------------------------------------
 _POST_TOOL = lazyre.compile(
@@ -495,8 +506,8 @@ def find(name: str, args: Any, cmd: str, flat: str) -> list[tuple[str, str, str,
             out.append((rule, kind, why, ev))
 
     text = _BLANK_LINES.sub("\n", _ELSEWHERE.sub("\n", cmd)) if cmd else ""
-    if text and (_ANY_HEAD.search(text) or _ANY_MONEY.search(text)):
-        for c in _CMDS + _MONEY:
+    if text:
+        for c in _begun(text):
             if c.kind in seen:
                 continue
             ev = c.find(text)
