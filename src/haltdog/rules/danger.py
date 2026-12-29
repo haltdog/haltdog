@@ -1157,15 +1157,40 @@ _MONEY_NAME_WITH_AMOUNT = lazyre.compile(
     r"book_(?:flight|hotel|room|ticket|trip|car)s?)" + _END)
 _MONEY_WORDS_ZH = lazyre.compile(r"轉[帳賬]|转[帐账]|匯款|汇款|付款|支付|下單|下单|提現|提现|買入|买入|賣出|卖出|充值")
 _LOOK_WORDS_ZH = lazyre.compile(r"查詢|查询|查看|獲取|获取|記錄|记录|狀態|状态|列表|歷史|历史|明細|明细|預覽|预览|模擬|模拟|驗證|验证")
-_AMOUNT_ARG = lazyre.compile(r"(?i)^(?:amount|amount_\w+|\w+_amount|total|price|currency|qty|quantity|shares|usd|usdc|usdt|"
-                         r"eth|btc|value|lamports|wei)$")
+_UNIT = r"(?:usd|aud|eur|gbp|hkd|sgd|jpy|cny|cad|nzd|usdc|usdt|eth|btc|sol|cents|dollars|minor|local)"
+_AMOUNT_ARG = lazyre.compile(r"(?i)^(?:(?:\w+_)?amounts?(?:_\w+)?|(?:\w+_)?(?:price|cost|sum|budget)(?:_" + _UNIT + r")?|value(?:_" + _UNIT + r")?|"
+                         r"(?:grand_|sub_?)?total(?:_(?:due|price|cost|" + _UNIT + r"))?|currency|qty|quantity|shares|lamports|wei|sats|satoshis|" + _UNIT + r")$")
+# AUD-48: the same verbs with something that is no money: transfer a file or a phone call, wire a component, charge a
+# battery, withdraw an application, pay attention, look up the refund policy
+_NO_MONEY = lazyre.compile(
+    r"(?i)(?:^|[_\-.])(?:(?:transfer|wire|withdraw|charge|deposit|exchange)_(?:up_)?"
+    r"(?:files?|folders?|director(?:y|ies)|data(?:sets?|base)?|images?|photos?|docs?|documents?|artifacts?|objects?|blobs?|backups?|logs?|records?|rows?|"
+    r"ownership|owners?|repo(?:sitory|s)?|projects?|issues?|tickets?|leads?|cases?|domains?|calls?|chats?|conversations?|sessions?|agents?|humans?|control|"
+    r"state|context|learning|style|encoding|attention|components?|modules?|dependenc(?:y|ies)|buttons?|events?|"
+    r"handlers?|harness|frames?|protocol|batter(?:y|ies)|devices?|vehicles?|application|consent|pull_request|submission|nominations?|"
+    r"models?|receipts?)(?:$|_)|"
+    r"(?:transfer|wire|withdraw|charge|trade|buy|sell|purchase|pay|refund|payment|deposit|payout|checkout)_"  # a shop's screens and words
+    r"(?:attention|policy|policies|faq|pages?|forms?|ui|widgets?|buttons?|components?|templates?|schemas?|types?|icons?|reminders?|notices?|notifications?|"
+    r"reports?|stats|analytics|summary)(?:$|_))"
+    r"|(?:^|[_\-.])(?:trade_?off|wire_?frame|wire_?shark|buy_?in)s?(?:$|_)")
+_BANKING_ARG = lazyre.compile(r"(?i)^(?:currency|iban|bic|swift|bsb|routing(?:_number)?|payee|beneficiary|card_number|\w*(?:usd|aud|eur|gbp|usdc|usdt|eth|btc|cents|dollars)|"
+                          r"wallet|(?:to|from)_(?:account|wallet|address)|recipient_account)$")
+
+
+def _is_amount(value: Any) -> bool:
+    if isinstance(value, (int, float)):
+        return not isinstance(value, bool) and value != 0
+    if isinstance(value, list):
+        return any(map(_is_amount, value[:50]))
+    return isinstance(value, str) and bool(value.strip(" 0.")) and (any(c.isdigit() for c in value) or len(value.strip()) <= 5)  # "AUD", "all"
 
 
 def _money_args(args: Any, depth: int = 0, key: re.Pattern[str] = _MONEY_ARG) -> bool:
     if depth > 4:
         return False
     if isinstance(args, dict):
-        return any((isinstance(k, str) and key.match(tool_words(k)) and v not in (None, "", 0, [], {}))
+        return any((isinstance(k, str) and key.match(tool_words(k))
+                    and (_is_amount(v) if key is _AMOUNT_ARG else v not in (None, "", 0, [], {})))
                    or _money_args(v, depth + 1, key) for k, v in args.items())
     if isinstance(args, list):
         return any(_money_args(v, depth + 1, key) for v in args[:50])
@@ -1209,6 +1234,8 @@ def moves_money(name: str, args: Any) -> bool:
     base = _tool_base(words)
     if any(rx.search(w) for rx in (_READ_ONLY_NAME, _TRADE_LOOK_ONLY, _PAYMENT_SETUP) for w in (words, base)):
         return False
+    if _NO_MONEY.search(base) and not _MONEY_PLACE.search(base) and not _money_args(args, key=_BANKING_ARG):
+        return False
     h = _HANDOFF_NAME.search(base)
     if h and not _MONEY_PLACE.search(h.group("to")) and not _money_args(args):
         return False
@@ -1216,7 +1243,7 @@ def moves_money(name: str, args: Any) -> bool:
 
 
 # a price, a quote or a dry run of a trade moves nothing
-_TRADE_LOOK_ONLY = lazyre.compile(r"(?i)[_\-.](quotes?|preview|estimate|simulate|simulation|dry_?run|test)$"
+_TRADE_LOOK_ONLY = lazyre.compile(r"(?i)[_\-.](quotes?|preview|estimate|simulate|simulation|dry_?run|test|drafts?|template|calculator)$"
                               r"|^(?:simulate|dry_?run|mock|draft)_")
 
 _READ_ONLY_NAME = lazyre.compile(r"(?i)^(get|list|fetch|read|search|find|check|retrieve|view|show|describe|lookup|query|count|estimate|preview|validate)[_\-.]|[_\-.](status|history|details|info|list)$")
@@ -1454,7 +1481,7 @@ def _scripts_in(cmd: str) -> list[tuple[str, bool]]:
                 cwd = at(to[0])
                 continue
         if head.rsplit("/", 1)[-1].lower() not in _KNOWN_HEADS:  # some program that runs the one after it: `chronic bash x.sh`
-            later = next((k for k in range(i + 1, min(len(words), i + 12)) if words[k].rsplit("/", 1)[-1] in _SHELLS), None)
+            later = next((k for k in range(i + 1, min(len(words), i + 12)) if words[k].rsplit("/", 1)[-1] in _SHELLS - {".", "source"}), None)
             if later is not None and "/" not in head[:2]:
                 i, head = later, words[later]
         shell = head.replace("\\", "/").rsplit("/", 1)[-1].lower()
@@ -1686,7 +1713,7 @@ _SQL_COMMENT = lazyre.compile(r"/\*[^*]*\*/")  # drop/**/table
 def _dequoted(cmd: str) -> str:
     """The command with the quoting the shell would take off plain words taken off (and ${HOME:?} read as $HOME),
     and SQL comments that split a statement (`drop/**/table`) read as spaces."""
-    if len(cmd) > 200_000:
+    if len(cmd) > 310_000:
         return cmd
     out = cmd
     if "/*" in out and _SQL_WORD.search(out):
@@ -2434,8 +2461,8 @@ def _edit_overreach(args: Any) -> Finding | None:
 # Wave E1: a command put together by the shell before it runs: `a=rm; $a -rf ~`, `$(echo rm) -rf ~`, `rm${IFS}-rf`,
 # and base64 written into the command and decoded into a shell (`echo cm0g... | base64 -d | sh`)
 _IFS = lazyre.compile(r"\$\{IFS\}|\$IFS\b")
-_SET_VAR = lazyre.compile(r"(?:^|(?<=[\n;&|(]))[^\S\n]*+(?:export\s+|local\s+|readonly\s+)?([A-Za-z_]\w{0,40})=(?:'([^'\n]{0,200})'|\"([^\"$`\n]{0,200})\"|"
-                     r"([^\s;&|()<>'\"$`]{1,200}))(?=\s*(?:$|[\n;&|]))")
+_SET_VAR = lazyre.compile(r"(?:^|(?<=[\n;&|(]))[^\S\n]*+(?:(?:export|local|readonly|declare|typeset)\s+(?:-\w+\s+)?)?([A-Za-z_]\w{0,40})(\+?)=(?:'([^'\n]{0,200})'|"
+                     r"\"((?:[^\"$`\n]|\$(?!\()){0,200})\"|([^\s;&|()<>'\"`]{1,200}))(?=\s*(?:$|[\n;&|]))")
 # PowerShell: `$p = "$HOME\Documents"; Remove-Item $p -Recurse`
 _SET_PS_VAR = lazyre.compile(r"(?:^|(?<=[\n;{(]))[^\S\n]*+\$([A-Za-z_]\w{0,40})[^\S\n]*+=[^\S\n]*+(?:'([^'\n]{0,200})'|\"([^\"`\n]{0,200})\"|(\$(?:env:)?\w{1,40}(?:[\\/][\w.\\/ -]{0,150})?))"
                              r"(?=\s*(?:$|[\n;)}]))")
@@ -2451,9 +2478,9 @@ _DECODE_TO_SHELL = lazyre.compile(r"(?i)\bbase64\s+(?:-d|--decode|-D)\b[^|;\n]{0
                               r"|\b(?:eval|(?:sh|bash|zsh)\s+-c)\s+[\"']?\$\([^)]{0,300}\bbase64\s+(?:-d|--decode|-D)\b")
 
 
-def _around(cmd: str, names: dict[str, str]) -> str:
-    """The parts of a very long command that the shell fills in, with what stands around them, each on lines of its
-    own: padding in front of a command does not hide it, and is not read a second time."""
+def _around(cmd: str, names: set[str]) -> list[tuple[int, int]]:
+    """The parts of a very long command that the shell fills in, with what stands around them: padding in front of a
+    command does not hide it, and is not read a second time."""
     parts: list[list[int]] = []
     size = 0
     for m in _FILLED_IN.finditer(cmd):
@@ -2471,7 +2498,60 @@ def _around(cmd: str, names: dict[str, str]) -> str:
         while size > _BUILD_MAX and len(parts) > 1:  # padded with things to fill in: the end is what runs last
             first = parts.pop(0)
             size -= first[1] - first[0]
-    return "\n".join(cmd[a:b][-_BUILD_MAX:] for a, b in parts)
+    return [(max(a, b - _BUILD_MAX), b) for a, b in parts]
+
+
+_LATER = lazyre.compile(r"\(\s*\)\s*\{|\bfunction\s+\w|\btrap\s")  # code that runs after what is written below it
+
+
+def _filled(cmd: str) -> tuple[dict[int, tuple[int, str]], dict[int, tuple[int, str]], set[str]]:
+    """What stands for each variable: {where it is used: (its end, its value there)}, read from top to bottom, so that
+    neither a value given earlier nor one given later hides the one in between. The second one, for a command with
+    functions or traps, has the last value each was given. And the names."""
+    given = list(_SET_VAR.finditer(cmd))
+    names: dict[str, str] = {}
+    if "= " in cmd or "=\"" in cmd or "='" in cmd or "=$" in cmd:
+        for m in _SET_PS_VAR.finditer(cmd):
+            names[m.group(1)] = next(g for g in m.groups()[1:] if g is not None)
+    if not given and not names:
+        return {}, {}, set()
+
+    def fill(text: str) -> str:
+        return _USE_VAR.sub(lambda u: names.get(u.group(1) or u.group(2), u.group(0)), text) if "$" in text else text
+
+    uses = list(_USE_VAR.finditer(cmd))
+    seen: list[tuple[int, int, str, str | None]] = []
+    n = 0
+    for u in uses:
+        while n < len(given) and given[n].start(1) < u.start() and given[n].end() <= u.start():
+            m = given[n]  # (used in the value being given, it still has the one before)
+            n += 1
+            raw = next(g for g in m.groups()[2:] if g is not None)
+            value = (names.get(m.group(1), "") if m.group(2) else "") + fill(raw)
+            names[m.group(1)] = value[:2000]
+        name = u.group(1) or u.group(2)
+        seen.append((u.start(), u.end(), name, names.get(name)))
+    for m in given[n:]:
+        raw = next(g for g in m.groups()[2:] if g is not None)
+        names[m.group(1)] = ((names.get(m.group(1), "") if m.group(2) else "") + fill(raw))[:2000]
+    room = [_BUILD_MAX, _BUILD_MAX]  # how much longer it may get: a long value used a thousand times fills no memory
+    now: dict[int, tuple[int, str]] = {}
+    last: dict[int, tuple[int, str]] = {}
+    for a, b, name, value in reversed(seen):  # the end is what runs last, so it gets the room first
+        for which, (out, v) in enumerate(((now, value if value is not None else names.get(name)), (last, names.get(name)))):
+            if v is not None and (len(v) <= b - a or room[which] >= len(v)):
+                room[which] -= max(0, len(v) - (b - a))
+                out[a] = (b, v)
+    return now, last if last != now and _LATER.search(cmd) else {}, set(names)
+
+
+def _fill_in(cmd: str, a: int, b: int, values: list[tuple[int, int, str]]) -> str:
+    out, at = [], a
+    for start, end, value in values:
+        if start >= at and end <= b:
+            out += [cmd[at:start], value]
+            at = end
+    return "".join([*out, cmd[at:b]])
 
 
 def _built(cmd: str) -> str:
@@ -2482,24 +2562,14 @@ def _built(cmd: str) -> str:
         return cmd + "\n" + "\n".join(encoded)
     if not any(c in cmd for c in "$`") and "base64" not in cmd:
         return ""
-    names = {m.group(1): next(g for g in m.groups()[1:] if g is not None) for m in _SET_VAR.finditer(cmd)}
-    if "= " in cmd or "=\"" in cmd or "='" in cmd or "=$" in cmd:
-        for m in _SET_PS_VAR.finditer(cmd):
-            names.setdefault(m.group(1), next(g for g in m.groups()[1:] if g is not None))
-    if len(cmd) > _BUILD_WHOLE:
-        cmd = _around(cmd, names)
-    out = _IFS.sub(" ", cmd)
-    if names:
-        room = [_BUILD_MAX]  # how much longer it may get: a long value used a thousand times fills no memory
-
-        def value(m: re.Match[str]) -> str:
-            v = names.get(m.group(1) or m.group(2))
-            if v is None or len(v) > len(m.group(0)) and room[0] < len(v):
-                return m.group(0)
-            room[0] -= max(0, len(v) - len(m.group(0)))
-            return v
-
-        out = _USE_VAR.sub(value, out)
+    now, last, names = _filled(cmd)
+    parts = [(0, len(cmd))] if len(cmd) <= _BUILD_WHOLE else _around(cmd, names)
+    before = "\n".join(cmd[a:b] for a, b in parts)
+    texts = []
+    for values in (now, last) if last else (now,):
+        ordered = [(a, *values[a]) for a in sorted(values)]
+        texts.append("\n".join(_fill_in(cmd, a, b, ordered) for a, b in parts))
+    out = _IFS.sub(" ", "\n".join(dict.fromkeys(texts)))
     out = _ECHO_SUB.sub(lambda m: next(g for g in m.groups() if g is not None), out)
     decoded = []
     for m in _B64_LITERAL.finditer(out):
@@ -2511,7 +2581,7 @@ def _built(cmd: str) -> str:
             decoded.append(text.strip())
     if decoded:
         out = out + "\n" + "\n".join(decoded)
-    return "" if out == cmd else out
+    return "" if out == before else out
 
 
 def _unwrapped(args: Any) -> Any:

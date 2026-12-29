@@ -9,7 +9,7 @@ import json
 from typing import Any, AsyncIterator
 
 from ..rules.pseudonym import Pseudonyms, StreamRestorer
-from .sse import SSEFramer, Unparsed, parse_block
+from .sse import SSEFramer, Unparsed, WithMore, parse_block
 
 
 def sse_frame(event: str | None, data: Any) -> bytes:
@@ -25,7 +25,7 @@ async def restore_sse(table: Pseudonyms, protocol: str, frames: AsyncIterator[by
             yield raw
             continue
         event, data = parse_block(raw)
-        if isinstance(data, (dict, list)) and not isinstance(data, Unparsed):
+        if isinstance(data, (dict, list)) and not isinstance(data, (Unparsed, WithMore)):
             for ev, new in restorer.restore_event(event, data):
                 yield sse_frame(ev, new)
             continue

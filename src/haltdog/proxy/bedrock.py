@@ -19,7 +19,7 @@ from typing import Any, AsyncIterator
 from urllib.parse import quote, unquote
 
 from ..rules.pseudonym import Pseudonyms, StreamRestorer
-from .sse import SSEFramer, Unparsed, parse_block
+from .sse import SSEFramer, parse_block, parse_data
 
 CONTENT_TYPE = "application/vnd.amazon.eventstream"
 STOPPED = "validationException"  # the error in a stream that every AWS SDK raises and none tries again
@@ -63,6 +63,11 @@ def base_for(base_url: str, path: str) -> str:
 
 
 # ------------------------------------------------------------------------------------------------ frames
+def is_frame(data: bytes) -> bool:
+    """Whether these bytes begin with a frame: its head carries its own checksum."""
+    return len(data) >= 16 and struct.unpack_from(">I", data, 8)[0] == zlib.crc32(data[:8])
+
+
 class Framer:
     """Splits the byte stream into frames without changing a byte (the same calls as SSEFramer)."""
 
@@ -194,12 +199,9 @@ def parse_frame(raw: bytes) -> tuple[str | None, Any]:
     if event.startswith("!"):
         return "error", {"type": "error", "error": {"type": event[1:], "message": payload.decode("utf-8", "replace")}}
     text = payload.decode("utf-8", "replace")
-    try:
-        data = json.loads(text) if text else None
-    except RecursionError:
-        return None, Unparsed(text)
-    except ValueError:
-        return None, text
+    data = parse_data(text) if text else None
+    if isinstance(data, str):
+        return None, data
     if event == "chunk":
         return (data.get("type") if isinstance(data, dict) else None), data
     data = event_as_claude(event, data)

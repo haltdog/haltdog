@@ -1167,12 +1167,13 @@ class RuleEngine:
             to, task = _delegation(c)
             h = simhash(task) if len(task) >= 12 else None
             handoff = bool(_HANDOFF_TOOL.search(c.name or ""))
-            q.append((now, step.session_id, to, h, step.actor_id, handoff))
+            item = _work_item(c, task)
+            q.append((now, step.session_id, to, h, step.actor_id, handoff, item))
             recent = [e for e in q if now - e[0] <= DELEGATE_WINDOW_S]
             if together and len({e[4] for e in recent}) < 2:
                 continue  # one agent: counted above
             if h is not None:
-                same = [e for e in recent if e[3] is not None and similar(h, e[3])]
+                same = [e for e in recent if e[3] is not None and similar(h, e[3]) and e[6] == item]
                 n = len(same)
                 if n >= DELEGATE_SAME_STOP or n >= DELEGATE_SAME_WARN:
                     sev = CRITICAL if n >= DELEGATE_SAME_STOP else WARN
@@ -1187,12 +1188,14 @@ class RuleEngine:
             # support bot, many customers) and a manager's delegations with a task each still end the run
             chain: list[str] = []  # who got it, the last one first
             for e in reversed(recent):
-                if not e[2] or chain and e[2] == chain[-1]:
-                    break
+                if not e[2] or chain and e[2] == chain[-1] or item and e[6] != item and e is not recent[-1]:
+                    break  # (another ticket or order handed out is other work)
                 if e[3] is not None and not (e[5] and (together or e[1] == step.session_id
                                                        and e[4] == step.actor_id)):
                     break
                 chain.append(e[2])
+            if _ASSIGNS.search(c.name or "") and len({(e[1], e[4]) for e in recent[-len(chain):]}) < 2:
+                continue  # one agent giving work to others in turn: nobody hands it back
             for ring in range(2, DELEGATE_RING + 1):
                 if len(set(chain[:ring])) < ring:
                     break
@@ -1232,7 +1235,12 @@ _DELEGATE_TOOL = lazyre.compile(r"(?i)(?:^|__|\.)(?:delegate[ _]work[ _]to[ _]co
                             r"|delegate(?:_task|_work|_to_\w+)?|transfer_(?:back_)?to_\w+|(?:agent_)?hand_?off(?:_to_\w+)?"
                             r"|(?:route|assign|escalate)_to_\w+|(?:ask|call|switch_to|talk_to|message)_agent)$")
 _HANDOFF_TOOL = lazyre.compile(r"(?i)(?:^|__|\.)(?:transfer_(?:back_)?to_\w+|(?:agent_)?hand_?off(?:_to_\w+)?"
-                           r"|(?:route|assign|escalate)_to_\w+|switch_to_agent)$")
+                           r"|(?:route|escalate)_to_\w+|switch_to_agent)$")
+# giving out work in turn: assign_to_alice(ticket 17), assign_to_bob(ticket 18) is a queue being emptied (AUD-49)
+_GIVES_OUT = lazyre.compile(r"(?i)(?:^|__|\.)(?:route|assign|escalate|delegate)_to_\w+$")
+_ASSIGNS = lazyre.compile(r"(?i)(?:^|__|\.)assign_to_\w+$")
+_ITEM_KEY = lazyre.compile(r"(?i)(?:^|_)(?:ids?|uuid|number|no|num|ticket|case|issue|order|customer|lead|item|row|record|ref|reference|url|email|phone|title|subject|file|path|"
+                       r"invoice|booking|job|pr|pull_request|bug|incident|claim|application|candidate|account)$")
 _DELEGATE_TARGET_KEYS = ("coworker", "co_worker", "agent", "agent_name", "to", "assignee", "recipient", "target")
 _DELEGATE_TASK_KEYS = ("task", "question", "message", "instructions", "instruction", "input", "request", "query")
 
@@ -1254,6 +1262,17 @@ def _delegation(call: ToolCall) -> tuple[str, str]:
         m = re.search(r"(?i)to_(\w+)$", call.name or "")
         to = m.group(1) if m and m.group(1).lower() not in ("coworker", "co_worker") else ""
     return re.sub(r"\s+", " ", to).strip().lower()[:80], task[:2000]
+
+
+def _work_item(call: ToolCall, task: str) -> str:
+    """Which ticket, order or file a hand-off is about, "" when it doesn't say. In the words of a task only a tool that
+    gives out work counts: two agents that pass one task round may number their tries."""
+    args = call.args_obj()
+    given = [f"{k}={v}" for k, v in args.items() if isinstance(v, (str, int)) and not isinstance(v, bool)
+             and k.lower() not in _DELEGATE_TARGET_KEYS and _ITEM_KEY.search(re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", str(k)))] if isinstance(args, dict) else []
+    if _GIVES_OUT.search(call.name or ""):
+        given += re.findall(r"#?\b(?:[A-Za-z]{1,10}-)?\d[\w-]{0,40}", task)[:20]
+    return "\n".join(sorted(given))[:2000]
 
 
 FLOOD_WINDOW_S = 600

@@ -71,6 +71,23 @@
   and **Allow again** in Work computers instead of "Not connected".
 - Before a Windows computer is connected, the window says that this is for agents in Windows itself, not in WSL or Docker.
 - The camera buttons of the 3D office covered the **List** button on a page with work computers.
+- **A dangerous command wrapped in others is read however the wrapping is written:** `timeout .5`, `nice -n +5`, `stdbuf --output L`,
+  `sudo -ubob`, `eval --`, `bash -c $'...'`, `node -r x -e`, and shortened long options (`rm --recur --for ~/`, `tar --dir=~`).
+- **Everything in one tool call is read.** With a command in a call, its other arguments were not looked at: a second command
+  beside the first, or lines typed into a shell, Python or a database client that the first one opens.
+- A command put together from shell variables (`a+=m`, `declare a=rm`, a variable set twice) and one behind up to 300,000 characters
+  of filler are found; beyond that the call is held for a person. An 80 KB command took up to 10 seconds to check, now about 1.
+- **A paused agent cannot carry on** under a name that looks the same (a different hyphen, invisible marks, letters of another
+  alphabet), by leaving its system prompt out or adding one under the name of an agent seen before, or from a bot with a
+  customer reply to one without. With `fail_open` on, a paused agent or project stays paused also when Haltdog's own check
+  fails, and the answer is read then too. While paused, only addresses that really look something up are let through.
+- With `personal_id_action: replace`, a number written with odd separators once and plainly the next time gets the same placeholder;
+  the plain one went to the model. Separators used in Chinese and Japanese text and line breaks are known too.
+- An answer from a provider that is not strict JSON (a byte order mark, two objects in one, loose stream lines) is read for tool
+  calls, and a compressed Amazon Bedrock stream as well.
+- Fewer wrong stops: a lead agent that hands different work items to others in turn is no "ping-pong" (C1); a date or a year is
+  not a Medicare, tax file or business number; `amount` in a tool that has nothing to do with money is no payment, while more names
+  for an amount are known in one that has.
 - A NAS or a router stays one when a port answers slowly, instead of turning into a work computer.
 - The router is not listed as a work computer when its DNS port does not answer.
 - Names the router knows are shown also when it answers name questions over UDP only; a name it makes out of the address

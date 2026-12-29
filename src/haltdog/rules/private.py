@@ -379,6 +379,9 @@ def _search_reads(name: str, args: dict[str, Any], allow: Any) -> str | None:
     return f"~/{rel}" if keyreads.secret(rel, whole=True) and not allowed(f"~/{rel}", allow) else None
 
 
+_LONGEST = 310_000  # characters of one command; danger._check_long asks a person about a longer one
+
+
 def keys(name: str, args: Any, cmd: str, allow: list[str] | set[str] | None = None) -> str | None:
     """The key or saved login a tool call reads: a file-reading tool given one, or a shell command that prints or
     copies one. None when it reads none, or the folder is one the person allowed."""
@@ -399,18 +402,18 @@ def keys(name: str, args: Any, cmd: str, allow: list[str] | set[str] | None = No
             rel = keyreads.from_home(re.sub(r"^(?:\.\.[\\/]){2,}(?=\.)", "~/", path))  # `../../.ssh/id_rsa`
             if keyreads.secret(rel) and not allowed(f"~/{rel}", allow):
                 return path
-    if cmd and len(cmd) < 200_000:
+    if cmd and len(cmd) < _LONGEST:
         texts += [_WRITTEN.sub(" ", m.group(0)) for m in _READER.finditer(cmd)]
         texts += [m.group(0).lstrip("< \t") for m in _READ_IN.finditer(cmd)]
     for text in texts:
         for m in _KEY_PATH.finditer(text):
             if not _allowed_at(text, m.start(), allow):
                 return m.group(0)
-    if cmd and len(cmd) < 200_000 and _runs_commands(name, args):
+    if cmd and len(cmd) < _LONGEST and _runs_commands(name, args):
         found = keyreads.read_by(cmd, args, allow)
         if found:
             return found
-    if cmd and len(cmd) < 200_000 and _runs_commands(name, args) and \
+    if cmd and len(cmd) < _LONGEST and _runs_commands(name, args) and \
             not any(allowed(store, allow) for store in _SECRET_STORES):
         return _secret_printed(cmd)
     return None

@@ -306,7 +306,7 @@ _BANK_CONTEXT = lazyre.compile(r"(?i)(" + _A + r"bsb" + _Z + r"|sort[ -]?code|" 
                            r"|auswide|imb|judo|qudos|credit union|building society)" + _Z
                            + r"|匯豐|汇丰|恒生|恆生|中銀|中银|渣打|星展|東亞|东亚|轉數快|转数快)")
 _COMPANY_LABEL = lazyre.compile(r"(?i)" + _A + r"(acn|abn|arbn|arsn|company (number|no))" + _Z)
-_ABN_HEAD = lazyre.compile(r"\d\d ?$")
+_ABN_HEAD = lazyre.compile(r"(?<!\d)\d\d ?$")
 
 
 def _company_number(text: str, m: re.Match[str]) -> bool:
@@ -353,7 +353,7 @@ def _next_to(text: str, m: re.Match[str], label: re.Pattern[str], behind: re.Pat
 
 def _tfn8_found(text: str, m: re.Match[str]) -> bool:
     """An 8-digit TFN counts only with its label next to it (spacing alone is not enough for eight digits)."""
-    return _tfn8_ok(_digits(m.group(0))) and _next_to(text, m, _TFN_LABEL, _TFN_BEHIND)
+    return _tfn8_ok(_digits(m.group(0))) and _next_to(text, m, _TFN_LABEL, _TFN_BEHIND) and not _A_DATE.match(text, m.start())
 
 
 def _tfn_found(text: str, m: re.Match[str]) -> bool:
@@ -381,6 +381,31 @@ def _tfn_lines_found(text: str, m: re.Match[str]) -> bool:
         and bool(_TFN_LABEL.search(text, max(0, m.start() - 40), m.start())) and not _company_number(text, m)
 
 
+# AUD-47: a date near "Medicare" with its time or the next date behind it: 2024-01-15 10:30, 25/12/2024 09:15, 20240115 10:30
+_DD, _MM, _YYYY = r"(?:0?[1-9]|[12]\d|3[01])", r"(?:0?[1-9]|1[0-2])", r"(?:19|20)\d\d"
+_A_DATE = lazyre.compile(r"(?<!\d)(?:" + _YYYY + r"([-/. ])" + _MM + r"\1" + _DD + r"(?!\1?\d)|(?:" + _DD + r"([-/. ])" + _MM + r"|" + _MM + r"([-/. ])" + _DD + r")(?:\2|\3)" + _YYYY
+                         + r"(?!\d)|" + _DD + r"([-/.])" + _MM + r"\4\d\d(?!\4?\d)(?=\s\d\d?:\d\d)|" + _YYYY + r"(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?=\s{1,2}\d\d?:?\d\d(?!\d))"
+                         r"|" + _YYYY + r"\s?[-/–]\s?" + _YYYY + r"(?!\d))")
+# ... and a year, or a financial year, beside a number: "TFN 2024-123.456.782", "TFN 2024/25 123-456-782"
+_A_YEAR = lazyre.compile(r"(?<!\d)(?:19|20)\d\d(?:[-/]\d\d(?!\d|[-/.]\d))?(?!\d)")
+
+
+def _odd_spans(text: str) -> list[tuple[int, int, str]]:
+    """Where Australian numbers split in unusual ways are, next to their label, also with a year beside them."""
+    if not _AU_LABEL.search(text):
+        return []
+    texts = [text]
+    blank = _A_YEAR.sub(lambda m: " " * len(m.group(0)), text)
+    if blank != text:
+        texts.append(blank)
+    found = {(m.start(), m.end(), code) for t in texts
+             for rx, code in ((_TFN_ODD, "TFN"), (_TFN8_ODD, "TFN"), (_MEDICARE_ODD, "MEDICARE")) for m in rx.finditer(t) if _odd_found(t, m)}
+    if not found:
+        return []
+    dates = [m.span() for m in _A_DATE.finditer(text)]
+    return sorted(f for f in found if not any(a < f[1] and f[0] < b for a, b in dates))
+
+
 def _odd_found(text: str, m: re.Match[str]) -> bool:
     """An Australian number split in an unusual way: a valid check digit, and its label next to it."""
     d = _digits(m.group(0))
@@ -397,9 +422,10 @@ def _near_bank(text: str, m: re.Match[str]) -> bool:
 
 def _mask_tfn8(text: str) -> str:
     text = _TFN_LINES.sub(lambda m: "[tfn]" if _tfn_lines_found(text, m) else m.group(0), text)
-    if _AU_LABEL.search(text):
-        for rx, label in ((_TFN_ODD, "[tfn]"), (_TFN8_ODD, "[tfn]"), (_MEDICARE_ODD, "[medicare]")):
-            text = rx.sub(lambda m, t=text, to=label: to if _odd_found(t, m) else m.group(0), text)
+    end = len(text) + 1
+    for a, b, code in sorted(_odd_spans(text), reverse=True):
+        if b <= end:  # (two readings can find the same one)
+            text, end = f"{text[:a]}[{_MASK_CODE[code]}]{text[b:]}", a
     return _TFN8.sub(lambda m: "[tfn]" if _tfn8_found(text, m) else m.group(0), text)
 
 
@@ -520,15 +546,15 @@ def _scan_ids(text: str) -> list[str]:
     def seen(rx: re.Pattern[str], ok) -> bool:  # type: ignore[no-untyped-def]
         return any(ok(m) for m in rx.finditer(text))
 
+    odd = _odd_spans(text)
     if seen(_TFN, lambda m: _tfn_found(text, m)) or seen(_TFN8, lambda m: _tfn8_found(text, m)) \
             or seen(_TFN_LINES, lambda m: _tfn_lines_found(text, m)) \
-            or _TFN_LABEL.search(text) and (seen(_TFN_ODD, lambda m: _odd_found(text, m))
-                                            or seen(_TFN8_ODD, lambda m: _odd_found(text, m))):
+            or any(code == "TFN" for _a, _b, code in odd):
         found.append("tax file number")
     if seen(_IHI_ODD, lambda m: _ihi_ok(_digits(m.group(0)))):
         found.append("Individual Healthcare Identifier")
     if seen(_MEDICARE, lambda m: _medicare_found(text, m)) \
-            or _MEDICARE_LABEL.search(text) and seen(_MEDICARE_ODD, lambda m: _odd_found(text, m)):
+            or any(code == "MEDICARE" for _a, _b, code in odd):
         found.append("Medicare number")
     ibans = [m.span() for m in _IBAN.finditer(text) if _iban_ok(m.group(0))]
     if ibans:
@@ -569,9 +595,7 @@ def personal_id_spans(text: str, limit: int = _MAX_SCAN) -> list[tuple[int, int,
     for m in _TFN_LINES.finditer(text):
         if _tfn_lines_found(text, m):
             found.append((m.start(), m.end(), "TFN"))
-    if _AU_LABEL.search(text):
-        found += [(m.start(), m.end(), code) for rx, code in ((_TFN_ODD, "TFN"), (_TFN8_ODD, "TFN"), (_MEDICARE_ODD, "MEDICARE"))
-                  for m in rx.finditer(text) if _odd_found(text, m)]
+    found += _odd_spans(text)
     for m in _BSB_ACCOUNT.finditer(text):
         if _near_bank(text, m):
             found += [(m.start(1), m.end(1), "BSB"), (m.start(2), m.end(2), "ACCOUNT")]

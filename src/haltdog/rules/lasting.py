@@ -100,7 +100,7 @@ def by_command(cmd: str) -> Hit | None:
         return None
     paths = [t.group(2) for t in _TARGET.finditer(cmd)][:50] + [t.group(1) for t in _SED.finditer(cmd)][:20]
     for path in dict.fromkeys(paths):
-        hit = written(path, cmd[:200_000])
+        hit = written(path, cmd[:310_000])
         if hit:
             return hit
     return None

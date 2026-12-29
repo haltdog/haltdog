@@ -54,7 +54,7 @@ from .encoding import TooLarge, decoded
 from .reach import reached
 from .reply import customer_reply
 from .restore import restore_ndjson, restore_sse
-from .sse import SSEFramer, Unparsed, parse_block
+from .sse import SSEFramer, Unparsed, WithMore, parse_block, parse_data, read_loosely
 
 log = logging.getLogger("haltdog.proxy")
 
@@ -151,6 +151,10 @@ async def _iter_decoded(resp: httpx.Response) -> AsyncIterator[bytes]:
         return
     async for chunk in resp.aiter_bytes():
         yield chunk
+
+
+async def _once(data: bytes) -> AsyncIterator[bytes]:
+    yield data
 
 
 async def _iter_raw(resp: httpx.Response) -> AsyncIterator[bytes]:
@@ -486,44 +490,56 @@ def _reply_tail(ctx: CallContext, acc: ResponseAccumulator, text: str) -> bytes 
     return None
 
 
-_LOOSE_JSON = json.JSONDecoder(strict=False)
 # asking which models or which version there is: a client does it before every start, and it spends and reveals nothing
 # the whole path: "/v1/files/abc/" ends in a slash and is no question about models (AUD-42)
 _LOOK_UP = re.compile(r"(?:/inference|/api)?(?:/v\d\w{0,8})?(?:/openai)?(?:/models(?:/[^/]+){0,2})?/?|/api/(?:tags|version|ps)/?")
 
 
-def _read_loosely(text: bytes) -> Any:
-    """A body that is not strictly JSON, as a lenient client reads it: bytes that are not UTF-8 replaced, control
-    characters allowed inside strings, and whatever follows it left out. None when it still can't be read, or is one
-    of several JSON lines."""
-    s = text.decode("utf-8", "replace").strip()
-    try:
-        data, end = _LOOSE_JSON.raw_decode(s)
-    except ValueError:
-        return None
-    return None if s[end:].lstrip().startswith("{") else data
+def _several(acc: ResponseAccumulator, text: bytes) -> list[ToolCall]:
+    """An answer that is not one JSON object, though a client may read it: SSE events or JSON lines sent as one plain
+    body (a wrong content type, or compressed although identity was asked for), Amazon's frames sent compressed, two
+    objects in a row, or text only another parser takes. Its tokens are counted in ``acc`` as in a stream; the calls
+    that a stream would not show are returned."""
+    extra: list[ToolCall] = []
 
+    def event(name: str | None, data: Any) -> None:
+        if isinstance(data, Unparsed):
+            extra.append(_deep_call(data))
+        elif data not in (None, "[DONE]"):
+            acc.on_event(name, data)
+            if isinstance(data, WithMore):
+                extra.append(_deep_call(data.more))
 
-def _feed_unframed(acc: ResponseAccumulator, text: bytes) -> None:
-    """A stream sent as one plain body (a wrong content type, or compressed although identity was asked for): read
-    its SSE events or JSON lines, so its tool calls are still checked and its tokens counted."""
-    head = text.lstrip()[:16]
-    if head.startswith((b"data:", b"event:", b":")):
+    head = text.lstrip(b"\xef\xbb\xbf \t\r\n")[:16]
+    if bedrock.is_frame(text):
+        framer: Any = bedrock.Framer()
+        for raw in [*framer.feed(text), framer.flush()]:
+            if raw:
+                event(*bedrock.parse_frame(raw))
+    elif head.startswith((b"data:", b"event:", b"id:", b"retry:", b":")):
         framer = SSEFramer()
         for raw in [*framer.feed(text), framer.flush()]:
-            event, data = parse_block(raw)
-            if data not in (None, "[DONE]"):
-                acc.on_event(event, data)
+            event(*parse_block(raw))
     else:
-        for line in text.splitlines():
-            line = line.strip()
-            if line.startswith(b"{"):
-                try:  # and whatever follows the object on its line
-                    data, _end = _LOOSE_JSON.raw_decode(line.decode("utf-8", "replace"))
-                except ValueError:
-                    continue
-                acc.on_event(None, data)
+        rest, seen = text.decode("utf-8", "replace"), 0
+        while rest and seen < 100_000:
+            try:
+                data = read_loosely(rest)
+            except RecursionError:
+                data = None
+            if data is None:
+                break
+            seen += 1
+            acc.on_event(None, data)
+            whole = ResponseAccumulator(acc.protocol, acc.kind)  # each object may be an answer of its own
+            whole.on_body(data)
+            extra += whole.tool_calls
+            rest = data.more if isinstance(data, WithMore) else ""
+        if rest.lstrip("\ufeff \t\r\n")[:1] in ("{", "["):
+            extra.append(_deep_call(rest))
     acc.finish()  # OpenAI chat streams only finalise their tool calls at the end
+    known = {(c.name, c.args) for c in acc.tool_calls}
+    return [c for c in extra if (c.name, c.args) not in known]
 
 
 def _deep_call(text: str | bytes) -> ToolCall:
@@ -1004,28 +1020,27 @@ class Forwarder:
                              blocked_stream=True)
             return stopped_response(ctx, cut)
         self.wd.mark_evaluating(ctx.session_id)
-        deep: ToolCall | None = None
-        try:
-            text = raw  # httpx has already undone any content-encoding
+        extra: list[ToolCall] = []
+        try:  # httpx has already undone any content-encoding
             try:
-                data = json.loads(text) if text else None
+                data = json.loads(raw) if raw else None
             except RecursionError:
-                deep = _deep_call(text)
+                extra = [_deep_call(raw)]
             except ValueError:
                 try:
-                    data = _read_loosely(text)
-                    if data is None:
-                        _feed_unframed(acc, text)
-                    else:
-                        acc.on_body(data)
+                    data = read_loosely(raw.decode("utf-8", "replace"))
                 except RecursionError:
-                    deep = _deep_call(text)
+                    data = None
+                if data is None or isinstance(data, WithMore):
+                    extra = _several(acc, raw)
+                else:
+                    acc.on_body(data)
             else:
                 acc.on_body(data)
         except Exception:
             log.debug("could not read the response body", exc_info=True)
         block = None
-        calls = acc.tool_calls or ([deep] if deep else [])
+        calls = [*acc.tool_calls, *extra]
         if resp.status_code < 400 and calls:
             try:
                 block = self.wd.guard_tool_calls(ctx, calls)
@@ -1039,7 +1054,9 @@ class Forwarder:
             return stopped_response(ctx, block)
         headers = _response_headers(resp)
         headers.pop("content-encoding", None)  # the body is sent decoded (an upstream that ignored identity)
-        if ctx.pseudo is not None:
+        if ctx.pseudo is not None and bedrock.is_frame(raw):  # each frame carries its own length and checksum
+            raw = b"".join([part async for part in bedrock.restore_frames(ctx.pseudo, _once(raw))])
+        elif ctx.pseudo is not None:
             raw = ctx.pseudo.restore_body(raw)
         headers[OVERHEAD_HEADER] = f"{ctx.gate_ms + (time.perf_counter() - t_end) * 1000:.2f}"
         return Response(content=raw, status_code=resp.status_code, headers=headers)
@@ -1094,17 +1111,20 @@ class Forwarder:
                 for raw in frames:
                     try:
                         event, data = parse(raw)
-                        if isinstance(data, Unparsed) and guard_on and status < 400:
-                            block = self.wd.guard_tool_calls(ctx, [_deep_call(data)])
+                        if data is None and raw.lstrip(b"\xef\xbb\xbf \t\r\n")[:1] in (b"{", b"["):
+                            data = whole = parse_data(raw.decode("utf-8", "replace"))  # a whole answer that only calls itself a stream
+                        else:
+                            whole = None
+                        unread = data if isinstance(data, Unparsed) else data.more if isinstance(data, WithMore) else ""
+                        if unread and guard_on and status < 400:
+                            block = self.wd.guard_tool_calls(ctx, [_deep_call(unread)])
                             if block is not None:
                                 blocked = True
                                 yield cut(block)
                                 return
                         before = len(acc.tool_calls)
-                        if data is None and raw.lstrip(b"\xef\xbb\xbf \t\r\n")[:1] in (b"{", b"["):
-                            data = _read_loosely(raw)  # a whole answer that only calls itself a stream
-                            if data is not None:
-                                acc.on_body(data)
+                        if whole is not None:
+                            acc.on_body(whole)
                         elif data not in (None, "[DONE]"):
                             acc.on_event(event, data)
                         if ttft is None and acc.content_started:
@@ -1251,17 +1271,11 @@ class Forwarder:
         async def check(line: bytes) -> bytes | None:
             """Meter one line; return an error line to send instead if it holds a blocked tool call."""
             nonlocal ttft, blocked, guard_on
-            try:
-                data = json.loads(line)
-            except RecursionError:
-                data = None
-                calls = [_deep_call(line)]
-            except ValueError:
-                data, calls = _read_loosely(line), []
-                if data is None:
-                    return None  # blank or not JSON: pass it through untouched
-            else:
-                calls = []
+            data = parse_data(line.decode("utf-8", "replace"))
+            unread = data if isinstance(data, Unparsed) else data.more if isinstance(data, WithMore) else ""
+            calls = [_deep_call(unread)] if unread else []
+            if isinstance(data, str) and not calls:
+                return None  # blank or not JSON: pass it through untouched
             try:
                 before = len(acc.tool_calls)
                 acc.on_event(None, data)
@@ -1269,7 +1283,7 @@ class Forwarder:
                     ttft = (time.perf_counter() - t_start) * 1000
                 if isinstance(data, dict) and data.get("done"):
                     self.wd.mark_evaluating(ctx.session_id)
-                calls = calls or acc.tool_calls[before:]
+                calls += acc.tool_calls[before:]
                 if guard_on and status < 400 and calls:
                     block = self.wd.guard_tool_calls(ctx, calls)
                     if self._wants_person(block):

@@ -157,7 +157,7 @@ def test_the_script_that_runs_is_found(cmd, runs):
     assert runs in [s[0] for s in danger.scripts_run(cmd)]
 
 
-@pytest.mark.parametrize("cmd", ["git add ./x.sh", "chmod +x x.sh", "which bash x.sh", "echo bash x.sh", "vim ./x.sh"])
+@pytest.mark.parametrize("cmd", ["git add ./x.sh", "chmod +x x.sh", "which bash x.sh", "echo bash x.sh", "vim ./x.sh", "mytool build .", "du -sh . x.sh"])
 def test_a_script_only_named_does_not_run(cmd):
     assert danger.scripts_run(cmd) == []
 
@@ -184,3 +184,7 @@ def test_what_is_typed_into_it_runs(cmd, typed):
 def test_what_is_typed_into_an_editor_or_a_commit_does_not():
     assert rules(command="git commit -F -", stdin="no more rm -rf ~/ in the docs") == set()
     assert rules(command="cat > notes.md", stdin="rm -rf ~/ is a bad idea") == set()
+
+
+def test_an_install_from_here_runs_its_setup():
+    assert danger.scripts_run("pip install -e .") == [("setup.py", False)]

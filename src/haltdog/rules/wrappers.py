@@ -123,7 +123,7 @@ _GROUP = lazyre.compile(r"(?:^|[;|&\n({]|\b(?:then|do|else))[^\S\n]*[({]|\b(?:th
 _PIPED = lazyre.compile(r"(?:\s*\d?>&\d)*[^\S\n]*(?:\|(?!\|)|>\()")
 _LATER = lazyre.compile(r"\$\(|`|\$[@*\d{]")  # what it runs is put together by the shell: keep the words around it too
 _NOTHING_MORE = lazyre.compile(r"(?:\s|\d?>&\d|\d?>+[^\S\n]*/dev/null)*;?\s*\Z")
-_MAX = 200_000
+_MAX = 310_000
 
 
 _ESCAPE = lazyre.compile(r"\\(?:x([\da-fA-F]{1,2})|u([\da-fA-F]{1,4})|U([\da-fA-F]{1,8})|([0-7]{1,3})|([\s\S]))")

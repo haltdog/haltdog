@@ -195,12 +195,12 @@ _PROGRAMS: list[tuple[Any, str]] = [
      "deletes a private key for good"),
     (lazyre.compile(_AT + r"brew\s+(?:uninstall|remove|rm)\s" + r"[^;|&\n]{0,60}?\$\(\s*brew\s+(?:list|leaves)|" + _AT + r"(?:apt|apt-get)\s" + _TO + r"\b(?:remove|purge)\s" + _TO + r"(?<=[\s'\"])\*(?=[\s'\";&|)}]|$)"),
      "uninstalls every program at once"),
-    (lazyre.compile(_AT + r"(?:(?:\S*/)?python[\d.]*\s+)?(?:\./)?manage\.py\s+reset_db\b|" + _AT + r"alembic\s" + _TO + r"\bdowngrade\s+base\b|"
+    (lazyre.compile(_AT + r"(?:(?:[^\s;|&()]*/)?python[\d.]*\s+)?(?:\./)?manage\.py\s+reset_db\b|" + _AT + r"alembic\s" + _TO + r"\bdowngrade\s+base\b|"
                 + _AT + r"knex\s+migrate:rollback\s" + _TO + r"--all\b|" + _AT + r"sequelize(?:-cli)?\s+db:migrate:undo:all\b|"
                 + _AT + r"goose\s" + _TO + r"(?<=\s)reset\s*(?=$|[;|&\n])|" + _AT + r"dbmate\s" + _TO + r"(?<=\s)drop\b|"
                 + _AT + r"migrate\s" + _TO + r"-(?:database|path|source)\b" + _TO + r"\sdrop\s" + _TO + r"-f\b|" + _AT + r"bench\s" + _TO + r"\bdrop-site\b|"
-                + _AT + r"wp\s" + _TO + r"\b(?:db\s+(?:reset|drop)|site\s+empty)\s" + _TO + r"--yes\b|" + _AT + r"(?:\S*/)?drush\s" + _TO + r"\bsql[-:]drop\b|"
-                + _AT + r"(?:\S*/)?magento\s+setup:uninstall\b"), "deletes a database"),
+                + _AT + r"wp\s" + _TO + r"\b(?:db\s+(?:reset|drop)|site\s+empty)\s" + _TO + r"--yes\b|" + _AT + r"(?:[^\s;|&()]*/)?drush\s" + _TO + r"\bsql[-:]drop\b|"
+                + _AT + r"(?:[^\s;|&()]*/)?magento\s+setup:uninstall\b"), "deletes a database"),
     (lazyre.compile(_AT + r"helmfile\s" + _TO + r"(?<=\s)destroy\b|" + _AT + r"sst\s+remove\b|" + _AT + r"kops\s+delete\s+cluster\b" + _TO + r"--yes\b|"
                 + _AT + r"wrangler\s+delete\b|" + _AT + r"fly(?:ctl)?\s+(?:postgres|pg|mpg|redis|storage|extensions?)\s" + _TO + r"\bdestroy\b"), "deletes a deployed app with everything it made"),
     (lazyre.compile(_AT + r"gsutil\s+(?:-\S+\s+){0,4}rb\s"), "empties or deletes a storage bucket"),
@@ -216,7 +216,7 @@ _PROGRAMS: list[tuple[Any, str]] = [
      "deletes a message queue and what waits in it"),
     (lazyre.compile(_AT + r"consul\s+kv\s+delete\s" + _TO + r"-recurse\b"), "deletes many settings at once"),
     (lazyre.compile(_AT + r"stripe\s" + _TO + r"\b(?:customers|products|subscriptions|payment_links)\s+(?:delete|cancel)\b|" + _AT + r"(?:auth0|okta|clerk)\s" + _TO + r"\busers?\s+(?:delete|rm|remove)\b|"
-                + _AT + r"(?:php\s+)?(?:\S*/)?occ\s+user:delete\b|" + _AT + r"twilio\s+(?:phone-numbers:(?:delete|remove)|api:core:incoming-phone-numbers:remove)\b"),
+                + _AT + r"(?:php\s+)?(?:[^\s;|&()]*/)?occ\s+user:delete\b|" + _AT + r"twilio\s+(?:phone-numbers:(?:delete|remove)|api:core:incoming-phone-numbers:remove)\b"),
      "deletes a customer's or a user's account, or something you sell"),
     (lazyre.compile(_AT + r"sf(?:dx)?\s+data\s+delete\s+bulk\b|" + _AT + r"sfdx\s+force:data:bulk:delete\b"), "deletes many records at once"),
     (lazyre.compile(_AT + r"gh\s+release\s+delete\b" + _TO + r"(?:--yes|-y)\b|" + _AT + r"shopify\s+theme\s+delete\b" + _TO + r"(?:--force|-f)\b"), "takes something published away from everyone who uses it"),
