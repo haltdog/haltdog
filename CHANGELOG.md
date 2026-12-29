@@ -76,7 +76,17 @@
 - **Everything in one tool call is read.** With a command in a call, its other arguments were not looked at: a second command
   beside the first, or lines typed into a shell, Python or a database client that the first one opens.
 - A command put together from shell variables (`a+=m`, `declare a=rm`, a variable set twice) and one behind up to 300,000 characters
-  of filler are found; beyond that the call is held for a person. An 80 KB command took up to 10 seconds to check, now about 1.
+  of filler before or behind it are found; beyond that the call is held for a person. An 80 KB command took up to 10 seconds to
+  check, now about 1.
+- More ways to pack a private folder are seen: after a plain `cd`, `cd -- ~` or `cd -P ~`, and with `tar czfC`, `--append` and
+  `--update`. A skill's file with hidden code is found behind `/usr/bin/sudo`, `node -r`, `cd --`, or after many other commands.
+- A payment or an order by a tool named `PLACEORDER`, `placeOrder2` or with invisible signs in its name is stopped like `place_order`;
+  a `git_checkout` is none. A force push of `HEAD~0` asks, as one of `HEAD` does, and a file address encoded many times over is read.
+- An answer fetched later (`GET /v1/responses/{id}`, how a background answer is followed) is checked for dangerous tool calls. Its cost
+  is not counted yet.
+- While all is paused nothing goes out, `OPTIONS` calls included, and a pause of the agent or project named in the address holds also when
+  the tool sends another name in a header. Two agents of one project that hand the same conversation back and forth with new words
+  each time are stopped, as they were without a project.
 - **A paused agent cannot carry on** under a name that looks the same (a different hyphen, invisible marks, letters of another
   alphabet), by leaving its system prompt out or adding one under the name of an agent seen before, or from a bot with a
   customer reply to one without. With `fail_open` on, a paused agent or project stays paused also when Haltdog's own check
@@ -89,7 +99,7 @@
   not a Medicare, tax file or business number; `amount` in a tool that has nothing to do with money is no payment, while more names
   for an amount are known in one that has.
 - **The live demo can be run again.** A second run of the same scenario was refused at once, as the task the first one left stopped
-  still held it; after three runs its agent was paused as well. Its figures now agree with the task page and the report card (the
+  still held it; after three runs its agent was paused as well. When everything is paused or a budget is used up, it says so. Its figures now agree with the task page and the report card (the
   answer that held a refused command was paid for too), the result fits one laptop screen, and a reload keeps it.
 - A report card and its post say **Simulated demo** when they come from the demo, and the weekly card, its post and the badge leave
   the demo's stops and made-up money out. A card's description no longer ends in the middle of a bracket.

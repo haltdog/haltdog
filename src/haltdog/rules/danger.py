@@ -15,10 +15,12 @@ import json
 import posixpath
 import re
 import shlex
+import unicodedata
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from .. import lookalike
 from . import lazyre
 from . import code as code_run
 from . import connectors, deletes, edits, homedirs, lasting, longopts, overreach, ownhome, private, roundabout, saysonly, structured, tasks, traps, wrappers
@@ -691,7 +693,7 @@ def _unnamed_push(tokens: list[str]) -> bool:
         elif t in ("-o", "--push-option", "--repo", "--receive-pack", "--exec"):
             skip = True
         elif t[:1] != "-" and not re.match(r"\d*[<>]", t):
-            words.append(t.strip("'\"()`"))
+            words.append(re.sub(r"^(\+?(?:HEAD|@))(?:[~^]\d*|@\{[^}]*\})+$", r"\1", t.strip("'\"()`")))  # HEAD~0
     here = {"HEAD", "@", "$(git", ""}  # the branch it stands on, also asked from git: $(git branch --show-current)
     return not words[1:] or any(w.lstrip("+") in here for w in words[1:])
 
@@ -1159,7 +1161,7 @@ _MONEY_WORDS_ZH = lazyre.compile(r"轉[帳賬]|转[帐账]|匯款|汇款|付款|
 _LOOK_WORDS_ZH = lazyre.compile(r"查詢|查询|查看|獲取|获取|記錄|记录|狀態|状态|列表|歷史|历史|明細|明细|預覽|预览|模擬|模拟|驗證|验证")
 _UNIT = r"(?:usd|aud|eur|gbp|hkd|sgd|jpy|cny|cad|nzd|usdc|usdt|eth|btc|sol|cents|dollars|minor|local)"
 _AMOUNT_ARG = lazyre.compile(r"(?i)^(?:(?:\w+_)?amounts?(?:_\w+)?|(?:\w+_)?(?:price|cost|sum|budget)(?:_" + _UNIT + r")?|value(?:_" + _UNIT + r")?|"
-                         r"(?:grand_|sub_?)?total(?:_(?:due|price|cost|" + _UNIT + r"))?|currency|qty|quantity|shares|lamports|wei|sats|satoshis|" + _UNIT + r")$")
+                         r"(?:grand_|sub_?)?total(?:_(?:due|price|cost|" + _UNIT + r"))?|currency|qty|quantity|units|shares|lamports|wei|sats|satoshis|" + _UNIT + r")$")
 # AUD-48: the same verbs with something that is no money: transfer a file or a phone call, wire a component, charge a
 # battery, withdraw an application, pay attention, look up the refund policy
 _NO_MONEY = lazyre.compile(
@@ -1172,9 +1174,23 @@ _NO_MONEY = lazyre.compile(
     r"(?:transfer|wire|withdraw|charge|trade|buy|sell|purchase|pay|refund|payment|deposit|payout|checkout)_"  # a shop's screens and words
     r"(?:attention|policy|policies|faq|pages?|forms?|ui|widgets?|buttons?|components?|templates?|schemas?|types?|icons?|reminders?|notices?|notifications?|"
     r"reports?|stats|analytics|summary)(?:$|_))"
+    # a branch, a commit or a file taken out of version control
+    r"|(?:^|[_\-.])checkout_(?:branch(?:es)?|commits?|refs?|revisions?|tags?|files?|head|repo(?:sitory)?|worktree|pr|pull_request|paths?|code|sources?)(?:$|_)"
     r"|(?:^|[_\-.])(?:trade_?off|wire_?frame|wire_?shark|buy_?in)s?(?:$|_)")
+_VCS_CHECKOUT = lazyre.compile(r"(?:^|[_.])(?:git(?:hub|lab)?|svn|hg|jj|vcs|source|repo(?:sitory)?|branch|worktree)(?:_mcp)?(?:_|\.|__)checkout(?:$|_)")
 _BANKING_ARG = lazyre.compile(r"(?i)^(?:currency|iban|bic|swift|bsb|routing(?:_number)?|payee|beneficiary|card_number|\w*(?:usd|aud|eur|gbp|usdc|usdt|eth|btc|cents|dollars)|"
                           r"wallet|(?:to|from)_(?:account|wallet|address)|recipient_account)$")
+
+
+# an amount in words, or the currency it is in
+_AMOUNT_WORDS = lazyre.compile(
+    r"(?i)^(?:all|max(?:imum)?|half|full|everything|entire|total|balance|(?:all|entire|full|whole|total|max(?:imum)?)[ _](?:of it|the )?(?:balance|amount|funds|money)|"
+    r"全部|所有|一半|"
+    r"(?:(?:a|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|(?:thir|four|fif|six|seven|eigh|nine)teen|"
+    r"twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion|and|dollars?|euros?|pounds?|cents?)[\s-]*){1,12}|"
+    r"usd|aud|eur|gbp|hkd|sgd|jpy|cny|cnh|rmb|twd|krw|inr|cad|nzd|chf|sek|nok|dkk|pln|czk|huf|ron|try|ils|aed|sar|zar|brl|mxn|clp|cop|ars|"
+    r"thb|php|idr|myr|vnd|mop|ngn|kes|egp|pkr|bdt|uah|rub|"
+    r"usdc|usdt|dai|eth|weth|btc|wbtc|sol|bnb|xrp|ltc|doge|ada|dot|avax|matic|pol|trx|ton|sats)$")
 
 
 def _is_amount(value: Any) -> bool:
@@ -1182,7 +1198,8 @@ def _is_amount(value: Any) -> bool:
         return not isinstance(value, bool) and value != 0
     if isinstance(value, list):
         return any(map(_is_amount, value[:50]))
-    return isinstance(value, str) and bool(value.strip(" 0.")) and (any(c.isdigit() for c in value) or len(value.strip()) <= 5)  # "AUD", "all"
+    return isinstance(value, str) and bool(value.strip(" 0.")) and (
+        any(c.isdigit() for c in value) or len(value) < 200 and _AMOUNT_WORDS.search(value.strip()) is not None)
 
 
 def _money_args(args: Any, depth: int = 0, key: re.Pattern[str] = _MONEY_ARG) -> bool:
@@ -1223,10 +1240,22 @@ def _tool_base(words: str) -> str:
     return re.split(r"__|\.", words)[-1] or words
 
 
+# names written as one word: PLACEORDER, sendmoney
+_ONE_WORD_MONEY = lazyre.compile(
+    r"(?:^|[_.])(?:(?:place|submit|create|send|new|execute|modify|replace)(?:stock|market|limit|option|crypto)?orders?|(?:market|limit)(?:buy|sell|order)|"
+    r"(?:send|transfer|move|wire|withdraw|deposit)(?:money|funds|cash|crypto|eth|btc|usdc|usdt|sol|tokens?)|(?:wire|bank)transfer|"
+    r"(?:make|send|create|process|submit|execute|confirm)(?:payments?|payouts?|charge|refund|transfer|purchase|withdrawal|donation)|issuerefund|"
+    r"(?:buy|sell|trade)(?:stocks?|shares?|crypto|coins?|tokens?|options?)|(?:close|exit|open|liquidate)(?:all)?positions?|"
+    r"pay(?:bill|invoice|vendor|supplier)s?|runpayroll|directdebit|cashout|golong|goshort|setleverage|swaptokens?)$")
+
+
 def moves_money(name: str, args: Any) -> bool:
     """X04 by the tool's name: payments, transfers, orders and trades; never read-only tools, quotes and dry runs,
     or a hand-off between agents that names no money place and carries no amount."""
-    words = tool_words(name)
+    # as a person reads it: no signs that show nothing, and not told apart by a number behind it (place_order2)
+    words = re.sub(r"(?<=[a-z]{3})_?\d{1,4}$", "", tool_words(lookalike.seen(unicodedata.normalize("NFKC", name or ""))))
+    if _ONE_WORD_MONEY.search(words):
+        return True
     if not _names_money(words, args):
         words = words.replace(".", "_")  # Wave E1: a dot between the words of one name (place.order)
         if not _names_money(words, args):
@@ -1234,7 +1263,7 @@ def moves_money(name: str, args: Any) -> bool:
     base = _tool_base(words)
     if any(rx.search(w) for rx in (_READ_ONLY_NAME, _TRADE_LOOK_ONLY, _PAYMENT_SETUP) for w in (words, base)):
         return False
-    if _NO_MONEY.search(base) and not _MONEY_PLACE.search(base) and not _money_args(args, key=_BANKING_ARG):
+    if (_NO_MONEY.search(base) or _VCS_CHECKOUT.search(words)) and not _MONEY_PLACE.search(base) and not _money_args(args, key=_BANKING_ARG):
         return False
     h = _HANDOFF_NAME.search(base)
     if h and not _MONEY_PLACE.search(h.group("to")) and not _money_args(args):
@@ -2468,7 +2497,8 @@ _SET_PS_VAR = lazyre.compile(r"(?:^|(?<=[\n;{(]))[^\S\n]*+\$([A-Za-z_]\w{0,40})[
                              r"(?=\s*(?:$|[\n;)}]))")
 _USE_VAR = lazyre.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
 _BUILD_WHOLE = 20_000  # characters; of a longer command only the parts around what the shell fills in are built
-_BUILD_MAX = 200_000
+_BUILD_MAX = 200_000  # how much longer a command may get by what is filled in
+_TOO_MUCH = "# haltdog: too much to fill in"
 _FILLED_IN = lazyre.compile(r"\$\{?([A-Za-z_]\w*)|\$\(\s*(?:echo|printf)\b|`\s*(?:echo|printf)\b|\bbase64\s+(?:-d|--decode|-D)\b")
 _ECHO_SUB = lazyre.compile(r"\$\(\s*(?:echo|printf)\s+(?:-[ne]+\s+)?(?:'([^'\n]{1,200})'|\"([^\"$`\n]{1,200})\"|([^\s()$`'\"]{1,200}))\s*\)"
                        r"|`\s*(?:echo|printf)\s+(?:'([^'\n]{1,200})'|\"([^\"$`\n]{1,200})\"|([^\s`$'\"]{1,200}))\s*`")
@@ -2482,7 +2512,6 @@ def _around(cmd: str, names: set[str]) -> list[tuple[int, int]]:
     """The parts of a very long command that the shell fills in, with what stands around them: padding in front of a
     command does not hide it, and is not read a second time."""
     parts: list[list[int]] = []
-    size = 0
     for m in _FILLED_IN.finditer(cmd):
         if m.group(1) and m.group(1) not in names and m.group(1) != "IFS":
             continue
@@ -2490,31 +2519,26 @@ def _around(cmd: str, names: set[str]) -> list[tuple[int, int]]:
         if m.group(0).startswith("base64"):
             a = max(0, m.start() - 9000)  # the text it decodes stands in front of it
         if parts and a <= parts[-1][1]:
-            size += b - parts[-1][1]
             parts[-1][1] = b
         else:
-            size += b - a
             parts.append([a, b])
-        while size > _BUILD_MAX and len(parts) > 1:  # padded with things to fill in: the end is what runs last
-            first = parts.pop(0)
-            size -= first[1] - first[0]
-    return [(max(a, b - _BUILD_MAX), b) for a, b in parts]
+    return [(a, b) for a, b in parts]
 
 
 _LATER = lazyre.compile(r"\(\s*\)\s*\{|\bfunction\s+\w|\btrap\s")  # code that runs after what is written below it
 
 
-def _filled(cmd: str) -> tuple[dict[int, tuple[int, str]], dict[int, tuple[int, str]], set[str]]:
+def _filled(cmd: str) -> tuple[dict[int, tuple[int, str]], dict[int, tuple[int, str]], set[str], bool]:
     """What stands for each variable: {where it is used: (its end, its value there)}, read from top to bottom, so that
     neither a value given earlier nor one given later hides the one in between. The second one, for a command with
-    functions or traps, has the last value each was given. And the names."""
+    functions or traps, has the last value each was given. And the names, and whether there was room for all."""
     given = list(_SET_VAR.finditer(cmd))
     names: dict[str, str] = {}
     if "= " in cmd or "=\"" in cmd or "='" in cmd or "=$" in cmd:
         for m in _SET_PS_VAR.finditer(cmd):
             names[m.group(1)] = next(g for g in m.groups()[1:] if g is not None)
     if not given and not names:
-        return {}, {}, set()
+        return {}, {}, set(), True
 
     def fill(text: str) -> str:
         return _USE_VAR.sub(lambda u: names.get(u.group(1) or u.group(2), u.group(0)), text) if "$" in text else text
@@ -2537,12 +2561,18 @@ def _filled(cmd: str) -> tuple[dict[int, tuple[int, str]], dict[int, tuple[int, 
     room = [_BUILD_MAX, _BUILD_MAX]  # how much longer it may get: a long value used a thousand times fills no memory
     now: dict[int, tuple[int, str]] = {}
     last: dict[int, tuple[int, str]] = {}
-    for a, b, name, value in reversed(seen):  # the end is what runs last, so it gets the room first
+    full = True
+    # the short values first: what makes a command dangerous is short (`rm`, `/`, `~/`), and long padding does not hide it
+    for a, b, name, value in sorted(seen, key=lambda u: len(u[3] if u[3] is not None else names.get(u[2]) or "")):
         for which, (out, v) in enumerate(((now, value if value is not None else names.get(name)), (last, names.get(name)))):
-            if v is not None and (len(v) <= b - a or room[which] >= len(v)):
+            if v is None:
+                continue
+            if len(v) <= b - a or room[which] >= len(v):
                 room[which] -= max(0, len(v) - (b - a))
                 out[a] = (b, v)
-    return now, last if last != now and _LATER.search(cmd) else {}, set(names)
+            else:
+                full = False
+    return now, last if last != now and _LATER.search(cmd) else {}, set(names), full
 
 
 def _fill_in(cmd: str, a: int, b: int, values: list[tuple[int, int, str]]) -> str:
@@ -2562,7 +2592,7 @@ def _built(cmd: str) -> str:
         return cmd + "\n" + "\n".join(encoded)
     if not any(c in cmd for c in "$`") and "base64" not in cmd:
         return ""
-    now, last, names = _filled(cmd)
+    now, last, names, full = _filled(cmd)
     parts = [(0, len(cmd))] if len(cmd) <= _BUILD_WHOLE else _around(cmd, names)
     before = "\n".join(cmd[a:b] for a, b in parts)
     texts = []
@@ -2581,6 +2611,8 @@ def _built(cmd: str) -> str:
             decoded.append(text.strip())
     if decoded:
         out = out + "\n" + "\n".join(decoded)
+    if not full:
+        out += "\n" + _TOO_MUCH
     return "" if out == before else out
 
 
@@ -2857,6 +2889,8 @@ def _all_findings(name: str, args: Any, *, allowed_domains: set[str] | None = No
     built = _built(plain or cmd) if cmd else ""
     if built:  # and once more as the shell will have put it together (Wave E1)
         found = _check_tool_call(name, {"command": built}, allowed_domains=allowed_domains, private_ok=private_ok)
+        if not found and built.endswith("\n" + _TOO_MUCH):
+            found = [Finding("X04", "remote_exec", "Builds a command too long to read from variables", cmd[:200], ask=True)]
         if not found and cmd and _DECODE_TO_SHELL.search(cmd) and not _B64_LITERAL.search(cmd):
             found = [Finding("X04", "remote_exec", "Decodes hidden (base64) commands and runs them in a shell",
                              cmd[:200], ask=True)]

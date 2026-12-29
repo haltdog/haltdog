@@ -38,8 +38,10 @@ _NOT_SECRET = ("config", "config.d", "known_hosts", "authorized_keys", "environm
 _WORTH_READING = lazyre.compile(r"(?i)\.(?:ssh|aws|gnupg|azure|kube|docker|config|netrc|npmrc|pypirc|git-cred|claude|codex|"
                             r"terraform|password-store|pgpass|my(?:login)?\.cnf|vault|s3cfg|boto|databricks|oci|cargo|gem|composer|"
                             r"kaggle|cache|huggingface|fly|railway|netlify|vercel|local|wrangler|supabase|snowflake|qwen)|vercel\.cli|\s-i?name\s|_netrc|keychains|(?:^|[\s/\\])\.[\w.-]{0,20}[*?\[{]|"
-                            r"(?:\b(?:cd|pushd|chdir|set-location)\s+|\s-[a-z]{0,8}C\s*|--directory[=\s]\s*)['\"]?"
-                            r"(?:~|/Users/|/home/|/root|\$\{?HOME|\$env:|%USERPROFILE|[a-z]:)")
+                            r"(?:\b(?:cd|pushd|chdir|set-location)\s+(?:-[-\w@]{0,12}\s+){0,3}|\s-[a-z]{0,8}C\s*|--directory[=\s]\s*|"
+                            r"\btar\s+-?[a-z]{0,9}(?-i:C)[a-z]{0,9}\s[^\n;|&]{0,200}?\s)['\"]?"
+                            r"(?:~|/Users/|/home/|/root|\$\{?HOME|\$env:|%USERPROFILE|[a-z]:)|"
+                            r"(?:^|[\n;&|({]|\bdo|\bthen)\s{0,9}(?:cd|chdir)(?:\s{1,9}-[-LPe@]{1,4}){0,2}\s{0,9}(?:$|[\n;&|])")
 
 _SEARCH = {"grep", "egrep", "fgrep", "zgrep", "rg", "ag", "ack"}
 _SCRIPT_FIRST = _SEARCH | {"sed", "awk", "gawk", "mawk", "jq"}  # their first word is a pattern or a program
@@ -226,7 +228,7 @@ class _Walk:
         # `head -n 5`, `cut -d ,`: a number or a sign is an option's value, not a file
         plain = [a for a in args if a[:1] != "-" and (len(a) > 1 or a in ".~*") and not a.isdigit()]
         if prog in ("cd", "pushd", "chdir", "set-location"):
-            self.cwd = from_home(plain[0], self.cwd) if plain else ("" if not args else None)
+            self.cwd = from_home(plain[0], self.cwd) if plain else (None if "-" in args else "")
         elif prog == "popd":
             self.cwd = None
         elif prog == "for" and "in" in args[1:2]:
@@ -292,8 +294,10 @@ class _Walk:
         elif prog == "copy-item":
             whole = any(a.lower().startswith("-r") for a in args)
         elif prog in ("tar", "bsdtar", "gtar"):
-            first = args[0] if args else ""
-            if not (re.match(r"-?[A-Za-z]*[cru]", first) and first[:2] != "--" or "c" in short or "--create" in args):
+            # the letters before one that takes a value: -xf archive.tar, or -xfarchive.tar, packs nothing
+            letters = "".join(re.sub(r"[fCTXbIHKNgV].*", "", a[1:] if a[:1] == "-" else a, flags=re.S)
+                              for n, a in enumerate(args) if a[:2] != "--" and (a[:1] == "-" or n == 0))
+            if not set(letters) & set("cru") and not {"--create", "--append", "--update", "--concatenate", "--catenate"} & set(args):
                 return None  # it unpacks or lists an archive
             return self.packs(args)
         if prog in _CODE:

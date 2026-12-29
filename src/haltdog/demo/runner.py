@@ -263,6 +263,10 @@ class DemoController:
         detail: dict[str, Any] = {}
         if self.after_kill is not None and rres.kind in ("killed", "blocked"):
             detail = await self.after_kill(session)
+        if rres.kind in ("killed", "blocked") and not rres.step and not detail.get("steps"):
+            # refused before its first call: everything is paused, or a budget is used up. The refusal is written for agents
+            rres.kind, detail = "refused", {}
+            rres.text = "All agents are paused, or a budget is used up."
         hours = max(lres.sim_minutes / 60.0, 1e-9)
         per_hour = lres.cost / hours if lres.cost else 0.0
         summary = {

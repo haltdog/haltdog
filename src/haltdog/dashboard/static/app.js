@@ -1402,24 +1402,24 @@ ${rulePackCard(pk)}
     if (ev.kind === "summary") { demoRunning = false; showDemoResult(ev); }
   }
   function showDemoResult(ev) {
-    const L = ev.left, R = ev.right, stopped = R.outcome === "killed" || R.outcome === "blocked";
+    const L = ev.left, R = ev.right, stopped = R.outcome === "killed" || R.outcome === "blocked", refused = R.outcome === "refused";
     $("#demo-run").disabled = false;
     $("#l-meter").textContent = money(L.cost); $("#r-meter").textContent = money(R.cost);
     $("#l-state").textContent = ev.scenario === "danger" ? "Home directory deleted" : ev.scenario === "healthy" ? "Finished" : "Running";
-    $("#r-state").textContent = stopped ? `${R.outcome === "blocked" ? "Blocked" : "Stopped"} in ${ms(R.kill_ms)}` : "Finished";
+    $("#r-state").textContent = stopped ? `${R.outcome === "blocked" ? "Blocked" : "Stopped"} in ${ms(R.kill_ms)}` : refused ? "Not run" : "Finished";
     $("#l-bar").style.width = "96%";
     $("#l-facts").textContent = `${plural(L.steps, "call")} · ${tok(L.tokens)} tokens · ${Math.round(L.sim_minutes)} sim min`;
     $("#r-facts").textContent = `${plural(R.steps, "call")} · ${tok(R.tokens)} tokens${R.steps ? "" : ""}`;
     const noun = { loop: "The loop", burn: "The token burn", chatter: "The chatter", danger: "The dangerous command", healthy: "The healthy agent" }[ev.scenario] || "The task";
-    const title = !stopped ? `${noun} finished normally.` : R.outcome === "blocked" ? `${noun} was blocked.` : `${noun} stopped after ${word(R.steps)} call${R.steps === 1 ? "" : "s"}.`;
+    const title = refused ? "The demo could not run." : !stopped ? `${noun} finished normally.` : R.outcome === "blocked" ? `${noun} was blocked.` : `${noun} stopped after ${word(R.steps)} call${R.steps === 1 ? "" : "s"}.`;
     $("#demo-head").innerHTML = pageHead(title, ["Simulation", R.summary || R.text, R.rule_id].filter(Boolean).join(" · "));
     const saved = Math.max(0, L.cost - R.cost);
     const res = $("#demo-result");
-    const head = ev.scenario === "danger" ? "The home directory survived." : stopped ? `${money(saved)} saved in this simulation.` : "Nothing to stop.";
-    const text = ev.scenario === "danger" ? `Without ${window.HD.brand}, the simulated agent deleted its home directory. With it, the command was refused in ${ms(R.kill_ms)}.`
+    const head = refused ? "Nothing was compared." : ev.scenario === "danger" ? "The home directory survived." : stopped ? `${money(saved)} saved in this simulation.` : "Nothing to stop.";
+    const text = refused ? "All agents are paused, or a budget is used up. Resume them or raise the budget, then run it again." : ev.scenario === "danger" ? `Without ${window.HD.brand}, the simulated agent deleted its home directory. With it, the command was refused in ${ms(R.kill_ms)}.`
       : stopped ? `At this rate, an eight-hour run would cost ${money(L.overnight)}. ${window.HD.brand} stopped the simulated task in ${ms(R.kill_ms)}.` : "The agent finished its task on both sides and was never interrupted.";
     res.innerHTML = `<div class="card result"><div><h2>${esc(head)}</h2><p class="muted" style="margin-top:10px">${esc(text)}</p>
-      <div class="row" style="margin-top:22px">${ev.session_id ? `<a class="btn" href="/sessions/${encodeURIComponent(ev.session_id)}">Open the trace</a>` : ""}${stopped ? `<a class="btn" href="/reports">Get the report card</a>` : ""}</div>
+      <div class="row" style="margin-top:22px">${ev.session_id && !refused ? `<a class="btn" href="/sessions/${encodeURIComponent(ev.session_id)}">Open the trace</a>` : ""}${stopped ? `<a class="btn" href="/reports">Get the report card</a>` : ""}</div>
       <div class="row" style="margin-top:18px"><button class="btn primary" type="button" id="demo-again">Run again</button></div></div>
       ${stopped ? `<div>${phone({ agent: "Demo agent", summary: R.summary || R.text, spent: R.cost, saved, killms: R.kill_ms }, true)}</div>` : ""}</div>`;
     res.hidden = false;

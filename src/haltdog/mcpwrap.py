@@ -74,7 +74,7 @@ def resource_paths(msg: Any) -> list[str]:
     if scheme.lower() == "file":
         path = path.replace("\\", "/")
     found: dict[str, None] = {}
-    for _ in range(4):  # as it is, and decoded: %2e%2e, also written twice over
+    for _ in range(16):  # as it is, and decoded: %2e%2e, also written over many times
         cut = re.split(r"[?#]", path, maxsplit=1)[0]
         for reading in (cut, path, *_named_in_query(path)):
             file = _file(reading)

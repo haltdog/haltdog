@@ -273,6 +273,9 @@ def approval_calls(calls: list[ToolCall]) -> tuple[list[dict[str, str]], str, bo
     return items, preview, complete
 
 
+DEMO_NAMES = ("demo-anthropic", "demo-openai")  # the built-in demo's providers: they reach nothing outside Haltdog
+
+
 @dataclass
 class PauseInfo:
     reason: str
@@ -1699,6 +1702,8 @@ class Watchdog:
             return Block(f"{brand.NAME}: calls from {m['name']} are blocked. A person can allow that machine again "
                          f"in the agent office at {url}/office. Do not retry.", "machine_blocked")
         p = self.paused_actors.get(ctx.actor_id)
+        if p and p.by == "rule" and ctx.provider in DEMO_NAMES:
+            p = None  # up to 0.5.3, playing the demo a few times paused its agent for good
         if p:
             return Block(f"{brand.NAME} paused agent '{ctx.actor_name}': {sentence(p.reason)} It costs nothing while paused. "
                          f"A person can resume it at {url}{tg}. Do not retry; stop and tell the user.",
@@ -3128,6 +3133,7 @@ class Watchdog:
                 input_tokens=u.input_tokens + u.cache_read_tokens + u.cache_write_tokens,
                 output_tokens=u.output_tokens, cached_tokens=u.cache_read_tokens, cost_usd=cost, status_code=status,
                 actor_cost_today=self.cost_today.get(ctx.actor_id, 0.0), project=ctx.project,
+                demo=ctx.provider in DEMO_NAMES,
             )
             more, progress = self.engine.evaluate(step, ctx.guard)
             if ctx.billing == "local":
@@ -3208,7 +3214,7 @@ class Watchdog:
                     pass  # the gate's project or total budget check already holds it
                 elif d.rule_id in ("U02", "B03"):
                     q.pop()  # the agent asks the person, or one customer is held: not a stop of the agent
-                elif ctx.provider in ("demo-anthropic", "demo-openai"):
+                elif ctx.provider in DEMO_NAMES:
                     q.pop()  # the built-in demo stops every time: a fourth run in an hour is no reason to pause its agent
                 elif len([t for t in q if time.time() - t < 3600]) >= 3:
                     reason = "stopped 3 times within an hour"

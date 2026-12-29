@@ -40,6 +40,7 @@ from .protocols import (
     RequestInfo,
     ResponseAccumulator,
     ToolCall,
+    Usage,
     at_google,
     _dict,
     _dicts,
@@ -492,6 +493,7 @@ def _reply_tail(ctx: CallContext, acc: ResponseAccumulator, text: str) -> bytes 
 
 # asking which models or which version there is: a client does it before every start, and it spends and reveals nothing
 # the whole path: "/v1/files/abc/" ends in a slash and is no question about models (AUD-42)
+_READ_AGAIN = re.compile(r"/(responses|messages|chat/completions)(?:/[\w.:-]{1,200})?$")
 _LOOK_UP = re.compile(r"(?:/inference|/api)?(?:/v\d\w{0,8})?(?:/openai)?(?:/models(?:/[^/]+){0,2})?/?|/api/(?:tags|version|ps)/?")
 
 
@@ -686,6 +688,7 @@ class Forwarder:
         protocol = effective_protocol(provider.protocol, path, body)
         ctx: CallContext | None = None
         info: RequestInfo | None = None
+        read_again: CallContext | None = None  # a call that fetches an answer written before
         kind = "chat"
         try:
             info = parse_request(provider.protocol, "/" + path, query, body)
@@ -694,14 +697,25 @@ class Forwarder:
             # without a body reads (GET) or changes something at the provider (DELETE): nothing to check but a pause.
             sends = request.method == "POST" or bool(body)
             changes = request.method not in ("GET", "HEAD", "OPTIONS")
+            address = request.scope.get("haltdog.address")  # names in the address that a header of the tool replaced
+            if address and self.wd.anything_paused():
+                named = self.wd.known_by_name(provider_name, protocol, info, {**request.headers, **address},
+                                              client=request.client.host if request.client else "")
+                block = self.wd.paused_now(named)
+                if block:
+                    return await self._refuse(named, block, body, query)
             # reading (a file, a batch's results) waits for a pause too; a client may still ask which models there are
-            reads = request.method in ("GET", "HEAD") and self.wd.anything_paused() and not _LOOK_UP.fullmatch("/" + path.lstrip("/"))
+            reads = request.method in ("GET", "HEAD", "OPTIONS") and self.wd.anything_paused() and not _LOOK_UP.fullmatch("/" + path.lstrip("/"))
             if not sends and (changes or reads):
                 other = self.wd.prepare(provider_name, protocol, info, request.headers,
                                         client=request.client.host if request.client else "")
                 block = self.wd.pause_block(other) if changes else self.wd.paused_now(other)
                 if block:
                     return await self._refuse(other, block, body, query)
+            if request.method == "GET" and not body and (again := _READ_AGAIN.search("/" + path.strip("/"))):
+                info.kind = kind = "responses" if again.group(1) == "responses" else "chat"
+                read_again = self.wd.prepare(provider_name, protocol, info, request.headers,
+                                             client=request.client.host if request.client else "")
             if info.kind == "other" and sends:
                 # Embeddings, images, audio, batches, legacy completions: paid like chat, so a pause, a spent
                 # budget and the personal-ID guard hold here too. They are passed through unrecorded.
@@ -855,10 +869,45 @@ class Forwarder:
         if (resp.status_code == 403 and ctx is not None and bedrock.call(path) is not None
                 and request.headers.get("authorization", "").startswith("AWS4-HMAC-SHA256")):
             self.wd.note_signed(ctx)
+        if read_again is not None:
+            return await self._answer_again(read_again, resp, t_start)
         out = await self._answer(ctx, resp, t_start)
         if fell_back:
             out.headers[FALLBACK_HEADER] = fell_back
         return out
+
+    async def _answer_again(self, ctx: CallContext, resp: httpx.Response, t_start: float) -> Response:
+        """An answer fetched later (`GET /v1/responses/{id}`, how a client follows a background answer): the agent runs the
+        tool calls in it as it does those of any answer, so they are checked. It is no new call: nothing is counted."""
+        try:
+            raw = b"".join([part async for part in _iter_decoded(resp)])
+        finally:
+            await resp.aclose()
+        acc = ResponseAccumulator(ctx.protocol, ctx.request.kind)
+        calls: list[ToolCall] = []
+        try:
+            data = json.loads(raw) if raw else None
+            acc.on_body(data)
+        except RecursionError:
+            calls = [_deep_call(raw)]
+        except ValueError:
+            calls = _several(acc, raw)
+        except Exception:  # noqa: BLE001
+            log.debug("could not read the response body", exc_info=True)
+        calls = [*acc.tool_calls, *calls]
+        if resp.status_code < 400 and calls:
+            block = self.wd.guard_tool_calls(ctx, calls)
+            if self._wants_person(block):
+                block = await self._ask_person(ctx, calls, block)
+            if block is not None:
+                latency = (time.perf_counter() - t_start) * 1000
+                acc.usage = Usage(reported=True)
+                self.wd.evaluate(ctx, acc, status=resp.status_code, latency_ms=latency, ttft_ms=latency, stream=False,
+                                 blocked_stream=True)
+                return stopped_response(ctx, block)
+        headers = _response_headers(resp)
+        headers.pop("content-encoding", None)  # the body is sent decoded
+        return Response(content=raw, status_code=resp.status_code, headers=headers)
 
     async def _answer(self, ctx: CallContext | None, resp: httpx.Response, t_start: float) -> Response:
         """The provider's answer, passed on as it comes (streams) or read whole and checked."""

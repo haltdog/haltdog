@@ -482,7 +482,8 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
                    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"], include_in_schema=False)
     async def proxy_as_project(agent: str, project: str, provider: str, path: str, request: Request):
         """R2-05: the agent and the client project in the address, for tools that send neither header:
-        http://127.0.0.1:8787/as/OpenClaw/project/acme-site/anthropic. Headers the tool does send win."""
+        http://127.0.0.1:8787/as/OpenClaw/project/acme-site/anthropic. Headers the tool does send win,
+        but a pause of the agent or project in the address holds all the same."""
         if "project" in settings.providers and provider not in settings.providers:
             # a provider really called "project": this is /as/<agent>/project/<path...>
             return await proxy_as(agent, "project", f"{project}/{provider}/{path}", request)
@@ -490,6 +491,8 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
         if not any(k == name for k, _ in request.scope["headers"]):
             request.scope["headers"] = [*request.scope["headers"], (name, project[:100].encode("utf-8", "replace"))]
             request.__dict__.pop("_headers", None)
+        else:
+            request.scope.setdefault("haltdog.address", {})[name.decode()] = project[:100]
         return await proxy_as(agent, provider, path, request)
 
     @app.api_route("/as/{agent}/{provider}/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
@@ -501,6 +504,8 @@ def create_app(settings: Settings | None = None, *, upstream_transport: httpx.As
         if not any(k == name for k, _ in request.scope["headers"]):
             request.scope["headers"] = [*request.scope["headers"], (name, agent[:100].encode("utf-8", "replace"))]
             request.__dict__.pop("_headers", None)  # Starlette keeps the headers it already read
+        else:
+            request.scope.setdefault("haltdog.address", {})[name.decode()] = agent[:100]
         answer = await proxy(provider, path, request)
         if request.method == "POST":  # a list of models says nothing about the calls that matter
             request.app.state.wd.tool_called(agent, answer.status_code)

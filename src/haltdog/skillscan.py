@@ -14,6 +14,7 @@ import re
 import shlex
 import time
 from collections.abc import Iterator
+from itertools import islice
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -89,10 +90,14 @@ _FILE = re.compile(r"(?i)\.(?:[mc]?[jt]s|py|sh|bash|zsh|ps1|cmd|bat|exe)$")
 _BEFORE = {"sudo", "env", "nohup", "time", "exec", "npx", "bunx", "do", "then", "else", "!", "{", "if", "while"}
 
 
+_CODE_BEFORE = {"-r", "--require", "--import", "--loader", "--experimental-loader", "--preload"}  # node and bun run it first
+_COMMAND_READ, _FILES_LOOKED_AT = 400_000, 200
+
+
 def _files_run(cmd: str, cwd: Path, depth: int = 0) -> Iterator[Path]:
     """The files a command runs, each seen from the folder the command stands in by then. What `timeout`, `sudo -u` or
     `bash -c '...'` put around it is taken off first (AUD-37)."""
-    cmd = wrappers.bare(cmd[:20_000])
+    cmd = wrappers.bare(cmd[:_COMMAND_READ])
     for text in wrappers.inside(cmd) if depth < 3 else ():
         yield from _files_run(text, cwd, depth + 1)
     outer: list[Path] = []  # the folder to come back to after `( ... )`
@@ -101,22 +106,32 @@ def _files_run(cmd: str, cwd: Path, depth: int = 0) -> Iterator[Path]:
             outer.append(cwd)
         elif part == ")" and outer:
             cwd = outer.pop()
+        part = part.strip()
+        if len(part) < 2 or part[0] == "#":
+            continue
         try:
-            words = shlex.split(part.replace("\\", "/"))
+            words = shlex.split(part.replace("\\", "/")) if len(part) < 20_000 else part.split()
         except ValueError:
             words = part.split()
-        while words and (words[0] in _BEFORE or re.match(r"[A-Za-z_]\w*=", words[0])):
-            words = words[1:]
+        words = words[next((n for n, w in enumerate(words) if w.rsplit("/", 1)[-1] not in _BEFORE
+                            and not re.match(r"[A-Za-z_]\w*=", w)), len(words)):]
         if not words:
             continue
-        if words[0] in ("cd", "pushd") and len(words) > 1:
-            cwd = cwd / Path(words[1]).expanduser()
+        if words[0] in ("cd", "pushd"):
+            to = [w for w in words[1:] if w[:1] != "-"]
+            there = Path(os.path.normpath(cwd / Path(to[0] if to else "~").expanduser()))
+            cwd = there if there.is_dir() else cwd  # else the cd fails, and what follows a `;` runs where it stood
             continue
         first = words[0].rsplit("/", 1)[-1]
         if _RUNS_FILE.match(first) or first in ("source", ".", "uv", "poetry", "pipenv", "npm", "pnpm", "yarn"):
             if "<" in words[1:-1]:  # node < check.js
                 words = words[words.index("<") + 1:]
-            words = [w.lstrip("<") for w in words[1:] or words if not w.startswith("-")]
+            for n, w in enumerate(words[:-1]):
+                if w in _CODE_BEFORE and _FILE.search(words[n + 1]):
+                    yield cwd / Path(words[n + 1]).expanduser()
+                elif w.startswith("--") and "=" in w and w.split("=", 1)[0] in _CODE_BEFORE:
+                    yield cwd / Path(w.split("=", 1)[1]).expanduser()
+            words = [w.lstrip("<") for n, w in enumerate(words[1:], 1) if w[:1] != "-" and words[n - 1] not in _CODE_BEFORE] or words[:1]
         elif "/" not in words[0]:
             continue
         else:
@@ -140,10 +155,13 @@ def ran_by(cmd: str, cwd: str | None) -> tuple[str, str] | None:
     """(the file the command runs, the file with hidden code) when it belongs to a skill that hides a program."""
     try:
         base = Path(cwd or os.getcwd())
-        for file in list(_files_run(cmd, base))[:4]:
-            file = Path(os.path.normpath(file))
+        seen: dict[Path, str] = {}
+        until = time.monotonic() + 3.0
+        for file in islice(dict.fromkeys(Path(os.path.normpath(f)) for f in _files_run(cmd, base)), _FILES_LOOKED_AT):
             skill = skill_of(file) if file.is_file() else None
-            hidden = hidden_code(skill) if skill else ""
+            if skill is not None and skill not in seen:
+                seen[skill] = hidden_code(skill, max(0.2, until - time.monotonic()))
+            hidden = seen[skill] if skill else ""
             if hidden:
                 return file.name, f"{skill.name}/{hidden}"  # type: ignore[union-attr]
     except (OSError, ValueError, RuntimeError):

@@ -148,6 +148,7 @@ class StepInput:
     ts: float = field(default_factory=time.time)
     actor_cost_today: float = 0.0
     project: str | None = None  # x-haltdog-project: repeated failures pause the project, not the whole agent
+    demo: bool = False  # the built-in demo, which fails the same way each time it is played
 
 
 @dataclass
@@ -1111,6 +1112,8 @@ class RuleEngine:
         """The same call failing the same way in several of the agent's tasks within 10 minutes: an agent (or the
         script around it) that starts over after each failure. Per-task counts reset with every new task, so this
         one counts per agent and pauses the agent; within a project, that project only (blast radius)."""
+        if step.demo:
+            return
         now = step.ts
         fkey = (step.actor_id, step.project or "")
         q = self.failures.get(fkey)
@@ -1145,12 +1148,13 @@ class RuleEngine:
         # handing the same work to each other); without a project, each agent on its own
         key = ("", step.project) if step.project else (step.actor_id, "")
         where = f" in project '{step.project}'" if step.project else ""
-        if self._bounced(step, calls, key, where, "project" if step.project else "actor", fire) or step.project:
+        if self._bounced(step, calls, key, where, "project" if step.project else "actor", fire):
             return
-        # agents without a project that pass one conversation around: they all carry the message it began with
+        # agents that pass one conversation around with other words each time: they all carry the message it began with
         opening = step.request.first_user_text.strip()
         if len(opening) >= DELEGATE_OPENING:
-            self._bounced(step, calls, (_ONE_CONVERSATION, hashlib.sha256(opening[:2000].encode("utf-8", "replace")).hexdigest()), "", "session", fire)
+            self._bounced(step, calls, (_ONE_CONVERSATION, hashlib.sha256(
+                f"{step.project or ''}\n{opening[:2000]}".encode("utf-8", "replace")).hexdigest()), where, "session", fire)
 
     def _bounced(self, step: StepInput, calls: list[ToolCall], key: tuple[str, str], where: str, scope: str,
                  fire: Any) -> bool:

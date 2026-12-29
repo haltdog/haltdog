@@ -6,6 +6,7 @@ import sys
 
 import pytest
 
+from haltdog.core import PauseInfo
 from haltdog.report.card import _brief, _vis, incident_card_svg
 from haltdog.report.words import say
 from haltdog.rules.engine import RULES
@@ -36,6 +37,26 @@ async def test_run_again_works_every_time(tmp_path):
         for _ in range(4):
             s = await _play(app, "danger")
             assert s["right"]["outcome"] == "blocked" and s["right"]["rule_id"] == "X04" and s["right"]["steps"] == 2
+
+
+async def test_the_loop_plays_the_same_every_time(tmp_path):
+    """From the third run in 10 minutes the same failing test "in several tasks" paused the demo's agent: $0.00, 0 calls."""
+    async with running_app(tmp_path, Upstream(lambda r: None), mode="enforce", demo=True) as (app, _):
+        seen = set()
+        for _ in range(5):
+            r = (await _play(app, "loop"))["right"]
+            seen.add((r["outcome"], r["rule_id"], r["steps"], r["cost"]))
+        assert len(seen) == 1 and seen.pop()[:2] == ("killed", "W03")
+        assert not app.state.wd.paused_actors
+
+
+async def test_an_agent_the_demo_left_paused_does_not_hold_it_up(tmp_path):
+    async with running_app(tmp_path, Upstream(lambda r: None), mode="enforce", demo=True) as (app, client):
+        app.state.wd.paused_actors["demo-coder"] = PauseInfo("stopped 3 times within an hour", "rule", "W03", 0)
+        assert (await _play(app, "loop"))["right"]["steps"] > 0
+        await client.post("/api/v1/panic", json={"on": True})  # a person's stop holds the demo too, and it says so plainly
+        r = (await _play(app, "loop"))["right"]
+        assert r["outcome"] == "refused" and r["steps"] == 0 and "http" not in r["text"]
 
 
 async def test_a_card_says_that_it_was_a_demo_and_the_week_leaves_it_out(tmp_path):
