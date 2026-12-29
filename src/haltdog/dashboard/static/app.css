@@ -629,11 +629,11 @@ h3.sub { font-size: 14px; margin: 18px 0 6px; }
 .cov-list .fix { font-size: 13px; color: var(--text); background: var(--surface-2, rgba(0,0,0,.04)); border-radius: 8px; padding: 6px 8px; margin-top: 4px; }
 
 /* ------------------------------------------------------------ the agent office in 3D (office3d.js) */
-.content.wide { max-width: none; padding-bottom: 20px; display: flex; flex-direction: column; height: calc(100dvh - 76px); min-height: 620px; }
-.content.wide #page { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.content.wide { max-width: none; padding-bottom: 20px; display: flex; flex-direction: column; min-height: max(620px, calc(100dvh - 76px)); }
+.content.wide #page { flex: 1 0 auto; display: flex; flex-direction: column; }
 .content.wide .page-head { margin-bottom: 6px; }
 .o3-modes button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; }
-.o3 { position: relative; flex: 1; min-height: 0; margin: 0 -36px -20px; background: var(--page); }
+.o3 { position: relative; flex: 1 0 auto; min-height: clamp(360px, 60dvh, 640px); margin: 0 -36px -20px; background: var(--page); }
 .o3-stage, .o3-labels { position: absolute; inset: 0; overflow: hidden; }
 .o3-stage { isolation: isolate; -webkit-mask-image: linear-gradient(transparent, #000 18px); mask-image: linear-gradient(transparent, #000 18px); }
 .o3-labels { pointer-events: none; }

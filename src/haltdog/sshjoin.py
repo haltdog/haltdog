@@ -63,9 +63,18 @@ def names_for(ip: str, name: str, home: Path, run: Runner = _run, also: Sequence
     return list(dict.fromkeys([*out, ip, *also, *([local] if local else [])]))
 
 
-def script(windows: bool, url: str, code: str) -> str:
+def script(windows: bool, url: str, code: str, here: bool = False) -> str:
+    """``here``: a person runs it in a window of their own on that computer (joinpage.py), not over SSH."""
     spec = f"{brand.SLUG}@{__version__}"
     pip = f"{brand.SLUG}=={__version__}"
+    if windows and here:
+        return (f"$ErrorActionPreference = 'Continue'\n"
+                f"$env:Path += \";$HOME\\.local\\bin\"\n"
+                f"if (-not (Get-Command npx -ErrorAction SilentlyContinue) -and -not (Get-Command uv -ErrorAction SilentlyContinue)) "
+                f"{{ irm https://astral.sh/uv/install.ps1 | iex }}\n"
+                f"if (Get-Command npx -ErrorAction SilentlyContinue) {{ npx.cmd -y {spec} join {url} --invite {code} }} "
+                f"else {{ uv tool install --quiet --force {pip}; "
+                f"& (Join-Path (uv tool dir --bin) '{brand.SLUG}.exe') join {url} --invite {code} }}\n")
     if windows:
         # on one line: PowerShell runs what it reads from there line by line, so an "elseif" on the next one is an error
         return (f"$ErrorActionPreference = 'Continue'; "

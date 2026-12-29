@@ -22,7 +22,7 @@ from . import __version__, adapt, apikey, auditlog, brand, discover, entitlement
 from .alerts.channels import Alert, TelegramChannel
 from .config import LIMITS, check_limit
 from .core import SETTING_KEYS, Watchdog, clean_name, masked_url, slug
-from .lan import is_this_computer, lan_addresses
+from .lan import address_towards, is_this_computer, lan_addresses
 from .lang import LANGUAGES
 from .office import office, this_computer
 from .money import fmt as money_fmt
@@ -703,6 +703,25 @@ async def connect_computer(key: str, request: Request) -> dict[str, Any]:
     if not wd.finder.connect(key, invites):
         raise HTTPException(409, "It is being connected already.")
     return {"ok": True}
+
+
+@router.post("/computers/{key}/offer")
+async def offer_to_computer(key: str, request: Request) -> dict[str, Any]:
+    """Let one found computer join by itself for half an hour: it opens `url` in its own browser and follows the page."""
+    wd = wd_of(request)
+    if getattr(request.app.state, "lan", None) is None:
+        raise HTTPException(400, f"Other computers can join only a {brand.NAME} started with --lan.")
+    row = wd.finder.rows.get(key)
+    if row is None or not row.get("ip"):
+        raise HTTPException(404, "That computer is not on the network now.")
+    try:
+        offer = request.app.state.offers.make(row.get("name") or row["ip"], [row["ip"], *row.get("also", [])])
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    await wd.repo.audit("dashboard", "invite_created", {"invite": offer["invite"], "label": row.get("name") or row["ip"],
+                                                        "seats": 1, "days": 1})
+    here = address_towards(row["ip"]) or lan_addresses()[0]
+    return {"ok": True, "url": f"http://{here}:{wd.settings.port}/join", "code": offer["code"], "invite": offer["invite"]}
 
 
 class ComputerIn(BaseModel):

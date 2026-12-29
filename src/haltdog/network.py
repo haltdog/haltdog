@@ -665,6 +665,9 @@ class Finder:
                 r = self.rows[key] = {"first_seen_ms": now, "last_seen_ms": now}
             if r.get("kind") in WORK and not d.get("answered"):
                 continue  # asleep: the address table still lists it, but nothing there answers
+            if d["kind"] == "computer" and r.get("what") and r.get("kind") in ("storage", "other") and (
+                    not d.get("name") or clean_name(d["name"]).lower() == (r.get("name") or "").lower()):
+                d = {**d, "kind": r["kind"], "what": r["what"]}  # known for a server or a router: a port was slow this time
             if d.get("key") or not d.get("ssh"):
                 r["also"] = d.get("also") or []
             elif d["ip"] in r.get("also", []):  # its key could not be read now: both addresses stay
@@ -797,6 +800,9 @@ class Finder:
                    "tools": r.get("tools") or [], "also": r.get("also") or [], "last_seen_ms": r.get("last_seen_ms"),
                    "through": bool(m and m.get("status") != "blocked"
                                    and (m.get("last_seen_ms") or 0) > (m.get("left_ms") or 0)), "machine": m["name"] if m else "",
+                   # calls from it are refused: every row the office keeps for it, by address and by name
+                   "blocked": [k for k, o in self.wd.machines.items() if o.get("status") == "blocked" and o.get("ip")
+                               and o["ip"] in (r.get("ip"), *r.get("also", []))],
                    "ssh": bool(r.get("ssh") and r.get("ip")), "said": self.wd.helpers.of(m),
                    "connecting": self.connecting.get(key)}
             tried = row["connecting"] or {}
@@ -810,7 +816,7 @@ class Finder:
                 work.append({"key": f"helper:{kid}", "ip": r["ip"], "name": r["name"], "kind": "computer", "system": "",
                              "model": "", "what": "", "mark": "", "tools": [], "also": [], "last_seen_ms": r["at_ms"],
                              "through": all(m.get("status") != "blocked" for m in places), "machine": places[0]["name"],
-                             "ssh": False, "said": self.wd.helpers.public(r), "connecting": None})
+                             "ssh": False, "said": self.wd.helpers.public(r), "connecting": None, "blocked": []})
         work.sort(key=lambda r: (r["through"], r["kind"] != "agents", r["name"].lower() or "~", r["ip"]))
         other.sort(key=lambda r: (r["name"].lower() or "~", r["ip"]))
         return {"on": self.on, "lan": bool(self.wd.settings.lan), "looking": bool(self.running and not self.running.done()),

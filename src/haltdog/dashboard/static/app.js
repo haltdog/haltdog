@@ -905,13 +905,13 @@
     if (!f) return "";
     const from = (r) => [r.name || r.machine || r.also.length ? `<span class="mono">${esc([r.ip, ...r.also].join(", "))}</span>` : "", r.system || r.what ? `<span>${esc(r.system || r.what)}</span>` : "", r.tools.length ? `<span translate="no">${esc(r.tools.join(", "))}</span>` : ""].filter(Boolean).join(" · ");
     const name = (r) => `<b translate="no">${esc(r.machine || r.name || r.ip)}</b>`;
-    const state = (r) => r.through ? status("green", "Connected") : r.tools.includes(window.HD.brand) ? status("green", "Has its own Haltdog") : status(r.kind === "agents" ? "orange" : "blue", "Not connected");
+    const state = (r) => r.blocked.length ? status("red", "Blocked") : r.through ? status("green", "Connected") : r.tools.includes(window.HD.brand) ? status("green", "Has its own Haltdog") : status(r.kind === "agents" ? "orange" : "blue", "Not connected");
     const listOf = (tools) => tools.map((t) => t.count > 1 ? `${t.name} × ${t.count}` : t.name).join(" · ");
     const count = (n) => n ? status("green", `${plural(n, "AI agent")} running`) : status("grey", "No AI agent running");
     // what a computer that joined says about itself every ten minutes
     const said = (r) => !r.said ? "" : r.said.fresh ? `<br>${count(r.said.agents)} <span class="sub" translate="no">${esc(listOf(r.said.tools))}</span>` : `<br><span class="sub"><span>Last word from it:</span> <span>${ago(r.said.at_ms)}</span></span>`;
     const going = (r) => !r.connecting ? "" : r.connecting.state === "running" ? `<br><span class="sub">Connecting over SSH… this can take a few minutes.</span>` : `<br><span class="sub">${esc(r.connecting.why)}</span>`;
-    const work = f.work.map((r) => `<div class="quiet-row">${icon("grid")}<span class="grow">${name(r)} ${state(r)}<br><span class="sub">${from(r)}</span>${said(r)}${r.through ? "" : going(r)}</span>${r.through || (r.connecting || {}).state === "running" ? "" : `<button class="btn sm primary" type="button" data-netjoin="${esc(r.name || r.ip)}" data-sys="${esc(r.system)}"${r.ssh ? ` data-ssh="${esc(r.key)}"` : ""}>Connect</button><button class="link-btn" type="button" data-netmark="other" data-key="${esc(r.key)}">Not a work computer</button>`}</div>`).join("");
+    const work = f.work.map((r) => `<div class="quiet-row">${icon("grid")}<span class="grow">${name(r)} ${state(r)}<br><span class="sub">${from(r)}</span>${said(r)}${r.through || r.blocked.length ? "" : going(r)}</span>${r.through || (r.connecting || {}).state === "running" ? "" : r.blocked.length ? `<button class="btn sm" type="button" data-netallow="${esc(JSON.stringify(r.blocked))}">Allow again</button>` : `<button class="btn sm primary" type="button" data-netjoin data-key="${esc(r.key)}" data-ip="${esc(r.ip)}" data-sys="${esc(r.system)}"${r.ssh ? ` data-ssh="1"` : ""}>Connect</button><button class="link-btn" type="button" data-netmark="other" data-key="${esc(r.key)}">Not a work computer</button>`}</div>`).join("");
     const others = f.other.length ? `<details id="net-other"><summary><span class="t"><b>Other devices</b><small>${num(f.other.length)} that Haltdog did not take for a work computer: phones, printers, TVs, the router</small></span>${icon("chevron", "chev")}</summary><div class="acc-body">${f.other.map((r) => `<div class="quiet-row"><span class="grow">${name(r)}<br><span class="sub">${from(r)}</span></span><button class="link-btn" type="button" data-netmark="work" data-key="${esc(r.key)}">It is a work computer</button></div>`).join("")}</div></details>` : "";
     const here = `<div class="quiet-row">${icon("office")}<span class="grow"><b>This computer</b> ${count(f.here.agents)}<br><span class="sub" translate="no">${esc(listOf(f.here.tools))}</span></span></div>`;
     const boxes = (f.here.boxes || []).map((b) => `<div class="quiet-row">${icon("cube")}<span class="grow"><b translate="no">${esc(b.name)}</b> ${b.running ? status("green", "Running") : status("grey", "Off")}<br><span class="sub">${b.kind === "wsl" ? "Linux on Windows (WSL)" : `Docker <span translate="no">${esc(b.image)}</span>`} · <span>Only listed. Haltdog changes nothing in it.</span></span></span></div>`).join("");
@@ -945,23 +945,42 @@
       try { await api(`/computers/${encodeURIComponent(b.dataset.key)}`, { method: "PUT", body: { mark: b.dataset.netmark } }); toast("Saved."); } catch (err) { toast(err.message); }
       render(true);
     });
+    $$("[data-netallow]", el).forEach((b) => b.onclick = async () => {
+      try { for (const k of JSON.parse(b.dataset.netallow)) await api(`/machines/${encodeURIComponent(k)}`, { method: "PUT", body: { status: "known" } }); toast("Calls from this machine work again."); } catch (err) { toast(err.message); }
+      netShown = " "; render(true);
+    });
     $$("[data-netjoin]", el).forEach((b) => b.onclick = async () => {
       b.disabled = true;
-      try {
-        const lan = await api("/lan"), inv = await api("/invites", { body: { label: b.dataset.netjoin, seats: 1, days: 2 } });
-        const line = ["npx -y haltdog join", lan.addresses[0], "--invite", inv.code].filter(Boolean).join(" ");
-        const rest = line.slice("npx -y haltdog ".length), win = b.dataset.sys === "Windows";
-        const bare = win ? `irm https://astral.sh/uv/install.ps1 | iex; & "$HOME\\.local\\bin\\uv.exe" tool install --force haltdog; & "$HOME\\.local\\bin\\haltdog.exe" ${rest}`
-          : `curl -LsSf https://astral.sh/uv/install.sh | sh && ~/.local/bin/uv tool install --force haltdog && ~/.local/bin/haltdog ${rest}`;
-        infoBox("Connect this computer", "Run this line once in a terminal on that computer. It finds the agents there and connects them, also those installed later, with nothing else to type. The code in it works for one computer, for two days.", `<div class="wrap-code">${codeBlock("Terminal", line)}</div><details style="margin-top:12px"><summary>It says that npx is not found?</summary><p class="hint">That computer has no Node.js. Run this line there instead: it gets uv, a small installer from astral.sh, and needs no password.</p><div class="wrap-code">${codeBlock(win ? "PowerShell" : "Terminal", bare)}</div></details>${b.dataset.ssh ? `<div class="row" style="margin-top:14px"><button class="btn" type="button" id="net-ssh">Do it for me over SSH</button></div><p class="hint">Works when this computer can already log in there with an SSH key. No password is tried and nothing else is done there.</p>` : ""}`);
-        if ($("#net-ssh")) $("#net-ssh").onclick = async (e) => {
-          e.target.disabled = true;
-          try { await api(`/computers/${encodeURIComponent(b.dataset.ssh)}/connect`, { body: {} }); api(`/invites/${inv.invite.id}`, { method: "DELETE" }).catch(() => {}); toast("Connecting over SSH."); e.target.closest("dialog").close(); } catch (err) { toast(err.message); }
-          netShown = " "; render(true);
-        };
-      } catch (err) { toast(err.message); }
+      try { netJoin(b.dataset, await api(`/computers/${encodeURIComponent(b.dataset.key)}/offer`, { body: {} })); } catch (err) { toast(err.message); }
       b.disabled = false;
     });
+  }
+  // That computer opens a short address in its own browser, and the page there (joinpage.py) has the line to copy:
+  // nobody carries a long command or a code from one computer to another.
+  function netJoin(of, offer) {
+    const hub = offer.url.replace(/\/join$/, ""), rest = `join ${hub} --invite ${offer.code}`, win = of.sys === "Windows";
+    const bare = win ? `irm https://astral.sh/uv/install.ps1 | iex; & "$HOME\\.local\\bin\\uv.exe" tool install --force haltdog; & "$HOME\\.local\\bin\\haltdog.exe" ${rest}`
+      : `curl -LsSf https://astral.sh/uv/install.sh | sh && ~/.local/bin/uv tool install --force haltdog && ~/.local/bin/haltdog ${rest}`;
+    infoBox("Connect this computer", "Go to that computer, open its browser and type this address. The page there shows what to press.",
+      `<div class="wrap-code" style="font-size:20px">${codeBlock("Browser", offer.url.replace("http://", ""))}</div>
+      ${win ? `<p class="hint">This connects the AI agents that run in Windows itself. Those in WSL or Docker are left alone.</p>` : ""}
+      <p class="hint">It works for half an hour, for that computer only. This window closes by itself when it is connected.</p>
+      <details style="margin-top:12px"><summary>Other ways</summary>${of.ssh ? `<div class="row" style="margin-top:14px"><button class="btn" type="button" id="net-ssh">Do it for me over SSH</button></div><p class="hint">Works when this computer can already log in there with an SSH key. No password is tried and nothing else is done there.</p>` : ""}
+      <p class="hint">Or run this line in a terminal on that computer. The code in it works for one computer, for one day.</p><div class="wrap-code">${codeBlock("Terminal", `npx -y haltdog ${rest}`)}</div>
+      <p class="hint">Without Node.js (npx is not found), run this one there instead. It gets uv, a small installer from astral.sh, and needs no password.</p><div class="wrap-code">${codeBlock(win ? "PowerShell" : "Terminal", bare)}</div></details>`);
+    const dialog = $$("dialog.confirm").pop();
+    const wait = setInterval(async () => {
+      if (!dialog.isConnected) return clearInterval(wait);
+      try {
+        const got = await api("/computers"), r = got.work.find((x) => x.key === of.key || of.ip && [x.ip, ...x.also].includes(of.ip));
+        if (r && r.through) { clearInterval(wait); dialog.close(); toast("That computer is connected."); netShown = " "; render(true); }
+      } catch { /* the next look tells */ }
+    }, 4000);
+    if ($("#net-ssh")) $("#net-ssh").onclick = async (e) => {
+      e.target.disabled = true;
+      try { await api(`/computers/${encodeURIComponent(of.key)}/connect`, { body: {} }); toast("Connecting over SSH."); dialog.close(); } catch (err) { toast(err.message); }
+      netShown = " "; render(true);
+    };
   }
   PAGES.office = async () => {
     const d = await api("/office");

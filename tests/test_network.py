@@ -425,3 +425,15 @@ def test_the_router_is_no_work_computer_when_its_dns_port_is_shut(monkeypatch):
     monkeypatch.setattr(network.time, "sleep", lambda s: None)
     got = {d["ip"]: (d["kind"], d["what"]) for d in network.scan()["devices"]}
     assert got == {"192.168.0.1": ("other", "Router"), "192.168.0.50": ("computer", "")}
+
+
+@pytest.mark.anyio
+async def test_a_server_stays_a_server_when_a_port_is_slow(tmp_path):
+    """Seen 2026-12-29: the NAS was "storage" in one look and a work computer in the next."""
+    async with _app(tmp_path) as (app, _):
+        f = app.state.wd.finder
+        nas = _device("192.168.0.171", "", "storage", name="Storage1", host="storage1", what="Synology")
+        f.merge([nas], 1000)
+        assert not f.merge([{**nas, "kind": "computer", "what": ""}], 2000) and f.rows["storage1"]["kind"] == "storage"
+        f.merge([{**nas, "kind": "computer", "what": "", "name": "Other", "host": "other"}], 3000)
+        assert f.rows["other"]["kind"] == "computer"
