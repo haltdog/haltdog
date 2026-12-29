@@ -18,7 +18,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import __version__, adapt, apikey, auditlog, brand, discover, entitlements, net, pricing, selfcheck, wire
+from . import __version__, adapt, apikey, auditlog, brand, discover, entitlements, net, pausewatch, pricing, selfcheck, wire
 from .alerts.channels import Alert, TelegramChannel
 from .config import LIMITS, check_limit
 from .core import SETTING_KEYS, Watchdog, clean_name, masked_url, slug
@@ -91,6 +91,7 @@ async def overview_data(wd: Watchdog) -> dict[str, Any]:
         "name": brand.NAME,
         "mode": wd.settings.mode,
         "global_pause": wd.global_pause is not None,
+        "pause_misses": pausewatch.missed(wd) if wd.global_pause is not None else [],
         "today": {
             "requests": int(meter.get("requests") or 0),
             "cost_usd": round(float(meter.get("cost_usd") or 0), 4),
@@ -345,6 +346,16 @@ async def prove_hub(body: ProveIn, request: Request) -> dict[str, Any]:
     if got is None:
         raise HTTPException(404, "not the one you joined")
     return {"proof": got}
+
+
+@router.post("/machines/paused")
+async def paused_there(body: ProveIn, request: Request) -> dict[str, str]:
+    """What is paused for the agents of a computer that joined, asked by its helper every few seconds."""
+    got = pausewatch.answer(wd_of(request), body.id, body.nonce, body.host,
+                            [*lan_addresses(), (request.scope.get("server") or ("",))[0]])
+    if got is None:
+        raise HTTPException(404, "not the one you joined")
+    return got
 
 
 @router.get("/lan")

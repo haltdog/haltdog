@@ -961,19 +961,26 @@ class Watchdog:
     HOOK_TOOLS = {"claude": "Claude Code", "cursor": "Cursor", "copilot": "Copilot CLI", "codex": "Codex",
                   "windsurf": "Windsurf", "gemini": "Gemini CLI", "qwen": "Qwen Code", "codebuddy": "CodeBuddy", "workbuddy": "WorkBuddy", "mcp": "MCP servers", "sdk": "Agent frameworks"}  # G1: wrap --mcp, adapters
 
+    def hook_pause(self, at: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        """{"all": reason or None, "tools": {tool: reason}} for this computer, or for one that joined (``at``: its places
+        in the office; pausewatch.py)."""
+        tools: dict[str, str] = {}
+        for actor_id, p in self.paused_actors.items():
+            m = self.machines.get(self.actor_machine.get(actor_id) or "")
+            here = (m is None or bool(m.get("local"))) if at is None else any(m is x for x in at)
+            for kind, name in self.HOOK_TOOLS.items():
+                if here and (actor_id == f"hook-{slug(kind)}" or self.actor_names.get(actor_id) == name):
+                    tools[kind] = p.reason
+        return {"all": self.global_pause.reason if self.global_pause else None, "tools": tools}
+
     def write_hook_pause(self) -> None:
         """Panic and pauses for the hook on this computer (hook._paused). An agent that uses its own model never passes
         the proxy: without this it worked on while the dashboard said that all agents are paused."""
         from .hook import PAUSED_FILE
-        tools: dict[str, str] = {}
-        for actor_id, p in self.paused_actors.items():
-            m = self.machines.get(self.actor_machine.get(actor_id) or "")
-            for kind, name in self.HOOK_TOOLS.items():
-                if actor_id == f"hook-{slug(kind)}" or (self.actor_names.get(actor_id) == name
-                                                        and (m is None or m.get("local"))):
-                    tools[kind] = p.reason
+        state = self.hook_pause()
+        tools = state["tools"]
         tasks = {sid[5:]: p.reason for sid, p in self.paused_sessions.items() if sid.startswith("hook-")}
-        state = {"all": self.global_pause.reason if self.global_pause else None, "tools": tools, "tasks": tasks}
+        state["tasks"] = tasks
         path = self.settings.data_dir / PAUSED_FILE
         try:
             if not (state["all"] or tools or tasks):
@@ -3778,7 +3785,7 @@ class Watchdog:
         text = (msg.get("text") or "").strip().lower()
         if text in ("/stopall", "/panic"):
             await self.set_global_pause(True, "telegram")
-            await ch.send_text("🛑 All agents paused. Send /resumeall to resume.")
+            await ch.send_text("🛑 All connected agents paused. Send /resumeall to resume.")
             return "paused all"
         if text == "/resumeall":
             await self.set_global_pause(False, "telegram")

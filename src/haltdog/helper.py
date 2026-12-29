@@ -2,7 +2,8 @@
 
 Every 10 minutes it connects agent tools installed there since (discover.py, tested and taken back when they fail),
 tells the hub how many AI agents run there (names and numbers, never a command line), and finds the hub again when the
-router gave that another address. It listens on no port and takes no orders: the hub answers "ok" and nothing more.
+router gave that another address. It listens on no port and takes no orders: the hub answers "ok" and nothing more. One
+thing the hub can do there is hold agents back: Panic and pauses reach them (pausewatch.py).
 
 Joining gives each computer a key of its own (``joined.json``, readable by its owner only; the hub keeps its hash). It
 signs the reports, and by it the hub proves who it is before any agent is pointed at a new address, so that another
@@ -159,8 +160,12 @@ class Helper:
 
 def main(data_dir: Path, *, auto_connect: bool = True, once: bool = False) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    from . import pausewatch  # it imports this file
+
     h = Helper(data_dir, Path.home(), auto_connect=auto_connect)
     last = None
+    if not once:
+        pausewatch.watch(Path(data_dir))
     while True:
         try:
             now = h.once()
@@ -184,6 +189,7 @@ def leave(data_dir: Path) -> None:
         except (OSError, ValueError):
             pass
     (Path(data_dir) / FILE).unlink(missing_ok=True)
+    (Path(data_dir) / "hook-paused.json").unlink(missing_ok=True)  # nobody would lift the hub's pause here any more
 
 
 # ---------------------------------------------------------------- on the hub
@@ -193,6 +199,7 @@ class Helpers:
     def __init__(self, wd: Any) -> None:
         self.wd = wd
         self.rows: dict[str, dict[str, Any]] = {}
+        self.asked: dict[str, float] = {}  # when each last asked what is paused (pausewatch.py)
 
     def load(self, value: Any) -> None:
         if isinstance(value, dict):

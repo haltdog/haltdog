@@ -241,11 +241,11 @@
   }
   async function panic(on) {
     if (on) {
-      const ok = await confirmBox({ title: "Stop all agents?", body: "All new model requests will be refused until you resume.", ok: "Stop all agents" });
+      const ok = await confirmBox({ title: "Stop all agents?", body: "New model requests and commands of every connected agent will be refused until you resume.", ok: "Stop all agents" });
       if (!ok) return;
     }
     await api("/panic", { body: { on } });
-    toast(on ? "All agents paused. New requests are refused." : "All agents resumed.");
+    toast(on ? "All connected agents paused. New requests and commands are refused." : "All agents resumed.");
     state.ov = null; await refreshTop(); render(true);
   }
   async function refreshTop() {
@@ -260,7 +260,7 @@
       p.dataset.on = ov.global_pause ? "1" : "";
       p.title = ov.global_pause ? "Resume every agent" : "Stop all agents now";
       let html = "";
-      if (ov.global_pause) html = `<div class="banner red">${icon("info")}<span class="grow">All agents paused. Every new request will be refused.</span><button class="btn primary" type="button" data-act="unpanic">Resume all agents</button></div>`;
+      if (ov.global_pause) html = `<div class="banner red">${icon("info")}<span class="grow">All connected agents are paused. New requests and commands are refused.${(ov.pause_misses || []).length ? ` <b>Not reached: agents with their own model on ${ov.pause_misses.map((n) => `<span translate="no">${esc(n)}</span>`).join(", ")}.</b> Stop them there, and update Haltdog on that computer.` : ""}</span><button class="btn primary" type="button" data-act="unpanic">Resume all agents</button></div>`;
       else if (s.mode === "shadow") html = `<div class="banner orange">${icon("info")}<span class="grow">Watch only. Global rules record problems without stopping tasks.</span><button class="btn" type="button" data-act="protect">Turn on Protect</button></div>`;
       $("#global-banner").innerHTML = html;
       const n = (ov.needs || []).filter((x) => x.paused).length;
@@ -378,7 +378,7 @@
     const noTraffic = !t.requests && !needs.length && !(ov.agents || []).length;
     const waiting = needs.filter((n) => n.paused);
     let st, title, sub;
-    if (ov.global_pause) { st = ["red", "Panic active"]; title = "All agents paused."; sub = "New requests are blocked until you resume."; }
+    if (ov.global_pause) { st = ["red", "Panic active"]; title = "All connected agents are paused."; sub = "New requests and commands are refused until you resume."; }
     else if (noTraffic) { st = ["blue", "Waiting for traffic"]; title = "Connect your first agent."; sub = "Agent tools take one click, your own apps one line."; }
     else if (ov.mode === "shadow") { st = ["orange", "Automatic stops off"]; title = "Watch only is on."; sub = "New problems will be recorded, not stopped."; }
     else if (waiting.length) {

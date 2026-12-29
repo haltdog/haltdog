@@ -4,7 +4,7 @@
 and dangerous tool calls before they cost you. This npm package runs it with one command:
 
 ```
-npx haltdog setup        # starts at login and connects every agent on this computer
+npx haltdog setup        # starts at login and connects the agents it finds here
 npx haltdog setup --lan  # the same, and other computers on your network may use it
 npx haltdog join         # on another computer (a Mac mini for agents): finds it and connects its agents
 npx haltdog              # the first time the same as setup, later just run it (`run --no-setup` never sets up)

@@ -42,7 +42,8 @@ log = logging.getLogger("haltdog")
 FILE = "api-token"
 HEADER = "x-haltdog-token"
 # helper.py: a computer that joined reports with a key of its own
-OPEN_WRITES = frozenset({"/api/v1/join", "/api/v1/machines/report", "/api/v1/machines/prove"})
+OPEN_WRITES = frozenset({"/api/v1/join", "/api/v1/machines/report", "/api/v1/machines/prove",
+                         "/api/v1/machines/paused"})
 _READS = frozenset({"GET", "HEAD", "OPTIONS"})
 OPEN_PATHS = frozenset({"/api/v1/hello", *OPEN_WRITES})  # other computers find their hub here
 SESSION_COOKIE = "hd_session"

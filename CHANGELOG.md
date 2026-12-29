@@ -26,7 +26,9 @@
 - **Panic stops agents that use their own model too.** Their model calls do not pass through Haltdog (Claude Code started by the
   Claude desktop app, CodeBuddy and WorkBuddy with Tencent's models), so Panic said that all agents were paused while they worked
   on. Now the check before each command refuses everything they want to run until a person resumes, in Watch only too. The same
-  for one paused agent or task. It works on the computer Haltdog runs on, not yet on computers that joined it.
+  for one paused agent or task. It reaches the computers that joined within about 5 seconds, once they have this version: the
+  hub signs what it says is paused, and can hold agents back there but nothing else. While all are paused, the dashboard names
+  the computers it does not reach.
 - The check before each command leaves a sign of life: its time, its session and the tool's name, never the command. An agent that
   uses its own model does not pass through Haltdog, so until now nothing showed that it was working.
 - **A computer with two addresses is one computer** under "Work computers" (cable and Wi-Fi, or two on one card), with both

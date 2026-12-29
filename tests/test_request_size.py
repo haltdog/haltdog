@@ -9,7 +9,7 @@ from haltdog import app as app_module
 from helpers import Upstream, anthropic_body, anthropic_json, running_app
 
 pytestmark = pytest.mark.anyio
-OPEN = ["/api/v1/join", "/api/v1/machines/report", "/api/v1/machines/prove"]
+OPEN = ["/api/v1/join", "/api/v1/machines/report", "/api/v1/machines/prove", "/api/v1/machines/paused"]
 
 
 @pytest.mark.parametrize("path", OPEN)

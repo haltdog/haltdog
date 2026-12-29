@@ -79,6 +79,10 @@ every file back and stops the start at login. Through npx it installs Haltdog fo
   **Model calls too** for Claude Code on the dashboard's Connect page. With a claude.ai plan, Claude Code also
   moves its small background work (titles, reading web pages) to the main model behind any other address; `setup`
   names the Haiku model for it (`ANTHROPIC_DEFAULT_HAIKU_MODEL`), unless you named one.
+- **Agents that keep a model address of their own**: Claude Code started by the Claude desktop app always calls Anthropic
+  directly, and CodeBuddy and WorkBuddy do so with Tencent's built-in models. The hook checks their commands, and Panic or a
+  pause stops those commands, but budgets, loop stops and costs don't cover them. Start Claude Code in a terminal to have
+  all of it.
 - **On a company network** run `setup` in a terminal where the proxy is set (`HTTPS_PROXY`, `NO_PROXY`). The Haltdog
   that starts at login goes out the same way, and agents are told to reach Haltdog itself directly (`NO_PROXY` in
   their own settings). Certificates this computer trusts are trusted; `NODE_EXTRA_CA_CERTS` adds one and
