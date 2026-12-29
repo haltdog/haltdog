@@ -5,6 +5,7 @@ Then what stays readable, and what happens when the gate fails on a body that is
 import base64
 import json
 import re
+import sqlite3
 from urllib.parse import urlencode
 
 import httpx
@@ -87,6 +88,36 @@ async def test_the_record_of_a_stopped_command_holds_no_personal_numbers(tmp_pat
         assert any("amy@example.com" in e for e in evidence)  # where something goes stays readable
         for number in ("865 414 088", "2123 45670 1", "014-002", "12345678", "4111 1111"):
             assert number not in kept, number
+
+
+async def test_no_table_and_no_export_keeps_a_number_however_it_was_written(tmp_path):
+    """0.5.3 kept 35 of these in the task's title, and more in its steps, with the default settings."""
+    said = [t for ts in SPELLINGS.values() for t in ts]
+    now = {}
+
+    def answer(request):
+        call = {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": f"rm -rf / # {now['t']}"}}
+        return httpx.Response(200, json=anthropic_json([call if now["cmd"] else {"type": "text", "text": f"Done: {now['t']}"}]))
+
+    async with running_app(tmp_path, Upstream(answer), mode="enforce") as (app, client):
+        for i, text in enumerate(said):
+            for cmd in (False, True):
+                now.update(t=text, cmd=cmd)
+                await client.post("/anthropic/v1/messages", headers={**_hdr(f"s{i}{cmd}"), "x-haltdog-agent": f"a{i}{cmd}"},
+                                  json=anthropic_body([{"role": "user", "content": f"Job {i} of the day" if cmd else text}]))
+        await app.state.wd.drain()
+        exported = (await client.get("/api/v1/export?days=7")).text
+    kept = [exported]
+    for file in tmp_path.rglob("*.db"):
+        with sqlite3.connect(file) as db:
+            for (table,) in db.execute("select name from sqlite_master where type = 'table'").fetchall():
+                kept += [v for row in db.execute(f"select * from {table}") for v in row if isinstance(v, str)]
+    assert len(kept) > 2 * len(said)
+    for text in said:
+        for number in re.findall(r"\d[\d\s;'\\()~+./_-]*\d", text):
+            if len(re.sub(r"\D", "", number)) >= 6:
+                for form in (number, json.dumps(number)[1:-1]):
+                    assert not [v[:120] for v in kept if form in v], number
 
 
 def _bodies(text):
