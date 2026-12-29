@@ -9,8 +9,17 @@
   the address your SSH settings know.
 - On a Mac that keeps Haltdog from the local network, the page says so also when one device still answers (a server with a
   shared folder open); 0.5.3 said that there was no other work computer.
-- **A computer without Node.js can join too:** the Connect window has a second line for it, which gets uv first, and
-  **Do it for me over SSH** does the same on a Mac or Linux computer.
+- **Connecting another computer needs no long command any more.** Press **Connect**, open the short address it shows
+  (`192.168.1.20:8787/join`) in that computer's browser, and follow three steps there: copy, open Terminal, paste. The
+  page and the window on the hub say when it is done. It works for half an hour, for that computer's address only, with a
+  code for one computer. Node.js is not needed: the script gets uv, without a password. The network is trusted for that
+  half hour, as `haltdog join` over http always did; on a network with strangers use the line under **Other ways**.
+- **A computer that had just joined could be blocked at once:** pressing "Do it for me over SSH" in the window whose code it
+  had used took that code back, and blocked the computer with it. Now it stays, and a blocked computer shows **Blocked**
+  and **Allow again** in Work computers instead of "Not connected".
+- Before a Windows computer is connected, the window says that this is for agents in Windows itself, not in WSL or Docker.
+- The camera buttons of the 3D office covered the **List** button on a page with work computers.
+- A NAS or a router stays one when a port answers slowly, instead of turning into a work computer.
 - The router is not listed as a work computer when its DNS port does not answer.
 - Names the router knows are shown also when it answers name questions over UDP only; a name it makes out of the address
   (`192-168-0-67`) counts as none.
