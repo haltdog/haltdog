@@ -389,3 +389,11 @@ def test_ssh_goes_to_the_address_it_knows(tmp_path):
     (tmp_path / ".ssh" / "config").write_text("Host imac\n  HostName 192.168.0.250\n")
     got = sshjoin.names_for("192.168.0.53", "studio-server", tmp_path, lambda c, t: (0, "hostname 192.168.0.250\n"), ["192.168.0.250"])
     assert got == ["imac", "192.168.0.53", "192.168.0.250", "studio-server.local"]
+
+
+@pytest.mark.parametrize(("says", "name"), [("192-168-0-67", ""), ("ip-192-168-0-67", ""), ("studio-server", "studio-server"),
+                                             ("192-168-0-670", "192-168-0-670")])
+def test_an_address_written_as_a_name_is_none(monkeypatch, says, name):
+    monkeypatch.setattr(network, "_udp", lambda *a: b"")
+    monkeypatch.setattr(network, "dns_records", lambda d: [([], network._PTR, [says, "lan"])])
+    assert network.router_name("192.168.0.1", "192.168.0.67") == name

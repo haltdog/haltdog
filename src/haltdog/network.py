@@ -321,7 +321,8 @@ def router_name(router: str, ip: str) -> str:
     name = ".".join(reversed(ip.split("."))) + ".in-addr.arpa"
     for _, kind, value in dns_records(_udp(router, 53, dns_query([(name, _PTR)], recursive=True))):
         if kind == _PTR and value:
-            return value[0]
+            # some routers make a name out of the address (192-168-0-67): that is none, and changes with it
+            return "" if re.search(re.sub(r"\D", "[-_.]?", ip) + r"(?!\d)", value[0]) else value[0]
     return ""
 
 
