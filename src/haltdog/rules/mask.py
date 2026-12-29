@@ -79,7 +79,7 @@ _SORT_ACCOUNT = lazyre.compile(r"(?i)(?<![A-Za-z0-9_])sort[ -]?code[:#=\s]{0,3}\
 # D4B2-P2-03: a TFN typed across two or three lines ("TFN: 123 456\n782"); counted only right after its label
 _TFN_LINES = lazyre.compile(r"(?<![\d-])\d{3}[ \t]*(?:-|\r?\n)?[ \t]*\d{3}[ \t]*(?:-|\r?\n)?[ \t]*\d{3}(?![\d-])")
 # Any other way to split one ("123.456.782", "12 34 56 78 2", "123 / 456 / 782"): counted only right after its label
-_ODD_SEP = r"(?:[ \t]{0,3}[-./_|,:;·•*'’`+~\\()]{1,3}[ \t]{0,3}|[ \t]{1,4})?"
+_ODD_SEP = r"(?:[ \t]{0,3}[-./_|,:;·•*'’`+~\\()、。・，\n]{1,3}[ \t]{0,3}|[ \t]{1,4})?"
 _TFN_ODD = lazyre.compile(r"(?<!\d)(?<!\d[-./_ ])\d(?:" + _ODD_SEP + r"\d){8}(?![-./_]?\d)")
 _MEDICARE_ODD = lazyre.compile(r"(?<!\d)(?<!\d[-./_ ])[2-6](?:" + _ODD_SEP + r"\d){9,10}(?![-./_]?\d)")
 # The older 8-digit TFN split the same ways, in its own groups only (3-3-2), so a date after "tax file" is not one
@@ -94,7 +94,7 @@ _CARD_ODD = lazyre.compile(r"(?<!\d)(?=(\d{4}" + _ODD_SEP + r"\d{4}" + _ODD_SEP 
                            r"|3\d{3}" + _ODD_SEP + r"\d{6}" + _ODD_SEP + r"\d{4,5}(?!\d)))")
 _CARD_LABEL = lazyre.compile(r"(?i)card|visa|amex|american express|unionpay|jcb|diners|(?<![a-z])pan(?![a-z])|卡號|卡号|信用卡|银行卡|銀行卡")
 _BANK_LABELLED = [
-    ("bsb", lazyre.compile(r"(?i)(?<![A-Za-z0-9_])BSB(?: number| no\.?| code)?[:#=\s]{0,3}\d{3} ?[-./_|·•\\]? ?\d{3}(?!\d)"
+    ("bsb", lazyre.compile(r"(?i)(?<![A-Za-z0-9_])BSB(?: number| no\.?| code)?[:#=\s]{0,3}\d{3} {0,3}[-./_|·•\\,、]? {0,3}\d{3}(?!\d)"
                            r"|(?<![A-Za-z0-9_])bank (?:account )?(?:details?|account)[:#=\s]{0,3}\d{3}-\d{3}(?![-\d])")),
     ("sort_code", lazyre.compile(r"(?i)(?<![A-Za-z0-9_])sort[ -]?code[:#=\s]{0,3}\d{2}[-./_ ]?\d{2}[-./_ ]?\d{2}(?!\d)")),
     # English or Chinese label (D3B-P0-04: 戶口號碼, 帳戶, 账号...), the number with or without dashes or spaces
@@ -426,7 +426,7 @@ def _card_like(d: str) -> bool:
 # Every identifier X09 looks for holds six digits close together (spaces or dashes between them), or starts
 # like an IBAN. Only the text around such spots is scanned in full: most prompts and code have few of them.
 _ID_CANDIDATE = lazyre.compile(r"\d[ -]?\d[ -]?\d(?:[ -]|[ \t]*\r?\n[ \t]*)?\d[ -]?\d[ -]?\d"
-                           r"|\d(?:" + _ODD_SEP + r"\d){7}|\d{3} ?[./_|·•\\] ?\d{3}(?!\d)"
+                           r"|\d(?:" + _ODD_SEP + r"\d){7}|\d{3} {0,3}[-./_|·•\\,、] {0,3}\d{3}(?!\d)"
                            r"|\d\d[./_]\d\d[./_]\d\d(?!\d)|[A-Za-z]{2}\d{2} ?[A-Za-z0-9]{4}")
 _ID_MARGIN = 160  # covers the longest identifier (an IBAN) and the label or bank words looked for around it
 ID_KINDS = ("tax file number", "Medicare number", "Individual Healthcare Identifier", "IBAN", "card number",
@@ -619,7 +619,7 @@ def personal_id_spans(text: str, limit: int = _MAX_SCAN) -> list[tuple[int, int,
     return spans
 
 
-_TRAILING_NUMBER = lazyre.compile(r"\d[\d \-./_|·•\\]*\d$")
+_TRAILING_NUMBER = lazyre.compile(r"\d[\d \-./_|·•\\,、]*\d$")
 _MASK_CODE = {"FPS": "fps", "TFN": "tfn", "IHI": "ihi", "MEDICARE": "medicare", "IBAN": "iban", "CARD": "card", "NINO": "nino", "HKID": "hkid",
               "BSB": "bsb", "SORTCODE": "sort_code", "ACCOUNT": "account_number"}
 

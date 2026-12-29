@@ -33,7 +33,7 @@ from . import adapt, helper, network, selfcheck, wire
 from .activity import Activities, describe
 from .alerts.channels import Alert, TelegramChannel, WebhookChannel
 from .config import LIMITS, Settings, check_limit
-from .lookalike import latin, same_name
+from .lookalike import latin, one_dash, same_name, seen
 from .proxy.breaker import CircuitBreaker
 from .proxy.health import ProviderHealth
 from .proxy.protocols import RequestInfo, ResponseAccumulator, ToolCall, sha
@@ -101,7 +101,7 @@ TASKS_KEPT = 5_000  # past this many, tasks idle for an hour leave memory too, t
 
 def slug(text: str) -> str:
     """An agent's id from its name: letters and digits of any script (會計 stays 會計), the rest as dashes."""
-    text = latin(unicodedata.normalize("NFKC", text), mixed_only=True)
+    text = latin(one_dash(seen(unicodedata.normalize("NFKC", text))), mixed_only=True)
     s = re.sub(r"[\W_]+", "-", text.casefold()).strip("-")
     return s[:60] or "agent"
 
@@ -131,7 +131,7 @@ def clean_name(value: str | None) -> str:
         value = value.encode("latin-1").decode("utf-8")
     except (UnicodeEncodeError, UnicodeDecodeError):
         pass
-    text = "".join(" " if ch.isspace() else ch for ch in unicodedata.normalize("NFKC", value)
+    text = "".join(" " if ch.isspace() else ch for ch in seen(unicodedata.normalize("NFKC", value))
                    if ch.isspace() or not unicodedata.category(ch).startswith("C"))
     return " ".join(text.split())[:100]
 
@@ -139,6 +139,12 @@ def clean_name(value: str | None) -> str:
 def _same_words(text: str) -> str:
     """The start of a text for telling a conversation by, however its lines and spaces were written."""
     return " ".join(text[:2000].split())
+
+
+def _says_little(system: str) -> bool:
+    """No system prompt, or one that says next to nothing ("." or "You are a helpful assistant."): it does not make a
+    conversation another agent's."""
+    return len(system.strip()) < _MEANINGFUL_START
 
 
 _MEANINGFUL_START = 40  # characters of system prompt + first message before a conversation counts as one
@@ -335,6 +341,8 @@ class Watchdog:
         # name was first seen: a stopped agent cannot start over under a name it makes up.
         self.conv_owner: OrderedDict[str, tuple[str, str, str | None, str, int]] = OrderedDict()
         self.name_first_seen: OrderedDict[str, int] = OrderedDict()
+        # every agent that sent a conversation's words: agent -> (its name, project, task)
+        self.conv_users: OrderedDict[str, dict[str, tuple[str, str | None, str]]] = OrderedDict()
         self.conv_projects: OrderedDict[str, set[str]] = OrderedDict()  # other projects a conversation has named
         # Refused calls per task this minute: [minute start (monotonic s), refused, not listed one by one]
         self.refusals: OrderedDict[str, list[float]] = OrderedDict()
@@ -1251,7 +1259,7 @@ class Watchdog:
         elif "genai" in ua.lower() or "google-api" in ua.lower():
             tool, default = "gemini-sdk", "Gemini SDK agent"
         name = clean_name(agent) or default
-        actor_id = slug(name)
+        actor_id = self.agent_id(name)
         user = (headers.get(f"{brand.HEADER_PREFIX}user") or "").strip()
         if user and not info.end_user:
             info.end_user = user[:200]  # only hashed into the automatic task id, never stored
@@ -1310,6 +1318,42 @@ class Watchdog:
             if before > 0 and not 0 < limit <= before:  # only sooner: 0 would mean never
                 limit = before
         return max(limit, 0)
+
+    def agent_id(self, name: str) -> str:
+        """The agent a name means. A word all in letters of another alphabet that look Latin (``ѕсоре``) may be a real
+        word, so it is an agent of its own, unless there is an agent with the Latin name: then it is that one."""
+        actor_id = slug(name)
+        if actor_id.isascii():
+            return actor_id
+        plain = slug(same_name(actor_id))
+        return plain if plain.isascii() and (plain in self.actor_names or plain in self.paused_actors) else actor_id
+
+    def known_by_name(self, provider: str, protocol: str, info: RequestInfo | None, headers: Any, client: str = "") -> CallContext:
+        """Whose call it is, from its headers and address alone, for when ``prepare`` failed (AUD-52): a pause of one agent,
+        project, task or computer, and the names that may call, hold then too, and the answer is still read. Each part
+        that can fail is left out by itself."""
+        info = info if info is not None else RequestInfo(protocol=protocol, kind="chat")
+        actor_id, name, sid, tool, billing = self.identify(headers, info, provider)
+        project = clean_name(headers.get(f"{brand.HEADER_PREFIX}project")) or None
+        try:
+            project = self.canonical_project(project)
+        except Exception:  # noqa: BLE001
+            log.exception("project name check failed")
+        try:
+            guard = self.guardrails_for(actor_id)
+        except Exception:  # noqa: BLE001
+            log.exception("guardrails could not be read; the defaults hold")
+            guard = Guardrails()
+        ctx = CallContext(provider=provider, protocol=protocol, request=info, actor_id=actor_id, actor_name=name,
+                          session_id=sid, tool=tool, billing=billing, guard=guard, project=project)
+        ip = (client or "").strip()
+        named = clean_name(headers.get(f"{brand.HEADER_PREFIX}machine"))
+        ctx.machine = slug(named) if named else "local" if not ip or ip.startswith(_LOOPBACK) else ip
+        try:
+            ctx.renamed_from = self._conversation_owner(ctx)
+        except Exception:  # noqa: BLE001
+            log.exception("conversation owner check failed")
+        return ctx
 
     def prepare(self, provider: str, protocol: str, info: RequestInfo, headers: Any, client: str = "") -> CallContext:
         actor_id, name, sid, tool, billing = self.identify(headers, info, provider)
@@ -1452,10 +1496,18 @@ class Watchdog:
         # The end user keeps a support bot's customers apart; for any other agent a new X-Haltdog-User on the
         # same conversation is not a new conversation.
         key = self._conv_key(ctx)
-        owner = self.conv_owner.get(key)
         opening = self._opening_key(ctx)
-        if owner is None and opening is not None:
-            if not info.system_text.strip():
+        # AUD-50: the same words under a name that never sent them before, while an agent that did is stopped
+        shared = [k for k in (self._words_key(ctx), opening) if k is not None]
+        same = shared if _says_little(info.system_text) else shared[:1]  # with a prompt of its own it is another agent
+        stopped = next((o for k in same for o in self._stopped_users(k, ctx.actor_id)), None)
+        if stopped is not None:
+            return stopped
+        for k in shared:
+            self._note_user(k, ctx)
+        owner = self.conv_owner.get(key)
+        if owner is None and opening is not None and not ctx.guard.customer_reply:
+            if _says_little(info.system_text):
                 owner = self.conv_owner.get(opening)
                 if owner is not None and ctx.actor_id != owner[0] and actor_seen <= owner[4]:
                     owner = None  # an agent that was calling before: two of them may be given the same question
@@ -1476,6 +1528,26 @@ class Watchdog:
                                                      or self._moved_out(key, ctx, o_project)))
                    or ctx.session_id != o_session)
         return (o_actor, o_name, o_project, o_session) if renamed else None
+
+    def _stopped_users(self, key: str, actor_id: str) -> list[tuple[str, str, str | None, str]]:
+        """The stopped agents that sent these words, when ``actor_id`` did not send them itself before the stop."""
+        users = self.conv_users.get(key)
+        if not users or actor_id in users:
+            return []
+        return [(a, name, project, session) for a, (name, project, session) in users.items()
+                if self._stopped_owner(a, project, session)]
+
+    def _note_user(self, key: str, ctx: CallContext) -> None:
+        users = self.conv_users.get(key)
+        if users is None:
+            users = self.conv_users[key] = {}
+            while len(self.conv_users) > _OWNERS_KEPT:
+                self.conv_users.popitem(last=False)
+        old = users.get(ctx.actor_id)
+        if old is None and len(users) >= 16:
+            return
+        if old is None or not (old[2] in self.paused_sessions or (old[1] and old[1] in self.paused_projects)):
+            users[ctx.actor_id] = (ctx.actor_name, ctx.project, ctx.session_id)
 
     def _moved_out(self, key: str, ctx: CallContext, o_project: str | None) -> bool:
         """A conversation of a project that is paused or out of budget goes on under another project that calls
@@ -1507,15 +1579,22 @@ class Watchdog:
         Anthropic's (S2-1). The end user keeps a support bot's customers apart; for any other agent a new X-Haltdog-User on
         the same conversation is not a new conversation."""
         info = ctx.request
-        return info.conversation_key if ctx.guard.customer_reply else sha(
-            f"{_same_words(info.system_text)}|{_same_words(info.first_user_text)}", 20)
+        words = f"{_same_words(info.system_text)}|{_same_words(info.first_user_text)}"
+        return sha(f"customer|{words}|{info.end_user}", 20) if ctx.guard.customer_reply else sha(words, 20)
+
+    @staticmethod
+    def _words_key(ctx: CallContext) -> str:
+        """The conversation by its words alone, for a support bot too: one that is paused may go on as an agent that is
+        none (AUD-50)."""
+        info = ctx.request
+        return sha(f"words|{_same_words(info.system_text)}|{_same_words(info.first_user_text)}", 20)
 
     @staticmethod
     def _opening_key(ctx: CallContext) -> str | None:
-        """The conversation by its first message alone, for a call without a system prompt: leaving that out makes
-        no new conversation. None for a short opening, which many conversations share, and for a support bot."""
+        """The conversation by its first message alone, for a call without a system prompt or with next to none: leaving
+        that out makes no new conversation. None for a short opening, which many conversations share."""
         first = ctx.request.first_user_text
-        if ctx.guard.customer_reply or len(first.strip()) < _MEANINGFUL_START:
+        if len(first.strip()) < _MEANINGFUL_START:
             return None
         return sha(f"opening|{_same_words(first)}", 20)
 
@@ -2500,7 +2579,7 @@ class Watchdog:
         general (D3-P0-02). Anything that cannot be checked is refused; never raises."""
         try:
             named = clean_name(headers.get(f"{brand.HEADER_PREFIX}agent")) if headers is not None else ""
-            guards = [self.guardrails_for(slug(named))] if named else []
+            guards = [self.guardrails_for(self.agent_id(named))] if named else []
             guards.append(self.guardrails_for(""))
             on = [g for g in guards if "X09" not in g.disabled_rules and self._mode(g, "X09") == "enforce"]
             # AUD-23: X01 in Protect never lets a credential out either; without a call context there is no table

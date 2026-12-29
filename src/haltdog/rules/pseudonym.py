@@ -173,7 +173,10 @@ def _decode_text64(value: str) -> str | None:
         return None
 
 
-_SEP = r"[\s.()-]{0,3}"  # between two characters of a known value, once the text is plain: "123 456", "123.456"
+# between two characters of a known value, once the text is plain: "123 456", "123.456", "123 / 456", "123、456": the first
+# message may have split the number in any of these ways (AUD-51). Quotes and brackets end a value in JSON and in code
+_SEP = r"[\s!#$%&'()*+,./:;?@\\^_`|~·•’、。・，-]{0,7}"
+_NOT_THE_VALUE = re.compile(r"[\W_]+")
 
 
 class Pseudonyms:
@@ -199,7 +202,8 @@ class Pseudonyms:
         if code == "SECRET":
             return "\x00" + value  # a credential is itself, letter for letter
         # "123 456 782", "123456782", "１２３…" are one number; so are A123456(7), a123456 (7) and A1234567
-        return re.sub(r"[\s()-]", "", plain(value)[0]).upper()
+        # and so are "123/456/782" and "123*456*782"
+        return _NOT_THE_VALUE.sub("", plain(value)[0]).upper()
 
     def placeholder(self, value: str, code: str) -> str:
         key = self._key(value, code)
@@ -277,7 +281,7 @@ class Pseudonyms:
         out: list[str] = []
         last = 0
         for m in known.finditer(flat):
-            ph = self.to_placeholder.get(re.sub(r"[\s.()-]", "", m.group(0)).upper())
+            ph = self.to_placeholder.get(_NOT_THE_VALUE.sub("", m.group(0)).upper())
             if ph is None:
                 continue
             end = m.end()

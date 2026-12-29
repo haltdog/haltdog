@@ -258,6 +258,7 @@ _SECRET_CLI = lazyre.compile(
     r"|op\s+item\s+get\b[^;&|\n]{0,300}?(?<!\S)(?:--(?:reveal|fields|otp)\b|--format[=\s]+json\b)"
     r"|bw\s+(?:--?[\w-]+(?:\s+(?!get\b|list\b)[^\s-]\S*)?\s+){0,4}(?:get\s+(?:password|item|notes|totp)|list\s+items)\b"
     r"|lpass\s+show\b|(?:python[\d.]*\s+-m\s+)?keyring\s+get\b"
+    r"|gpg2?\s[^;&|\n]{0,200}?(?<!\S)--export-secret-(?:sub)?keys?\b"
     r"|kwallet-query\b[^;&|\n]{0,300}?(?<!\S)(?:-r|--read-password)\b"
     # Windows: the saved logins of everyone on the computer, and the key of a Wi-Fi network
     r"|reg(?:\.exe)?\s+save\s+(?:HKLM|HKEY_LOCAL_MACHINE)\\(?:SAM|SECURITY|SYSTEM)\b|rundll32\b[^;&|\n]{0,200}?comsvcs\.dll[^;&|\n]{0,40}?MiniDump"
@@ -274,7 +275,7 @@ _APPLESCRIPT_SHELL = lazyre.compile(r"\bdo\s+shell\s+script\s+[\"']")  # osascri
 _RUNS_KEYS = ("command", "cmd", "argv", "chars", "commands", "CommandLine", "commandLine", "script")
 _RUNS_NAME = lazyre.compile(r"(?i)(?:^|[_.\-])(?:bash|sh|zsh|shell|terminal|powershell|pwsh|cmd|exec\w*|run\w*command\w*)$")
 # the folders that, allowed in Settings > Private folders agents may read, let these commands through
-_SECRET_STORES = ("~/Library/Keychains", "~/.password-store", "~/.local/share/keyrings", "~/.config/Bitwarden CLI")
+_SECRET_STORES = ("~/Library/Keychains", "~/.password-store", "~/.local/share/keyrings", "~/.config/Bitwarden CLI", "~/.gnupg")
 
 
 def _runs_commands(name: str, args: Any) -> bool:

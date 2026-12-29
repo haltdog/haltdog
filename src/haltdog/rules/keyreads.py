@@ -12,11 +12,12 @@ from fnmatch import fnmatchcase
 from typing import Any
 
 from . import lazyre
-from . import private
+from . import private, wrappers
 
 # A word of a command, with its quotes, or a sign between words. Possessive, so a long line costs one pass.
-_TOKEN = lazyre.compile(r"""(?:"(?:[^"\\]|\\.)*+"|'[^']*+'|\\[\s\S]|[^\s;&|()<>"'`\\])++|&&|\|\||[;&|()<>`\n"'\\]""")
+_TOKEN = lazyre.compile(r"""(?:\$'(?:[^'\\]|\\[\s\S])*+'|"(?:[^"\\]|\\.)*+"|'[^']*+'|\\[\s\S]|[^\s;&|()<>"'`\\])++|&&|\|\||[;&|()<>`\n"'\\]""")
 _WIN_HOME = lazyre.compile(r"(?i)^(?:~|\$HOME|\$\{HOME\}|%USERPROFILE%|%HOMEPATH%|\$env:USERPROFILE|\$env:HOME|[A-Z]:)\\")
+_ANSI = lazyre.compile(r"\$'((?:[^'\\]|\\[\s\S])*+)'")
 _GLOB = lazyre.compile(r"[*?\[]")
 _ASSIGN = lazyre.compile(r"^([A-Za-z_]\w*)=(.*)$", re.S)
 _VAR = lazyre.compile(r"^\$\{?([A-Za-z_]\w*)\}?$")
@@ -53,6 +54,11 @@ _READERS = _SCRIPT_FIRST | _COPY | _CODE | {
 _LISTERS = {"ls", "find", "fd", "echo", "printf", "get-childitem", "gci", "dir"}
 _BEFORE = {"sudo", "doas", "env", "command", "exec", "nohup", "time", "nice", "do", "then", "else", "{", "!", "while",
            "until", "if", "builtin"}
+_SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "ash", "fish", "rbash", "mksh", "yash", "tcsh", "csh", "nu", "xonsh", "elvish", "posh", "eval"}
+# on another computer or in a container, where the home folder is not this one; or a program that only looks a name up
+_ELSEWHERE = _COPIERS | {"ssh", "sshpass", "lxc", "multipass", "vagrant", "heroku", "fly", "flyctl", "limactl", "orb", "which", "whereis", "man",
+                         "tldr", "brew", "apt", "apt-get", "dnf", "yum", "pacman", "apk", "snap", "pip", "git", "gh", "return", "exit"}
+_RUN_LATER = (_READERS - {"type", "open", "code", "more", "install", "sort", "column", "paste", "cut", "fold", "diff"}) | _SHELLS
 _MAX_DEPTH = 3
 
 
@@ -63,7 +69,12 @@ def _plain(word: str) -> str:
     out, i, n = [], 0, len(word)
     while i < n:
         c = word[i]
-        if c == "'":
+        if c == "$" and word[i + 1:i + 2] == "'" and (m := _ANSI.match(word, i)):
+            out.append(wrappers.ansi(m.group(1)))
+            i = m.end()
+        elif c == "$" and word[i + 1:i + 2] == '"':
+            i += 1
+        elif c == "'":
             j = word.find("'", i + 1)
             j = n if j < 0 else j
             out.append(word[i + 1:j])
@@ -229,14 +240,20 @@ class _Walk:
                 self.held[args[-1]] = listed
         elif prog == "xargs":
             return listed if any(a.rsplit("/", 1)[-1].lower() in _READERS for a in plain) else None
-        elif prog in ("bash", "sh", "zsh", "dash", "eval") and self.depth < _MAX_DEPTH:
-            at = next((n for n, a in enumerate(args) if re.match(r"-\w*c$", a)), None)
-            code = " ".join(args) if prog == "eval" else args[at + 1] if at is not None and at + 1 < len(args) else ""
+        elif prog in _SHELLS and self.depth < _MAX_DEPTH:
+            at = next((n for n, a in enumerate(args) if re.match(r"-\w*c\w*$", a)), len(args))
+            given = [a for a in args[at + 1:] if not re.match(r"--$|-[a-zA-Z]+$", a)]
+            code = " ".join(a for a in args if a != "--") if prog == "eval" else given[0] if given else ""
             return _Walk(self.cwd, self.allow, self.depth + 1).run(code)
         elif prog in _LISTERS:
             return self.lists(prog, args, plain)
         elif prog in _READERS:
             return self.reads(prog, args, plain, piped) or (listed if prog in ("get-content", "gc") else None)
+        elif prog not in _ELSEWHERE:  # `timeout .5 cat x`, `firejail --quiet cat x`: some program that runs the one after it
+            for n, a in enumerate(args[:12]):
+                if a.rsplit("/", 1)[-1].lower() in _RUN_LATER:
+                    self.listed = listed
+                    return self.command(args[n:], piped)
         return None
 
     def lists(self, prog: str, args: list[str], plain: list[str]) -> str | None:
@@ -271,7 +288,7 @@ class _Walk:
             if whole and len(plain) == 1 and not piped:  # no folder named: the one it stands in
                 plain = [*plain, "."]
         elif prog in ("cp", "scp", "zip"):
-            whole = any(c in short for c in "rRa") or "--recursive" in args or "--archive" in args
+            whole = any(c in short for c in "rRa") or bool({"--recursive", "--archive", "--recurse-paths"} & set(args))
         elif prog == "copy-item":
             whole = any(a.lower().startswith("-r") for a in args)
         elif prog in ("tar", "bsdtar", "gtar"):

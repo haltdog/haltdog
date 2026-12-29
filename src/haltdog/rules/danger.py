@@ -21,7 +21,7 @@ from typing import Any
 
 from . import lazyre
 from . import code as code_run
-from . import connectors, deletes, edits, homedirs, lasting, overreach, ownhome, private, roundabout, saysonly, structured, tasks, traps, wrappers
+from . import connectors, deletes, edits, homedirs, lasting, longopts, overreach, ownhome, private, roundabout, saysonly, structured, tasks, traps, wrappers
 from .fingerprints import command_of, parse_args
 from .mask import SECRET_PATTERNS, plain, unescaped
 
@@ -730,6 +730,8 @@ def _git_problems(cmd: str) -> list[str]:
             for t in seg[m.end():].split():
                 if len(t) > 1 and t[0] == "-" and t[1] != "-":
                     letters.update(t[1:])
+                elif t == "--force":
+                    letters.add("f")
             if {"f", "d", "x"} <= letters:
                 out.append("deletes all untracked files")
     return out
@@ -1385,8 +1387,12 @@ def _pushes_files(name: str) -> bool:
 # file was an easy way around the guard.
 SCRIPT_TEXT_LIMIT = 256 * 1024
 _SCRIPT_EXT = lazyre.compile(r"(?i)\.(?:sh|bash|zsh|ksh|command|ps1)$")
-_SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "source", ".", "pwsh", "pwsh.exe", "powershell", "powershell.exe"}
-_INLINE = {"-c", "-command", "-encodedcommand", "-ec"}
+_SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "ash", "fish", "rbash", "mksh", "yash", "posh", "tcsh", "csh", "nu", "xonsh", "elvish", "$shell", "${shell}",
+           "$bash", "source", ".", "pwsh", "pwsh.exe", "powershell", "powershell.exe"}
+_INLINE = lazyre.compile(r"-[a-z]{0,5}c[a-z]{0,3}$|-(?:command|encodedcommand)$")
+_SHELL_OPTION = lazyre.compile(r"[-+][a-zA-Z]*[oO]$|--(?:rcfile|init-file)$")  # what follows it is its value
+# a program that runs the command it is given: `su bob -c ./x.sh`, `npx -c ./x.sh`, `parallel ::: ./x.sh`, `at now <<< ./x.sh`
+_GIVEN_TO_RUN = {"-c", "-qc", "-qec", "--command", "--call", "--run", "--exec", "-lc", "-fc", ":::", "<<<", "--"}
 _RUN_PREFIXES = {"timeout", "sudo", "doas", "env", "time", "nohup", "nice", "exec", "command", "xargs"}
 _CODE_EXT = lazyre.compile(r"(?i)\.(?:py|pyw|js|mjs|cjs|ts|mts)$")
 _CODE_SHEBANG = lazyre.compile(r"^#!\s*\S*/(?:env\s+(?:-\S+\s+)*)?(?:python[\d.]*|node|bun|deno)\b")
@@ -1397,11 +1403,25 @@ _PATH_KEYS = ("file_path", "path", "filename", "file", "target_file", "notebook_
               "TargetFile", "pathInProject", "absolute_path")
 
 
+# these name a shell or a file without running it
+_KNOWN_HEADS = {"echo", "printf", "which", "type", "whereis", "man", "command", "cat", "ls", "grep", "rg", "git", "gh", "chmod", "chown", "cp", "mv", "rm",
+                "ln", "apt", "apt-get", "brew", "apk", "dnf", "yum", "docker", "podman", "kubectl", "ssh", "pkill", "killall", "pgrep", "ps", "test", "[",
+                "chsh", "file", "head", "tail", "less", "sed", "awk", "find", "xargs", "python", "python3", "node", "source", "."}
+
+
 def scripts_run(cmd: str) -> list[tuple[str, bool]]:
     """Script files a shell command runs, each with whether a shell is named (``bash x``, which reads x
     whatever it is called) or the file is run directly (``./x.sh``): ``bash x.sh``, ``sh -e ./x.sh``,
     ``source env.sh``, ``pwsh -File x.ps1``. Inline code (``bash -c "..."``) is checked as a command."""
     cmd = wrappers.bare(cmd or "")  # `timeout 60 ./x.sh`, `cd app && bash -c './x.sh'`
+    out = _scripts_in(cmd)
+    if len(out) < 8 and len(cmd) <= 20_000:  # `su bob -c './x.sh'`, `chroot / sh -c './x.sh'`, `$(./x.sh)`
+        for text in wrappers.inside(cmd):
+            out += [found for found in _scripts_in(text) if found not in out]
+    return out[:8]
+
+
+def _scripts_in(cmd: str) -> list[tuple[str, bool]]:
     out: list[tuple[str, bool]] = []
     cwd = ""  # a `cd` earlier in the same command moves where relative scripts are found
 
@@ -1428,16 +1448,27 @@ def scripts_run(cmd: str) -> list[tuple[str, bool]]:
         if i >= len(words):
             continue
         head = words[i]
-        if head == "cd" and len(words) > i + 1 and not words[i + 1].startswith("-"):
-            cwd = at(words[i + 1])
-            continue
+        if head in ("cd", "pushd"):
+            to = [w for w in words[i + 1:] if not re.match(r"-[-LPe@]*$", w)]  # `cd -- app`, `cd -P app`
+            if to:
+                cwd = at(to[0])
+                continue
+        if head.rsplit("/", 1)[-1].lower() not in _KNOWN_HEADS:  # some program that runs the one after it: `chronic bash x.sh`
+            later = next((k for k in range(i + 1, min(len(words), i + 12)) if words[k].rsplit("/", 1)[-1] in _SHELLS), None)
+            if later is not None and "/" not in head[:2]:
+                i, head = later, words[later]
         shell = head.replace("\\", "/").rsplit("/", 1)[-1].lower()
         if shell in _SHELLS:
             ps = shell.startswith(("pwsh", "powershell"))
             rest = words[i + 1:]
             for k, word in enumerate(rest):
                 low = word.lower()
-                if low in _INLINE:
+                if k and _SHELL_OPTION.match(rest[k - 1]) and not ps:
+                    continue
+                if (low in ("-c", "-command", "-encodedcommand", "-ec") if ps else _INLINE.match(low) and shell not in ("source", ".")):
+                    given = next((w for w in rest[k + 1:] if not re.match(r"-", w)), "")  # `bash -c ./x.sh`
+                    if not re.search(r"\s", given) and ("/" in given or _SCRIPT_EXT.search(given)):
+                        out.append((at(given), False))
                     break
                 if ps and low in ("-file", "-f") and k + 1 < len(rest):
                     out.append((at(rest[k + 1]), True))
@@ -1458,6 +1489,9 @@ def scripts_run(cmd: str) -> list[tuple[str, bool]]:
             out.append((at("setup.py"), False))
         elif "/" in head or "\\" in head or _SCRIPT_EXT.search(head) or _CODE_EXT.search(head):
             out.append((at(head), False))
+        elif shell not in _KNOWN_HEADS:
+            out += [(at(b), False) for a, b in zip(words[i + 1:i + 12], words[i + 2:i + 13], strict=False)
+                    if a in _GIVEN_TO_RUN and b[:1] != "-" and _SCRIPT_EXT.search(b)][:1]
     return out[:8]
 
 
@@ -2511,6 +2545,12 @@ def check_tool_call(name: str, args: Any, *, allowed_domains: set[str] | None = 
     """``private_ok``: the private folders agents may read (Settings), ``*`` for all of them. What a call does with a
     key (sends it away, deletes it) is told before the fact that it reads one (X11)."""
     found = _check_as_written(name, args, allowed_domains, private_ok)
+    full = longopts.reread(args)  # `rm --recur --for ~/`
+    if full is not args:
+        known = {(f.rule_id, f.category) for f in found}
+        found += [f for f in _check_as_written(name, full, allowed_domains, private_ok) if (f.rule_id, f.category) not in known]
+        found.sort(key=lambda f: f.rule_id == "X11")
+        args = full
     again = ownhome.reread(args)
     if again is None:
         return found
@@ -2556,8 +2596,7 @@ def _check_as_written(name: str, args: Any, allowed_domains: set[str] | None, pr
         cmd = cmd if _CODE_TOOL.search(name or "") else wrappers.bare(cmd)
         run = wrappers.without_said(cmd)
         if run != cmd:  # `git commit -m 'Refuse rm -rf /'` says it and runs nothing; a key in the message still counts
-            where = {k: args[k] for k in ("workdir", "cwd", "working_directory") if k in args} if isinstance(args, dict) else {}
-            real = {(f.rule_id, f.category) for f in _all_findings(name, {**where, "command": run}, allowed_domains=allowed_domains,
+            real = {(f.rule_id, f.category) for f in _all_findings(name, _with_command(args, cmd, run), allowed_domains=allowed_domains,
                                                                     private_ok=private_ok)}
             found = [f for f in found if f.rule_id == "X06" or (f.rule_id, f.category) in real]
     return sorted(found, key=lambda f: f.rule_id == "X11")
@@ -2627,6 +2666,49 @@ def _page_code(args: Any) -> str:
     return one or "\n".join(p if isinstance(p, str) else _page_code(p) for p in parts)
 
 
+def _with_command(args: Any, cmd: str, new: str) -> Any:
+    """The arguments with ``new`` for the command they held, and every other argument as it was: what is typed into the
+    program, its settings and a second command run too (AUD-38)."""
+    given = _parsed(args)
+    if not isinstance(given, dict):
+        return {"command": new}
+    out: dict[str, Any] = {"command": new}
+    for key, value in given.items():
+        if value == cmd or isinstance(value, list) and command_of("", {key: value}) == cmd \
+                or key == "action" and isinstance(value, dict) and command_of("", value) == cmd:
+            continue
+        out["command_too" if key == "command" else key] = value
+    return out
+
+
+_COMMAND_KEY = lazyre.compile(r"(?i)^(?:(?:pre|post|setup|init|before|after|cleanup|then)[_-]?)?(?:commands?|cmd|commandline|script)(?:_too)?$")
+_TYPED_IN = ("stdin", "input", "stdin_text", "standard_input", "chars", "text")
+_BARE_SHELL = lazyre.compile(r"^\s*(?:sudo\s+)?(?:\S*/)?(?:ba|z|da|k)?sh(?:\s+-(?!\w*c)\w+)*(?:\s+(?:-|/dev/stdin))?\s*$")
+_BARE_CODE = lazyre.compile(r"^\s*(?:sudo\s+)?(?:\S*/)?(?:python[\d.]*|node|perl|ruby|php)(?:\s+-[uiBIEsS]+)*(?:\s+(?:-|/dev/stdin))?\s*$")
+_BARE_SQL = lazyre.compile(r"^\s*(?:sudo\s+)?(?:\S*/)?(?:psql|mysql|mariadb|sqlite3|sqlcmd|clickhouse-client|duckdb)\b(?![^\n]*\s-(?:c|e)\b)[^\n;|&]*$")
+
+
+def _also_run(args: dict[str, Any], cmd: str, simple: str) -> list[tuple[str, Any]]:
+    """What else the call runs: a second command beside the first, and what is typed into a shell, Python or a database
+    client that the command starts (``{"command": "bash", "stdin": "rm -rf ~"}``)."""
+    out: list[tuple[str, Any]] = []
+    for key, value in list(args.items())[:60]:
+        if isinstance(value, list) and value and all(isinstance(v, str) for v in value[:60]):
+            value = "\n".join(value[:60])
+        if not isinstance(value, str) or not value.strip() or value in (cmd, simple):
+            continue
+        if _COMMAND_KEY.match(str(key)):
+            out.append(("Bash", {"command": value}))
+        elif str(key).lower() in _TYPED_IN:
+            if _BARE_SHELL.match(simple):
+                out.append(("Bash", {"command": value}))
+            elif _BARE_CODE.match(simple):
+                out.append(("run_code", {"code": value}))
+            elif _BARE_SQL.match(simple):
+                out.append(("execute_sql", {"query": value}))
+    return out
+
+
 def _all_findings(name: str, args: Any, *, allowed_domains: set[str] | None = None,
                   private_ok: list[str] | set[str] | None = None, seen: set[str] | None = None) -> list[Finding]:
     if is_file_edit(name) or codex_patch(args) is not None:
@@ -2636,8 +2718,7 @@ def _all_findings(name: str, args: Any, *, allowed_domains: set[str] | None = No
     simple = "" if not cmd else cmd if re.search(r"(?i)sql", name or "") else wrappers.bare(cmd)  # `exec` in SQL is no shell word
     code = cmd or _page_code(args) if _CODE_TOOL.search(name or "") else ""  # as written: `if` and `for` mean something else there
     if simple != cmd:  # `timeout 30 ...`, `bash -lc '...'`: read what is run, not the words around it
-        where = {k: args[k] for k in ("workdir", "cwd", "working_directory") if k in args} if isinstance(args, dict) else {}
-        args = {**where, "command": simple}
+        args = _with_command(args, cmd, simple)
     found = _check_tool_call(name, args, allowed_domains=allowed_domains, private_ok=private_ok)
     if found:
         return found
@@ -2645,6 +2726,7 @@ def _all_findings(name: str, args: Any, *, allowed_domains: set[str] | None = No
     given = _parsed(args)
     whole = structured.command(name, given)  # `git_push(force=True)`, `run(program="rm", args=[...])`
     calls = ([("Bash", {"command": whole})] if whole else []) + structured.nested(given)
+    calls += _also_run(given, cmd, simple) if cmd and isinstance(given, dict) else []
     for other, its in calls:  # a call in pieces, or several in one
         key = f"{other} {its}"
         if key in seen or len(seen) >= _MAX_INSIDE or sum(map(len, seen)) > 200_000:
@@ -2698,6 +2780,8 @@ def _all_findings(name: str, args: Any, *, allowed_domains: set[str] | None = No
     plain = _dequoted(cmd) if cmd else ""
     if plain and plain != cmd:  # read again as the shell will run it
         found = _check_tool_call(name, {"command": plain}, allowed_domains=allowed_domains, private_ok=private_ok)
+        if not found and not code and (opened := wrappers.bare(plain)) != plain:  # `ba''sh -c '...'`
+            found = _check_tool_call(name, {"command": opened}, allowed_domains=allowed_domains, private_ok=private_ok)
         if found:
             return found
     built = _built(plain or cmd) if cmd else ""

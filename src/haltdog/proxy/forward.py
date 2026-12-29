@@ -37,6 +37,7 @@ from ..rules.fingerprints import json_strings
 from . import bedrock
 from .protocols import (
     RESPONSES_CALLS,
+    RequestInfo,
     ResponseAccumulator,
     ToolCall,
     at_google,
@@ -487,7 +488,8 @@ def _reply_tail(ctx: CallContext, acc: ResponseAccumulator, text: str) -> bytes 
 
 _LOOSE_JSON = json.JSONDecoder(strict=False)
 # asking which models or which version there is: a client does it before every start, and it spends and reveals nothing
-_LOOK_UP = re.compile(r"/(?:models(?:/[^/]+)?|api/(?:tags|version|ps)|v1)?/?$")
+# the whole path: "/v1/files/abc/" ends in a slash and is no question about models (AUD-42)
+_LOOK_UP = re.compile(r"(?:/inference|/api)?(?:/v\d\w{0,8})?(?:/openai)?(?:/models(?:/[^/]+){0,2})?/?|/api/(?:tags|version|ps)/?")
 
 
 def _read_loosely(text: bytes) -> Any:
@@ -667,6 +669,7 @@ class Forwarder:
         query = request.url.query
         protocol = effective_protocol(provider.protocol, path, body)
         ctx: CallContext | None = None
+        info: RequestInfo | None = None
         kind = "chat"
         try:
             info = parse_request(provider.protocol, "/" + path, query, body)
@@ -676,7 +679,7 @@ class Forwarder:
             sends = request.method == "POST" or bool(body)
             changes = request.method not in ("GET", "HEAD", "OPTIONS")
             # reading (a file, a batch's results) waits for a pause too; a client may still ask which models there are
-            reads = request.method in ("GET", "HEAD") and self.wd.anything_paused() and not _LOOK_UP.search("/" + path)
+            reads = request.method in ("GET", "HEAD") and self.wd.anything_paused() and not _LOOK_UP.fullmatch("/" + path.lstrip("/"))
             if not sends and (changes or reads):
                 other = self.wd.prepare(provider_name, protocol, info, request.headers,
                                         client=request.client.host if request.client else "")
@@ -725,14 +728,23 @@ class Forwarder:
         except Exception as exc:
             self.wd.failed_open(exc)
             log.exception("watchdog pre-check failed; forwarding anyway (fail-open)")
+            known: CallContext | None = ctx  # whose call it is, also when that is all there is to know (AUD-52)
             try:  # a pause still holds: failing open must not restart a stopped agent
-                stop = self.wd.pause_block(ctx)
-            except Exception:
+                if known is None:
+                    known = self.wd.known_by_name(provider_name, protocol, info, request.headers,
+                                                  client=request.client.host if request.client else "")
+                    known.raw_body = body
+                sends_or_changes = bool(body) or request.method not in ("GET", "HEAD", "OPTIONS")
+                stop = self.wd.pause_block(known) if sends_or_changes else self.wd.paused_now(known)
+            except Exception:  # noqa: BLE001
+                log.exception("the pauses could not be checked")
                 stop = None
+                if self.wd.anything_paused():
+                    return JSONResponse(block_payload(protocol, kind, f"{brand.NAME} has something paused and can't tell whether this "
+                                                      f"call belongs to it, so it was not sent.", "watchdog_unavailable"),
+                                        status_code=503, headers={"x-should-retry": "true"})
             if stop is not None:
-                if ctx is None:
-                    return block_response(protocol, kind, stop)
-                return await self._refuse(ctx, stop, body, query)
+                return await self._refuse(known, stop, body, query) if known is not None else block_response(protocol, kind, stop)
             # The personal-ID guard is fail-closed: it still runs (it needs no database) before anything is sent,
             # also when the gate failed before it knew the call (D3-P0-02).
             if ctx is not None:
@@ -755,6 +767,8 @@ class Forwarder:
                                     headers={"x-should-retry": "true"})
             # the answer is still read when it is known whose call this is: a dangerous tool call in it is stopped,
             # and the call is on the record
+            if ctx is None and info is not None and info.kind != "other" and known is not None:
+                ctx = known
 
         # H2: a provider failing this model again and again gets a short pause; calls are answered at once
         bkey: tuple[str, str] | None = None

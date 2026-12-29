@@ -200,7 +200,10 @@ async def test_the_same_question_to_other_agents_is_not_a_rename(tmp_path):
         await client.post(path, headers=_hdr("helper"), json={"model": "gpt-5.5", "messages": [{"role": "user", "content": "hi"}]})
         assert (await client.post(path, headers=_hdr("agent-c"), json=_as("chat", _INVOICES)[1])).status_code == 200
         await app.state.wd.pause_actor("agent-c", "qa", "paused")
-        # a specialist with a prompt of its own, given the same question, and a known agent without a prompt
+        # a specialist with a prompt of its own, given the same question
         other = _as("chat", "You are the tax specialist. Check the GST on what you are given.")[1]
         assert (await client.post(path, headers=_hdr("tax"), json=other)).status_code == 200
+        # a known agent without a prompt can't be told from the stopped one under another name (AUD-50): it waits
+        assert (await client.post(path, headers=_hdr("helper"), json=plain)).status_code == 403
+        await app.state.wd.resume_actor("agent-c", "qa")
         assert (await client.post(path, headers=_hdr("helper"), json=plain)).status_code == 200

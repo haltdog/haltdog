@@ -18,28 +18,48 @@ from . import lazyre
 _B = r"[^\S\n]"  # a blank on the same line
 _AT = (r"(?P<at>^|[;|&(\n{`]|(?<![\w./-])(?:then|do|else|if|elif|while|until|sudo|doas|env(?:" + _B + r"+[A-Za-z_]\w*=[^\s'\"`$();|&<>]*){0,20}|!)(?=" + _B
        + r"))(?P<gap>" + _B + r"*)")
-_NUM = r"(?:\d+(?:\.\d+)?[smhd]?|\"?\$\{?\w+\}?\"?)"
+_V = r"(?:'[^'\n]{0,200}'|\"[^\"\n]{0,200}\"|[^\s'\";|&]+)"  # what an option is given
+# a time or a count as GNU tools read it: 5, .5, +5, 1e3, 0x10, inf, "5s", ${T:-5}, $((5*60))
+_NUM = (r"(?:\$\(\([^()\n]{1,60}\)\)|[\"']?(?:\+?(?:0x[\da-fA-F]+|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|inf(?:inity)?)[smhd]?"
+        r"|\$\{?\w+(?::?[-=][^{}\s]{0,40})?\}?)[\"']?)(?=\s)")
 _WORDS = (
-    r"g?timeout(?:" + _B + r"+(?:-[ks]" + _B + r"*[\w.]+|--(?:kill-after|signal)(?:=|" + _B + r"+)[\w.]+|"
-    r"--?(?:foreground|preserve-status|verbose|[fpv]))){0,8}" + _B + r"+" + _NUM,
-    r"g?nice(?:" + _B + r"+(?:-n" + _B + r"*-?\d+|--adjustment(?:=|" + _B + r"+)-?\d+|--?\d+)){0,8}",
-    r"ionice(?:" + _B + r"+(?:-[cn]" + _B + r"*\d|-t|--(?:class|classdata)[=\s]\w+)){0,8}",
-    r"g?stdbuf(?:" + _B + r"+(?:-[ioe]" + _B + r"*\w+|--(?:input|output|error)=\w+)){1,8}",
-    r"(?:nohup|unbuffer|builtin|eval(?=\s+[\w./~]))",
+    # GNU tools take a long option by its beginning: --kill 5 is --kill-after 5
+    r"g?timeout(?:" + _B + r"+(?:-[fpv]*[ks]" + _B + r"*" + _V + r"|--(?:k[a-z-]*|s[a-z]*)(?:=|" + _B + r"+)" + _V + r"|"
+    r"-[fpv]+|--(?:f|p|v)[a-z-]*)){0,8}(?:" + _B + r"+--)?" + _B + r"+" + _NUM,
+    r"g?nice(?:" + _B + r"+(?:-n" + _B + r"*[\"']?[-+]?\d+[\"']?|--a[a-z]*(?:=|" + _B + r"+)[\"']?[-+]?\d+[\"']?|--?\+?\d+)){0,8}",
+    r"ionice(?:" + _B + r"+(?:-t?[cn]" + _B + r"*[\"']?\w+[\"']?|-t|--ignore|--class(?:data)?(?:=|" + _B + r"+)[\"']?\w+[\"']?)){0,8}",
+    r"g?stdbuf(?:" + _B + r"+(?:-[ioe]" + _B + r"*[\"']?\w+[\"']?|--(?:i|o|e)[a-z]*(?:=|" + _B + r"+)[\"']?\w+[\"']?)){1,8}",
+    r"(?:nohup|unbuffer(?:" + _B + r"+-p)?|builtin|coproc|noglob|nocorrect|chronic|torsocks|torify|linux(?:32|64)|rlwrap|"
+    r"eval(?:" + _B + r"+--)?(?=\s+[\w./~][^\s\\'\"]*(?:\s|$)))",
     r"setsid(?:" + _B + r"+(?:-[cfw]+|--(?:ctty|fork|wait))){0,8}",
-    r"caffeinate(?:" + _B + r"+(?:-[dimsu]+|-[tw]" + _B + r"+\d+)){0,8}",
-    r"(?:command|exec)(?:" + _B + r"+(?:-p|-l|-c|-a" + _B + r"+\w+)){0,8}",  # not `command -v node`, which only looks
+    r"caffeinate(?:" + _B + r"+(?:-[dimsu]*[tw]" + _B + r"*\d+|-[dimsu]+)){0,8}",
+    r"(?:command|exec)(?:" + _B + r"+(?:-[cl]*a" + _B + r"*" + _V + r"|-[clp]+)){0,8}",  # not `command -v node`, which only looks
     r"time(?:" + _B + r"+(?:-[plavh]+|-[fo]" + _B + r"+(?:'[^'\n]{0,200}'|\"[^\"\n]{0,200}\"|[^\s'\"]+))){0,8}",
-    r"xvfb-run(?:" + _B + r"+(?:-a|--auto-servernum|-s" + _B + r"+(?:'[^'\n]{0,200}'|\"[^\"\n]{0,200}\"))){0,8}",
+    r"xvfb-run(?:" + _B + r"+(?:-[nsef]" + _B + r"*" + _V + r"|-[al]|--[a-z-]+(?:=" + _V + r")?)){0,8}",
     r"arch" + _B + r"+-(?:arm64e?|x86_64)",
-    r"taskset(?:" + _B + r"+-c)?" + _B + r"+[\da-fx,-]+",
-    r"flock(?:" + _B + r"+(?:-[nxseou]+|-w" + _B + r"+\d+)){0,8}" + _B + r"+[^\s'\"-][^\s'\"]{0,200}",
-    r"(?:strace|ltrace)(?:" + _B + r"+(?:-[a-zA-Z]+(?:=\S+)?|-[eopsu]" + _B + r"+[^\s;|&]+)){0,8}",
+    r"(?:setarch|linux32)(?:" + _B + r"+(?:x86_64|i[36]86|aarch64|-[a-zA-Z0-9]+|--[a-z0-9-]+)){1,8}",
+    r"taskset(?:" + _B + r"+(?:-a?c|--cpu-list|--all-tasks|-a))*" + _B + r"+[\da-fx,-]+",
+    r"flock(?:" + _B + r"+(?:-[wE]" + _B + r"*[\d.]+|--(?:t|w|c)[a-z-]*(?:=|" + _B + r"+)[\d.]+|-[nxseouF]+|--(?:n|s|e|u|o|v)[a-z-]*)){0,8}" + _B
+    + r"+(?!-)" + _V + r"(?!" + _B + r"+-c)",
+    r"numactl(?:" + _B + r"+(?:-[NmCilpP]" + _B + r"+[\w,-]+|--[a-z]+(?:=[\w,-]+)?)){0,8}",
+    r"(?:proxychains4?|firejail)(?:" + _B + r"+(?:-q|-f" + _B + r"+" + _V + r"|--[a-z][\w.-]*(?:=" + _V + r")?)){0,8}",
+    r"faketime(?:" + _B + r"+-[fm])*" + _B + r"+" + _V,
+    r"valgrind(?:" + _B + r"+-[\w=.-]+){0,8}",
+    r"perf" + _B + r"+(?:stat|record|trace)(?:" + _B + r"+(?:-[eopF]" + _B + r"+" + _V + r"|-[\w=.-]+)){0,8}",
+    r"nsenter(?:" + _B + r"+(?:-[tSG]" + _B + r"+\d+|-[a-zA-Z]+|--[a-z]+(?:=\S+)?)){0,8}",
+    r"setpriv(?:" + _B + r"+--[a-z-]+(?:=\S+)?){0,8}",
+    r"chpst(?:" + _B + r"+-[ue/bnmdopfcr]" + _B + r"+" + _V + r"){0,8}",
+    r"script" + _B + r"+-q" + _B + r"+/dev/null",
+    r"(?:bundle|pnpm|yarn|volta|asdf|rbenv|pyenv|nodenv)" + _B + r"+(?:exec|run|dlx)",
+    r"(?:npx" + _B + r"+(?:-y" + _B + r"+)?)?(?:cross-env(?:-shell)?(?:" + _B + r"+[A-Za-z_]\w*=" + _V + r"){1,20}|dotenv(?:-cli)?(?="
+    + _B + r"+--" + _B + r"))",
+    r"(?:aws-vault|chamber|envchain)" + _B + r"+exec" + _B + r"+[\w./-]+(?=" + _B + r"+--" + _B + r")",
+    r"(?:strace|ltrace)(?:" + _B + r"+(?:-[a-zA-Z]*[eopsuPSO]" + _B + r"+[^\s;|&]+|-[a-zA-Z]+(?:=\S+)?|--[a-z-]+(?:=\S+)?)){0,8}",
     r"chrt(?:" + _B + r"+(?:-[a-z]|--[a-z]+)){0,4}" + _B + r"+\d+",
     r"(?:systemd-run|systemd-inhibit|unshare|prlimit|dbus-run-session|pkexec)(?:" + _B + r"+(?:-[pEu]" + _B
     + r"+[^\s;|&]+|--(?:what|who|why|mode|unit|uid|gid)" + _B + r"+(?:'[^'\n]*+'|\"[^\"\n]*+\"|[^\s;|&'\"]+)|"
     r"(?!--on-|--timer)--?[a-zA-Z][\w-]*(?:=[^\s;|&]+)?)){0,12}+(?!" + _B + r"+--?[a-z])",  # one that runs later stays
-    r"runuser(?:" + _B + r"+-u" + _B + r"+[\w.-]+)",
+    r"runuser(?:" + _B + r"+(?:-u" + _B + r"*|--user(?:=|" + _B + r"+))[\w.-]+)",
     r"(?:busybox|toybox)",
     r"uv" + _B + r"+run(?:" + _B + r"+(?:--(?:with|python|env-file|project|directory|extra|group)(?:=|" + _B + r"+)[^\s;|&]+|-p" + _B
     + r"+\S+|--(?:frozen|locked|no-sync|no-project|isolated|quiet|all-extras|no-dev)|-q)){0,8}",
@@ -52,32 +72,45 @@ _WORDS = (
     r"dotenv(?:" + _B + r"+-[ef]" + _B + r"+[^\s;|&]+){0,6}(?=" + _B + r"+--" + _B + r")",
     r"screen(?:" + _B + r"+-(?=[a-zA-Z]*d)[a-zA-Z]+)(?:" + _B + r"+-S)?" + _B + r"+[\w.-]+",
     r"wsl(?:\.exe)?(?:" + _B + r"+(?:-[du]" + _B + r"+[\w.-]+|--cd" + _B + r"+[^\s;|&]+|-e|--exec)){0,6}",
-    r"watch(?:" + _B + r"+(?:-n" + _B + r"*[\d.]+|-[dtbegcx]+)){0,8}",
+    r"watch(?:" + _B + r"+(?:-n" + _B + r"*[\d.]+|--interval(?:=|" + _B + r"+)[\d.]+|-[dtbegcx]+|--[a-z]+)){0,8}(?!" + _B + r"+['\"])",
 )
 _WRAPPER = lazyre.compile(_AT + r"(?:/[\w./-]{0,60}/|\\)?(?:" + "|".join(f"(?:{w})" for w in _WORDS) + r")(?:" + _B + r"+--)?" + _B
                       + r"+(?=[^\s;|&)<>-])")
 # whose rights it runs with and how it asks, not what it does; `sudo -i` and `-s` open a shell and stay
-_SUDO = lazyre.compile(r"(?<![\w./-])(?:sudo|doas)(?:" + _B + r"+(?:-[EnHSkPA]*[ughpCU]" + _B + r"+[^\s;|&]+|-[EnHSkPA]+|"
-                   r"--(?:user|group|host|prompt)(?:=|" + _B + r"+)[^\s;|&]+|--(?:non-interactive|set-home|stdin|"
+_SUDO = lazyre.compile(r"(?<![\w./-])(?:sudo|doas)(?:" + _B + r"+(?:-[EnHSkPAbi]*[ughpCUDTRrt]" + _B + r"*" + _V + r"|-[EnHSkPAb]+|"
+                   r"--(?:user|group|host|prompt|chdir|chroot|close-from|command-timeout|role|type|other-user)(?:=|" + _B + r"+)" + _V
+                   + r"|--(?:non-interactive|set-home|stdin|background|askpass|reset-timestamp|preserve-groups|"
                    r"preserve-env(?:=\S+)?)|--)){1,8}+" + _B + r"+(?=[^\s;|&)<>-])")
 _SUDO_S = lazyre.compile(r"(?<![\w./-])(?:sudo|doas)" + _B + r"+(?:-s|--shell)" + _B + r"+(?=[^\s;|&)<>-])")  # `sudo -s cmd` runs it
 # `env -i`, `env -u NAME`: not the names that take an agent away from Haltdog, which a rule looks for
-_ENV_LESS = lazyre.compile(_AT + r"(?:/usr/bin/)?env(?:" + _B + r"+(?:-i|-|--ignore-environment|(?:-u" + _B + r"*|--unset=)"
+_ENV_LESS = lazyre.compile(_AT + r"(?:/usr/bin/)?env(?:" + _B + r"+(?:-i|-|--ignore-environment|-v|--debug|--(?:ignore|default|block)-signal(?:=\w+)?|"
+                       r"(?:-u" + _B + r"*|--unset(?:=|" + _B + r"+))"
                        r"(?!\w*(?i:_URL|PROXY|HALTDOG|_BASE|_HOST))\w+)(?=" + _B + r")){0,20}+" + _B + r"+(?=[\w./~\\\"'$])")
 _ENV = lazyre.compile(_AT + r"(?:/usr/bin/)?env" + _B + r"+(?=[A-Za-z_]\w*=)")  # `env A=1 cmd` is `A=1 cmd`
 _ENV_IN = lazyre.compile(_AT + r"(?:/usr/bin/)?env" + _B + r"+(?:-C" + _B + r"*|--chdir(?:=|" + _B + r"+))(?P<dir>[^\s;|&]+)" + _B
                      + r"+(?=[^\s;|&)<>-])")
-_MAYBE = lazyre.compile(r"\b(?:g?timeout|g?nice|ionice|g?stdbuf|nohup|unbuffer|builtin|setsid|caffeinate|command|exec|time|"
+_MAYBE = lazyre.compile(r"\b(?:coproc|noglob|nocorrect|chronic|torsocks|torify|linux32|linux64|rlwrap|setarch|numactl|proxychains4?|firejail|"
+                    r"faketime|valgrind|perf|nsenter|setpriv|chpst|script|bundle|pnpm|yarn|volta|asdf|rbenv|pyenv|nodenv|npx|cross-env|"
+                    r"g?timeout|g?nice|ionice|g?stdbuf|nohup|unbuffer|builtin|setsid|caffeinate|command|exec|time|"
                     r"xvfb-run|arch|taskset|flock|watch|sudo|doas|env|eval|[sl]trace|chrt|systemd-\w+|unshare|prlimit|"
                     r"dbus-run-session|pkexec|runuser|busybox|toybox|uv|run|exec|x|dotenv|screen|wsl)\b")
-_SHELL = lazyre.compile(r"(?P<at>^|[;|&(\n{`]|\b(?:then|do|else|if|elif|while|until|sudo)(?=\s))(?P<gap>[^\S\n]*)"
+_SHELLS = r"(?:ba|z|da|k|a|fi|rba|mk|pdk|ya|po|t?c|xon|elvi)?sh(?:\.exe)?|nu"
+# the options up to and with `-c`, and those that may still follow it: `-euo pipefail -c`, `+e -c --`, `--rcfile x -lc -e`
+_DASH_C = (r"(?:[^\S\n]+(?:[-+][a-zA-Z]*[oO][^\S\n]+\w+|--(?:rcfile|init-file)[=\s][^\s;|&]+|[-+][a-zA-Z]+|--[a-z-]+)){0,8}?"
+           r"[^\S\n]+-[a-bd-zA-Z]*c[a-zA-Z]*(?:[^\S\n]+(?:--|-[a-zA-Z]+)){0,4}")
+_WORD_NEXT = r"[^\S\n]+(?=\$?['\"]|[^\s'\"\\;|&()<>`]{0,200}[\\'\"])"  # one word that says more than itself
+_SHELL = lazyre.compile(r"(?P<at>^|[;|&(\n{`]|\b(?:then|do|else|if|elif|while|until|sudo|!)(?=\s)|(?<=\s)!(?=\s))(?P<gap>[^\S\n]*)"
                     r"(?:[A-Za-z_]\w*=[^\s'\"`$();|&<>]*[^\S\n]+){0,6}"
-                    r"(?:(?:(?:/[\w./-]{0,60}/)?(?:ba|z|da|k|a|fi)?sh(?:\.exe)?|\"?\$\{?SHELL\}?\"?)"
-                    r"(?:[^\S\n]+(?:-[a-zA-Z]*o[^\S\n]+\w+|-[a-zA-Z]+|--[a-z]+)){0,6}?"
-                    r"[^\S\n]+-[a-bd-zA-Z]*c[a-zA-Z]*|eval)[^\S\n]+(?=['\"])")
+                    r"(?:(?:(?:\\|(?P<nq>['\"]))?(?:/[\w./-]{0,60}/)?(?:" + _SHELLS + r")(?(nq)(?P=nq))|\"?\$\{?(?:SHELL|BASH)(?::?-[^{}\s]{0,60})?\}?\"?)"
+                    + _DASH_C + r"|eval(?:[^\S\n]+--)?)" + _WORD_NEXT)
+# a shell started by a program that runs the command it is given (`chroot / sh -c '...'`), whatever that program is
+_SHELL_LATER = lazyre.compile(r"(?<=[^\S\n])(?:\\|(?P<nq>['\"]))?(?:/[\w./-]{0,60}/)?(?:" + _SHELLS + r")(?(nq)(?P=nq))" + _DASH_C + _WORD_NEXT)
+_ELSEWHERE = lazyre.compile(r"(?i)\b(?:docker|podman|nerdctl|kubectl|oc|lxc|ssh(?!-agent)|sshpass|multipass|vagrant|heroku|flyctl|fly|orb|limactl|colima|"
+                        r"echo|printf|grep|rg|man|git|gh)\b")  # in a container, on another computer, or only said
 # one word with quotes in it, which may be several quoted parts in a row: 'print('"'"'x'"'"')'
-_QUOTED = lazyre.compile(r"(?:'[^']*+'|\"(?:[^\"\\]|\\[\s\S])*+\"|\\[\s\S]|[^\s'\"\\;|&()<>`])++")
-_PART = lazyre.compile(r"'([^']*+)'|\"((?:[^\"\\]|\\[\s\S])*+)\"|\\([\s\S])|([^'\"\\]++)")
+_ANY_SHELL = lazyre.compile(r"sh|eval|SHELL|BASH|\bnu\s")
+_QUOTED = lazyre.compile(r"(?:\$'(?:[^'\\]|\\[\s\S])*+'|\$(?=\")|'[^']*+'|\"(?:[^\"\\]|\\[\s\S])*+\"|\\[\s\S]|[^\s'\"\\;|&()<>`])++")
+_PART = lazyre.compile(r"\$'((?:[^'\\]|\\[\s\S])*+)'|\$(?=\")|'([^']*+)'|\"((?:[^\"\\]|\\[\s\S])*+)\"|\\([\s\S])|([^'\"\\]++)")
 _JOINED = lazyre.compile(r"[^\S\n]*\\\r?\n[^\S\n]*")  # a line that ends in a backslash goes on in the next
 # one step through a command: what is quoted, a comment, the text of a <<HERE document, or one sign
 _STEP = lazyre.compile(r"'[^']*+'|\"(?:[^\"\\]|\\[\s\S])*+\"|\\[\s\S]|(?<![^\s;|&()])#[^\n]*+|"
@@ -93,12 +126,27 @@ _NOTHING_MORE = lazyre.compile(r"(?:\s|\d?>&\d|\d?>+[^\S\n]*/dev/null)*;?\s*\Z")
 _MAX = 200_000
 
 
+_ESCAPE = lazyre.compile(r"\\(?:x([\da-fA-F]{1,2})|u([\da-fA-F]{1,4})|U([\da-fA-F]{1,8})|([0-7]{1,3})|([\s\S]))")
+_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "v": "\v"}
+
+
+def ansi(text: str) -> str:
+    """What stands in ``$'...'``: ``\\x72\\x6d`` is ``rm``."""
+    def one(m: re.Match[str]) -> str:
+        x, u, long, octal, sign = m.groups()
+        if sign is not None:
+            return _ESCAPES.get(sign, sign)
+        n = int(octal, 8) & 255 if octal else int(x or u or long, 16)
+        return chr(n) if n < 0x110000 else ""
+    return _ESCAPE.sub(one, text)
+
+
 def _text(word: str) -> str:
     """The word as the shell hands it on: quotes off."""
     out = []
     for m in _PART.finditer(word):
-        one, two, escaped, plain = m.groups()
-        out.append(one if one is not None else re.sub(r"\\([\"\\$`])", r"\1", two) if two is not None else escaped or plain or "")
+        dollar, one, two, escaped, plain = m.groups()
+        out.append(ansi(dollar) if dollar is not None else one if one is not None else re.sub(r"\\([\"\\$`])", r"\1", two) if two is not None else escaped or plain or "")
     return "".join(out)
 
 
@@ -163,7 +211,7 @@ def bare(cmd: str) -> str:
     for _ in range(4):
         cmd = _strip(cmd)
         out, done = [], 0
-        for m in _SHELL.finditer(cmd) if "sh" in cmd or "eval" in cmd or "SHELL" in cmd else ():
+        for m in _SHELL.finditer(cmd) if _ANY_SHELL.search(cmd) else ():
             q = _QUOTED.match(cmd, m.end()) if m.start() >= done and m["at"] != "sudo" else None
             text = _text(q.group(0)) if q else ""
             if q is None or not text.strip() or _LATER.search(text):
@@ -183,23 +231,25 @@ def bare(cmd: str) -> str:
 # a command given as text to something that runs it
 _RUNS_TEXT = lazyre.compile(
     r"(?<![\w./-])(?i:"
-    r"su(?:\s+(?:-|-l|--login|[a-z_][\w.-]*)){0,3}\s+(?:-c|--command)|runuser(?:\s+(?:-|-l|[a-z_][\w.-]*)){0,3}\s+-c|"
+    r"(?:su|runuser)(?:\s+(?:-s\s+\S+|--shell[=\s]\S+|-[lmp]*|--[a-z-]+|[a-z_][\w.-]*)){0,5}?\s+(?:-[lmp]*c|--command=?)|"
+    r"(?:sg\s+[\w-]+(?:\s+-c)?|flock(?:\s+-[\w.]+(?:\s+[\d.]+)?){0,5}\s+[^\s'\"-]\S*\s+-c|watch(?:\s+(?:-n\s*[\d.]+|-[a-z]+|--interval[=\s][\d.]+|--[a-z]+)){0,6}|"
+    r"entr(?:\s+-[a-rt-z]+){0,4}\s+-[a-z]*s)|"
     r"(?:xargs|-exec(?:dir)?|-ok(?:dir)?)\b[^;|&\n'\"]{0,120}?\s(?:/[\w./-]{0,60}/)?(?:ba|z|da)?sh\s+-[a-z]*c|"
-    r"script(?:\s+-[aefqF]+)*(?:\s+/dev/null)?\s+(?:-c|(?:ba|z)?sh\s+-[a-z]*c)|"
-    r"(?:cmd(?:\.exe)?\s+/[ck]\s+)(?:ba|z)?sh\s+-[a-z]*c|env\s+(?:-i\s+)?(?:-S|--split-string)[\s=]*|"
+    r"script(?:\s+-[aefqF]+)*(?:\s+/dev/null)?\s+(?:-[aefqF]*c|--command[=\s]|(?:ba|z)?sh\s+-[a-z]*c)|"
+    r"(?:cmd(?:\.exe)?\s+/[ck]\s+)(?:ba|z)?sh\s+-[a-z]*c|env\s+(?:-i\s+)?(?:-[iv]*S|--split-string)[\s=]*|"
     r"(?:powershell|pwsh)(?:\.exe)?(?:\s+-(?!c\b|co|e)[a-zA-Z]+(?:\s+(?!-)[\w.]+)?){0,8}\s+-c(?:ommand)?|cmd(?:\.exe)?\s+/[ckCK]|"
     r"(?:iex|[Ii]nvoke-[Ee]xpression)|[Ss]tart-[Pp]rocess\s+[^;|&\n]{0,80}?-ArgumentList\s+[\"']?-c(?:ommand)?[\"']?\s*,|"
     r"(?:npx|npm\s+(?:exec|x))\s+(?:--?[\w=-]+\s+){0,5}?(?:-c|--call)|nix(?:-shell|\s+develop)\b[^;|&\n'\"]{0,160}?\s(?:--run|--command|-c)|"
     r"nodemon\b[^;|&\n'\"]{0,160}?\s(?:--exec|-x)|(?:hyperfine|concurrently)(?:\s+--?[\w-]+(?:[ =][\w.]+)?){0,8}|"
     r"parallel\b[^;|&\n'\"]{0,120}?\s:::|tmux\s+(?:send(?:-keys)?|new(?:-session|-window)?|neww|splitw|split-window|respawn-pane)"
-    r"\b[^;|&\n'\"]{0,120}?|trap|(?:ba|z|da)?sh(?:\s+-[a-z]+)*\s*<<<)\s*(?=['\"])")
+    r"\b[^;|&\n'\"]{0,120}?|trap|(?:(?:ba|z|da)?sh(?:\s+-[a-z]+|\s+/dev/stdin)*|at\s+[\w:+ ]{1,30}?|batch)\s*<<<)\s*(?=\$?['\"]|\S{0,200}\\)")
 # a call in Python, Node, Perl, Ruby or AppleScript that hands a text to a shell
 _CALLS_SHELL = lazyre.compile(
     r"\b(?:os\.(?:system|popen)|(?:subprocess\.|sp\.)?(?:run|call|check_call|check_output|Popen|getoutput|getstatusoutput)|"
     r"exec(?:File)?(?:Sync)?|spawn(?:Sync)?|system|popen|shell_exec|passthru|do\s+shell\s+script)\s*\(?\s*[frb]?"
     r"(?P<list>\[?)\s*(?P<text>'(?:[^'\\\n]|\\.)*+'|\"(?:[^\"\\\n]|\\.)*+\"|`[^`]*+`)(?P<more>(?:\s*,\s*\[?\s*(?:'[^'\n]*+'|\"[^\"\n]*+\")){0,40})")
 _LITERAL = lazyre.compile(r"'([^'\n]*+)'|\"([^\"\n]*+)\"")
-_SCRIPTED = lazyre.compile(r"\b(?:python[\d.]*|pypy3?|node|nodejs|bun|deno|perl|ruby|php|osascript|lua|[gm]?awk)\b")
+_SCRIPTED = lazyre.compile(r"\b(?:python[\d.]*|pypy3?|ipython3?|py|node|nodejs|tsx|ts-node|bun|deno|perl|ruby|php|osascript|lua|[gm]?awk)\b")
 _ECHO_TO_SHELL = lazyre.compile(r"\b(?:echo(?:\s+-[ne]+)?|printf(?:\s+['\"]?%[sb](?:\\n)?['\"]?)?)\s+(?=['\"])")
 _TO_SHELL = lazyre.compile(r"\s*(?:\|\s*(?:sudo\s+)?(?:/[\w./-]{0,60}/)?(?:ba|z|da)?sh\b(?!\s+-c)|>>?\s*[\"']?(?P<file>[^\s;|&\"'<>]+))")
 
@@ -251,7 +301,7 @@ def called(code: str) -> list[str]:
     return [t for t in dict.fromkeys(out) if " " in t]
 
 
-_CODE_GIVEN = lazyre.compile(r"\s(?:-[a-zA-Z]*[ce]|--eval|-p)[^\S\n]+((?:'[^']*+'|\"(?:[^\"\\]|\\[\s\S])*+\"|\\')++)")
+_CODE_GIVEN = lazyre.compile(r"\s(?:-[a-zA-Z]*[ce]|--eval|--print|-p)(?:=|[^\S\n]+)((?:\$'(?:[^'\\]|\\[\s\S])*+'|\$(?=\")|'[^']*+'|\"(?:[^\"\\]|\\[\s\S])*+\"|\\')++)")
 
 
 _INTO_CODE = lazyre.compile(r">\s*['\"]?([^\s'\"<>|;&]{1,100}\.(?:py|js|mjs|cjs|ts))\b")
@@ -278,7 +328,7 @@ def inside(cmd: str) -> list[str]:
     if len(cmd) > _MAX:
         return []
     found = []
-    if "sh" in cmd or "eval" in cmd or "SHELL" in cmd:
+    if _ANY_SHELL.search(cmd):
         found += [q for q in (_QUOTED.match(cmd, m.end()) for m in _SHELL.finditer(cmd)) if q]
     texts = [_text(q.group(0)) for q in found[:10]]
     quoted = [m.span() for m in _STEP.finditer(cmd) if m.group(0)[0] in "'\"#" or m["end"]] if len(cmd) < 50_000 else []
@@ -291,6 +341,12 @@ def inside(cmd: str) -> list[str]:
         q = _QUOTED.match(cmd, m.end())
         if q and outside(m.start()):
             texts.append(_text(q.group(0)))
+    for m in islice(_SHELL_LATER.finditer(cmd), 50):
+        since = max(cmd.rfind(c, 0, m.start()) for c in ";|&\n") + 1
+        if outside(m.start()) and not _ELSEWHERE.search(cmd, since, m.start()):
+            q = _QUOTED.match(cmd, m.end())
+            if q:
+                texts.append(_text(q.group(0)))
     for m in islice(_ECHO_TO_SHELL.finditer(cmd), 50):
         q = _QUOTED.match(cmd, m.end())
         to = _TO_SHELL.match(cmd, q.end()) if q else None
