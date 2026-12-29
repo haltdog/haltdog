@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from . import __version__, brand, connections, discover, join, running, selfcheck, wire
+from . import __version__, brand, connections, discover, hook, join, running, selfcheck, wire
 from .net import direct
 
 log = logging.getLogger("haltdog")
@@ -56,6 +56,13 @@ def joined(data_dir: Path) -> dict[str, str]:
     except (OSError, ValueError):
         return {}
     return {k: str(data.get(k) or "") for k in ("hub", "machine", "key")} if isinstance(data, dict) and data.get("hub") else {}
+
+
+def core_name(tool: str) -> str:
+    """The name of the tool that ``haltdog hook`` calls "claude", "codebuddy" and so on."""
+    from .core import Watchdog  # noqa: PLC0415 - core imports this file
+
+    return Watchdog.HOOK_TOOLS.get(tool, tool)
 
 
 def _post(url: str, body: dict[str, Any], timeout: float = 5.0) -> dict[str, Any]:
@@ -125,7 +132,9 @@ class Helper:
         now = running.running()
         try:
             _post(me["hub"] + REPORT, {
-                "key": me["key"], "agents": now["agents"], "tools": now["tools"],
+                "key": me["key"], "agents": now["agents"], "tools": now["tools"], "since": now.get("since") or {},
+                "direct": now.get("direct") or {},
+                "checked": {core_name(t): s["ms"] for t, s in hook.seen(self.data_dir).items()},
                 "connected": sorted(selfcheck._manifest(self.data_dir)),  # noqa: SLF001
                 "new": sorted(done), "version": __version__})
         except urllib.error.HTTPError as e:
@@ -249,6 +258,7 @@ class Helpers:
         before = (r["ip"], r["agents"], r["tools"], r["connected"])
         r.update(ip=ip, agents=said["agents"], version=clean_name(said["version"])[:20],
                  tools=[{"name": clean_name(t["name"])[:40], "count": t["count"]} for t in said["tools"]],
+                 **{k: {clean_name(t)[:40]: n for t, n in list((said.get(k) or {}).items())[:60]} for k in ("since", "direct", "checked")},
                  connected=[clean_name(t)[:40] for t in said["connected"]], at_ms=int(time.time() * 1000))
         at = self.machines(r)
         if not at:
@@ -287,4 +297,4 @@ class Helpers:
     @staticmethod
     def public(r: dict[str, Any]) -> dict[str, Any]:
         return {"agents": r["agents"], "tools": r["tools"], "connected": r["connected"], "at_ms": r["at_ms"],
-                "fresh": time.time() * 1000 - r["at_ms"] < FRESH_MS}
+                **{k: r.get(k) or {} for k in ("since", "direct", "checked")}, "fresh": time.time() * 1000 - r["at_ms"] < FRESH_MS}

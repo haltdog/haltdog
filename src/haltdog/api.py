@@ -306,6 +306,9 @@ class ReportIn(BaseModel):
     key: str = Field(max_length=200)
     agents: int = Field(0, ge=0, le=9999)
     tools: list[ToolCountIn] = Field([], max_length=60)
+    since: dict[str, int] = Field({}, max_length=60)
+    direct: dict[str, int] = Field({}, max_length=60)
+    checked: dict[str, int] = Field({}, max_length=60)
     connected: list[str] = Field([], max_length=40)
     new: list[str] = Field([], max_length=40)
     version: str = Field("", max_length=40)
@@ -428,6 +431,8 @@ async def get_coverage(request: Request) -> dict[str, Any]:
                 "columns": {"through_proxy": [{"tool": n, "what": "model calls (seen today)", "detail": "", "fix": None}
                                               for n in seen], "commands_only": [], "not_protected": []}}
     out = await asyncio.to_thread(selfcheck.coverage, Path(wd.settings.data_dir), wd.selfcheck_home, seen)
+    await wd.finder.look_here()
+    selfcheck.note_direct(out, wd.finder.here().get("direct") or {})
     return {"this_computer": True, **out}
 
 
@@ -676,10 +681,12 @@ async def addons_view(request: Request) -> list[dict[str, Any]]:
 @router.get("/office")
 async def office_view(request: Request) -> dict[str, Any]:
     """The agent office: each agent's desk on its machine, and what it is doing now."""
-    out = await office(wd_of(request))
+    wd = wd_of(request)
+    await wd.finder.look_here()
+    found = wd.finder.view()
+    out = await office(wd, found)
     out["coverage"] = _coverage(request)
-    await wd_of(request).finder.look_here()
-    out["found"] = wd_of(request).finder.view()
+    out["found"] = found
     return out
 
 
@@ -1088,6 +1095,14 @@ def _clean_agent_config(raw: dict[str, Any]) -> dict[str, Any]:
 @router.post("/agents/{actor_id}/pause")
 async def pause_agent(actor_id: str, request: Request) -> dict[str, Any]:
     """Stop every task of one agent until it is resumed."""
+    wd = wd_of(request)
+    tool, _, place = actor_id.removeprefix("hook-").partition("@")
+    place = place or "local"
+    if actor_id.startswith("hook-") and tool in wd.HOOK_TOOLS and place in wd.machines and await wd.repo.get_actor(actor_id) is None:
+        # known by its commands only: no call of it has made a row yet
+        await wd.repo.upsert_actor(actor_id, wd.HOOK_TOOLS[tool], tool=tool)
+        await wd.repo.update_actor(actor_id, machine=place)
+        wd.actor_names[actor_id], wd.actor_machine[actor_id] = wd.HOOK_TOOLS[tool], place
     await _known_agent(request, actor_id)
     await wd_of(request).pause_actor(actor_id, "dashboard")
     return {"ok": True}

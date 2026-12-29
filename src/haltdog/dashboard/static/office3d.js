@@ -21,13 +21,16 @@
     looping: { pose: "walk", face: "dizzy" },
     stuck: { pose: "scratch", face: "open", mark: "ask" },
     check: { pose: "show", face: "open" },
+    unseen: { pose: "rest", face: "open", mark: "ask" },
+    outside: { pose: "rest", face: "flat" },
     idle: { pose: "sleep", face: "asleep", mark: "zzz" },
   };
   const SCREEN = { editing: "code", planning: "code", reading: "doc", testing: "test", running: "shell", waiting: "shell", tool: "shell", searching: "web",
     browsing: "web", messaging: "chat", delegating: "chat", thinking: "think", answered: "done", stopped: "stopped", failed: "warn" };
   const LOOKING = new Set(["reading", "searching", "browsing", "waiting"]);
-  const DOT = { waiting: "blue", paused: "red", looping: "orange", check: "orange", stuck: "orange", working: "green", idle: "grey" };
-  const SHORT = { waiting: "Needs you", paused: "Paused", looping: "Looping", check: "Check its work", stuck: "No progress", working: "Working", idle: "Idle" };
+  const DOT = { waiting: "blue", paused: "red", looping: "orange", check: "orange", stuck: "orange", working: "green", unseen: "orange", outside: "grey", idle: "grey" };
+  const SHORT = { waiting: "Needs you", paused: "Paused", looping: "Looping", check: "Check its work", stuck: "No progress", working: "Working", unseen: "Open, nothing seen", outside: "Not protected", idle: "Idle" };
+  const ROOM = { off: "Not connected", own: "Has its own Haltdog", silent: "No report", quiet: "No report", none: "No agents" };
   const MAX_DESKS = 48;
 
   const lookOf = (a) => {
@@ -40,7 +43,7 @@
   const since = (t) => { const s = (Date.now() - t) / 1000; return !t || s < 45 ? "" : s < 3600 ? round(s / 60) + " min" : s < 86400 ? round(s / 3600) + " h" : round(s / 86400) + " d"; };
   const tr = (s) => (window.HDI18n ? window.HDI18n.t(s) : s); // the screens and signs are drawn, not page text
   const briefOf = (a) => a.status === "working" ? (a.doing && a.doing.text) || "Working"
-    : a.status === "idle" ? ["Idle", since(a.last_ms)].filter(Boolean).join(" · ") : SHORT[a.status] || "";
+    : a.status === "outside" && a.connect ? "Not connected" : a.status === "idle" ? ["Idle", since(a.last_ms)].filter(Boolean).join(" · ") : SHORT[a.status] || "";
 
   // ------------------------------------------------------------------ colours
   const HUES = [0x9f8ae0, 0x7cc9a2, 0xf5cf5e, 0x6fa3f0, 0xf09a78, 0x5fc4bf, 0x93bfe8, 0xc79ddb, 0xa8cc74, 0xe893ac];
@@ -627,7 +630,8 @@
       data = d;
       const shown = d.desks.slice(0, MAX_DESKS);  // the most urgent first, as the server sorts them
       const rooms = d.machines.map((m) => ({ key: m.key, m, name: m.local ? tr("This computer") : m.name || m.ip || m.key, agents: shown.filter((a) => a.machine === m.key).sort((p, q) => (p.agent_id < q.agent_id ? -1 : 1)) }))
-        .filter((r) => r.agents.length || r.m.status === "blocked" || r.m.status === "new");
+        .filter((r) => r.agents.length || r.m.status === "blocked" || r.m.status === "new" || r.m.state !== undefined);
+      rooms.filter((r) => !r.agents.length && r.m.status === "known").slice(12).forEach((r) => rooms.splice(rooms.indexOf(r), 1));  // the list view has them all
       if (!rooms.length) rooms.push({ key: "local", m: { local: true, status: "known" }, name: tr("This computer"), agents: [], empty: 4 });
       const k2 = JSON.stringify(rooms.map((r) => [r.key, r.name, r.agents.map((a) => a.agent_id)])) + (W < 710) + round(max(.5, W / max(1, H)) * 3);
       if (!W) return;
@@ -640,7 +644,7 @@
         rooms.forEach((r) => { const bot = r.agents.map((a) => robots.get(a.agent_id)); bot.forEach((b, n) => b.set(r.agents[n])); });
         userView = false; fly(picked && robots.has(picked) ? close(robots.get(picked)) : home(), true);
       }
-      office.rooms.forEach((r) => { const m = d.machines.find((x) => x.key === r.key) || r.m; r.el.innerHTML = m.status === "new" ? "<em>New</em>" : m.status === "blocked" ? "<em class=red>Blocked</em>" : ""; r.el.setAttribute("aria-label", `${r.name}, options`); });
+      office.rooms.forEach((r) => { const m = d.machines.find((x) => x.key === r.key) || r.m; r.el.innerHTML = m.status === "new" ? "<em>New</em>" : m.status === "blocked" ? "<em class=red>Blocked</em>" : ROOM[m.state] ? `<em class=grey>${ROOM[m.state]}</em>` : ""; r.el.setAttribute("aria-label", `${r.name}, options`); });
       shown.forEach((a) => { const r = robots.get(a.agent_id); if (r) r.set(a); });
       if (picked && !robots.has(picked)) picked = null;
       const stopped = shown.filter((a) => a.status === "paused").sort((p, q) => q.last_ms - p.last_ms)[0], s = stopped && robots.get(stopped.agent_id);

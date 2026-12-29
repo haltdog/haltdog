@@ -400,6 +400,21 @@ def coverage(data_dir: Path, home: Path | None = None, seen: list[str] | None = 
                         f"only, {len(cols['not_protected'])} not protected")}
 
 
+def note_direct(cover: dict[str, Any], direct: dict[str, int]) -> None:
+    """Sessions running now that send their model calls past Haltdog, whatever the settings file says."""
+    for tool, n in direct.items():
+        if not any(c["tool"] == tool for c in cover["columns"]["through_proxy"]):
+            continue  # its row says so already
+        cover["columns"]["not_protected"].append({
+            "tool": tool, "what": "the model calls of sessions the Claude app opened",
+            "detail": f"Running now: {n}. The Claude app sends their model calls straight to Anthropic. Their commands are "
+                      f"checked. Budgets and loop stops don't cover them.",
+            "fix": "For full cover, start Claude Code in a terminal: type claude.", "action": None})
+    c = cover["columns"]
+    cover["summary"] = (f"{len(c['through_proxy'])} through {brand.NAME}, {len(c['commands_only'])} commands "
+                        f"only, {len(c['not_protected'])} not protected")
+
+
 def run(data_dir: Path, home: Path | None = None, fix: bool = True, providers: dict[str, Any] | None = None,
         connect_to: str | None = None) -> Report:
     """``connect_to``: this Haltdog's own address, to also connect agent tools installed since setup (discover.py)."""

@@ -4,6 +4,12 @@
 
 ### Added
 
+- The agent office no longer calls an agent idle when it can't see it. An agent whose commands the hook checks counts as working, and
+  one whose program is open while nothing of it comes through Haltdog says so, with what to do. Claude Code sessions that the Claude app opens
+  send their model calls straight to Anthropic: the office and the coverage map now say that, instead of "through Haltdog". Apps that can't be connected
+  are shown as not protected.
+- Every work computer has a room in the office, with its state: no agents, no report yet, nothing heard lately, or found and not connected.
+  Until now a computer lost its room as soon as you marked it as known.
 - **Amazon Bedrock is read in all its forms.** `converse` and `converse-stream`, with any model (Claude, Nova, Llama, Mistral
   and the others), and `invoke-with-response-stream` with Claude went through unread, with a notice once a day. Now a
   dangerous tool call in them is stopped before the agent gets it, in the stream too, and budgets, loop stops, costs, the

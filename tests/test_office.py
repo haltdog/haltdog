@@ -125,3 +125,106 @@ async def test_office_page_renders(tmp_path):
     async with running_app(tmp_path, _reply()) as (app, client):
         r = await client.get("/office")
         assert r.status_code == 200 and "Agent office" in r.text
+
+
+def _here(monkeypatch, *procs, env=None):
+    from haltdog import running
+    now = 1_000 * int(__import__("time").time())
+    monkeypatch.setattr(running, "processes", lambda: [running.Proc(i + 1, 0, exe, exe, now - age * 1000)
+                                                       for i, (exe, age) in enumerate(procs)])
+    monkeypatch.setattr(running, "_environment", lambda pid: env or "")
+
+
+CLAUDE, CODEX, GROK = "/usr/local/bin/claude", "/usr/local/bin/codex", "/Applications/Grok Bot.app/Contents/MacOS/Grok Bot"
+
+
+async def test_a_running_agent_is_never_called_idle_when_nothing_of_it_is_seen(tmp_path, monkeypatch):
+    """A user's office, 2026-12-29: Claude Code worked all day in the Claude app, past the proxy, and read "Idle, 3 days"."""
+    import time
+    _here(monkeypatch, (CLAUDE, 7200), (GROK, 7200), env="\0ANTHROPIC_BASE_URL=https://api.anthropic.com\0")
+    async with running_app(tmp_path, _reply()) as (app, client):
+        wd = app.state.wd
+        ua = {"x-api-key": "k", "user-agent": "claude-cli/2.1.0 (external, cli)", "x-haltdog-session": "c-1"}
+        assert (await client.post("/anthropic/v1/messages", headers=ua, json=anthropic_body())).status_code == 200
+        await wd.drain()
+
+        async def desks():
+            wd.finder._here = (0.0, {})
+            got = (await client.get("/api/v1/office")).json()
+            return {x["agent"]: x for x in got["desks"]}, got
+
+        got, _ = await desks()
+        assert got["Claude Code"]["status"] == "working" and got["Claude Code"]["past"]
+        assert got["Grok Bot"]["status"] == "outside"
+        wd.session_last["c-1"] -= 3 * 3600  # its last call here came before the program started
+        real = wd.repo.list_actors
+
+        async def older():
+            return [{**a, "last_seen_ms": a["last_seen_ms"] - 3 * 3_600_000} for a in await real()]
+        monkeypatch.setattr(wd.repo, "list_actors", older)
+        got, whole = await desks()
+        assert got["Claude Code"]["status"] == "unseen" and "since it started, 2 h ago" in got["Claude Code"]["status_text"]
+        assert len(got) == len(whole["desks"]) == 2 and whole["counts"]["unseen"] == 1
+        folder = tmp_path / "hook-seen"
+        folder.mkdir(exist_ok=True)
+        (folder / "claude.json").write_text(json.dumps({"ms": int(time.time() * 1000), "session": "s", "name": "Bash"}))
+        got, whole = await desks()
+        assert got["Claude Code"]["status"] == "working" and "checks its commands" in got["Claude Code"]["status_text"]
+        assert len(whole["desks"]) == 2
+        (folder / "claude.json").write_text(json.dumps({"ms": int(time.time() * 1000) - 1_800_000, "session": "s", "name": "Bash"}))
+        got, _ = await desks()
+        assert got["Claude Code"]["status"] == "idle" and got["Claude Code"]["status_text"] == "Last command checked 30 min ago"
+        cover = (await client.get("/api/v1/coverage")).json()
+        assert cover["this_computer"]
+
+
+async def test_a_program_just_opened_and_one_not_connected(tmp_path, monkeypatch):
+    async def none():
+        return []
+    _here(monkeypatch, (CODEX, 9000))
+    async with running_app(tmp_path, _reply()) as (app, client):
+        d = (await client.get("/api/v1/office")).json()["desks"]
+        assert [(x["agent"], x["status"], x.get("connect")) for x in d] == [("Codex CLI", "outside", True)]
+        from haltdog import selfcheck
+        monkeypatch.setattr(selfcheck, "_manifest", lambda _: {"Codex CLI": {}})
+        assert (await client.get("/api/v1/office")).json()["desks"][0]["status"] == "unseen"
+        # it can be paused before any call of it has come through: the hook refuses its commands then
+        (x,) = (await client.get("/api/v1/office")).json()["desks"]
+        assert x["agent_id"] == "hook-codex"
+        assert (await client.post("/api/v1/agents/hook-codex/pause", json={})).status_code == 200
+        (x,) = (await client.get("/api/v1/office")).json()["desks"]
+        assert x["status"] == "paused" and x["agent_paused"] and x["machine"] == "local"
+        assert (await client.post("/api/v1/agents/hook-codex/resume", json={})).status_code == 200
+        assert len((await client.get("/api/v1/office")).json()["desks"]) == 1
+        monkeypatch.setattr(app.state.wd.repo, "list_actors", none)
+        _here(monkeypatch, (CODEX, 20))
+        app.state.wd.finder._here = (0.0, {})
+        assert (await client.get("/api/v1/office")).json()["desks"][0]["status"] == "idle"
+
+
+async def test_every_work_computer_has_a_room_that_says_how_it_is(tmp_path):
+    import time
+    async with running_app(tmp_path, _reply()) as (app, client):
+        wd, now = app.state.wd, int(time.time() * 1000)
+        for ip, name in (("192.168.0.23", "old-mac"), ("192.168.0.24", "sleeper"), ("192.168.0.25", "quiet-one")):
+            await wd.helpers.welcome(ip, name)
+            wd.join_machine(ip, name, [])
+            wd.machines[ip]["status"] = "known"  # a person allowed it, or pressed "I know it": its room went away
+        rows = {r["name"]: r for r in wd.helpers.rows.values()}
+        rows["sleeper"]["at_ms"], rows["quiet-one"]["at_ms"] = now - 3_600_000, now
+        base = {"mac": "", "kind": "computer", "system": "Windows", "last_seen_ms": now, "looked_ms": now, "first_seen_ms": now}
+        wd.finder.rows = {"a": {**base, "ip": "192.168.0.63", "name": "acer"}, "b": {**base, "ip": "192.168.0.23", "name": "OLDMAC"},
+                          "c": {**base, "ip": "192.168.0.1", "name": "router", "kind": "router"}}
+        got = {m["name"]: m["state"] for m in (await client.get("/api/v1/office")).json()["machines"]}
+        assert got == {"old-mac": "silent", "sleeper": "quiet", "quiet-one": "none", "acer": "off", "This computer": ""}
+        rows["quiet-one"].update(tools=[{"name": "Claude Code", "count": 2}], agents=2, connected=["Claude Code"],
+                                 since={"Claude Code": now - 7_200_000}, at_ms=now - 480_000, checked={"Claude Code": now - 500_000}, direct={})
+        d = (await client.get("/api/v1/office")).json()
+        (desk,) = [x for x in d["desks"] if x["machine"] == "192.168.0.25"]
+        assert desk["status"] == "working" and desk["running"] == 2
+        # Pause there reaches that computer's hook and no other's
+        assert (await client.post(f"/api/v1/agents/{desk['agent_id']}/pause", json={})).status_code == 200
+        assert wd.hook_pause([wd.machines["192.168.0.25"]])["tools"].keys() == {"claude"}
+        assert not wd.hook_pause()["tools"] and not wd.hook_pause([wd.machines["192.168.0.24"]])["tools"]
+        d = (await client.get("/api/v1/office")).json()
+        assert [(x["agent"], x["status"]) for x in d["desks"]] == [("Claude Code", "paused")]

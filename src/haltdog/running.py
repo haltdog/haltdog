@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path, PureWindowsPath
 from typing import Any, NamedTuple
 
@@ -22,6 +23,7 @@ class Proc(NamedTuple):
     parent: int
     exe: str  # the program's path, or its name where the system gives no more
     args: str
+    since_ms: int = 0  # when it started; 0: not known
 
 
 # macOS app bundle or Windows/Linux program -> what a person calls it
@@ -86,6 +88,27 @@ def count(procs: list[Proc]) -> dict[str, int]:
     return out
 
 
+def oldest(procs: list[Proc]) -> dict[str, int]:
+    """When the longest-running one of each agent started. Nothing heard from an agent since then is worth a word."""
+    out: dict[str, int] = {}
+    for p in procs:
+        name = name_of(p) if p.since_ms else ""
+        if name:
+            out[name] = min(out.get(name, p.since_ms), p.since_ms)
+    return out
+
+
+def direct(procs: list[Proc]) -> dict[str, int]:
+    """Claude Code sessions whose own environment sends their model calls straight to Anthropic: that wins over the
+    address setup wrote in its settings. The Claude desktop app starts every session this way."""
+    named = {p.pid: name_of(p) for p in procs}
+    n = 0
+    for p in [p for p in procs if named[p.pid] == "Claude Code" and named.get(p.parent) != "Claude Code"][:40]:
+        env = _environment(p.pid)
+        n += bool(re.search(r"(?:^|[\s\0])ANTHROPIC_BASE_URL=https://api\.anthropic\.com/?(?=[\s\0]|$)", env))
+    return {"Claude Code": n} if n else {}
+
+
 def _out(cmd: list[str], encoding: str = "utf-8") -> str:
     try:
         p = subprocess.run(cmd, capture_output=True, timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -94,8 +117,20 @@ def _out(cmd: list[str], encoding: str = "utf-8") -> str:
     return p.stdout.decode(encoding, "replace")
 
 
-def parse_ps(comm: str, args: str) -> list[Proc]:
-    """Two listings, because a program's path can hold spaces: `pid ppid comm` and `pid args`."""
+def _age(etime: str) -> int | None:
+    """Seconds in ps's [[dd-]hh:]mm:ss."""
+    m = re.fullmatch(r"(?:(?:(\d+)-)?(\d+):)?(\d+):(\d+)", etime.strip())
+    return None if m is None else int(m[1] or 0) * 86_400 + int(m[2] or 0) * 3600 + int(m[3]) * 60 + int(m[4])
+
+
+def parse_ps(comm: str, args: str, etime: str = "") -> list[Proc]:
+    """Three listings, because a program's path can hold spaces: `pid ppid comm`, `pid args` and `pid etime`."""
+    now, started = int(time.time() * 1000), {}
+    for line in etime.splitlines():
+        pid, _, rest = line.strip().partition(" ")
+        age = _age(rest)
+        if pid.isdigit() and age is not None:
+            started[int(pid)] = now - age * 1000
     typed = {}
     for line in args.splitlines():
         pid, _, rest = line.strip().partition(" ")
@@ -105,7 +140,8 @@ def parse_ps(comm: str, args: str) -> list[Proc]:
     for line in comm.splitlines():
         parts = line.split(None, 2)
         if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
-            out.append(Proc(int(parts[0]), int(parts[1]), parts[2].strip(), typed.get(int(parts[0]), "")))
+            out.append(Proc(int(parts[0]), int(parts[1]), parts[2].strip(), typed.get(int(parts[0]), ""),
+                            started.get(int(parts[0]), 0)))
     return out
 
 
@@ -116,7 +152,7 @@ def parse_windows(text: str) -> list[Proc]:
         return []
     rows = rows if isinstance(rows, list) else [rows]
     return [Proc(int(r.get("ProcessId") or 0), int(r.get("ParentProcessId") or 0),
-                 str(r.get("ExecutablePath") or r.get("Name") or ""), str(r.get("CommandLine") or ""))
+                 str(r.get("ExecutablePath") or r.get("Name") or ""), str(r.get("CommandLine") or ""), int(r.get("Started") or 0))
             for r in rows if isinstance(r, dict)]
 
 
@@ -124,15 +160,20 @@ def processes() -> list[Proc]:
     if os.name == "nt":
         return parse_windows(_out(["powershell", "-NoProfile", "-NonInteractive", "-Command",
                                    "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-CimInstance Win32_Process | Select-Object "
-                                   "ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine | ConvertTo-Json -Compress"]))
-    return parse_ps(_out(["ps", "-axo", "pid=,ppid=,comm="]), _out(["ps", "-axo", "pid=,args="]))
+                                   "ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine,@{n='Started';e={"
+                                   "([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds()}} | ConvertTo-Json -Compress"]))
+    return parse_ps(_out(["ps", "-axo", "pid=,ppid=,comm="]), _out(["ps", "-axo", "pid=,args="]),
+                    _out(["ps", "-axo", "pid=,etime="]))
 
 
 def running() -> dict[str, Any]:
-    """{"agents": how many, "tools": [{"name", "count"}]}, the most first."""
-    found = count(processes())
+    """{"agents": how many, "tools": [{"name", "count"}], the most first, "since": {name: when it started, ms},
+    "direct": {name: how many send their model calls past Haltdog}}."""
+    procs = processes()
+    found = count(procs)
     tools = [{"name": n, "count": c} for n, c in sorted(found.items(), key=lambda x: (-x[1], x[0]))]
-    return {"agents": sum(t["count"] for t in tools if t["name"] not in MODEL_SERVERS), "tools": tools, "boxes": boxes()}
+    return {"agents": sum(t["count"] for t in tools if t["name"] not in MODEL_SERVERS), "tools": tools, "since": oldest(procs), "direct": direct(procs),
+            "boxes": boxes()}
 
 
 # ---------------------------------------------------------------- where agents that run now keep their settings

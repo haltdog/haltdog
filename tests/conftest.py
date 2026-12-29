@@ -4,7 +4,7 @@ import os
 
 import pytest
 
-from haltdog import connections
+from haltdog import connections, running
 
 
 @pytest.fixture
@@ -29,3 +29,9 @@ def _connected_tools_answer(request, monkeypatch):
     marked ``real_signal`` does."""
     if "real_signal" not in request.keywords:
         monkeypatch.setattr(connections, "verify", lambda data_dir, home, tools: {})
+
+
+@pytest.fixture(autouse=True)
+def _no_agents_of_this_computer(monkeypatch):
+    """The office shows the agent programs that run on the computer: in a test, only those the test names."""
+    monkeypatch.setattr(running, "processes", lambda: [])

@@ -67,3 +67,13 @@ async def test_the_office_shows_numbers_and_never_a_command_line(tmp_path, monke
         here = r.json()["here"]
         assert here["agents"] == 8 and here["tools"][0] == {"name": "Claude Code", "count": 4}
         assert "sk-secret" not in r.text
+
+
+def test_when_it_started_and_who_goes_past(monkeypatch):
+    procs = parse_ps(COMM, ARGS, " 40    02:10\n 13 3-04:05:06\n 14 01:00:00\n 60 x\n")
+    began = running.oldest(procs)
+    assert set(began) == {"Claude Code"}
+    assert abs(running.time.time() * 1000 - began["Claude Code"] - (3 * 86_400 + 4 * 3600 + 306) * 1000) < 5000
+    env = {13: "/x/claude ANTHROPIC_BASE_URL=https://api.anthropic.com HOME=/Users/l", 14: "\0ANTHROPIC_BASE_URL=http://127.0.0.1:8787/anthropic\0"}
+    monkeypatch.setattr(running, "_environment", lambda pid: env.get(pid, ""))
+    assert running.direct(procs) == {"Claude Code": 1}

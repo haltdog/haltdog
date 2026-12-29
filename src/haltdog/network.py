@@ -749,6 +749,9 @@ class Finder:
         self.wd.publish({"type": "computers"})
         return True
 
+    def here(self) -> dict[str, Any]:
+        return self._here[1]
+
     async def look_here(self) -> None:
         """The agents that run on this computer now; read again after 15 seconds."""
         if time.monotonic() - self._here[0] > 15 or not self._here[0]:
@@ -800,6 +803,7 @@ class Finder:
                    "tools": r.get("tools") or [], "also": r.get("also") or [], "last_seen_ms": r.get("last_seen_ms"),
                    "through": bool(m and m.get("status") != "blocked"
                                    and (m.get("last_seen_ms") or 0) > (m.get("left_ms") or 0)), "machine": m["name"] if m else "",
+                   "place": m["key"] if m else "",
                    # calls from it are refused: every row the office keeps for it, by address and by name
                    "blocked": [k for k, o in self.wd.machines.items() if o.get("status") == "blocked" and o.get("ip")
                                and o["ip"] in (r.get("ip"), *r.get("also", []))],
@@ -817,6 +821,7 @@ class Finder:
                 work.append({"key": f"helper:{kid}", "ip": r["ip"], "name": r["name"], "kind": "computer", "system": "",
                              "model": "", "what": "", "mark": "", "tools": [], "also": [], "last_seen_ms": r["at_ms"],
                              "through": all(m.get("status") != "blocked" for m in places), "machine": places[0]["name"],
+                             "place": places[0]["key"],
                              "ssh": False, "said": self.wd.helpers.public(r), "connecting": None, "blocked": [], "silent": False})
         work.sort(key=lambda r: (r["through"], r["kind"] != "agents", r["name"].lower() or "~", r["ip"]))
         other.sort(key=lambda r: (r["name"].lower() or "~", r["ip"]))
