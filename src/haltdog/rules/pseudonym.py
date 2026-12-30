@@ -17,7 +17,7 @@ from collections import OrderedDict
 from typing import Any
 
 from . import lazyre
-from .mask import original_span, personal_id_spans, plain, secret_spans
+from .mask import _OCTAL, _ids_in, in_original, personal_id_spans, readable, secret_spans
 
 CODES = ("TFN", "MEDICARE", "IHI", "IBAN", "CARD", "NINO", "HKID", "BSB", "SORTCODE", "ACCOUNT", "FPS", "SECRET")
 PLACEHOLDER = lazyre.compile(r"\[(?:" + "|".join(CODES) + r")_\d{1,5}\]")
@@ -203,7 +203,10 @@ class Pseudonyms:
             return "\x00" + value  # a credential is itself, letter for letter
         # "123 456 782", "123456782", "１２３…" are one number; so are A123456(7), a123456 (7) and A1234567
         # and so are "123/456/782" and "123*456*782"
-        return _NOT_THE_VALUE.sub("", plain(value)[0]).upper()
+        read = readable(value)[0]
+        if "\\" in value and _OCTAL.search(value) and not _ids_in(f"bank {code.lower().replace('account', 'account number')}: {read}"):
+            read = readable(value, octal=True)[0]  # it was found as octal digits, not as groups split by a backslash
+        return _NOT_THE_VALUE.sub("", read).upper()
 
     def placeholder(self, value: str, code: str) -> str:
         key = self._key(value, code)
@@ -258,7 +261,7 @@ class Pseudonyms:
     def _replace_known(self, text: str) -> str:
         """A value already in the table, also where nothing marks it as one: the agent sends back earlier
         answers and tool calls that hold the restored value (``{"tfn": "123456782"}``), and the model must
-        keep seeing the placeholder there. Read as ``plain`` text (AUD-15): a value written with invisible
+        keep seeing the placeholder there. Read as ``readable`` text (AUD-15): a value written with invisible
         characters between its digits, full-width digits, or dashes other than "-" (‐ ‑ – — − －) is the same
         value, and so is one spaced or dotted differently."""
         with self._lock:
@@ -277,7 +280,11 @@ class Pseudonyms:
             text = known_secrets.sub(lambda m: self.to_placeholder.get("\x00" + m.group(0), m.group(0)), text)
         if known is None:
             return text
-        flat, dropped = plain(text)
+        text = self._known_in(text, known)
+        return self._known_in(text, known, octal=True) if "\\" in text and _OCTAL.search(text) else text
+
+    def _known_in(self, text: str, known: re.Pattern[str], octal: bool = False) -> str:
+        flat, dropped = readable(text, octal)
         out: list[str] = []
         last = 0
         for m in known.finditer(flat):
@@ -287,7 +294,7 @@ class Pseudonyms:
             end = m.end()
             if m.group(0).count("(") > m.group(0).count(")") and flat[end:end + 1] == ")":
                 end += 1  # A123456(7): the bracket closes with the number
-            a, b = original_span(dropped, m.start(), end)
+            a, b, _ = in_original(text, dropped, m.start(), end)
             out += [text[last:a], ph]
             last = b
         if not out:

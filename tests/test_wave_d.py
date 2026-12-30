@@ -387,8 +387,11 @@ async def test_p106_an_image_the_guard_cannot_read_is_noted_or_refused(tmp_path)
     up = Upstream(lambda r: httpx.Response(200, json=anthropic_json([{"type": "text", "text": "ok"}])))
     async with running_app(tmp_path, up, mode="enforce") as (app, client):
         assert (await client.put("/api/v1/rules/X09", json={"enabled": True, "mode": "inherit"})).status_code == 200
+        r = await client.post("/anthropic/v1/messages", json=_image_call("m-0"), headers=_hdr("m-0"))
+        assert r.status_code == 403 and "Settings > Privacy" in r.text and not up.requests  # the default since AUD-54
+        assert (await client.put("/api/v1/settings", json={"personal_id_media": "warn"})).status_code == 200
         r = await client.post("/anthropic/v1/messages", json=_image_call("m-1"), headers=_hdr("m-1"))
-        assert r.status_code == 200 and len(up.requests) == 1  # warn (the default): it goes, and the task notes it
+        assert r.status_code == 200 and len(up.requests) == 1  # warn: it goes, and the task notes it
         await app.state.wd.drain()
         sigs = await app.state.wd.repo.list_signals(limit=50)
         assert any(s["rule_id"] == "X09" and "not checked" in s["summary"] for s in sigs), sigs

@@ -1031,6 +1031,8 @@ window.HDI18n.add({
   "deletes a keychain with its saved passwords": "刪除鑰匙圈和裡面儲存的密碼",
   "empties the Trash for good": "清空垃圾桶，無法復原",
   "deletes a system file": "刪除系統檔案",
+  "Refuse attachments when personal IDs are kept from the model": "不讓模型看到個人證件號碼時，也拒絕附件",
+  "Haltdog can't read images, PDFs and audio for personal IDs. Off lets them through and notes it on the task. Counts only for agents whose personal IDs are kept from the model.": "Haltdog 讀不到圖片、PDF 和錄音裡的個人證件號碼。關閉後會放行，並記在任務上。只對已設定不讓模型看到個人證件號碼的代理有效。",
   "The demo could not run.": "示範未能進行。",
   "Not run": "未進行",
   "Nothing was compared.": "沒有進行比較。",

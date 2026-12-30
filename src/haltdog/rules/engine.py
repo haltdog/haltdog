@@ -122,6 +122,7 @@ class Guardrails:
     customer_daily_budget_usd: float = 0.0  # B03: per customer (end user) of this agent, per day; 0 = none
     guarded_tools: set[str] = field(default_factory=set)  # tool-name patterns that always need a person (X08)
     personal_id_action: str = "refuse"  # X09: refuse the call, or "replace" IDs with placeholders and restore them
+    only_replaces: bool = False  # Watch only, where X09 swaps numbers but stops nothing (an attachment it can't read goes)
     private_ok: set[str] = field(default_factory=set)  # X11: private folders agents may read ("*": all)
 
     def version(self) -> str:
@@ -1353,6 +1354,7 @@ def guardrails_from(settings: Any, actor_config: dict[str, Any] | None, rule_con
         # D3-P1-08: choosing "replace each ID with a placeholder" is asking for X09; it only rewrites the call, it
         # never stops work, so it runs even while the rest is Watch only
         g.disabled_rules.discard("X09")
+        g.only_replaces = g.mode != "enforce" and "X09" not in g.rule_modes
         g.rule_modes.setdefault("X09", "enforce")
     for rule_id in cfg.get("disabled_rules") or []:
         g.disabled_rules.add(rule_id)

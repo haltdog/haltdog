@@ -1566,6 +1566,7 @@ ${rulePackCard(pk)}
           <div class="card"><h2>Privacy</h2><p class="muted" style="font-size:14px;margin:4px 0 8px">Rules use fingerprints of each step.</p>
             ${lvl(0, "Numbers only", "Level 0 · Tokens, cost, fingerprints and signals.")}${lvl(1, "Masked evidence · default", "Level 1 · Short excerpts with sensitive data masked.")}${lvl(2, "Full content", "Level 2 · Longer masked text for debugging.")}
             <hr class="divider" style="margin:10px 0 4px"><div class="field-row" style="border:0"><div class="t"><b>Offline mode</b><small>Allow only providers and alert channels.</small></div><label class="switch"><input type="checkbox" role="switch" name="offline" aria-label="Offline mode"${s.offline ? " checked" : ""}><span class="track"></span></label></div>
+            <div class="field-row"><div class="t"><b>Refuse attachments when personal IDs are kept from the model</b><small>Haltdog can't read images, PDFs and audio for personal IDs. Off lets them through and notes it on the task. Counts only for agents whose personal IDs are kept from the model.</small></div><label class="switch"><input type="checkbox" role="switch" name="personal_id_media" aria-label="Refuse attachments when personal IDs are kept from the model"${s.personal_id_media === "warn" ? "" : " checked"}><span class="track"></span></label></div>
             <div class="field-row" style="border:0"><div class="t"><b>Weekly agent health</b><small>Mondays, to your alert channels. Numbers only.</small></div><label class="switch"><input type="checkbox" role="switch" name="weekly_report" aria-label="Weekly agent health"${s.weekly_report ? " checked" : ""}><span class="track"></span></label></div>
             <label class="f" for="s-share_hide_words" style="margin-top:8px">Words to hide on shared cards</label><input id="s-share_hide_words" type="text" name="share_hide_words" value="${esc((s.share_hide_words || []).join(", "))}" placeholder="Client names, brands">
             <p class="hint">Project names and ids (client_42, cus_…, emails, web addresses) are always taken out of an agent name on a card.</p></div>
@@ -1689,7 +1690,7 @@ ${rulePackCard(pk)}
       body.guarded_tools = f.guarded_tools.value; body.allowed_domains = f.allowed_domains.value;
       body.private_folders_ok = f.private_folders_ok.value;
       body.allowed_agents = f.allowed_agents.value; body.allowed_projects = f.allowed_projects.value;
-      body.fail_open = f.fail_open.checked; body.offline = f.offline.checked; body.weekly_report = f.weekly_report.checked;
+      body.fail_open = f.fail_open.checked; body.offline = f.offline.checked; body.weekly_report = f.weekly_report.checked; body.personal_id_media = f.personal_id_media.checked ? "refuse" : "warn";
       body.share_hide_words = f.share_hide_words.value;
       body.record_level = (f.querySelector("[name=record_level]:checked") || {}).value || 1;
       body.language = f.language.value; body.currency = f.currency.value; body.aud_per_usd = f.aud_per_usd.value; body.timezone = f.timezone.value.trim();

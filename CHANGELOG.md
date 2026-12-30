@@ -53,7 +53,14 @@
   `BSB: 014.002`; and accounts next to ING, BOQ, ubank, Rabobank, Virgin Money, Newcastle Permanent and other bank names.
   The record hides them the same way, with X09 off too. None of 22,142 ordinary files on a computer is newly flagged.
 - **Keys and personal numbers behind a character written as its number are found**: `\u000a`, `\x0a`, `\u{a}`, `\012`, `%0a` and
-  `&#10;` before or between the digits. They went to the provider and stood in the records in full.
+  `&#10;` before or between the digits. They went to the provider and stood in the records in full. The same for the digits
+  and letters themselves (`%38`, `&#56;`, `\u0038` or `\x38` for an 8, `%EF%BC%98` for a full-width one) and for codes in codes
+  (`%2538`, `&amp;#56;`), and for octal (`\070`) and names (`\N{DIGIT EIGHT}`, `&ndash;`).
+- **With personal IDs kept from the model (X09), images, PDFs and audio are refused unless you allow them** (Settings > Privacy, or
+  `personal_id_media: warn`): Haltdog can't read them. Until now they went out with a note on the task, and with
+  `personal_id_action: replace` they went out even when you had chosen to refuse them. X09 itself stays off by default.
+- A blocked computer stays blocked under a name in letters that only look the same (`сор` for `cop`).
+- `/api/v1/reports/month` answers 400 to a format it doesn't have, as the audit export does. It gave JSON.
 - An alert about orders planted in a text quoted a few words of it and masked them after the cut, so half a number could stay.
 - With `personal_id_action: replace`, a healthcare identifier in the answer is put back like the other numbers; the agent
   got `[IHI_1]`.
@@ -112,6 +119,11 @@
 - The router is not listed as a work computer when its DNS port does not answer.
 - Names the router knows are shown also when it answers name questions over UDP only; a name it makes out of the address
   (`192-168-0-67`) counts as none.
+
+### Known issues
+
+- There is no audit report in PDF: `/api/v1/audit/export?format=pdf` answers 400. Take the evidence bundle (`format=bundle`), open
+  its `summary.html` in a browser and print that to a PDF.
 
 ## 0.5.3 (2026-12-29)
 

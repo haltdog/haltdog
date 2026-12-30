@@ -1331,6 +1331,16 @@ class Watchdog:
         plain = slug(same_name(actor_id))
         return plain if plain.isascii() and (plain in self.actor_names or plain in self.paused_actors) else actor_id
 
+    def machine_id(self, name: str) -> str:
+        """The computer a name means (AUD-55): one that is blocked stays blocked under a name that only looks the same
+        (``сор`` for ``cop``, either way round), and so does one that is known. Else it is a computer of its own."""
+        key = slug(name)
+        if (self.machines.get(key) or {}).get("status") == "blocked":
+            return key
+        want = same_name(key)
+        same = [k for k in self.machines if k != "local" and (not key.isascii() or not k.isascii()) and same_name(k) == want]
+        return next((k for k in same if self.machines[k].get("status") == "blocked"), key if key in self.machines or not same else same[0])
+
     def known_by_name(self, provider: str, protocol: str, info: RequestInfo | None, headers: Any, client: str = "") -> CallContext:
         """Whose call it is, from its headers and address alone, for when ``prepare`` failed (AUD-52): a pause of one agent,
         project, task or computer, and the names that may call, hold then too, and the answer is still read. Each part
@@ -1351,7 +1361,7 @@ class Watchdog:
                           session_id=sid, tool=tool, billing=billing, guard=guard, project=project)
         ip = (client or "").strip()
         named = clean_name(headers.get(f"{brand.HEADER_PREFIX}machine"))
-        ctx.machine = slug(named) if named else "local" if not ip or ip.startswith(_LOOPBACK) else ip
+        ctx.machine = self.machine_id(named) if named else "local" if not ip or ip.startswith(_LOOPBACK) else ip
         try:
             ctx.renamed_from = self._conversation_owner(ctx)
         except Exception:  # noqa: BLE001
@@ -1399,7 +1409,7 @@ class Watchdog:
         works, and a person is told so (Mac mini set up last night? Here it is)."""
         ip = (client or "").strip()
         local = not ip or ip.startswith(_LOOPBACK)
-        key = "local" if local and not named else (slug(named) if named else ip)
+        key = "local" if local and not named else (self.machine_id(named) if named else ip)
         m = self.machines.get(key)
         if m is None:
             while len(self.machines) >= _MACHINES_KEPT:
@@ -2617,7 +2627,7 @@ class Watchdog:
                         outgoing = body.decode("utf-8").replace("\x00", "")
                     except UnicodeDecodeError:
                         found = "data it could not read"
-            if not found and on and getattr(self.settings, "personal_id_media", "warn") == "refuse" \
+            if not found and any(not g.only_replaces for g in on) and getattr(self.settings, "personal_id_media", "refuse") == "refuse" \
                     and Pseudonyms.media_count(body):
                 found = "an attachment it cannot read for personal IDs"
             if found:
@@ -2666,13 +2676,19 @@ class Watchdog:
             ctx.pseudo.ids = replace
             ctx.pseudo.secrets = secrets
         if not ids or replace:
-            # Watch only, Alert only or placeholders: attachments still go unread, and the task says so
+            # Watch only and Alert only: attachments go unread, and the task says so. With placeholders they are held
+            # like in a refusal (AUD-54): what can't be read can't be replaced. Not in Watch only, nor for a model on this
+            # computer, which the picture never leaves
+            holds = ids and not g.only_replaces and not (
+                ctx.billing == "local" and self.upstream_on_this_machine(ctx.provider))
+            found = ""
             if "X09" not in g.disabled_rules and ctx.raw_body is not None:
                 try:
-                    self._unread_media(ctx, warn_only=True)
+                    found = self._unread_media(ctx, warn_only=not holds)
                 except Exception:  # noqa: BLE001 - a note must never stop a call
-                    log.exception("could not note unread attachments")
-            return None
+                    log.exception("could not look for unread attachments")
+                    found = "data it could not check" if holds else ""
+            return self._kept_back(found) if found else None
         return await self._personal_data_gate(ctx)
 
     def upstream_on_this_machine(self, provider: str) -> bool:
@@ -2718,24 +2734,26 @@ class Watchdog:
         except Exception:
             log.exception("personal data check failed; refusing the call (fail-closed)")
             found = "data it could not check"
-        if not found:
-            return None
+        return self._kept_back(found) if found else None
+
+    def _kept_back(self, found: str) -> Block:
         self.stats["personal_data_blocked"] = self.stats.get("personal_data_blocked", 0) + 1
+        allow = " A person can let attachments through in Settings > Privacy." if "attachment" in found else ""
         return Block(f"{brand.NAME} kept this request from the model: it contains {found}. Nothing was sent. "
-                     f"Remove or mask it, then send again. Do not retry the same request.", "personal_data", "X09",
+                     f"Remove or mask it, then send again. Do not retry the same request.{allow}", "personal_data", "X09",
                      detail=found)
 
     _MEDIA_NOTED_KEPT = 5_000
 
     def _unread_media(self, ctx: CallContext, warn_only: bool = False) -> str:
         """D4B2-P1-06: images, PDFs and audio in a call are sent without a check for personal IDs. With
-        personal_id_media "refuse" the call is kept back; otherwise the task records it once, so nobody takes the
+        personal_id_media "refuse" (the default) the call is kept back; otherwise the task records it once, so nobody takes the
         green light for a check of the attachments."""
         n = Pseudonyms.media_count(ctx.raw_body or b"")
         if not n:
             return ""
         what = f"{n} attachment{'s' if n > 1 else ''} (images, PDFs or audio) it cannot read for personal IDs"
-        if not warn_only and getattr(self.settings, "personal_id_media", "warn") == "refuse":
+        if not warn_only and getattr(self.settings, "personal_id_media", "refuse") == "refuse":
             return what
         if ctx.session_id not in self.media_noted:
             self.media_noted[ctx.session_id] = None

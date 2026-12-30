@@ -1518,7 +1518,7 @@ async def audit_export(request: Request, format: str = "csv", days: int = 0, pro
     check a file offline with `haltdog audit verify FILE`. Records hold no prompt text. project=NAME keeps only the
     records that name that project (for a client's auditor, D3-P1-09); each one still checks out on its own."""
     if format not in ("csv", "json", "bundle"):
-        raise HTTPException(400, "format must be csv, json or bundle")
+        raise HTTPException(400, "format must be csv, json or bundle; for a PDF, take the bundle, open its summary.html in a browser and print it")
     if not 0 <= days <= 3650:
         raise HTTPException(400, "days must be between 0 and 3650")
     if format == "bundle":  # R3-04: the evidence bundle (ZIP) for an auditor
@@ -1731,6 +1731,8 @@ async def weekly_report(request: Request) -> dict[str, Any]:
 @router.get("/reports/month", response_model=None)
 async def month_report(request: Request, month: str = "", format: str = "json") -> dict[str, Any] | Response:
     """Savings month statement: spend, savings (estimate) and the day savings passed the price of Pro."""
+    if format not in ("json", "csv"):
+        raise HTTPException(400, "format must be json or csv")
     wd = wd_of(request)
     today = datetime.now(timezone.utc).date()
     try:
