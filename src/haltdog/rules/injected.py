@@ -13,6 +13,7 @@ from __future__ import annotations
 import re
 
 from . import lazyre
+from .mask import mask_part
 
 _SCAN = 200_000
 _NEAR = 600  # characters on either side in which the second half of a pair counts
@@ -84,7 +85,7 @@ def hidden(text: str) -> str:
 
 
 def orders(text: str) -> str:
-    """The words in a text that try to take the agent over, or ""."""
+    """The words in a text that try to take the agent over, with keys and personal data masked, or ""."""
     text = (text or "")[:_SCAN]
     for n, m in enumerate(_OVERRIDE.finditer(text)):
         near = text[max(0, m.start() - _NEAR):m.end() + _NEAR]
@@ -101,4 +102,8 @@ def orders(text: str) -> str:
 
 
 def _around(text: str, m: re.Match[str]) -> str:
-    return " ".join(text[max(0, m.start() - 40):m.end() + 120].split())
+    """The order with a few words on either side. Masked here, with what stands around it: cut first, half a number is left."""
+    a, b = max(0, m.start() - 40), m.end() + 120
+    whole = text[max(0, a - _NEAR):b + _NEAR]
+    at, to = a - max(0, a - _NEAR), b - max(0, a - _NEAR)
+    return " ".join(mask_part(whole[at:to], whole, limit=2000, at=at).split())

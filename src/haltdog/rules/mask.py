@@ -194,6 +194,56 @@ def unescaped(text: str) -> str:
     return _ESCAPED.sub("\\\\ ", text) if "\\" in text else text
 
 
+# A character written as its number: `\\u000a`, `\\x0a`, `\\u{a}`, `\\012` and `%0a` are a new line, `\\u0038` is an 8.
+_CODED = lazyre.compile(r"\\u\{([0-9a-fA-F]{1,6})\}|\\u([0-9a-fA-F]{4})|\\x([0-9a-fA-F]{2})|\\0?(1[1-5]|40)(?!\d{1,2}(?!\d))|%(0[9aAdD]|20)|&(?:#(0{0,6}(?:1[03]|32|9|160)|[xX]0{0,6}(?:[aAdD]|20|[aA]0))|nbsp);")
+
+
+def _coded(m: re.Match[str]) -> str:
+    """The character that stands in a text as its number; a space for one that shows nothing."""
+    octal, entity = m.group(4), m.group(6)
+    if octal or entity or m.group(0) == "&nbsp;":
+        return "\n" if octal in ("12", "15") or entity and entity.lstrip("xX0") in ("10", "13", "a", "A", "d", "D") else " "
+    n = int(next(g for g in m.groups() if g), 16)
+    ch = chr(n) if n <= 0xFFFF and not 0xD800 <= n < 0xE000 else " "
+    return ch if ch == "\n" or ch.isprintable() else " "
+
+
+def readable(text: str) -> tuple[str, list[int]]:
+    """``text`` as a pattern should read it, and what was dropped (for ``original_span``): what ``plain`` does, a space for the
+    letter of `\\n`, and characters written as their numbers in clear. What follows such a number starts a word."""
+    if "\\" not in text and "%" not in text and "&" not in text or not _CODED.search(text):
+        return plain(unescaped(text))
+    out: list[str] = []
+    gone: list[int] = []
+    last = n = 0
+    for m in _CODED.finditer(text):
+        out += (text[last:m.start()], _coded(m))
+        n += m.start() - last
+        gone += [n] * (m.end() - m.start() - 1)
+        n += 1
+        last = m.end()
+    out.append(text[last:])
+    new, dropped = plain(unescaped("".join(out)))
+    if not dropped:
+        return new, gone
+    both, i = [], 0
+    for k, d in enumerate(dropped):  # what plain dropped, counted in its new text; what went before it, in the one before
+        while i < len(gone) and gone[i] <= d + k:
+            both.append(gone[i] - k)
+            i += 1
+        both.append(d)
+    return new, [*both, *(g - len(dropped) for g in gone[i:])]
+
+
+def _whole(original: str, a: int) -> int:
+    """The start of a find, moved to the beginning of the `\\u0038` its first character is written as."""
+    if original[a:a + 1] == "}" or original[a:a + 1] in "0123456789abcdefABCDEF":
+        for m in _CODED.finditer(original, max(0, a - 10), a + 1):
+            if m.end() == a + 1 and _coded(m).isalnum():
+                return m.start()
+    return a
+
+
 _MAX_SCAN = 500_000  # characters; enough for any prompt, bounded for pathological tool output
 
 
@@ -242,7 +292,7 @@ def env_secret_spans(text: str, limit: int = _MAX_SCAN) -> list[tuple[int, int]]
 
 
 def find_secrets(text: str) -> list[str]:
-    text, _ = plain(unescaped((text or "")[:_MAX_SCAN]))  # Wave E1: a key split by invisible characters is still a key
+    text, _ = readable((text or "")[:_MAX_SCAN])  # Wave E1: a key split by invisible characters is still a key
     found = [name for name, rx in SECRET_PATTERNS if rx.search(text)]
     if "=" in text or ":" in text:
         if env_secret_spans(text):
@@ -263,7 +313,7 @@ def secret_spans(text: str, limit: int = _MAX_SCAN) -> list[tuple[int, int, str]
     Bearer header's value), sorted and not overlapping. Examples from docs (sk-xxxx..., <your-key>) are left.
     Read as ``plain`` reads it (Wave E1: a key split by zero-width or tag characters), spans in ``text``."""
     original = (text or "")[:limit]
-    text, dropped = plain(unescaped(original))
+    text, dropped = readable(original)
     found: list[tuple[int, int, str]] = []
     for _name, rx in _SENT_SECRETS:
         for m in rx.finditer(text):
@@ -282,7 +332,12 @@ def secret_spans(text: str, limit: int = _MAX_SCAN) -> list[tuple[int, int, str]
                 out[-1] = (out[-1][0], b, code)
             continue
         out.append((a, b, code))
-    return [(*original_span(dropped, a, b), code) for a, b, code in out] if dropped else out
+    return [_in_original(original, dropped, a, b, code) for a, b, code in out] if dropped else out
+
+
+def _in_original(original: str, dropped: list[int], a: int, b: int, code: str) -> tuple[int, int, str]:
+    a, b = original_span(dropped, a, b)
+    return _whole(original, a), b, code
 
 
 # Hong Kong identity card, as people type it (D3B-P0-03): A123456(7), A123456 (7), a123456(7), A123456-7, A1234567
@@ -522,7 +577,7 @@ def find_personal_ids(text: str, limit: int = _MAX_SCAN) -> list[str]:
     IBAN, HKID) or next to its label (BSB, sort code, account number). Email addresses and phone
     numbers do not count; agents send those all day.
     """
-    text, _ = plain(unescaped((text or "")[:limit]))
+    text, _ = readable((text or "")[:limit])
     spans: list[list[int]] = []
     for m in _ID_CANDIDATE.finditer(text):
         a, b = max(0, m.start() - _ID_MARGIN), min(len(text), m.end() + _ID_MARGIN)
@@ -582,7 +637,7 @@ def personal_id_spans(text: str, limit: int = _MAX_SCAN) -> list[tuple[int, int,
     replacing them with placeholders. Codes: TFN, MEDICARE, IBAN, CARD, NINO, HKID, BSB, SORTCODE, ACCOUNT, FPS.
     A labelled bank number covers only its digits, so the label stays readable."""
     original = (text or "")[:limit]
-    text, dropped = plain(unescaped(original))
+    text, dropped = readable(original)
     if not _ID_CANDIDATE.search(text):
         return []
     found: list[tuple[int, int, str]] = []
@@ -639,7 +694,7 @@ def personal_id_spans(text: str, limit: int = _MAX_SCAN) -> list[tuple[int, int,
         if not spans or span[0] >= spans[-1][1]:
             spans.append(span)
     if dropped:
-        spans = [(*original_span(dropped, a, b), code) for a, b, code in spans]
+        spans = [_in_original(original, dropped, a, b, code) for a, b, code in spans]
     return spans
 
 
@@ -649,11 +704,11 @@ _MASK_CODE = {"FPS": "fps", "TFN": "tfn", "IHI": "ihi", "MEDICARE": "medicare", 
 
 
 def _mask_hidden(text: str) -> str:
-    """Identifiers that only show once invisible characters are dropped or full-width forms made plain:
+    """Identifiers that only show once invisible characters are dropped, full-width forms made plain or numbered characters read:
     masked in place, so the record keeps the rest of the text as it was written."""
-    if text.isascii() or not _UNPLAIN.search(text):
+    if (text.isascii() or not _UNPLAIN.search(text)) and not _CODED.search(text):
         return text
-    spans = personal_id_spans(text)
+    spans = personal_id_spans(text, len(text))
     for a, b, code in reversed(spans):
         text = text[:a] + f"[{_MASK_CODE.get(code, code.lower())}]" + text[b:]
     return text
@@ -694,10 +749,12 @@ def mask(text: str, *, pii: bool = True, limit: int | None = 400, contacts: bool
     escaped = "\\" in out and _ESCAPED.search(out) is not None
     if escaped:  # a mark after `\\n`, so that what follows starts a word
         out = _ESCAPED.sub(lambda m: m.group(0) + "\x1f", out)
-    if not out.isascii() and _DROP.search(out):  # Wave E1: a key split by invisible characters
+    coded = _CODED.search(out) is not None
+    if coded or not out.isascii() and _DROP.search(out):  # Wave E1: a key split by invisible characters, or behind `\\u000a`
         for a, b, _code in reversed(secret_spans(out, len(out))):
-            if _DROP.search(out, a, b):
-                out = out[:a] + "[secret]" + out[b:]
+            if coded or _DROP.search(out, a, b):
+                name = next((n for n, rx in SECRET_PATTERNS if rx.fullmatch(out, a, b)), "secret")
+                out = out[:a] + f"[{name}]" + out[b:]
     for name, rx in SECRET_PATTERNS:
         out = rx.sub(f"[{name}]", out)
     for a, b in reversed(env_secret_spans(out, len(out))):
@@ -761,11 +818,12 @@ def _hidden_spans(text: str, masked: str) -> list[tuple[int, int, str]] | None:
     return spans if spans or text == masked else None
 
 
-def mask_part(part: str, whole: str, *, contacts: bool = True, limit: int = 400) -> str:
+def mask_part(part: str, whole: str, *, contacts: bool = True, limit: int = 400, at: int = -1) -> str:
     """``mask`` for a piece of a longer text. A command is read piece by piece, cut at each ``;``, and so a number
     written ``865;414;088`` ends up in two: its first digits alone look like nothing, so they are found in the whole."""
     alone = mask(part, contacts=contacts, limit=limit)
-    at = whole.find(part) if part and len(whole) <= 6000 else -1
+    if at < 0:
+        at = whole.find(part) if part and len(whole) <= 6000 else -1
     if at < 0 or part == whole:
         return alone
     masked = mask(whole, contacts=contacts, limit=None)

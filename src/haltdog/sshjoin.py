@@ -15,7 +15,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from . import __version__, brand
-from .rules.mask import mask
+from .rules.mask import mask_part
 
 log = logging.getLogger("haltdog")
 
@@ -130,7 +130,7 @@ def connect(ip: str, name: str, windows: bool, url: str, code: str, home: Path, 
         out = out.replace(code, "…")
         if got == 0 and re.search(rf"joined {re.escape(brand.NAME)}", out):
             return True, ""
-        log.info("connecting %s over SSH ended with %s: %s", host, got, mask(out[-600:]))
+        log.info("connecting %s over SSH ended with %s: %s", host, got, mask_part(out[-600:], out[-3000:]))
         if said == NO_ANSWER:  # of several names for it, the one that did answer says what is wrong
             said = why(got, out)
         if got != 255:  # logged in: another name for the same computer would do no better

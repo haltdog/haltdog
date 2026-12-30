@@ -52,6 +52,9 @@
   by `;`, `'`, `\`, `+` or brackets; an old 8-digit tax file number with dots; a label behind the number (`865 414 088 (TFN)`);
   `BSB: 014.002`; and accounts next to ING, BOQ, ubank, Rabobank, Virgin Money, Newcastle Permanent and other bank names.
   The record hides them the same way, with X09 off too. None of 22,142 ordinary files on a computer is newly flagged.
+- **Keys and personal numbers behind a character written as its number are found**: `\u000a`, `\x0a`, `\u{a}`, `\012`, `%0a` and
+  `&#10;` before or between the digits. They went to the provider and stood in the records in full.
+- An alert about orders planted in a text quoted a few words of it and masked them after the cut, so half a number could stay.
 - With `personal_id_action: replace`, a healthcare identifier in the answer is put back like the other numbers; the agent
   got `[IHI_1]`.
 - The record of a stopped command, and its export, hide personal numbers written in the command. Only credentials were hidden.

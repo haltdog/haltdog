@@ -86,7 +86,7 @@ def test_a_description_never_ends_inside_a_bracket(lang):
 @pytest.mark.parametrize("scenario,ends", [("loop", "saved in this simulation"), ("danger", "The home directory survived."),
                                            ("healthy", "finished, nothing to stop")])
 def test_the_terminal_demo_ends_with_whole_sentences(scenario, ends):
-    out = subprocess.run([sys.executable, "-m", "haltdog", "demo", scenario, "--seconds", "2"],
+    out = subprocess.run([sys.executable, "-m", "haltdog", "demo", scenario, "--seconds", "8" if scenario == "loop" else "2"],
                          capture_output=True, text=True, encoding="utf-8", timeout=90).stdout
     assert ends in out and "None" not in out
     if scenario == "loop":

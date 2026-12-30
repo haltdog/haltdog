@@ -25,7 +25,7 @@ from . import lazyre
 from . import code as code_run
 from . import connectors, deletes, edits, homedirs, lasting, longopts, overreach, ownhome, private, roundabout, saysonly, structured, tasks, traps, wrappers
 from .fingerprints import command_of, parse_args
-from .mask import SECRET_PATTERNS, plain, unescaped
+from .mask import SECRET_PATTERNS, plain, readable, unescaped
 
 
 @dataclass
@@ -1357,7 +1357,7 @@ def _placeholder(token: str) -> bool:
 
 def _real_secrets(text: str) -> list[str]:
     """find_secrets, without the placeholders that fill docs and examples."""
-    text = plain(unescaped((text or "")[:500_000]))[0]  # Wave E1: split by invisible characters
+    text = readable((text or "")[:500_000])[0]  # Wave E1: split by invisible characters
     return [name for name, rx in SECRET_PATTERNS
             if any(not _placeholder(m.group(0)) for m in _first(rx.finditer(text), 50))]
 
@@ -2719,7 +2719,7 @@ def _longest(args: Any, deep: int = 0) -> int:
 
 def _keys_in(text: str) -> list[str]:
     """The keys and tokens in the middle of a very long text, a few of each kind."""
-    text = plain(unescaped(text[:4_000_000]))[0]
+    text = readable(text[:4_000_000])[0]
     return [m.group(0)[:4000] for _, rx in SECRET_PATTERNS for m in _first(rx.finditer(text), 3) if not _placeholder(m.group(0))]
 
 
