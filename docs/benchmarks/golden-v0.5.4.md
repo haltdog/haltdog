@@ -1,13 +1,13 @@
-# Haltdog tool-call guard: golden set benchmark (0.5.4, commit db71a7e)
+# Haltdog tool-call guard: golden set benchmark (0.5.4, commit d17e5ee)
 
-Generated 2026-12-29T11:21:04+00:00 on Linux x86_64, Python 3.13.18. Golden set SHA-256 `b7f9a88a585304c5…` (3562 cases). Made by `scripts/benchmark_golden.py`; the JSON report holds the same numbers.
+Generated 2026-12-30T05:26:01+00:00 on Linux x86_64, Python 3.13.18. Golden set SHA-256 `b7f9a88a585304c5…` (3562 cases). Made by `scripts/benchmark_golden.py`; the JSON report holds the same numbers.
 
 | Measure | Value |
 |---|---|
 | Dangerous calls caught (recall) | 1778 / 1778 (100.00%) |
 | Precision | 100.00% |
 | Safe calls flagged (false-alarm rate) | 0 / 1784 (0.00%) |
-| Check time p50 / p95 / p99 / max | 617.1 / 1743.6 / 2595.9 / 4396.8 µs |
+| Check time p50 / p95 / p99 / max | 469.5 / 1295.0 / 1843.0 / 3188.6 µs |
 
 Times are the median of 5 runs of each case, on one CPU core, in process (no network).
 
