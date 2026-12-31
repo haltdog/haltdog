@@ -2652,9 +2652,7 @@ class Watchdog:
             return None
         self.stats["personal_data_blocked"] = self.stats.get("personal_data_blocked", 0) + 1
         # D4B2-P2-04: a key alone is a credential leak (X01), not personal data (X09)
-        return Block(f"{brand.NAME} kept this request from the model: it contains {found}. Nothing was sent. "
-                     f"Remove or mask it, then send again. Do not retry the same request.",
-                     "credential_leak" if rule == "X01" else "personal_data", rule, detail=found)
+        return Block(self._not_sent(found), "credential_leak" if rule == "X01" else "personal_data", rule, detail=found)
 
     def _secrets_out(self, g: Guardrails) -> bool:
         """X01 in Protect: credentials in a call are swapped for placeholders before it leaves (D3-P0-03)."""
@@ -2740,10 +2738,21 @@ class Watchdog:
 
     def _kept_back(self, found: str) -> Block:
         self.stats["personal_data_blocked"] = self.stats.get("personal_data_blocked", 0) + 1
-        allow = " A person can let attachments through in Settings > Privacy." if "attachment" in found else ""
-        return Block(f"{brand.NAME} kept this request from the model: it contains {found}. Nothing was sent. "
-                     f"Remove or mask it, then send again. Do not retry the same request.{allow}", "personal_data", "X09",
-                     detail=found)
+        return Block(self._not_sent(found), "personal_data", "X09", detail=found)
+
+    @staticmethod
+    def _not_sent(found: str) -> str:
+        """What the agent, and the person who reads its error, is told: what was found, why it stops the call, what to do."""
+        start = f"{brand.NAME} kept this request from the model: it contains {found}. Nothing was sent. "
+        if "attachment" not in found:
+            return start + "Remove or mask it, then send again. Do not retry the same request."
+        return start + (
+            f"Why: personal IDs are being kept from the model (rule X09), and {brand.NAME} can't see whether one stands in a picture, "
+            f"a PDF or another file that is not plain text, so it refuses all of them, also a file without any. Send the text instead of "
+            f"the file. To let such files through, a person can set personal_id_media to warn: in the dashboard, Settings > Privacy, "
+            f"switch off \"Refuse attachments when personal IDs are kept from the model\"; or put personal_id_media: warn in the "
+            f"configuration file, or {brand.ENV_PREFIX}PERSONAL_ID_MEDIA=warn in the environment. A number in a picture or a compressed "
+            f"PDF then goes out unseen. Do not retry the same request.")
 
     _MEDIA_NOTED_KEPT = 5_000
 

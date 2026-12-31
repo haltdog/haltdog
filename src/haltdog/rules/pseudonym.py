@@ -18,7 +18,7 @@ from typing import Any
 from urllib.parse import unquote
 
 from . import lazyre
-from .mask import _ids_in, in_original, personal_id_spans, readable, reads_loosely, secret_spans
+from .mask import LOOSE, _ids_in, in_original, number_readings, personal_id_spans, readable, reads_loosely, secret_spans
 
 CODES = ("TFN", "MEDICARE", "IHI", "IBAN", "CARD", "NINO", "HKID", "BSB", "SORTCODE", "ACCOUNT", "FPS", "SECRET")
 PLACEHOLDER = lazyre.compile(r"\[(?:" + "|".join(CODES) + r")_\d{1,5}\]")
@@ -241,7 +241,7 @@ class Pseudonyms:
         # and so are "123/456/782" and "123*456*782"
         read = readable(value)[0]
         if reads_loosely(value, read) and not _ids_in(f"bank {code.lower().replace('account', 'account number')}: {read}"):
-            read = readable(value, loose=True)[0]  # it was found as octal digits, not as groups split by a backslash
+            read = readable(value, LOOSE)[0]  # it was found as octal digits, not as groups split by a backslash
         return _NOT_THE_VALUE.sub("", read).upper()
 
     def placeholder(self, value: str, code: str) -> str:
@@ -313,19 +313,27 @@ class Pseudonyms:
             known = self._known
             known_secrets = self._known_secrets
         flat, dropped = readable(text)
-        loose = reads_loosely(text, flat)  # the same two readings that finds are made in (AUD-61)
+        loose = reads_loosely(text, flat)  # the same readings that finds are made in (AUD-61)
         if known_secrets is not None:  # a credential already replaced, wherever it is sent again
             new = known_secrets.sub(lambda m: self.to_placeholder.get("\x00" + m.group(0), m.group(0)), text)
             if flat != text or loose:
                 new = self._known_in(new, known_secrets, *readable(new), secret=True)
-                new = self._known_in(new, known_secrets, *readable(new, loose=True), secret=True) if loose else new
+                new = self._known_in(new, known_secrets, *readable(new, LOOSE), secret=True) if loose else new
             if new != text:
                 text = new
                 flat, dropped = readable(text)
         if known is None:
             return text
-        text = self._known_in(text, known, flat, dropped)
-        return self._known_in(text, known, *readable(text, loose=True)) if loose else text
+        new = self._known_in(text, known, flat, dropped)
+        new = self._known_in(new, known, *readable(new, LOOSE)) if loose else new
+        for _ in range(3):  # each reading on what the one before it left
+            if new != text:
+                text = new
+                flat, dropped = readable(text)
+            new = next((out for r in number_readings(text, flat, dropped) if (out := self._known_in(text, known, *r)) != text), text)
+            if new == text:
+                break
+        return new
 
     def _known_in(self, text: str, known: re.Pattern[str], flat: str, dropped: list[int], secret: bool = False) -> str:
         out: list[str] = []

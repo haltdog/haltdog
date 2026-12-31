@@ -57,7 +57,8 @@
   and letters themselves (`%38`, `&#56;`, `\u0038` or `\x38` for an 8, `%EF%BC%98` for a full-width one) and for codes in codes
   (`%2538`, `&amp;#56;`), and for octal (`\070`) and names (`\N{DIGIT EIGHT}`, `&ndash;`). An invisible or full-width character
   inside such a code no longer hides it, all of HTML's names are known (`&percnt;`, `&ZeroWidthSpace;`), and so are `\U00000038`,
-  any number of zeros in front, and a missing `;`. A character in more than eight layers of codes is kept back as it is.
+  any number of zeros in front, and a missing `;`. A number run into such a code is found as it stands and as it decodes
+  (`&#56865414088`, `&#56;865414088`, `&#x865414088;`). A character in more than eight layers of codes is kept back as it is.
 - **Changed default: with personal IDs kept from the model (X09), attachments that Haltdog can't read are refused.** That is every
   image, PDF, sound and other file that is not plain text, whatever type it says it is. Until now images, PDFs and audio went out with a
   note on the task, other files without one, and with `personal_id_action: replace` they went out even when you had chosen to refuse them.
@@ -65,6 +66,8 @@
   "Refuse attachments when personal IDs are kept from the model" in Settings > Privacy, or set `personal_id_media: warn` in the
   configuration file (`HALTDOG_PERSONAL_ID_MEDIA=warn` in the environment); `refuse` is the default. With `warn`, a file is still
   refused when a personal ID stands in it as plain text; one in a compressed PDF or in a picture is not seen.
+  **In short: with X09 on, every image and PDF whose content can't be read is refused, also one without a number in it; to use
+  images, set `personal_id_media` to `warn`.** The refusal itself (403) says why, and how to change it.
 - With `personal_id_action: replace`, a number replaced before is known again in a later message however it is coded.
 - **Connect** on a hub without a network address says so; it answered with an error and left an open invite behind.
 - A blocked computer stays blocked under a name in letters that only look the same (`сор` for `cop`).
@@ -132,6 +135,8 @@
 
 - There is no audit report in PDF: `/api/v1/audit/export?format=pdf` answers 400. Take the evidence bundle (`format=bundle`), open
   its `summary.html` in a browser and print that to a PDF.
+- With X09 on, an image or PDF without any personal number is refused too, and with `personal_id_media: warn` a number in a
+  compressed PDF or in a picture goes to the model unseen. Reading the text of PDFs is planned for 0.5.5.
 
 ## 0.5.3 (2026-12-29)
 

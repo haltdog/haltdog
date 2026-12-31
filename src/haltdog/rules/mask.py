@@ -212,12 +212,19 @@ _CODES = (
     r"|&(?:amp;)*+#(?:[xX](?=[0-9a-fA-F])0*+(?P<hex>[0-9a-fA-F]{0,6})|(?=[0-9])0*+(?P<dec>[0-9]{0,7}))(?:;|(?![0-9A-Za-z]))"
     r"|&(?:amp;)*+(?P<name>[A-Za-z][A-Za-z0-9]{1,31}(?=;)|nbsp|shy);?"
     rf"|{_SLASHES}N\{{(?P<called>[A-Za-z][A-Za-z0-9 -]{{1,59}})\}}")
-_GLUED = (r"&(?:amp;)*+#(?:[xX]0*+(?P<gluedhex>[2-7][0-9a-fA-F])(?=[0-9A-Za-z])(?![0-9a-fA-F]*+;)"
-          r"|0*+(?P<glued>1[01][0-9]|12[0-6]|3[2-9]|[4-9][0-9])(?=[0-9A-Za-z])(?![0-9]*+;))")
+_GLUED = (r"&(?:amp;)*+#(?:[xX]0*+(?P<gluedhex>[2-7][0-9a-fA-F])(?=[0-9A-Za-z])(?![0-9a-fA-F]{0,5}+;)"
+          r"|0*+(?P<glued>1[01][0-9]|12[0-6]|3[2-9]|[4-9][0-9])(?=[0-9A-Za-z])(?![0-9]{0,5}+;))")
 _CODED = lazyre.compile(_CODES)
 _LOOSE = lazyre.compile(_SLASHES + r"(?:[0-3][0-7]{2}|[0-7]{2})|" + re.sub(r"\?P<\w+>", "?:", _GLUED))
 _CODED_LOOSE = lazyre.compile(_GLUED + "|" + _CODES + rf"|{_SLASHES}(?P<oct>[0-3][0-7]{{2}}|[0-7]{{2}})")
+# The number behind such a code may be whole without it: `&#56865414088`, `&#56;865414088` and `%38865414088` hold 865414088, though
+# they decode to 8865414088. And a code that is no character, or has no `;`, may be only a sign in front of a number: `&#x865414088`.
+FIRST, LOOSE, APART, RAW = 0, 1, 2, 3  # the ways to read (``readable``)
+_GLUED_DIGIT = lazyre.compile(r"&(?:amp;)*+#(?:0*+(?:4[89]|5[0-7])|[xX]0*+3[0-9])(?=[0-9])")
+_DIGIT_BEHIND = lazyre.compile(r"[ -]?[0-9]")
+_RAW_NUMBER = lazyre.compile(r"&(?:amp;)*+#[xX]?(?=[0-9](?:[ -]?[0-9]){7})")
 _TWO_HEX = lazyre.compile(r"(?:%(?:25)*+|\\++x)([0-9a-fA-F]{2})")
+_AROUND_CODE = 400  # characters looked at on either side of a code that a number runs into: more than ``_ID_MARGIN``
 _ROUNDS = 8  # codes in codes (`%5Cu0038`, `&amp;amp;#56;`): how often what came out is read again
 _LOST = "\U0010fffe"  # stands in ``readable`` text for a code in still more codes: what is behind it can't be checked
 _AROUND_LOST = lazyre.compile(_LOST + r"[\w#%&;\\{}" + _LOST + "]*+")  # with the codes and characters it runs into
@@ -267,14 +274,18 @@ def _with_dropped(gone: list[int], dropped: list[int]) -> list[int]:
     return [*both, *(g - len(dropped) for g in gone[i:])]
 
 
-def readable(text: str, loose: bool = False) -> tuple[str, list[int]]:
+def readable(text: str, way: int = FIRST) -> tuple[str, list[int]]:
     """``text`` as a pattern should read it, and what was dropped (for ``original_span``): what ``plain`` does, a space for the
     letter of `\n`, and characters written as their numbers in clear, also when invisible or full-width characters stand in the
-    code. What follows such a number starts a word. ``loose``: what can be read in another way as well: `\\070` and `\\70` (or a
-    `\\` and digits), `&#5665` as `&#56` and 65, and control characters dropped."""
+    code. What follows such a number starts a word. ``LOOSE``: what can be read in another way as well: `\\070` and `\\70` (or a
+    `\\` and digits), `&#5665` as `&#56` and 65, and control characters dropped. ``APART``: a coded digit in front of a digit is not part of
+    its number. ``RAW``: the digits of a long `&#` number as they stand."""
+    loose = way != FIRST
     text, gone = plain(text, loose)
     coded = _CODED_LOOSE if loose else _CODED
     for n_round in range(_ROUNDS + 1):
+        if way == RAW and "&" in text:
+            text = _RAW_NUMBER.sub(lambda m: " " * len(m.group(0)), text)
         if not _may_be_coded(text, coded):
             break
         out: list[str] = []
@@ -286,6 +297,8 @@ def readable(text: str, loose: bool = False) -> tuple[str, list[int]]:
                 continue
             if n_round == _ROUNDS:
                 ch = _LOST
+            elif way == APART and "0" <= ch <= "9" and _DIGIT_BEHIND.match(text, m.end()):
+                ch = " "
             out += (text[last:m.start()], ch)
             n += m.start() - last
             lost += [n] * (m.end() - m.start() - 1)
@@ -300,7 +313,7 @@ def readable(text: str, loose: bool = False) -> tuple[str, list[int]]:
 
 
 def reads_loosely(text: str, read: str) -> bool:
-    """Does ``readable(text, loose=True)`` have anything of its own to say? ``read``: the first reading (`&#92;070` has a `\\` there)."""
+    """Does ``readable(text, LOOSE)`` have anything of its own to say? ``read``: the first reading (`&#92;070` has a `\\` there)."""
     return any(("\\" in t or "&" in t) and _LOOSE.search(t) is not None for t in (text, read)) \
         or _odd(text) and _INNER_CONTROL.search(text) is not None
 
@@ -308,7 +321,48 @@ def reads_loosely(text: str, read: str) -> bool:
 def _readings(text: str) -> list[tuple[str, list[int]]]:
     """``readable``, and the loose reading where there is one."""
     first = readable(text)
-    return [first, readable(text, loose=True)] if reads_loosely(text, first[0]) else [first]
+    return [first, readable(text, LOOSE)] if reads_loosely(text, first[0]) else [first]
+
+
+def number_readings(text: str, read: str, gone: list[int]) -> list[tuple[str, list[int]]]:
+    """``APART`` and ``RAW``, where they have anything of their own to say beside the first reading, which gave ``read`` and
+    ``gone``. Only for numbers, and only what stands near such a code: the rest is blank, each character in its place."""
+    out = []
+    for way, rx in ((APART, _GLUED_DIGIT), (RAW, _RAW_NUMBER)):
+        at = [m.start() for m in rx.finditer(text)] if "&" in text else []
+        if read != text:
+            in_read = [m.start() for m in rx.finditer(read)] if "&" in read else []
+            if way == APART:  # where a code was read, something is gone behind its character
+                in_read += [d for d in dict.fromkeys(gone) if "0" <= read[d:d + 1] <= "9" and _DIGIT_BEHIND.match(read, d + 1)]
+            at += [original_span(gone, d, d)[0] for d in in_read]
+        if not at:
+            continue
+        near: list[list[int]] = []
+        for spot in sorted(at):
+            a, b = max(0, spot - _AROUND_CODE), min(len(text), spot + 2 * _AROUND_CODE)
+            if near and a <= near[-1][1]:
+                near[-1][1] = max(near[-1][1], b)
+            else:
+                near.append([a, b])
+        parts: list[str] = []
+        lost: list[int] = []
+        end = n = 0  # how far ``text`` was read, and what that came to
+        for a, b in near:
+            part, dropped = readable(text[a:b], way)
+            n += a - end
+            parts += (" " * (a - end), part)
+            lost += [n + d for d in dropped]
+            n += len(part)
+            end = b
+        parts.append(" " * (len(text) - end))
+        out.append(("".join(parts), lost))
+    return out
+
+
+def _number_readings(text: str) -> list[tuple[str, list[int]]]:
+    """Every reading of a text in which numbers are looked for."""
+    readings = _readings(text)
+    return [*readings, *number_readings(text, *readings[0])]
 
 
 def _still_coded(text: str) -> list[tuple[int, int]]:
@@ -690,7 +744,7 @@ def find_personal_ids(text: str, limit: int = _MAX_SCAN) -> list[str]:
     IBAN, HKID) or next to its label (BSB, sort code, account number). Email addresses and phone
     numbers do not count; agents send those all day.
     """
-    readings = _readings((text or "")[:limit])
+    readings = _number_readings((text or "")[:limit])
     seen = {k for text, _ in readings for k in _ids_in(text)}
     if any(_LOST in read for read, _ in readings):
         seen.add(TOO_DEEP)
@@ -757,7 +811,7 @@ def personal_id_spans(text: str, limit: int = _MAX_SCAN) -> list[tuple[int, int,
     replacing them with placeholders. Codes: TFN, MEDICARE, IBAN, CARD, NINO, HKID, BSB, SORTCODE, ACCOUNT, FPS.
     A labelled bank number covers only its digits, so the label stays readable."""
     original = (text or "")[:limit]
-    return _united([_id_spans(original, *reading) for reading in _readings(original)])
+    return _united([_id_spans(original, *reading) for reading in _number_readings(original)])
 
 
 def _id_spans(original: str, text: str, dropped: list[int]) -> list[tuple[int, int, str]]:
