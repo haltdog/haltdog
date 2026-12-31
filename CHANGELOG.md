@@ -68,7 +68,13 @@
   refused when a personal ID stands in it as plain text; one in a compressed PDF or in a picture is not seen.
   **In short: with X09 on, every image and PDF whose content can't be read is refused, also one without a number in it; to use
   images, set `personal_id_media` to `warn`.** The refusal itself (403) says why, and how to change it.
-- With `personal_id_action: replace`, a number replaced before is known again in a later message however it is coded.
+- An attachment whose address is written in capitals (`DATA:application/pdf;BASE64,...`) counts as one. It went to the model although
+  attachments were to be refused.
+- Every character Unicode has that shows nothing is dropped before keys and personal numbers are looked for (`U+070F`, `U+1BCA0` and the
+  like hid them), and `&amp` and `&AMP` are read without their `;`.
+- With `personal_id_action: replace`, a number replaced before is known again in a later message however it is coded, a key first sent in
+  codes is known in clear, and a number whose first digit stands in too many layers of codes is replaced whole.
+- Text in two-byte letters (UTF-16, either way round) inside a file is read to its last character.
 - **Connect** on a hub without a network address says so; it answered with an error and left an open invite behind.
 - A blocked computer stays blocked under a name in letters that only look the same (`сор` for `cop`).
 - `/api/v1/reports/month` answers 400 to a format it doesn't have, as the audit export does. It gave JSON.

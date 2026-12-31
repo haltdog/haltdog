@@ -209,10 +209,10 @@ _CODES = (
     rf"[fF][0-7](?:{_BYTE}[89abAB][0-9a-fA-F]){{2}}){_BYTE}[89abAB][0-9a-fA-F])"
     rf"|{_BYTE}(?P<byte>[0-9a-fA-F]{{2}})"
     r"|\\0?(?P<octal>1[1-5]|40)(?!\d{1,2}(?!\d))"
-    r"|&(?:amp;)*+#(?:[xX](?=[0-9a-fA-F])0*+(?P<hex>[0-9a-fA-F]{0,6})|(?=[0-9])0*+(?P<dec>[0-9]{0,7}))(?:;|(?![0-9A-Za-z]))"
-    r"|&(?:amp;)*+(?P<name>[A-Za-z][A-Za-z0-9]{1,31}(?=;)|nbsp|shy);?"
+    r"|&(?:(?:amp|AMP);?)*+#(?:[xX](?=[0-9a-fA-F])0*+(?P<hex>[0-9a-fA-F]{0,6})|(?=[0-9])0*+(?P<dec>[0-9]{0,7}))(?:;|(?![0-9A-Za-z]))"
+    r"|&(?:(?:amp|AMP);?)*+(?P<name>[A-Za-z][A-Za-z0-9]{1,31}(?=;)|nbsp|shy);?"
     rf"|{_SLASHES}N\{{(?P<called>[A-Za-z][A-Za-z0-9 -]{{1,59}})\}}")
-_GLUED = (r"&(?:amp;)*+#(?:[xX]0*+(?P<gluedhex>[2-7][0-9a-fA-F])(?=[0-9A-Za-z])(?![0-9a-fA-F]{0,5}+;)"
+_GLUED = (r"&(?:(?:amp|AMP);?)*+#(?:[xX]0*+(?P<gluedhex>[2-7][0-9a-fA-F])(?=[0-9A-Za-z])(?![0-9a-fA-F]{0,5}+;)"
           r"|0*+(?P<glued>1[01][0-9]|12[0-6]|3[2-9]|[4-9][0-9])(?=[0-9A-Za-z])(?![0-9]{0,5}+;))")
 _CODED = lazyre.compile(_CODES)
 _LOOSE = lazyre.compile(_SLASHES + r"(?:[0-3][0-7]{2}|[0-7]{2})|" + re.sub(r"\?P<\w+>", "?:", _GLUED))
@@ -220,14 +220,16 @@ _CODED_LOOSE = lazyre.compile(_GLUED + "|" + _CODES + rf"|{_SLASHES}(?P<oct>[0-3
 # The number behind such a code may be whole without it: `&#56865414088`, `&#56;865414088` and `%38865414088` hold 865414088, though
 # they decode to 8865414088. And a code that is no character, or has no `;`, may be only a sign in front of a number: `&#x865414088`.
 FIRST, LOOSE, APART, RAW = 0, 1, 2, 3  # the ways to read (``readable``)
-_GLUED_DIGIT = lazyre.compile(r"&(?:amp;)*+#(?:0*+(?:4[89]|5[0-7])|[xX]0*+3[0-9])(?=[0-9])")
+_GLUED_DIGIT = lazyre.compile(r"&(?:(?:amp|AMP);?)*+#(?:0*+(?:4[89]|5[0-7])|[xX]0*+3[0-9])(?=[0-9])")
 _DIGIT_BEHIND = lazyre.compile(r"[ -]?[0-9]")
-_RAW_NUMBER = lazyre.compile(r"&(?:amp;)*+#[xX]?(?=[0-9](?:[ -]?[0-9]){7})")
+_RAW_NUMBER = lazyre.compile(r"&(?:(?:amp|AMP);?)*+#[xX]?(?=[0-9](?:[ -]?[0-9]){7})")
 _TWO_HEX = lazyre.compile(r"(?:%(?:25)*+|\\++x)([0-9a-fA-F]{2})")
 _AROUND_CODE = 400  # characters looked at on either side of a code that a number runs into: more than ``_ID_MARGIN``
 _ROUNDS = 8  # codes in codes (`%5Cu0038`, `&amp;amp;#56;`): how often what came out is read again
 _LOST = "\U0010fffe"  # stands in ``readable`` text for a code in still more codes: what is behind it can't be checked
-_AROUND_LOST = lazyre.compile(_LOST + r"[\w#%&;\\{}" + _LOST + "]*+")  # with the codes and characters it runs into
+# with the codes and characters it runs into, and the groups of a number that follow: `<code>532 0151 1283 0366` (AUD-67)
+_AROUND_LOST = lazyre.compile(_LOST + r"[\w#%&;\\{}" + _LOST + r"]*+(?:[^\w\n]{1,4}\d[\w" + _LOST + "]*+){0,12}+")
+_GROUP_BEFORE = lazyre.compile(r"(?<!\w)\d\w{0,30}[^\w\n]{1,4}\Z")
 
 
 def _coded(m: re.Match[str]) -> str:
@@ -372,6 +374,11 @@ def _still_coded(text: str) -> list[tuple[int, int]]:
         a = m.start()
         while a > (spans[-1][1] if spans else 0) and m.start() - a < 64 and (text[a - 1].isalnum() or text[a - 1] == "_"):
             a -= 1
+        for _ in range(12):
+            before = _GROUP_BEFORE.search(text, max(spans[-1][1] if spans else 0, a - 40), a)
+            if before is None:
+                break
+            a = before.start()
         spans.append((a, m.end()))
     return spans
 
@@ -674,10 +681,13 @@ ID_KINDS = ("tax file number", "Medicare number", "Individual Healthcare Identif
 # direction marks, word joiners, variation selectors, the BOM (AUD-07). Dropped before looking.
 _INVISIBLE = ("\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e"
               "\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0"
+              # AUD-64: the rest of what Unicode calls format characters (Cf) or asks programs not to show; tests/test_audit_round10.py
+              # goes through all of them
+              "\u0600-\u0605\u06dd\u070f\u0890\u0891\u08e2\ufff0-\ufffb\U000110bd\U000110cd\U00013430-\U0001343f"
+              "\U0001bca0-\U0001bca3\U0001d173-\U0001d17a"
               # Wave E1: combining marks stacked on digits ("1\u0301 2\u0301 3"), and the invisible tag characters
               # used to smuggle text past readers (U+E0000-E007F), plus the other variation selectors
-              "\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f\U000e0000-\U000e007f"
-              "\U000e0100-\U000e01ef")
+              "\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f\U000e0000-\U000e0fff")
 _ODD_SPACE = "\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000"
 _ODD_DASH = "\u2010-\u2015\u2212\ufe58\ufe63\uff0d"
 _CONTROL = "\x00-\x08\x0b\x0c\x0e-\x1e\x7f-\x9f"  # between two digits they show nothing (`mask` uses \x1f itself)

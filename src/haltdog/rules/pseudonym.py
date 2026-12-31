@@ -101,8 +101,9 @@ def _b64_bytes(value: str, head: int = 0) -> bytes | None:
 
 
 _NOT_TEXT = lazyre.compile(r"[\x00-\x08\x0e-\x1a\x1c-\x1f\x7f]")
-# Pieces of text in bytes that are no text: ASCII or Chinese characters, or ASCII in two bytes each
-_RUNS = lazyre.compile(rb"(?:[\t\r\n\x20-\x7e]|[\xe3-\xe9][\x80-\xbf]{2}){6,}+|(?:[\t\r\n\x20-\x7e]\x00){6,}+")
+# Pieces of text in bytes that are no text: ASCII or Chinese characters, or ASCII in two bytes each, the zero first or last
+_RUNS = lazyre.compile(rb"(?:[\t\r\n\x20-\x7e]|[\xe3-\xe9][\x80-\xbf]{2}){6,}+|(?:[\t\r\n\x20-\x7e]\x00){6,}+[\t\r\n\x20-\x7e]?+"
+                       rb"|(?:\x00[\t\r\n\x20-\x7e]){6,}+")
 # a font's widths in a PDF: [777 610 500 277 ...], three of which often pass for a tax file number
 _NUMBER_ROW = lazyre.compile(rb"\[(?:\s*+-?\d++(?:\.\d++)?){7,}+\s*+\]?")
 _RUNS_KEPT = 2_000_000  # characters per call
@@ -166,7 +167,14 @@ def _look(value: str, kind: str) -> tuple[str, str, str | bytes]:
 
 def _text_in(data: bytes) -> str:
     """The pieces of readable text in bytes that are none, a line each."""
-    return "\n".join(m.group(0).replace(b"\x00", b"").decode("utf-8", "replace") for m in _RUNS.finditer(_NUMBER_ROW.sub(b"[]", data)))
+    out = []
+    for m in _RUNS.finditer(_NUMBER_ROW.sub(b"[]", data)):
+        run = m.group(0)
+        text = run.replace(b"\x00", b"").decode("utf-8", "replace")
+        out.append(text)
+        if len(run) % 2 and run[1:2] == b"\x00":  # zero first, behind a byte that happens to be a letter: it is no part of the text
+            out.append(text[1:])
+    return "\n".join(out)
 
 
 def _value_kinds(d: dict[str, Any], kind: str = "") -> dict[str, str]:
@@ -213,6 +221,13 @@ def _inner_kinds(d: dict[str, Any], kind: str) -> dict[str, str]:
 # message may have split the number in any of these ways (AUD-51). Quotes and brackets end a value in JSON and in code
 _SEP = r"[\s!#$%&'()*+,./:;?@\\^_`|~·•’、。・，-]{0,7}"
 _NOT_THE_VALUE = re.compile(r"[\W_]+")
+
+
+def _clear(value: str) -> set[str]:
+    """A credential as it was written, and as it reads when it was written in codes."""
+    read = readable(value)[0]
+    forms = {value, read, readable(value, LOOSE)[0]} if reads_loosely(value, read) else {value, read}
+    return {f for f in forms if len(f) >= 8 or f == value}
 
 
 class Pseudonyms:
@@ -307,7 +322,8 @@ class Pseudonyms:
                 # ASCII edges (AUD-07): Chinese or Japanese written right against the number is not part of it
                 self._known = (re.compile(r"(?<![A-Za-z0-9_])(?:" + "|".join(alts) + r")(?![A-Za-z0-9_])",
                                           re.IGNORECASE) if keys else None)
-                secrets = sorted((k[1:] for k in self.to_placeholder if k.startswith("\x00")), key=len, reverse=True)
+                # a credential that came in codes (`%61B3d...`) is known in clear as well (AUD-65)
+                secrets = sorted({r for k in self.to_placeholder if k.startswith("\x00") for r in _clear(k[1:])}, key=len, reverse=True)
                 self._known_secrets = re.compile("|".join(map(re.escape, secrets))) if secrets else None
                 self._known_n = len(self.to_placeholder)
             known = self._known
@@ -315,7 +331,7 @@ class Pseudonyms:
         flat, dropped = readable(text)
         loose = reads_loosely(text, flat)  # the same readings that finds are made in (AUD-61)
         if known_secrets is not None:  # a credential already replaced, wherever it is sent again
-            new = known_secrets.sub(lambda m: self.to_placeholder.get("\x00" + m.group(0), m.group(0)), text)
+            new = known_secrets.sub(lambda m: self.placeholder(m.group(0), "SECRET"), text)
             if flat != text or loose:
                 new = self._known_in(new, known_secrets, *readable(new), secret=True)
                 new = self._known_in(new, known_secrets, *readable(new, LOOSE), secret=True) if loose else new
@@ -341,7 +357,8 @@ class Pseudonyms:
         for m in known.finditer(flat):
             if secret:
                 a, b, _ = in_original(text, dropped, m.start(), m.end())
-                out += [text[last:a], self.to_placeholder.get("\x00" + m.group(0), m.group(0))]
+                # written otherwise than before, it gets a placeholder of its own: the agent gets back what it wrote
+                out += [text[last:a], self.to_placeholder.get("\x00" + m.group(0)) or self.placeholder(text[a:b], "SECRET")]
                 last = b
                 continue
             ph = self.to_placeholder.get(_NOT_THE_VALUE.sub("", m.group(0)).upper())
@@ -430,7 +447,9 @@ class Pseudonyms:
     @staticmethod
     def media_count(body: bytes) -> int:
         """D4B2-P1-06: how many files the request carries that can't be read: images, PDFs, sound, and any other bytes."""
-        if not body or not any(k in body for k in (b"base64", b"data", b"images", b'"bytes"', b'"blob"', b'"file"', b"\\u")):
+        # AUD-63: `DATA:application/pdf;BASE64,` is as good an address as one in small letters
+        low = body.lower() if body else b""
+        if not any(k in low for k in (b"base64", b"data", b"images", b'"bytes"', b'"blob"', b'"file"', b"\\u")):
             return 0
         try:
             data = json.loads(body)
