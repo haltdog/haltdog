@@ -17,8 +17,8 @@ from collections import OrderedDict
 from typing import Any
 from urllib.parse import unquote
 
-from . import lazyre
-from .mask import ID_LABELS, LOOSE, _ids_in, in_original, number_readings, personal_id_spans, readable, reads_loosely, secret_spans
+from . import lazyre, pasted
+from .mask import ID_LABELS, LOOSE, _ids_in, find_personal_ids, in_original, key_cut, number_readings, personal_id_spans, readable, reads_loosely, secret_spans
 
 CODES = ("TFN", "MEDICARE", "IHI", "IBAN", "CARD", "NINO", "HKID", "BSB", "SORTCODE", "ACCOUNT", "FPS", "SECRET")
 PLACEHOLDER = lazyre.compile(r"\[(?:" + "|".join(CODES) + r")_\d{1,5}\]")
@@ -47,14 +47,14 @@ class TableFull(ValueError):
 # data: URL of one of those types. Any other string, however long and whatever its letters, is text; base64 that
 # declares itself text (data:text/plain;base64,..., a text/* document) is decoded, checked and encoded again.
 # AUD-25: what is declared has to be so. The bytes must decode as base64 and begin like an image, PDF, sound or video;
-# a data: URL counts only where a request carries a file (image_url, file_data ...), never in a message's text. All
-# else is text, and base64 that decodes to readable text is checked decoded too, whatever type it claims.
+# All else is text, but a file written into a text as base64 (``pasted``) counts like one that is attached. Base64 that decodes to readable text is checked decoded too, whatever type it claims.
 # AUD-58: a file that is neither (bytes that begin like nothing known, whatever they claim to be) can't be read, so it
 # counts as an attachment like a picture does.
 _MEDIA_TYPE = lazyre.compile(r"(?:image|audio|video)/[\w.+-]{1,100}|application/pdf", re.I)
 _DATA_URL = lazyre.compile(r"\s*+(data:[^,]{0,300};\s*base64\s*,)(.*)", re.I | re.S)
 _TEXT_TYPE = lazyre.compile(r"text/[\w.+-]{1,100}|application/(?:json|xml|x-ndjson|csv|yaml|x-yaml)", re.I)
 _TEXT_URL = lazyre.compile(r"\s*+data:(?:text/[\w.+-]{1,100}|application/(?:json|xml|x-ndjson|csv|yaml|x-yaml))[;,]", re.I)
+_ADDRESS = lazyre.compile(r"\s*+[A-Za-z][A-Za-z0-9+.-]{1,20}://")  # a file somewhere else: nothing of it is in the request
 _NOT_B64 = lazyre.compile(r"[^A-Za-z0-9+/_-]")
 _B64 = lazyre.compile(r"[A-Za-z0-9+/_\r\n-]*={0,2}[\r\n]*")  # line breaks as MIME writes them, no spaces
 # The parts of a request that carry a file by its address, and where in them it is
@@ -148,21 +148,25 @@ def _look(value: str, kind: str) -> tuple[str, str, str | bytes]:
     """What a string in a place of ``kind`` carries: ("text", what stands before its base64, the text in it), ("media", "", its
     bytes) for a picture, sound, video or PDF, ("blind", "", its bytes) for a file nobody can read, or ("", "", "")."""
     m = _DATA_URL.fullmatch(value)
-    if m is None and not kind:
+    if m is None and (not kind or _ADDRESS.match(value)):
         return "", "", ""
     head, b64 = m.groups() if m else ("", value)
-    if kind and kind != _TEXT64 and not (m and _TEXT_URL.match(value)):
-        first = _b64_bytes(b64, 16)
-        if first and _is_media_bytes(first):
-            return "media", "", _b64_bytes(b64) or b""
+    first = _b64_bytes(b64, 16)
+    if first and (_is_media_bytes(first) if kind and kind != _TEXT64 and not (m and _TEXT_URL.match(value)) else pasted.known(first)):
+        return "media", "", _b64_bytes(b64) or b""  # also one that says it is text
     data = _any_bytes(b64)
     text = _readable(data)
     if text is not None:
         return "text", head, text
-    if not data or (not m and kind in (_MAYBE, _FILE_URL) and (len(b64) < _LOOKS_B64 or not _mixed(b64))):
+    if not data or (m and not kind and pasted.harmless(head.strip()[5:])) or (not m and kind in (_MAYBE, _FILE_URL) and (len(b64) < _LOOKS_B64 or not _mixed(b64))):
         return "", "", ""
     # long base64 is no text by itself: letters and digits in it that pass for an IBAN are chance
     return "media" if kind == _MEDIA + "raw" or (kind and len(b64) >= _LONG and _b64_bytes(b64, 16)) else "blind", "", data
+
+
+def files_pasted(value: str, inside: str | bytes = "") -> list[pasted.Pasted]:
+    """The files written into a text, or into the text that its base64 holds."""
+    return pasted.files_in(value) + (pasted.files_in(inside) if isinstance(inside, str) and inside else [])
 
 
 def _text_in(data: bytes) -> str:
@@ -224,52 +228,104 @@ _NOT_THE_VALUE = re.compile(r"[\W_]+")
 
 
 _TALK = frozenset({"messages", "contents", "content", "parts", "text", "input", "output", "system", "system_instruction",
-                   "systemInstruction", "instructions", "prompt"})
-_ENDS_IN_NUMBER = re.compile(r"\d\W{0,8}\Z")
-_STARTS_WITH_NUMBER = re.compile(r"\W{0,8}[uUxX]?\d")
+                   "systemInstruction", "instructions", "prompt", "source", "tool_calls", "function", "function_call", "functionCall", "functionResponse",
+                   "arguments", "args", "response", "result", "title", "context"})
+_ANY_NAME = frozenset({"input", "arguments", "args", "response", "result"})  # what a tool was given or said: under names of its own
+_NOTHING = lazyre.compile(r"[\s\u00ad\u200b-\u200f\u2028-\u202f\u2060-\u206f\u2800\u3000\ufeff\u00a0\"'`)\]}>.,;:]*")
+_ENDS_IN_NUMBER = lazyre.compile(r"[0-9\uff10-\uff19\u0660-\u0669\u0966-\u096f]\W{0,8}\Z|[&%\\#][^\s]{0,8}\Z")
+_ENDS_IN_CODE = lazyre.compile(r"[&%\\#][^\s]{0,8}\Z")
+_STARTS_WITH_NUMBER = lazyre.compile(r"[\W_]{0,8}[uUxX]?\d|[0-9a-fA-F]{0,5};|[&%\\#]")
+_A_NUMBER = lazyre.compile(r"[\d\W_]{1,60}\Z")
+_LABELS = lazyre.compile("|".join(rx.pattern.removeprefix("(?i)") for rx in ID_LABELS.values()) + r"|bsb|sort code|account|iban|ihi|healthcare", re.I)
+_BARE = lazyre.compile(r"800360|[A-Z]{2}\d{2}[ -]?[A-Z0-9]{2}")  # an IHI or an IBAN needs no label
 _END = 80  # characters looked at on either side of where two pieces meet
+_MOST_PIECES = 19  # a number in more pieces than it has digits there is none
 
 
-def _split_numbers(data: Any) -> list[str]:
-    """AUD-70: identifiers that begin at the end of one message, or part of one, and go on in the next, each with the text around it.
-    Read as the whole conversation, and as what the user says alone. A number counts only with its label: short answers full of
-    digits follow each other all day."""
+def _said(data: Any) -> list[tuple[str, str]]:
+    """(role, text) of each piece of the conversation, in its order: messages, their parts, documents, what tools were given and said."""
     said: list[tuple[str, str]] = []
 
-    def walk(value: Any, role: str, depth: int = 0) -> None:
+    def walk(value: Any, role: str, every: bool = False, depth: int = 0) -> None:
         if isinstance(value, str):
+            if every and value[:1] in ("{", "[") and len(value) < 200_000:
+                try:
+                    walk(json.loads(value), role, True, depth + 1)
+                    return
+                except (ValueError, RecursionError):
+                    pass
             if value.strip():
                 said.append((role, value))
         elif depth < 64 and isinstance(value, list):
             for v in value:
-                walk(v, role, depth + 1)
+                walk(v, role, every, depth + 1)
         elif depth < 64 and isinstance(value, dict):
             role = value["role"] if isinstance(value.get("role"), str) else role
+            if every:
+                for v in value.values():
+                    walk(v, role, True, depth + 1)
+                return
+            if isinstance(value.get("data"), str) and _TEXT_TYPE.match(str(value.get("media_type", value.get("mime_type", value.get("mimeType", ""))))):
+                walk(value["data"], role, False, depth + 1)
             for k in sorted(_TALK & value.keys(), key=lambda k: (not k.startswith(("system", "instr")), k)):  # what comes first in the conversation
-                walk(value[k], role, depth + 1)
+                walk(value[k], role, k in _ANY_NAME and depth > 0, depth + 1)
 
     walk(data, "")
+    return said
+
+
+def _split_numbers(data: Any) -> list[str]:
+    """AUD-70, 72, 73, 74: identifiers that begin at the end of one message, or part of one, and go on in the next, each with the text around
+    it. Read as the whole conversation, and as what the user says alone. A number counts only with its label: short answers full of digits
+    follow each other all day."""
+    said = _said(data)
     found: dict[str, None] = {}
     for texts in ([t for _, t in said], [t for role, t in said if role == "user"]):
-        i = 1
-        while i < len(texts):
-            if not (_ENDS_IN_NUMBER.search(texts[i - 1][-_END:]) and _STARTS_WITH_NUMBER.match(texts[i])):
-                i += 1
+        for i in range(len(texts) - 1):
+            end = _cut_end(texts[i][-4 * _END:])
+            if not _ENDS_IN_NUMBER.search(end) or not _STARTS_WITH_NUMBER.match(_cut_start(texts[i + 1][:4 * _END])):
                 continue
-            joined = (texts[i - 2][-_END:] + "\n" if i > 1 and len(texts[i - 1]) < _END else "") + texts[i - 1][-_END:]
-            meets = []
-            while True:
-                meets.append(len(joined))
-                joined += texts[i][:_END]
-                i += 1
-                if i >= len(texts) or len(texts[i - 1]) > _END or not (
-                        _ENDS_IN_NUMBER.search(texts[i - 1]) and _STARTS_WITH_NUMBER.match(texts[i])):
+            before = texts[i - 1][-_END:] + "\n" if i and len(end) < _END else ""
+            near, j = end[-_END:], i + 1
+            meets = len(before) + len(near)
+            joined = [before + near, before + near + "\n"]  # as if nothing stood between them, and a line each
+            while j < len(texts) and j - i <= _MOST_PIECES:
+                start = _cut_start(texts[j][:4 * _END])
+                if not _STARTS_WITH_NUMBER.match(start):
                     break
-            for a, b, code in personal_id_spans(joined, len(joined)):
-                near = joined[max(0, a - 60):b + 30]
-                if any(a < at < b for at in meets) and (code in ("IBAN", "IHI") or code in ID_LABELS and ID_LABELS[code].search(near)):
-                    found[near] = None
+                joined = [t + start[:_END] for t in joined]
+                behind = (texts[j + 1][:40] if j + 1 < len(texts) and len(start) < _END else "")
+                for text in joined:
+                    whole = text + "\n" + behind
+                    if not (_LABELS.search(whole) or _BARE.search(whole)):
+                        continue
+                    for a, b, code in personal_id_spans(whole, len(whole)):
+                        around = whole[max(0, a - 60):b + 30]
+                        if (a < meets < b or 0 <= a - meets < 12 and _ENDS_IN_CODE.search(end)) and (code in ("IBAN", "IHI") or code not in ID_LABELS or ID_LABELS[code].search(around)):
+                            found[around] = None
+                if not _A_NUMBER.match(start) or len(joined[0]) > meets + 2 * _END:
+                    break
+                joined = [_cut_end(joined[0]), _cut_end(joined[1]) + "\n"]
+                j += 1
     return list(found)
+
+
+def _cut_start(text: str) -> str:
+    return text[_NOTHING.match(text).end():]  # type: ignore[union-attr]
+
+
+def _cut_end(text: str) -> str:
+    return text[:len(text) - _NOTHING.match(text[::-1]).end()]  # type: ignore[union-attr]
+
+
+def split_keys(data: Any) -> list[str]:
+    """AUD-79: the halves of a credential that begins at the end of one piece of the conversation and goes on in the next."""
+    texts = [t for _, t in _said(data)]
+    out: list[str] = []
+    for a, b in zip(texts, texts[1:]):
+        halves = key_cut(_cut_end(a[-300:]), _cut_start(b[:300]))
+        out += [h for h in halves or () if len(h) >= 6]
+    return out
 
 
 def _clear(value: str) -> set[str]:
@@ -457,6 +513,9 @@ class Pseudonyms:
         """The request body with identifiers replaced; raises ValueError if it is not JSON (the caller refuses
         the call then: X09 is fail-closed)."""
         data = json.loads(body)
+        if self.secrets:
+            for half in split_keys(data):
+                self.placeholder(half, "SECRET")
         new = self.replace_json(data)
         return body if new == data else json.dumps(new, ensure_ascii=False).encode("utf-8")
 
@@ -467,6 +526,7 @@ class Pseudonyms:
         by the end of a message, once more and whole."""
         parts: list[str] = []
         room = _RUNS_KEPT if pieces else 0
+        look_in = files_pasted if pieces else (lambda *_a: [])
 
         def walk(value: Any, kind: str = "") -> None:
             nonlocal room
@@ -482,6 +542,9 @@ class Pseudonyms:
                     if kind == _TEXT64 or _TEXT_URL.match(value):
                         return
                 parts.append(value)
+                for p in look_in(value, inside):
+                    parts.append(p.text or _text_in(p.data)[:room])
+                    room -= 0 if p.text else len(parts[-1])
             elif isinstance(value, list):
                 for v in value:
                     walk(v, kind)
@@ -498,11 +561,29 @@ class Pseudonyms:
         return "\n".join(parts)
 
     @staticmethod
+    def is_json(body: bytes) -> bool:
+        try:
+            json.loads(body)
+        except (ValueError, RecursionError):
+            return False
+        return True
+
+    @staticmethod
+    def is_upload(body: bytes) -> bool:
+        """A form with files in it (multipart/form-data), or a file by itself."""
+        return _is_media_bytes(body[:64]) or body.lstrip()[:2] == b"--" and b"content-disposition" in body[:4000].lower()
+
+    @staticmethod
+    def ids_in_upload(body: bytes) -> list[str]:
+        """The identifiers in what can be read of it: as text in one byte or two, and in base64."""
+        texts = [body.decode("utf-8", "ignore").replace("\x00", ""), _text_in(body)[:_RUNS_KEPT]]
+        return list(dict.fromkeys(k for t in texts for k in find_personal_ids(t, len(t))))
+
+    @staticmethod
     def media_count(body: bytes) -> int:
         """D4B2-P1-06: how many files the request carries that can't be read: images, PDFs, sound, and any other bytes."""
         # AUD-63: `DATA:application/pdf;BASE64,` is as good an address as one in small letters
-        low = body.lower() if body else b""
-        if not any(k in low for k in (b"base64", b"data", b"images", b'"bytes"', b'"blob"', b'"file"', b"\\u")):
+        if len(body or b"") < 16:
             return 0
         try:
             data = json.loads(body)
@@ -515,8 +596,8 @@ class Pseudonyms:
             if depth > 64:
                 return
             if isinstance(value, str):
-                if _look(value, kind)[0] in ("media", "blind"):
-                    n += 1
+                what, _, inside = _look(value, kind)
+                n += 1 if what in ("media", "blind") else sum(p.unread for p in files_pasted(value, inside))
             elif isinstance(value, list):
                 for v in value:
                     walk(v, kind, depth + 1)

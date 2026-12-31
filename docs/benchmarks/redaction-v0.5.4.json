@@ -1,0 +1,384 @@
+{
+ "schema": "haltdog.benchmark.redaction/v1",
+ "version": "0.5.4",
+ "rules_sha256": "f3b12810735105b850b1be3bc6d2de7955377c0b848a7a14d6a0d75f812bac4a",
+ "python": "3.13.18",
+ "sets": {
+  "dev": {
+   "seed": 20270101,
+   "values": 5000,
+   "found": 5000,
+   "hidden": 5000,
+   "hidden_in_record": 5000,
+   "put_back": 5000,
+   "recall": 1.0,
+   "recall_at_least": 0.99923,
+   "harmless": 5000,
+   "flagged": 0,
+   "ms_median": 0.13,
+   "ms_p99": 0.489,
+   "by_kind": {
+    "aws key": {
+     "n": 646,
+     "found": 646,
+     "hidden": 646,
+     "hidden in the record": 646,
+     "put back": 646
+    },
+    "card": {
+     "n": 652,
+     "found": 652,
+     "hidden": 652,
+     "hidden in the record": 652,
+     "put back": 652
+    },
+    "github key": {
+     "n": 629,
+     "found": 629,
+     "hidden": 629,
+     "hidden in the record": 629,
+     "put back": 629
+    },
+    "gitlab key": {
+     "n": 638,
+     "found": 638,
+     "hidden": 638,
+     "hidden in the record": 638,
+     "put back": 638
+    },
+    "healthcare identifier": {
+     "n": 615,
+     "found": 615,
+     "hidden": 615,
+     "hidden in the record": 615,
+     "put back": 615
+    },
+    "medicare": {
+     "n": 649,
+     "found": 649,
+     "hidden": 649,
+     "hidden in the record": 649,
+     "put back": 649
+    },
+    "openai key": {
+     "n": 587,
+     "found": 587,
+     "hidden": 587,
+     "hidden in the record": 587,
+     "put back": 587
+    },
+    "tax file number": {
+     "n": 584,
+     "found": 584,
+     "hidden": 584,
+     "hidden in the record": 584,
+     "put back": 584
+    }
+   },
+   "by_way": {
+    "a wide space in it": {
+     "n": 391,
+     "found": 391,
+     "hidden": 391,
+     "hidden in the record": 391,
+     "put back": 391
+    },
+    "address": {
+     "n": 389,
+     "found": 389,
+     "hidden": 389,
+     "hidden in the record": 389,
+     "put back": 389
+    },
+    "coded twice": {
+     "n": 363,
+     "found": 363,
+     "hidden": 363,
+     "hidden in the record": 363,
+     "put back": 363
+    },
+    "dashes": {
+     "n": 147,
+     "found": 147,
+     "hidden": 147,
+     "hidden in the record": 147,
+     "put back": 147
+    },
+    "dots": {
+     "n": 154,
+     "found": 154,
+     "hidden": 154,
+     "hidden in the record": 154,
+     "put back": 154
+    },
+    "full width": {
+     "n": 378,
+     "found": 378,
+     "hidden": 378,
+     "hidden in the record": 378,
+     "put back": 378
+    },
+    "html": {
+     "n": 394,
+     "found": 394,
+     "hidden": 394,
+     "hidden in the record": 394,
+     "put back": 394
+    },
+    "in a string in JSON": {
+     "n": 378,
+     "found": 378,
+     "hidden": 378,
+     "hidden in the record": 378,
+     "put back": 378
+    },
+    "lines": {
+     "n": 155,
+     "found": 155,
+     "hidden": 155,
+     "hidden in the record": 155,
+     "put back": 155
+    },
+    "no-break spaces": {
+     "n": 166,
+     "found": 166,
+     "hidden": 166,
+     "hidden in the record": 166,
+     "put back": 166
+    },
+    "plain": {
+     "n": 390,
+     "found": 390,
+     "hidden": 390,
+     "hidden in the record": 390,
+     "put back": 390
+    },
+    "some in an address": {
+     "n": 412,
+     "found": 412,
+     "hidden": 412,
+     "hidden in the record": 412,
+     "put back": 412
+    },
+    "some in html, hex": {
+     "n": 364,
+     "found": 364,
+     "hidden": 364,
+     "hidden in the record": 364,
+     "put back": 364
+    },
+    "something unseen in it": {
+     "n": 366,
+     "found": 366,
+     "hidden": 366,
+     "hidden in the record": 366,
+     "put back": 366
+    },
+    "spaces": {
+     "n": 166,
+     "found": 166,
+     "hidden": 166,
+     "hidden in the record": 166,
+     "put back": 166
+    },
+    "string": {
+     "n": 387,
+     "found": 387,
+     "hidden": 387,
+     "hidden in the record": 387,
+     "put back": 387
+    }
+   },
+   "left": [],
+   "flagged_texts": []
+  },
+  "holdout": {
+   "seed": 267942206927697,
+   "values": 5000,
+   "found": 5000,
+   "hidden": 5000,
+   "hidden_in_record": 5000,
+   "put_back": 5000,
+   "recall": 1.0,
+   "recall_at_least": 0.99923,
+   "harmless": 5000,
+   "flagged": 0,
+   "ms_median": 0.134,
+   "ms_p99": 0.48,
+   "by_kind": {
+    "aws key": {
+     "n": 593,
+     "found": 593,
+     "hidden": 593,
+     "hidden in the record": 593,
+     "put back": 593
+    },
+    "card": {
+     "n": 623,
+     "found": 623,
+     "hidden": 623,
+     "hidden in the record": 623,
+     "put back": 623
+    },
+    "github key": {
+     "n": 601,
+     "found": 601,
+     "hidden": 601,
+     "hidden in the record": 601,
+     "put back": 601
+    },
+    "gitlab key": {
+     "n": 613,
+     "found": 613,
+     "hidden": 613,
+     "hidden in the record": 613,
+     "put back": 613
+    },
+    "healthcare identifier": {
+     "n": 639,
+     "found": 639,
+     "hidden": 639,
+     "hidden in the record": 639,
+     "put back": 639
+    },
+    "medicare": {
+     "n": 644,
+     "found": 644,
+     "hidden": 644,
+     "hidden in the record": 644,
+     "put back": 644
+    },
+    "openai key": {
+     "n": 693,
+     "found": 693,
+     "hidden": 693,
+     "hidden in the record": 693,
+     "put back": 693
+    },
+    "tax file number": {
+     "n": 594,
+     "found": 594,
+     "hidden": 594,
+     "hidden in the record": 594,
+     "put back": 594
+    }
+   },
+   "by_way": {
+    "a wide space in it": {
+     "n": 398,
+     "found": 398,
+     "hidden": 398,
+     "hidden in the record": 398,
+     "put back": 398
+    },
+    "address": {
+     "n": 378,
+     "found": 378,
+     "hidden": 378,
+     "hidden in the record": 378,
+     "put back": 378
+    },
+    "coded twice": {
+     "n": 358,
+     "found": 358,
+     "hidden": 358,
+     "hidden in the record": 358,
+     "put back": 358
+    },
+    "dashes": {
+     "n": 158,
+     "found": 158,
+     "hidden": 158,
+     "hidden in the record": 158,
+     "put back": 158
+    },
+    "dots": {
+     "n": 132,
+     "found": 132,
+     "hidden": 132,
+     "hidden in the record": 132,
+     "put back": 132
+    },
+    "full width": {
+     "n": 409,
+     "found": 409,
+     "hidden": 409,
+     "hidden in the record": 409,
+     "put back": 409
+    },
+    "html": {
+     "n": 395,
+     "found": 395,
+     "hidden": 395,
+     "hidden in the record": 395,
+     "put back": 395
+    },
+    "in a string in JSON": {
+     "n": 365,
+     "found": 365,
+     "hidden": 365,
+     "hidden in the record": 365,
+     "put back": 365
+    },
+    "lines": {
+     "n": 151,
+     "found": 151,
+     "hidden": 151,
+     "hidden in the record": 151,
+     "put back": 151
+    },
+    "no-break spaces": {
+     "n": 152,
+     "found": 152,
+     "hidden": 152,
+     "hidden in the record": 152,
+     "put back": 152
+    },
+    "plain": {
+     "n": 412,
+     "found": 412,
+     "hidden": 412,
+     "hidden in the record": 412,
+     "put back": 412
+    },
+    "some in an address": {
+     "n": 401,
+     "found": 401,
+     "hidden": 401,
+     "hidden in the record": 401,
+     "put back": 401
+    },
+    "some in html, hex": {
+     "n": 353,
+     "found": 353,
+     "hidden": 353,
+     "hidden in the record": 353,
+     "put back": 353
+    },
+    "something unseen in it": {
+     "n": 372,
+     "found": 372,
+     "hidden": 372,
+     "hidden in the record": 372,
+     "put back": 372
+    },
+    "spaces": {
+     "n": 179,
+     "found": 179,
+     "hidden": 179,
+     "hidden in the record": 179,
+     "put back": 179
+    },
+    "string": {
+     "n": 387,
+     "found": 387,
+     "hidden": 387,
+     "hidden in the record": 387,
+     "put back": 387
+    }
+   },
+   "left": [],
+   "flagged_texts": []
+  }
+ }
+}

@@ -145,7 +145,9 @@ def planted(draw) -> tuple[str, str, str]:
         value = _luhn(start + draw(_digits(n - 1 - len(start))))
         return kind, draw(st.sampled_from(["", "card ", "pay with "])), _cut(value, (4, 4, 4, 4) if n == 16 else (4, 6, 5), sep)
     if kind == "bank":
-        return kind, draw(st.sampled_from(["BSB: ", "BSB ", "bsb="])), draw(_digits(3)) + draw(st.sampled_from(["-", "", " "])) + draw(_digits(3)) + " account " + draw(_digits(8))
+        one, two = draw(_digits(3)), draw(_digits(3))  # (an account that begins with the BSB's digits could share its placeholder when its end is cut off by a code)
+        account = draw(_digits(8).filter(lambda d: d[:6] != one + two))
+        return kind, draw(st.sampled_from(["BSB: ", "BSB ", "bsb="])), one + draw(st.sampled_from(["-", "", " "])) + two + " account " + account
     body = "aB3" + draw(st.text(LETTERS, min_size=33, max_size=33))
     return kind, draw(st.sampled_from(["", "key ", "token: "])), ("ghp_" if kind == "ghp" else draw(st.sampled_from(["sk-", "sk-proj-", "sk-ant-"]))) + body
 
@@ -335,6 +337,30 @@ def _same(back: str, text: str, value: str) -> bool:
     """The text again, or with the number as it was first written: one number has one placeholder."""
     plain = re.sub(r"\D", "", value)
     return back == text or bool(shows("n", plain, [back])) or value in back
+
+
+WIDE = ["\u00a0", "\u00a0", "\u202f", "\u3000", "\u2009", "&nbsp;", "&#160;", "&#xA0;", "&#8239;", "%C2%A0", "%E2%80%AF", "%E3%80%80", f"{B}u00a0", f"{B}u202f", f"{B}u3000", f"{B}xa0"]
+
+
+@fuzz(0.2, 200)
+@given(st.data())
+def test_a_key_with_wide_spaces_in_it_is_found_up_to_its_end(data):
+    """Round 12: as a page or a PDF breaks it when it is copied. Every part of it goes, the last letters too."""
+    _, label, value = data.draw(planted().filter(lambda p: p[0] in ("ghp", "sk")))
+    at = data.draw(st.sets(st.integers(1, len(value) - 1), min_size=1, max_size=3))
+    gaps = {i: data.draw(st.sampled_from(WIDE)) for i in sorted(at)}
+    split = "".join(gaps.get(i, "") + c for i, c in enumerate(value))
+    text = label + split + data.draw(st.sampled_from(["", ".", " ", "\n", " and more", "\u00a0and more", '"', "&nbsp;is used", ", thanks"]))
+    last = re.compile(re.escape(gaps[max(at)] + value[max(at):]) + r"(?!\w)")
+    assert quick(find_secrets, text), ascii(text)
+    table = Pseudonyms()
+    table.ids, table.secrets = False, True
+    sent = quick(table.replace_text, text)
+    assert table.restore_text(sent) == text and not find_secrets(sent), ascii((text, sent))
+    cuts = [*sorted(at), len(value)]
+    word = any(re.fullmatch(r"[aAI]|[A-Z]?(?=[a-z]*[aeiouy])[a-z]{2,}", value[a:b]) for a, b in zip(cuts, cuts[1:]))  # `...&nbsp;done`: may be the next word
+    for out in (sent, quick(mask, text, limit=None)):
+        assert (word or not any(value[i:i + 6] in out for i in range(len(value) - 5))) and (word or not last.search(out)), ascii((text, out))
 
 
 FILLER = st.one_of(st.sampled_from(WORDS + AFTER + GAPS + ["the", "page", "form&#8217;s", "&#20013;&#25991;", "&copy;", "caf%C3%A9", "%E4%BD%A0%E5%A5%BD", f"{B}u4f60{B}u597d", "R&amp;D", "&#160;", "50%", "C:\\\\new", "&#128512;"]),

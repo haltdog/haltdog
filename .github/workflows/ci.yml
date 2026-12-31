@@ -25,6 +25,8 @@ jobs:
         run: uv run python scripts/check_licenses.py
       - name: Golden set benchmark (versioned JSON, no case text)
         run: uv run python scripts/benchmark_golden.py --out golden-report-${{ matrix.python-version }}.json
+      - name: Redaction benchmark (made-up numbers and keys, with a holdout)
+        run: uv run python scripts/benchmark_redaction.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:

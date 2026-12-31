@@ -11,13 +11,14 @@ ARG PYTHON_IMAGE=python:3.13-slim
 
 FROM ${PYTHON_IMAGE} AS build
 WORKDIR /src
-COPY pyproject.toml README.md LICENSE ./
+COPY pyproject.toml README.md LICENSE NOTICE ./
 COPY src ./src
 RUN --mount=type=secret,id=ca,required=false \
     if [ -f /run/secrets/ca ]; then export PIP_CERT=/run/secrets/ca; fi \
  && pip wheel --no-cache-dir --no-deps --wheel-dir /wheels .
 
 FROM ${PYTHON_IMAGE} AS runtime
+# The licence is Haltdog's own; what else is in the image is listed, with its licence, in the image's SBOM (see NOTICE)
 LABEL org.opencontainers.image.title="Haltdog" \
       org.opencontainers.image.description="Sleep-safe kill switch for AI agents." \
       org.opencontainers.image.licenses="Apache-2.0" \

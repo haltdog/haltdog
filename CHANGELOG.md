@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.4 (2026-12-30)
+## 0.5.4 (2027-01-01)
 
 ### Added
 
@@ -68,8 +68,19 @@
   refused when a personal ID stands in it as plain text; one in a compressed PDF or in a picture is not seen.
   **In short: with X09 on, every image and PDF whose content can't be read is refused, also one without a number in it; to use
   images, set `personal_id_media` to `warn`.** The refusal itself (403) says why, and how to change it.
+- **A picture, PDF or other file written into the text counts as an attachment**, so it is refused with X09 on (with `replace` too) unless
+  `personal_id_media` is `warn`. It went to the model, and the record kept its first letters: `data:application/pdf;base64,...` in any capitals and
+  under any type, base64 alone that begins as a PDF, PNG, JPEG, GIF, WebP or Office file does, in lines, for addresses (`-` and `_`), in codes
+  (`data%3Aapplication%2Fpdf`) and as hex. Records keep `[file]` in its place. SVG, fonts, source maps, certificates and the short
+  examples in manuals (`iVBORw0KGgo...`) are none; an SVG is text, and is read.
+- A file sent as an upload (`multipart/form-data`) or by itself is refused with the same explanation as an attachment in JSON, and `warn` lets
+  it go; it was refused as "data it could not check" whatever the setting was. The text that can be read in it is looked through either way.
 - An attachment whose address is written in capitals (`DATA:application/pdf;BASE64,...`) counts as one. It went to the model although
   attachments were to be refused.
+- **A key with a no-break or another wide space in it** (U+00A0, U+202F, U+3000, `&nbsp;`, `%C2%A0` and the like), as a web page or a PDF may break it when
+  it is copied, is found and replaced up to its last letter. It went to the provider whole, or without its first part. This is part of
+  the default settings (X01). A plain space or a new line inside a key still hides it.
+- A random id (UUID) is no IBAN or tax file number any more: about one in 1,000 passed for one, and with X09 on the call was refused.
 - Every character Unicode has that shows nothing is dropped before keys and personal numbers are looked for (`U+070F`, `U+1BCA0` and the
   like hid them), and `&amp` and `&AMP` are read without their `;`.
 - **A number behind a sign that only looks like the start of a code is found**: `TFN: %865414088`, `\x865414088`, `\123456782` and
@@ -144,10 +155,23 @@
 - Personal numbers and keys are found also when they are split by a line end other than `\n` (a lone carriage return, U+2028, U+2029), by
   a sign that only looks like a space (the empty braille cell and others) or by a combining mark of any script; behind `&Amp` in any
   capitals; and behind a code whose digits run into them (`&#0865414088`, `&#568865414088`, `%38ghp_...`).
-- A number that begins at the end of one message, or part of one, and goes on in the next is found: with X09 on, that call is not sent,
+  More digits in front than any code has are no hiding place either (`&#123456865414088`, `&#0865.414.088`), nor are many signs between a label
+  and its number (`TFN &amp;&amp;&amp;...`).
+- A number in pieces is found: at the end of one message and the start of the next, in the parts of one message, a document and the text
+  behind it, or the arguments of tool calls, with blanks or unseen characters where it is cut. With X09 on that call is not sent,
   with `personal_id_action: replace` neither. It counts only with its label (tax file number, Medicare, card ...), as short answers
-  full of digits follow each other all day.
-- A text with more than 5,000 numbers glued to such codes is refused while X09 is on, as it can't be read in every way in good time.
+  full of digits follow each other all day. A key cut in two like this has both halves replaced, with the default settings.
+- A labelled card number split by dots, tabs or line breaks, and a BSB behind `;`, brackets, a tab, a line break or a code with a blank in front, are
+  found. The title of a task hides them too.
+- A healthcare identifier written in one piece right behind "reference", "order", "tracking" or "invoice" is taken for what it says it is
+  (one in ten such 16-digit numbers has the right check digit); with a word about health near it, or in groups of four, it still counts.
+- A text with more than 5,000 numbers glued to such codes is refused while X09 is on, as it can't be read in every way in good time. So
+  is any text whose check takes more than 3 seconds of the processor's time (2 MB made to be slow took up to 15). With the default settings
+  such a text goes on, unless a key stands in it in clear.
+- A refusal names what it found in proper English ("bank account details", "an Individual Healthcare Identifier").
+- `scripts/benchmark_redaction.py` measures how well numbers and keys are found and hidden, on made-up examples in 16 ways to write them, half
+  of them drawn from the hash of the rules' own source so that nobody can tune the rules to them (`docs/benchmarks/redaction-v0.5.4.md`). The
+  source package holds `scripts/` and `docs/`, and there is a `NOTICE`.
 
 ### Known issues
 
@@ -155,8 +179,14 @@
   its `summary.html` in a browser and print that to a PDF.
 - With X09 on, an image or PDF without any personal number is refused too, and with `personal_id_media: warn` a number in a
   compressed PDF or in a picture goes to the model unseen. Reading the text of PDFs is planned for 0.5.5.
-- A key (`ghp_...`, `sk-...`) with a real space, a no-break space or a new line in the middle is not recognised. The parts of a number sent in
-  separate tool results without its label next to them are not joined.
+- Not every way to write a number or a key is read. Known to be missed: a key (`ghp_...`, `sk-...`) with a plain space or a new line in the
+  middle; a number in several kinds of codes at once with a stray sign in front of it, now and then; plain text packed as base64 inside a sentence, or
+  a picture's base64 broken up by blanks every few letters; anything compressed; `=38`, and the ways CSS, Ruby and Java write a character as a
+  number; and the parts of a number sent in separate tool results without its label next to them.
+- A card number split by dots without a label (`453.2015112830366`) looks like a decimal number and is not counted. Australian business and
+  company numbers are public and never are.
+- A file given by its address or id (`image_url` with an `https://` address, `file_id`) is not counted as an attachment.
+- The example key of Amazon's own manuals (`AKIAIOSFODNN7EXAMPLE`) is let through on purpose.
 
 ## 0.5.3 (2026-12-29)
 

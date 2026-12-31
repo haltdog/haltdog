@@ -8,7 +8,7 @@ version = "0.5.4"
 description = "Haltdog: the sleep-safe kill switch for AI agents. Local-first watchdog that stops runaway loops and token burns."
 readme = "README.md"
 license = "Apache-2.0"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.11"
 authors = [{ name = "LEAF GLOW PTY LTD" }]
 keywords = ["ai-agents", "llm", "proxy", "kill-switch", "observability", "guardrails"]
@@ -53,7 +53,7 @@ dev = ["pytest>=8", "packaging>=23"]  # scripts/check_licenses.py reads requirem
 packages = ["src/haltdog"]
 
 [tool.hatch.build.targets.sdist]
-include = ["src/haltdog", "tests", "README.md", "CHANGELOG.md", "LICENSE", "pyproject.toml"]
+include = ["src/haltdog", "tests", "scripts", "docs", "README.md", "CHANGELOG.md", "LICENSE", "NOTICE", "THIRD_PARTY_LICENSES.md", "pyproject.toml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

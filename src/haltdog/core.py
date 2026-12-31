@@ -41,7 +41,7 @@ from .rules import constraints, danger
 from .rules import pack as rule_pack
 from .rules.engine import CRITICAL, INFO, RULES, WARN, Guardrails, RuleEngine, SignalDraft, StepInput, guardrails_from
 from .rules.fingerprints import command_of
-from .rules.mask import find_personal_ids, mask, personal_id_spans, secret_spans, sentence
+from .rules.mask import TooSlow, find_personal_ids, listed, mask, personal_id_spans, secret_spans, secrets_as_written, sentence, within
 from .rules.pseudonym import Pseudonyms, Tables
 from .rules.stopwords import stop_phrase, what_was_typed
 from .store import PRESET_TOOL, Repository, StepWrite, day_of, new_id, now_ms
@@ -2622,7 +2622,7 @@ class Watchdog:
                     # D5-N2: X09 refuses a body it can't read as JSON (a form, UTF-16 in a multipart part, base64) when
                     # the gate works, so it does here too; empty bodies hold nothing
                     if on and body.strip():
-                        found = "data it could not read"
+                        found = self._unread_body(body, all(g.only_replaces for g in on))
                     try:
                         outgoing = body.decode("utf-8").replace("\x00", "")
                     except UnicodeDecodeError:
@@ -2636,15 +2636,18 @@ class Watchdog:
                 found = "more text than it can check in one call"
             else:
                 def scan() -> list[str]:
-                    ids = find_personal_ids(outgoing, self._ID_SCAN_LIMIT) if on else []
-                    if secrets and secret_spans(outgoing, self._ID_SCAN_LIMIT):
-                        ids.append("credential")
+                    with within(self._ID_SCAN_SECONDS):
+                        ids = find_personal_ids(outgoing, self._ID_SCAN_LIMIT) if on else []
+                        if secrets and secret_spans(outgoing, self._ID_SCAN_LIMIT):
+                            ids.append("credential")
                     return ids
 
                 ids = await asyncio.to_thread(scan) if len(outgoing) > self._ID_SCAN_INLINE else scan()
                 if ids == ["credential"]:
                     rule = "X01"
-                found = f"a {', '.join(ids)}" if ids else ""
+                found = listed(ids)
+        except TooSlow:
+            found = self._TOO_SLOW
         except Exception:  # noqa: BLE001
             log.exception("personal data check failed; refusing the call (fail-closed)")
             found = "data it could not check"
@@ -2707,6 +2710,8 @@ class Watchdog:
             return False
 
     _ID_SCAN_LIMIT = 5_000_000  # characters of new content per call; a bigger call is refused, not half-checked
+    _ID_SCAN_SECONDS = 3.0  # of the processor's time per call: a text that takes longer counts as one that can't be read (AUD-76)
+    _TOO_SLOW = "text written in so many codes that it can't be checked in time"
     _ID_SCAN_INLINE = 64_000  # about 15 ms; bigger content is scanned off the event loop so other calls keep moving
 
     async def _personal_data_gate(self, ctx: CallContext) -> Block | None:
@@ -2718,19 +2723,28 @@ class Watchdog:
             if ctx.raw_body is not None:
                 # All of it: the system prompt, every message and every tool result. Older turns were checked
                 # when they were new, but a client can send a conversation Haltdog never saw.
-                outgoing = Pseudonyms.readable_text(ctx.raw_body, pieces=True, split=True)
+                try:
+                    with within(self._ID_SCAN_SECONDS):
+                        outgoing = Pseudonyms.readable_text(ctx.raw_body, pieces=True, split=True)
+                except TooSlow:
+                    raise
+                except (ValueError, RecursionError):
+                    found = self._unread_body(ctx.raw_body, not self._holds_files(ctx), ctx) if ctx.raw_body.strip() else ""
+                    return self._kept_back(found) if found else None
             else:
                 outgoing = req.new_user_text + "\n" + "\n".join(r.text for r in req.tool_results)
             if len(outgoing) > self._ID_SCAN_LIMIT:
                 found = "more new text than it can check in one call"
             else:
-                if len(outgoing) > self._ID_SCAN_INLINE:
-                    ids = await asyncio.to_thread(find_personal_ids, outgoing, self._ID_SCAN_LIMIT)
-                else:
-                    ids = find_personal_ids(outgoing, self._ID_SCAN_LIMIT)
-                found = f"a {', '.join(ids)}" if ids else ""
+                def scan() -> list[str]:
+                    with within(self._ID_SCAN_SECONDS):
+                        return find_personal_ids(outgoing, self._ID_SCAN_LIMIT)
+
+                found = listed(await asyncio.to_thread(scan) if len(outgoing) > self._ID_SCAN_INLINE else scan())
             if not found and ctx.raw_body is not None:
                 found = self._unread_media(ctx)
+        except TooSlow:
+            found = self._TOO_SLOW
         except Exception:
             log.exception("personal data check failed; refusing the call (fail-closed)")
             found = "data it could not check"
@@ -2744,17 +2758,40 @@ class Watchdog:
     def _not_sent(found: str) -> str:
         """What the agent, and the person who reads its error, is told: what was found, why it stops the call, what to do."""
         start = f"{brand.NAME} kept this request from the model: it contains {found}. Nothing was sent. "
+        if "not JSON" in found:
+            return start + (f"Why: personal IDs are being kept from the model (rule X09), and {brand.NAME} reads requests in JSON only, so it can't tell "
+                            f"whether one stands in this. Send the text in a JSON request instead. Do not retry the same request.")
         if "attachment" not in found:
             return start + "Remove or mask it, then send again. Do not retry the same request."
         return start + (
             f"Why: personal IDs are being kept from the model (rule X09), and {brand.NAME} can't see whether one stands in a picture, "
             f"a PDF or another file that is not plain text, so it refuses all of them, also a file without any. Send the text instead of "
-            f"the file. To let such files through, a person can set personal_id_media to warn: in the dashboard, Settings > Privacy, "
+            f"the file. To let such files through, the person who manages {brand.NAME} can set personal_id_media to warn: in the dashboard, Settings > Privacy, "
             f"switch off \"Refuse attachments when personal IDs are kept from the model\"; or put personal_id_media: warn in the "
             f"configuration file, or {brand.ENV_PREFIX}PERSONAL_ID_MEDIA=warn in the environment. A number in a picture or a compressed "
             f"PDF then goes out unseen. Do not retry the same request.")
 
     _MEDIA_NOTED_KEPT = 5_000
+
+    def _unread_body(self, body: bytes, warn_only: bool = False, ctx: CallContext | None = None) -> str:
+        """Why X09 keeps back a request that is no JSON: a file sent by itself or as an upload (multipart/form-data) counts as an
+        attachment, so with personal_id_media "warn" it goes, once the text that can be read in it was looked through."""
+        if not Pseudonyms.is_upload(body):
+            return "a body that is not JSON"
+        with within(self._ID_SCAN_SECONDS):
+            if len(body) > self._UPLOAD_LIMIT:
+                return "a file upload too big to look through"
+            ids = Pseudonyms.ids_in_upload(body)
+        if ids:
+            return listed(ids)
+        what = "1 attachment (a file upload) it cannot read for personal IDs"
+        if not warn_only and getattr(self.settings, "personal_id_media", "refuse") == "refuse":
+            return what
+        if ctx is not None:
+            self._note_unread(ctx, what)
+        return ""
+
+    _UPLOAD_LIMIT = 50_000_000
 
     def _unread_media(self, ctx: CallContext, warn_only: bool = False) -> str:
         """D4B2-P1-06: images, PDFs, audio and other files in a call are sent without a check for personal IDs. With
@@ -2766,6 +2803,10 @@ class Watchdog:
         what = f"{n} attachment{'s' if n > 1 else ''} (images, PDFs, audio or other files) it cannot read for personal IDs"
         if not warn_only and getattr(self.settings, "personal_id_media", "refuse") == "refuse":
             return what
+        self._note_unread(ctx, what)
+        return ""
+
+    def _note_unread(self, ctx: CallContext, what: str) -> None:
         if ctx.session_id not in self.media_noted:
             self.media_noted[ctx.session_id] = None
             while len(self.media_noted) > self._MEDIA_NOTED_KEPT:
@@ -2776,7 +2817,6 @@ class Watchdog:
                    "summary": f"Sent {what.replace(' it cannot read', ' that were not checked')}; text was checked",
                    "evidence": None, "disposition": "noted", "feedback": None}
             self._enqueue(("call", lambda: self._persist_note(ctx, row)))
-        return ""
 
     async def pseudonymise(self, ctx: CallContext, body: bytes) -> tuple[bytes, Block | None]:
         """X09 replace: the request body with each identifier swapped for its placeholder. Fail-closed like the
@@ -2790,6 +2830,10 @@ class Watchdog:
                 new, found = body, "more text than it can check in one call"
             else:
                 def run() -> tuple[bytes, list[str]]:
+                    with within(self._ID_SCAN_SECONDS):
+                        return replaced()
+
+                def replaced() -> tuple[bytes, list[str]]:
                     out = table.rewrite_request(body)
                     pieces = table.ids and self._holds_files(ctx)
                     text = table.readable_text(out, pieces, split=table.ids)
@@ -2810,14 +2854,28 @@ class Watchdog:
                     return out, left
 
                 new, left = await asyncio.to_thread(run) if len(body) > self._ID_SCAN_INLINE else run()
-                found = f"a {', '.join(left)} it could not replace" if left else ""
-        except Exception:
-            if table is not None and not table.ids:
+                found = f"{listed(left)} it could not replace" if left else ""
+        except Exception as exc:
+            if table is not None and table.ids and isinstance(exc, TooSlow):
+                new, found = body, self._TOO_SLOW
+            elif table is not None and table.ids and isinstance(exc, (ValueError, RecursionError)) and not Pseudonyms.is_json(body):
+                try:  # nothing in it can be replaced: it goes only as an upload whose text was looked through, with files let go
+                    new, found = body, self._unread_body(body, not self._holds_files(ctx), ctx) if body.strip() else ""
+                    if not found and table.secrets and secret_spans(body.decode("utf-8", "replace").replace("\x00", ""), len(body)):
+                        found = "a credential it could not replace"
+                except Exception:  # noqa: BLE001
+                    found = "data it could not check"
+            elif table is not None and not table.ids:
                 # only credentials were to be replaced, in a body Python cannot read as JSON (nested too deep):
                 # it goes as it is when no credential is in it at all, else it is refused
                 try:
                     raw = body.decode("utf-8", "replace").replace("\x00", "")  # UTF-16 inside a form
-                    found = "a credential it could not replace" if secret_spans(raw, len(raw)) else ""
+                    if isinstance(exc, TooSlow):
+                        raise exc
+                    with within(self._ID_SCAN_SECONDS):
+                        found = "a credential it could not replace" if secret_spans(raw, len(raw)) else ""
+                except TooSlow:  # read as it stands: looked through in codes, it took too long
+                    found = "a credential it could not replace" if secrets_as_written(raw) else ""
                 except Exception:  # noqa: BLE001
                     found = "data it could not check"
                 new = body
@@ -2826,9 +2884,7 @@ class Watchdog:
                 new, found = body, "data it could not check"
         if found:
             self.stats["personal_data_blocked"] = self.stats.get("personal_data_blocked", 0) + 1
-            return body, Block(f"{brand.NAME} kept this request from the model: it contains {found}. Nothing was "
-                               f"sent. Remove or mask it, then send again. Do not retry the same request.",
-                               "personal_data", "X09", detail=found)
+            return body, Block(self._not_sent(found), "personal_data", "X09", detail=found)
         if new != body:
             self.stats["personal_data_replaced"] = self.stats.get("personal_data_replaced", 0) + 1
             if table is not None and table.secrets and any(ph.startswith("[SECRET_") for ph in table.to_value):

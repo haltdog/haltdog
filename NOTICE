@@ -1,0 +1,11 @@
+Haltdog
+Copyright 2026 LEAF GLOW PTY LTD
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+It comes with three.js (MIT); its licence text is in src/haltdog/dashboard/static/vendor/three-LICENSE.txt.
+The Python packages it needs, and their licences, are listed in THIRD_PARTY_LICENSES.md.
+
+The container image names Apache-2.0 in its label org.opencontainers.image.licenses. That is Haltdog's own licence. The
+image also holds an operating system, Python and the packages above, each under its own licence: they are listed in the
+SBOM that is attached to the image.
