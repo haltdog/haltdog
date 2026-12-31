@@ -5,6 +5,7 @@ from __future__ import annotations
 import bisect
 import re
 import unicodedata
+from html.entities import html5
 
 from . import lazyre
 
@@ -196,53 +197,61 @@ def unescaped(text: str) -> str:
 
 # A character written as its number: `\u000a`, `\x0a`, `\u{a}`, `\012`, `%0a` and `&#10;` are a new line; `\u0038`, `%38` and
 # `&#56;` are an 8. `%2538` and `&amp;#56;` are coded twice. Up to four UTF-8 bytes (`%EF%BC%98`) or two halves (`\ud835\udfd6`)
-# make one character. Octal is a reading of its own (``_readings``): `865\061\088` may as well be a number split by `\`.
-_BYTE = r"(?:%(?:25)*+|\\{1,4}x)"
+# make one character. Octal is loose reading, one of its own (``_readings``): `865\061\088` may as well be a number split by `\`.
+# HTML's names (`&percnt;`) are read by Python's own list. A number run into what follows it (`&#5665414088`) is loose reading too.
+_SLASHES = r"(?<!\\)\\++"
+_BYTE = rf"(?:%(?:25)*+|{_SLASHES}x)"
 _CODES = (
-    r"(?P<pair>\\{1,4}u[dD][89abAB][0-9a-fA-F]{2}\\{1,4}u[dD][c-fC-F][0-9a-fA-F]{2})"
-    r"|(?:\\{1,4}|%(?:25)*+)u(?:\{(?P<brace>[0-9a-fA-F]{1,6})\}|(?P<four>[0-9a-fA-F]{4}))"
+    rf"(?P<pair>{_SLASHES}u[dD][89abAB][0-9a-fA-F]{{2}}{_SLASHES}u[dD][c-fC-F][0-9a-fA-F]{{2}})"
+    rf"|(?:{_SLASHES}|%(?:25)*+)u(?:\{{0*+(?P<brace>[0-9a-fA-F]{{1,6}})\}}|(?P<four>[0-9a-fA-F]{{4}}))"
+    rf"|{_SLASHES}U(?P<eight>[0-9a-fA-F]{{8}})|{_SLASHES}x\{{0*+(?P<xbrace>[0-9a-fA-F]{{1,6}})\}}"
     rf"|(?P<utf8>{_BYTE}(?:[cCdD][0-9a-fA-F]|[eE][0-9a-fA-F]{_BYTE}[89abAB][0-9a-fA-F]|"
     rf"[fF][0-7](?:{_BYTE}[89abAB][0-9a-fA-F]){{2}}){_BYTE}[89abAB][0-9a-fA-F])"
     rf"|{_BYTE}(?P<byte>[0-9a-fA-F]{{2}})"
     r"|\\0?(?P<octal>1[1-5]|40)(?!\d{1,2}(?!\d))"
-    r"|&(?:amp;)*+(?:#(?:[xX]0{0,9}(?P<hex>[0-9a-fA-F]{1,6})|0{0,9}(?P<dec>[0-9]{1,7}))(?:;|(?![0-9A-Za-z])))"
-    r"|&(?:amp;)*+(?P<name>nbsp|ensp|emsp|thinsp|Tab|NewLine|period|comma|colon|sol|hyphen|[nm]?dash|minus|lpar|rpar|lowbar);"
-    r"|\\{1,4}N\{(?P<called>[A-Za-z][A-Za-z0-9 -]{1,59})\}")
+    r"|&(?:amp;)*+#(?:[xX](?=[0-9a-fA-F])0*+(?P<hex>[0-9a-fA-F]{0,6})|(?=[0-9])0*+(?P<dec>[0-9]{0,7}))(?:;|(?![0-9A-Za-z]))"
+    r"|&(?:amp;)*+(?P<name>[A-Za-z][A-Za-z0-9]{1,31}(?=;)|nbsp|shy);?"
+    rf"|{_SLASHES}N\{{(?P<called>[A-Za-z][A-Za-z0-9 -]{{1,59}})\}}")
+_GLUED = (r"&(?:amp;)*+#(?:[xX]0*+(?P<gluedhex>[2-7][0-9a-fA-F])(?=[0-9A-Za-z])(?![0-9a-fA-F]*+;)"
+          r"|0*+(?P<glued>1[01][0-9]|12[0-6]|3[2-9]|[4-9][0-9])(?=[0-9A-Za-z])(?![0-9]*+;))")
 _CODED = lazyre.compile(_CODES)
-_OCTAL = lazyre.compile(r"\\{1,4}(?:[0-3][0-7]{2}|[0-7]{2})")
-_CODED_OCTAL = lazyre.compile(_CODES + r"|\\{1,4}(?P<oct>[0-3][0-7]{2}|[0-7]{2})")
-_TWO_HEX = lazyre.compile(r"(?:%(?:25)*+|\\{1,4}x)([0-9a-fA-F]{2})")
-_NAMED = {"NewLine": "\n", "period": ".", "comma": ",", "colon": ":", "sol": "/", "hyphen": "-", "dash": "-", "ndash": "-", "mdash": "-", "minus": "-",
-          "lowbar": "_", "lpar": "(", "rpar": ")"}
-_ROUNDS = 5  # codes in codes (`%5Cu0038`, `&amp;amp;#56;`): how often what came out is read again
+_LOOSE = lazyre.compile(_SLASHES + r"(?:[0-3][0-7]{2}|[0-7]{2})|" + re.sub(r"\?P<\w+>", "?:", _GLUED))
+_CODED_LOOSE = lazyre.compile(_GLUED + "|" + _CODES + rf"|{_SLASHES}(?P<oct>[0-3][0-7]{{2}}|[0-7]{{2}})")
+_TWO_HEX = lazyre.compile(r"(?:%(?:25)*+|\\++x)([0-9a-fA-F]{2})")
+_ROUNDS = 8  # codes in codes (`%5Cu0038`, `&amp;amp;#56;`): how often what came out is read again
+_LOST = "\U0010fffe"  # stands in ``readable`` text for a code in still more codes: what is behind it can't be checked
+_AROUND_LOST = lazyre.compile(_LOST + r"[\w#%&;\\{}" + _LOST + "]*+")  # with the codes and characters it runs into
 
 
 def _coded(m: re.Match[str]) -> str:
-    """The character that stands in a text as its number; a space for one that shows nothing."""
+    """The character that stands in a text as its number; a space for one that shows nothing, "" for a name HTML doesn't have."""
     kind = m.lastgroup
     got = m.group(kind) if kind else ""
     if kind == "name":
-        return _NAMED.get(got, " ")
-    if kind == "called":
+        ch = html5.get(got + ";", "")
+        if len(ch) != 1:
+            return ""
+    elif kind == "called":
         try:
             return unicodedata.lookup(got)[:1]
         except KeyError:
             return " "
-    if kind == "utf8":
+    elif kind == "utf8":
         ch = bytes(int(h, 16) for h in _TWO_HEX.findall(got)).decode("utf-8", "replace")
         return ch if len(ch) == 1 else " "  # an invisible one stays: ``plain`` drops it
-    if kind == "pair":
+    elif kind == "pair":
         n = 0x10000 + ((int(got.lstrip("\\")[1:5], 16) - 0xD800) << 10) + int(got[-4:], 16) - 0xDC00
+        ch = chr(n)
     else:
-        n = int(got, 10 if kind == "dec" else 8 if kind in ("octal", "oct") else 16)
-    ch = chr(n) if n <= 0x10FFFF and not 0xD800 <= n < 0xE000 else " "
+        n = int(got or "0", 10 if kind in ("dec", "glued") else 8 if kind in ("octal", "oct") else 16)
+        ch = chr(n) if n <= 0x10FFFF and not 0xD800 <= n < 0xE000 else " "
     if ch in "\r\n":
         return "\n"
-    return ch if ch.isprintable() or _DROP.match(ch) else " "
+    return ch if ch.isprintable() or ch > "\x9f" and _DROP.match(ch) else " "
 
 
 def _may_be_coded(text: str, coded: re.Pattern[str] | None = None) -> bool:
-    return ("\\" in text or "%" in text or "&" in text) and (coded or _CODED_OCTAL).search(text) is not None
+    return ("\\" in text or "%" in text or "&" in text) and (coded or _CODED_LOOSE).search(text) is not None
 
 
 def _with_dropped(gone: list[int], dropped: list[int]) -> list[int]:
@@ -258,35 +267,59 @@ def _with_dropped(gone: list[int], dropped: list[int]) -> list[int]:
     return [*both, *(g - len(dropped) for g in gone[i:])]
 
 
-def readable(text: str, octal: bool = False) -> tuple[str, list[int]]:
+def readable(text: str, loose: bool = False) -> tuple[str, list[int]]:
     """``text`` as a pattern should read it, and what was dropped (for ``original_span``): what ``plain`` does, a space for the
-    letter of `\n`, and characters written as their numbers in clear. What follows such a number starts a word. ``octal``: also
-    `\\070` and `\\70`, which can as well be a `\\` and digits."""
-    coded = _CODED_OCTAL if octal else _CODED
-    gone: list[int] = []
-    for _ in range(_ROUNDS):
+    letter of `\n`, and characters written as their numbers in clear, also when invisible or full-width characters stand in the
+    code. What follows such a number starts a word. ``loose``: what can be read in another way as well: `\\070` and `\\70` (or a
+    `\\` and digits), `&#5665` as `&#56` and 65, and control characters dropped."""
+    text, gone = plain(text, loose)
+    coded = _CODED_LOOSE if loose else _CODED
+    for n_round in range(_ROUNDS + 1):
         if not _may_be_coded(text, coded):
             break
         out: list[str] = []
         lost: list[int] = []
         last = n = 0
         for m in coded.finditer(text):
-            out += (text[last:m.start()], _coded(m))
+            ch = _coded(m)
+            if not ch:
+                continue
+            if n_round == _ROUNDS:
+                ch = _LOST
+            out += (text[last:m.start()], ch)
             n += m.start() - last
             lost += [n] * (m.end() - m.start() - 1)
             n += 1
             last = m.end()
+        if not last:
+            break
         out.append(text[last:])
-        text = "".join(out)
-        gone = _with_dropped(gone, lost)
-    new, dropped = plain(unescaped(text))
-    return new, _with_dropped(gone, dropped)
+        text, dropped = plain("".join(out), loose)
+        gone = _with_dropped(_with_dropped(gone, lost), dropped)
+    return unescaped(text), gone
+
+
+def reads_loosely(text: str, read: str) -> bool:
+    """Does ``readable(text, loose=True)`` have anything of its own to say? ``read``: the first reading (`&#92;070` has a `\\` there)."""
+    return any(("\\" in t or "&" in t) and _LOOSE.search(t) is not None for t in (text, read)) \
+        or _odd(text) and _INNER_CONTROL.search(text) is not None
 
 
 def _readings(text: str) -> list[tuple[str, list[int]]]:
-    """``readable``, and once more with octal numbers read where there are any (`&#92;070` shows one after the first)."""
+    """``readable``, and the loose reading where there is one."""
     first = readable(text)
-    return [first, readable(text, octal=True)] if "\\" in text + first[0] and (_OCTAL.search(text) or _OCTAL.search(first[0])) else [first]
+    return [first, readable(text, loose=True)] if reads_loosely(text, first[0]) else [first]
+
+
+def _still_coded(text: str) -> list[tuple[int, int]]:
+    """Codes in more layers than ``_ROUNDS``, which nobody writes by accident: kept back like the thing they may hide (AUD-60)."""
+    spans = []
+    for m in _AROUND_LOST.finditer(text) if _LOST in text else ():
+        a = m.start()
+        while a > (spans[-1][1] if spans else 0) and m.start() - a < 64 and (text[a - 1].isalnum() or text[a - 1] == "_"):
+            a -= 1
+        spans.append((a, m.end()))
+    return spans
 
 
 def _united(spans: list[list[tuple[int, int, str]]]) -> list[tuple[int, int, str]]:
@@ -377,7 +410,7 @@ def secret_spans(text: str, limit: int = _MAX_SCAN) -> list[tuple[int, int, str]
 
 
 def _secret_spans(original: str, text: str, dropped: list[int]) -> list[tuple[int, int, str]]:
-    found: list[tuple[int, int, str]] = []
+    found = [(a, b, "SECRET") for a, b in _still_coded(text)]
     for _name, rx in _SENT_SECRETS:
         for m in rx.finditer(text):
             if not _EXAMPLE_SECRET.search(m.group(0)):
@@ -578,8 +611,9 @@ _ID_CANDIDATE = lazyre.compile(r"\d[ -]?\d[ -]?\d(?:[ -]|[ \t]*\r?\n[ \t]*)?\d[ 
                            r"|\d(?:" + _ODD_SEP + r"\d){7}|\d{3} {0,3}[-./_|·•\\,、] {0,3}\d{3}(?!\d)"
                            r"|\d\d[./_]\d\d[./_]\d\d(?!\d)|[A-Za-z]{2}\d{2} ?[A-Za-z0-9]{4}")
 _ID_MARGIN = 160  # covers the longest identifier (an IBAN) and the label or bank words looked for around it
+TOO_DEEP = "text coded in more layers than it can read"
 ID_KINDS = ("tax file number", "Medicare number", "Individual Healthcare Identifier", "IBAN", "card number",
-            "UK National Insurance number", "HKID number", "bank account details")
+            "UK National Insurance number", "HKID number", "bank account details", TOO_DEEP)
 
 
 # Characters that split a number for a pattern but not for a person: zero-width spaces and joiners, soft hyphens,
@@ -592,18 +626,26 @@ _INVISIBLE = ("\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u2
               "\U000e0100-\U000e01ef")
 _ODD_SPACE = "\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000"
 _ODD_DASH = "\u2010-\u2015\u2212\ufe58\ufe63\uff0d"
-_UNPLAIN = lazyre.compile("[" + _INVISIBLE + _ODD_SPACE + _ODD_DASH + "\uff01-\uff5e]|(?![\x00-\x7f])\\d")
-_DROP = lazyre.compile("[" + _INVISIBLE + "]")
+_CONTROL = "\x00-\x08\x0b\x0c\x0e-\x1e\x7f-\x9f"  # between two digits they show nothing (`mask` uses \x1f itself)
+_CONTROLS = lazyre.compile("[" + _CONTROL + "\x1f]")
+_INNER_CONTROL = lazyre.compile(r"(?<=[^\W_])[" + _CONTROL + r"]+(?=[^\W_])")
+# also the small forms (﹪ ﹠ ﹟) and the letters of mathematics (𝐚)
+_UNPLAIN = lazyre.compile("[" + _CONTROL + "\x1f" + _INVISIBLE + _ODD_SPACE + _ODD_DASH + "\uff01-\uff5e\ufe50-\ufe6b\U0001d400-\U0001d7ff]|(?![\x00-\x7f])\\d")
+_DROP = lazyre.compile("[" + _CONTROL + _INVISIBLE + "]")
 _SPACE = lazyre.compile("[" + _ODD_SPACE + "]")
 _DASH = lazyre.compile("[" + _ODD_DASH + "]")
 
 
-def plain(text: str) -> tuple[str, list[int]]:
+def _odd(text: str) -> bool:
+    return (_CONTROLS if text.isascii() else _UNPLAIN).search(text) is not None
+
+
+def plain(text: str, loose: bool = False) -> tuple[str, list[int]]:
     """``text`` as a pattern should read it: invisible characters dropped, odd spaces and dashes made plain,
     full-width letters and digits (１２３) and other scripts' digits made ASCII. Every character but a dropped
     one keeps its place, so a match maps back with ``original_span``; the list holds where each dropped one was,
-    counted in the new text."""
-    if text.isascii() or not _UNPLAIN.search(text):
+    counted in the new text. A control character is a space, or dropped with ``loose``."""
+    if not _odd(text):
         return text, []
     out: list[str] = []
     dropped: list[int] = []
@@ -614,17 +656,20 @@ def plain(text: str) -> tuple[str, list[int]]:
         n += m.start() - last
         ch = m.group(0)
         last = m.end()
-        if _DROP.match(ch):
+        if _DROP.match(ch) and (loose or ch > "\x9f"):
             dropped.append(n)
             continue
-        if _SPACE.match(ch):
+        if ch <= "\x9f" or _SPACE.match(ch):
             new = " "
         elif _DASH.match(ch):
             new = "-"
         elif "\uff01" <= ch <= "\uff5e":
             new = chr(ord(ch) - 0xFEE0)
-        else:
+        elif ch.isdigit():
             new = str(unicodedata.digit(ch, 0))
+        else:
+            new = unicodedata.normalize("NFKC", ch)
+            new = new if len(new) == 1 and new.isascii() else ch
         out.append(new)
         n += 1
     out.append(text[last:])
@@ -646,9 +691,9 @@ def find_personal_ids(text: str, limit: int = _MAX_SCAN) -> list[str]:
     numbers do not count; agents send those all day.
     """
     readings = _readings((text or "")[:limit])
-    if len(readings) == 1:
-        return _ids_in(readings[0][0])
     seen = {k for text, _ in readings for k in _ids_in(text)}
+    if any(_LOST in read for read, _ in readings):
+        seen.add(TOO_DEEP)
     return [k for k in ID_KINDS if k in seen]
 
 
@@ -716,9 +761,10 @@ def personal_id_spans(text: str, limit: int = _MAX_SCAN) -> list[tuple[int, int,
 
 
 def _id_spans(original: str, text: str, dropped: list[int]) -> list[tuple[int, int, str]]:
-    if not _ID_CANDIDATE.search(text):
+    # a code nobody could read is replaced whole, as itself: SECRET keeps it letter for letter
+    found = [(a, b, "SECRET") for a, b in _still_coded(text)]
+    if not found and not _ID_CANDIDATE.search(text):
         return []
-    found: list[tuple[int, int, str]] = []
     for m in _TFN.finditer(text):
         if _tfn_found(text, m):
             found.append((m.start(), m.end(), "TFN"))
@@ -784,7 +830,7 @@ _MASK_CODE = {"FPS": "fps", "TFN": "tfn", "IHI": "ihi", "MEDICARE": "medicare", 
 def _mask_hidden(text: str) -> str:
     """Identifiers that only show once invisible characters are dropped, full-width forms made plain or numbered characters read:
     masked in place, so the record keeps the rest of the text as it was written."""
-    if (text.isascii() or not _UNPLAIN.search(text)) and not _may_be_coded(text):
+    if not _odd(text) and not _may_be_coded(text):
         return text
     spans = personal_id_spans(text, len(text))
     for a, b, code in reversed(spans):
@@ -813,8 +859,8 @@ def _phone_or_id(m: re.Match[str]) -> str:
 
 def _mask_coded(text: str, contacts: bool) -> str:
     """What ``mask`` hides in a text once the characters in it that are written as numbers are read: `865%3414088`, `me%40mail.com`."""
-    for octal in (False, True):
-        read, dropped = readable(text, octal)
+    for loose in (False, True):
+        read, dropped = readable(text, loose)
         if read == text:
             continue
         spans = _hidden_spans(read, mask(read, contacts=contacts, limit=None, _codes=False)) or []
@@ -841,10 +887,11 @@ def mask(text: str, *, pii: bool = True, limit: int | None = 400, contacts: bool
     escaped = "\\" in out and _ESCAPED.search(out) is not None
     if escaped:  # a mark after `\\n`, so that what follows starts a word
         out = _ESCAPED.sub(lambda m: m.group(0) + "\x1f", out)
-    coded = _may_be_coded(out)
-    if coded or not out.isascii() and _DROP.search(out):  # Wave E1: a key split by invisible characters, or behind `\\u000a`
+    odd = _odd(out)
+    coded = _may_be_coded(out) or odd and _may_be_coded(plain(out, loose=True)[0])
+    if coded or odd:  # Wave E1: a key split by invisible characters, or behind `\\u000a`
         for a, b, _code in reversed(secret_spans(out, len(out))):
-            if coded or _DROP.search(out, a, b):
+            if coded or _odd(out[a:b]):
                 name = next((n for n, rx in SECRET_PATTERNS if rx.fullmatch(out, a, b)), "secret")
                 out = out[:a] + f"[{name}]" + out[b:]
     for name, rx in SECRET_PATTERNS:

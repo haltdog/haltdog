@@ -2617,7 +2617,7 @@ class Watchdog:
                 found = f"a compressed body (Content-Encoding: {enc[:20]}) it cannot read"
             else:
                 try:
-                    outgoing = Pseudonyms.readable_text(body)
+                    outgoing = Pseudonyms.readable_text(body, pieces=bool(on))
                 except (ValueError, RecursionError):
                     # D5-N2: X09 refuses a body it can't read as JSON (a form, UTF-16 in a multipart part, base64) when
                     # the gate works, so it does here too; empty bodies hold nothing
@@ -2679,8 +2679,7 @@ class Watchdog:
             # Watch only and Alert only: attachments go unread, and the task says so. With placeholders they are held
             # like in a refusal (AUD-54): what can't be read can't be replaced. Not in Watch only, nor for a model on this
             # computer, which the picture never leaves
-            holds = ids and not g.only_replaces and not (
-                ctx.billing == "local" and self.upstream_on_this_machine(ctx.provider))
+            holds = ids and self._holds_files(ctx)
             found = ""
             if "X09" not in g.disabled_rules and ctx.raw_body is not None:
                 try:
@@ -2690,6 +2689,9 @@ class Watchdog:
                     found = "data it could not check" if holds else ""
             return self._kept_back(found) if found else None
         return await self._personal_data_gate(ctx)
+
+    def _holds_files(self, ctx: CallContext) -> bool:
+        return not ctx.guard.only_replaces and not (ctx.billing == "local" and self.upstream_on_this_machine(ctx.provider))
 
     def upstream_on_this_machine(self, provider: str) -> bool:
         """The provider's address is this computer (127.0.0.1, ::1, localhost, or the Docker host from a container)."""
@@ -2718,7 +2720,7 @@ class Watchdog:
             if ctx.raw_body is not None:
                 # All of it: the system prompt, every message and every tool result. Older turns were checked
                 # when they were new, but a client can send a conversation Haltdog never saw.
-                outgoing = Pseudonyms.readable_text(ctx.raw_body)
+                outgoing = Pseudonyms.readable_text(ctx.raw_body, pieces=True)
             else:
                 outgoing = req.new_user_text + "\n" + "\n".join(r.text for r in req.tool_results)
             if len(outgoing) > self._ID_SCAN_LIMIT:
@@ -2746,13 +2748,13 @@ class Watchdog:
     _MEDIA_NOTED_KEPT = 5_000
 
     def _unread_media(self, ctx: CallContext, warn_only: bool = False) -> str:
-        """D4B2-P1-06: images, PDFs and audio in a call are sent without a check for personal IDs. With
+        """D4B2-P1-06: images, PDFs, audio and other files in a call are sent without a check for personal IDs. With
         personal_id_media "refuse" (the default) the call is kept back; otherwise the task records it once, so nobody takes the
         green light for a check of the attachments."""
         n = Pseudonyms.media_count(ctx.raw_body or b"")
         if not n:
             return ""
-        what = f"{n} attachment{'s' if n > 1 else ''} (images, PDFs or audio) it cannot read for personal IDs"
+        what = f"{n} attachment{'s' if n > 1 else ''} (images, PDFs, audio or other files) it cannot read for personal IDs"
         if not warn_only and getattr(self.settings, "personal_id_media", "refuse") == "refuse":
             return what
         if ctx.session_id not in self.media_noted:
@@ -2780,13 +2782,14 @@ class Watchdog:
             else:
                 def run() -> tuple[bytes, list[str]]:
                     out = table.rewrite_request(body)
-                    text = table.readable_text(out)
+                    pieces = table.ids and self._holds_files(ctx)
+                    text = table.readable_text(out, pieces)
                     spans = personal_id_spans(text, self._ID_SCAN_LIMIT) if table.ids else []
                     if spans:  # a number whose label sits in the next string ({"field": "TFN", "value": ...})
                         for a, b, code in spans:
                             table.placeholder(text[a:b], code)
                         out = table.rewrite_request(body)  # known numbers are replaced wherever they are
-                        text = table.readable_text(out)
+                        text = table.readable_text(out, pieces)
                     left = find_personal_ids(text, self._ID_SCAN_LIMIT) if table.ids else []
                     if table.secrets and secret_spans(text, self._ID_SCAN_LIMIT):
                         left = [*left, "credential"]

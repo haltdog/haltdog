@@ -55,10 +55,18 @@
 - **Keys and personal numbers behind a character written as its number are found**: `\u000a`, `\x0a`, `\u{a}`, `\012`, `%0a` and
   `&#10;` before or between the digits. They went to the provider and stood in the records in full. The same for the digits
   and letters themselves (`%38`, `&#56;`, `\u0038` or `\x38` for an 8, `%EF%BC%98` for a full-width one) and for codes in codes
-  (`%2538`, `&amp;#56;`), and for octal (`\070`) and names (`\N{DIGIT EIGHT}`, `&ndash;`).
-- **With personal IDs kept from the model (X09), images, PDFs and audio are refused unless you allow them** (Settings > Privacy, or
-  `personal_id_media: warn`): Haltdog can't read them. Until now they went out with a note on the task, and with
-  `personal_id_action: replace` they went out even when you had chosen to refuse them. X09 itself stays off by default.
+  (`%2538`, `&amp;#56;`), and for octal (`\070`) and names (`\N{DIGIT EIGHT}`, `&ndash;`). An invisible or full-width character
+  inside such a code no longer hides it, all of HTML's names are known (`&percnt;`, `&ZeroWidthSpace;`), and so are `\U00000038`,
+  any number of zeros in front, and a missing `;`. A character in more than eight layers of codes is kept back as it is.
+- **Changed default: with personal IDs kept from the model (X09), attachments that Haltdog can't read are refused.** That is every
+  image, PDF, sound and other file that is not plain text, whatever type it says it is. Until now images, PDFs and audio went out with a
+  note on the task, other files without one, and with `personal_id_action: replace` they went out even when you had chosen to refuse them.
+  X09 itself stays off by default, so nothing changes for you unless you turned it on. To let attachments through again, switch off
+  "Refuse attachments when personal IDs are kept from the model" in Settings > Privacy, or set `personal_id_media: warn` in the
+  configuration file (`HALTDOG_PERSONAL_ID_MEDIA=warn` in the environment); `refuse` is the default. With `warn`, a file is still
+  refused when a personal ID stands in it as plain text; one in a compressed PDF or in a picture is not seen.
+- With `personal_id_action: replace`, a number replaced before is known again in a later message however it is coded.
+- **Connect** on a hub without a network address says so; it answered with an error and left an open invite behind.
 - A blocked computer stays blocked under a name in letters that only look the same (`сор` for `cop`).
 - `/api/v1/reports/month` answers 400 to a format it doesn't have, as the audit export does. It gave JSON.
 - An alert about orders planted in a text quoted a few words of it and masked them after the cut, so half a number could stay.

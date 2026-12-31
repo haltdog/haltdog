@@ -105,7 +105,7 @@ class Settings(BaseModel):
     # X09 (personal IDs, opt-in): "refuse" the call, or "replace" each ID with a placeholder such as [TFN_1]
     # before it is sent and put the real value back in the answer. The table stays in memory only.
     personal_id_action: str = "refuse"
-    # D4B2-P1-06, AUD-54: images, PDFs and audio are not read for personal IDs: "refuse" keeps such calls from the model
+    # D4B2-P1-06, AUD-54, AUD-58: images, PDFs, audio and other files are not read for personal IDs: "refuse" keeps such calls from the model
     # while X09 is in Protect, also with placeholders; "warn" lets them go and records it on the task
     personal_id_media: str = "refuse"
     allowed_agents: list[str] = Field(default_factory=list)  # when set, other agent names are refused

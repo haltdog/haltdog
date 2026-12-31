@@ -15,9 +15,10 @@ import threading
 import time
 from collections import OrderedDict
 from typing import Any
+from urllib.parse import unquote
 
 from . import lazyre
-from .mask import _OCTAL, _ids_in, in_original, personal_id_spans, readable, secret_spans
+from .mask import _ids_in, in_original, personal_id_spans, readable, reads_loosely, secret_spans
 
 CODES = ("TFN", "MEDICARE", "IHI", "IBAN", "CARD", "NINO", "HKID", "BSB", "SORTCODE", "ACCOUNT", "FPS", "SECRET")
 PLACEHOLDER = lazyre.compile(r"\[(?:" + "|".join(CODES) + r")_\d{1,5}\]")
@@ -48,20 +49,24 @@ class TableFull(ValueError):
 # AUD-25: what is declared has to be so. The bytes must decode as base64 and begin like an image, PDF, sound or video;
 # a data: URL counts only where a request carries a file (image_url, file_data ...), never in a message's text. All
 # else is text, and base64 that decodes to readable text is checked decoded too, whatever type it claims.
+# AUD-58: a file that is neither (bytes that begin like nothing known, whatever they claim to be) can't be read, so it
+# counts as an attachment like a picture does.
 _MEDIA_TYPE = lazyre.compile(r"(?:image|audio|video)/[\w.+-]{1,100}|application/pdf", re.I)
-_MEDIA_URL = lazyre.compile(r"(data:(?:(?:image|audio|video)/[\w.+-]{1,100}|application/pdf)(?:;[\w.=-]{1,100}){0,5};"
-                        r"base64,)([A-Za-z0-9+/_\r\n-]*={0,2}[\r\n]*)", re.I)
+_DATA_URL = lazyre.compile(r"\s*+(data:[^,]{0,300};\s*base64\s*,)(.*)", re.I | re.S)
 _TEXT_TYPE = lazyre.compile(r"text/[\w.+-]{1,100}|application/(?:json|xml|x-ndjson|csv|yaml|x-yaml)", re.I)
-_TEXT_URL = lazyre.compile(r"(data:(?:text/[\w.+-]{1,100}|application/(?:json|xml|x-ndjson|csv|yaml|x-yaml))"
-                       r"(?:;[\w.=-]{1,100}){0,5};base64,)([A-Za-z0-9+/=\s]*)", re.I)
+_TEXT_URL = lazyre.compile(r"\s*+data:(?:text/[\w.+-]{1,100}|application/(?:json|xml|x-ndjson|csv|yaml|x-yaml))[;,]", re.I)
+_NOT_B64 = lazyre.compile(r"[^A-Za-z0-9+/_-]")
 _B64 = lazyre.compile(r"[A-Za-z0-9+/_\r\n-]*={0,2}[\r\n]*")  # line breaks as MIME writes them, no spaces
 # The parts of a request that carry a file by its address, and where in them it is
 _FILE_PARTS = frozenset({"image_url", "input_image", "output_image", "file", "input_file", "video_url", "input_video",
                          "audio_url", "input_audio", "document_url", "image"})
-_FILE_KEYS = frozenset({"image_url", "file_data", "video_url", "audio_url", "document_url", "url", "data", "image"})
+_FILE_KEYS = frozenset({"image_url", "file_data", "video_url", "audio_url", "document_url", "url", "data", "image",
+                        "file", "input_audio"})
 _AUDIO_FORMATS = frozenset({"wav", "mp3", "flac", "opus", "pcm16", "aac", "ogg", "m4a", "webm", "mp4", "mpeg", "mpga",
                             "aiff"})
 _MEDIA, _TEXT64, _FILE_URL = "media", "text64", "fileurl"
+_MAYBE = "maybe"  # {"mimeType": "application/x", "data": ...} in a tool's arguments: base64 only if it looks like it
+_INLINE = "inline"  # Gemini's inline_data: its data is base64 whatever its type
 _RAW_SOUND = frozenset({"pcm16", "opus"})  # formats with no mark at their start
 _RAW_TYPE = lazyre.compile(r"audio/(?:l16|pcm|opus|basic)", re.I)
 
@@ -95,53 +100,91 @@ def _b64_bytes(value: str, head: int = 0) -> bytes | None:
         return None
 
 
+_NOT_TEXT = lazyre.compile(r"[\x00-\x08\x0e-\x1a\x1c-\x1f\x7f]")
+# Pieces of text in bytes that are no text: ASCII or Chinese characters, or ASCII in two bytes each
+_RUNS = lazyre.compile(rb"(?:[\t\r\n\x20-\x7e]|[\xe3-\xe9][\x80-\xbf]{2}){6,}+|(?:[\t\r\n\x20-\x7e]\x00){6,}+")
+# a font's widths in a PDF: [777 610 500 277 ...], three of which often pass for a tax file number
+_NUMBER_ROW = lazyre.compile(rb"\[(?:\s*+-?\d++(?:\.\d++)?){7,}+\s*+\]?")
+_RUNS_KEPT = 2_000_000  # characters per call
+_LOOKS_B64 = 16  # characters
+_LONG = 2_000
+
+
 def _readable(data: bytes | None) -> str | None:
     """These bytes as text a person can read, or None."""
     try:
         text = data.decode("utf-8") if data else None
     except UnicodeDecodeError:
         return None
-    if not text or sum(c.isprintable() or c in "\r\n\t" for c in text) < len(text) * 0.95:
+    if not text or _NOT_TEXT.search(text):
+        return None
+    if not text.isascii() and sum(c.isprintable() or c.isspace() for c in text) < len(text) * 0.95:
         return None
     return text
 
 
-def _media(value: str, kind: str) -> bool:
-    """Is this string, in a place of ``kind``, really the media it is declared to be?"""
-    if kind == _FILE_URL:
-        m = _MEDIA_URL.fullmatch(value)
-        if m is None:
-            return False
-        value = m.group(2)
-    elif kind != _MEDIA and kind != _MEDIA + "raw":
-        return False
-    head = _b64_bytes(value, 16)
-    if head is None:
-        return False
-    if _is_media_bytes(head):
-        return True
-    return kind == _MEDIA + "raw" and bool(head) and _readable(_b64_bytes(value)) is None
+def _mixed(text: str) -> bool:
+    """Capitals, small letters and digits or signs, as base64 of any length has and a name or a number has not."""
+    return any(c.isupper() for c in text) and any(c.islower() for c in text) and any(not c.isalpha() for c in text)
 
 
-def _hidden_text(value: str, kind: str) -> tuple[str, str] | None:
-    """(what stands before the base64, the text in it) for base64 that holds text: declared so, or declared media."""
-    m = _TEXT_URL.fullmatch(value) or _MEDIA_URL.fullmatch(value)
-    if m is None and not kind.startswith((_TEXT64, _MEDIA)):
+def _any_bytes(b64: str) -> bytes | None:
+    """Base64 as a forgiving reader takes it: spaces, `%2B` and stray characters in it. None for what is text."""
+    if b64.isdigit():
         return None
-    head, b64 = (m.group(1), m.group(2)) if m else ("", value)
-    text = _decode_text64(b64) if kind == _TEXT64 or (m and _TEXT_URL.fullmatch(value)) else _readable(_b64_bytes(b64))
-    return None if text is None else (head, text)
+    data = _b64_bytes(b64)
+    if data is not None:
+        return data
+    text = "".join((unquote(b64) if "%" in b64 else b64).split())
+    kept = _NOT_B64.sub("", text).replace("-", "+").replace("_", "/")
+    if len(kept) < _LOOKS_B64 or len(kept) < len(text) * 0.9 or not _mixed(kept):
+        return None
+    kept = kept[:-1] if len(kept) % 4 == 1 else kept
+    return base64.b64decode(kept + "=" * (-len(kept) % 4))
 
 
-def _value_kinds(d: dict[str, Any]) -> dict[str, str]:
-    """Keys of one JSON object that hold declared media bytes, or base64 that declares itself text."""
+def _look(value: str, kind: str) -> tuple[str, str, str | bytes]:
+    """What a string in a place of ``kind`` carries: ("text", what stands before its base64, the text in it), ("media", "", its
+    bytes) for a picture, sound, video or PDF, ("blind", "", its bytes) for a file nobody can read, or ("", "", "")."""
+    m = _DATA_URL.fullmatch(value)
+    if m is None and not kind:
+        return "", "", ""
+    head, b64 = m.groups() if m else ("", value)
+    if kind and kind != _TEXT64 and not (m and _TEXT_URL.match(value)):
+        first = _b64_bytes(b64, 16)
+        if first and _is_media_bytes(first):
+            return "media", "", _b64_bytes(b64) or b""
+    data = _any_bytes(b64)
+    text = _readable(data)
+    if text is not None:
+        return "text", head, text
+    if not data or (not m and kind in (_MAYBE, _FILE_URL) and (len(b64) < _LOOKS_B64 or not _mixed(b64))):
+        return "", "", ""
+    # long base64 is no text by itself: letters and digits in it that pass for an IBAN are chance
+    return "media" if kind == _MEDIA + "raw" or (kind and len(b64) >= _LONG and _b64_bytes(b64, 16)) else "blind", "", data
+
+
+def _text_in(data: bytes) -> str:
+    """The pieces of readable text in bytes that are none, a line each."""
+    return "\n".join(m.group(0).replace(b"\x00", b"").decode("utf-8", "replace") for m in _RUNS.finditer(_NUMBER_ROW.sub(b"[]", data)))
+
+
+def _value_kinds(d: dict[str, Any], kind: str = "") -> dict[str, str]:
+    """Keys of one JSON object that hold a file's bytes, or base64 that declares itself text."""
     kinds: dict[str, str] = {}
     mt = d.get("media_type", d.get("mime_type", d.get("mimeType")))
-    if isinstance(mt, str) and isinstance(d.get("data"), str):
-        if _MEDIA_TYPE.fullmatch(mt.strip()):
+    sure = d.get("type") == "base64" or kind == _INLINE
+    if isinstance(d.get("data"), str) and (isinstance(mt, str) or sure):
+        mt = mt.strip() if isinstance(mt, str) else ""
+        if _MEDIA_TYPE.fullmatch(mt):
             kinds["data"] = _MEDIA
-        elif _TEXT_TYPE.fullmatch(mt.strip()) and d.get("type") in ("base64", None):
-            kinds["data"] = _TEXT64
+        elif sure or d.get("type") is None:
+            kinds["data"] = _MAYBE if not sure else _TEXT64 if _TEXT_TYPE.match(mt) else _MEDIA
+    if isinstance(d.get("blob"), str) and (isinstance(mt, str) or "uri" in d):  # MCP: a resource's bytes
+        kinds["blob"] = _MEDIA
+    for k in ("inline_data", "inlineData"):
+        if isinstance(d.get(k), dict):
+            kinds[k] = _INLINE
     fmt = d.get("format")
     if "data" not in kinds and isinstance(fmt, str) and fmt.lower() in _AUDIO_FORMATS and isinstance(d.get("data"), str):
         kinds["data"] = _MEDIA + "raw" if fmt.lower() in _RAW_SOUND else _MEDIA
@@ -150,7 +193,7 @@ def _value_kinds(d: dict[str, Any]) -> dict[str, str]:
     if isinstance(d.get("bytes"), str):  # Bedrock's Converse: {"image": {"format": "png", "source": {"bytes": ...}}}
         kinds["bytes"] = _MEDIA + "raw"  # Word and Excel files too; one that holds plain text is read
     if isinstance(d.get("images"), list):
-        kinds["images"] = _MEDIA
+        kinds["images"] = _MAYBE  # Ollama; in a tool's arguments they are names
     if d.get("type") in _FILE_PARTS:
         for k in _FILE_KEYS & d.keys():
             kinds.setdefault(k, _FILE_URL)
@@ -159,18 +202,11 @@ def _value_kinds(d: dict[str, Any]) -> dict[str, str]:
 
 def _inner_kinds(d: dict[str, Any], kind: str) -> dict[str, str]:
     """``_value_kinds`` of an object inside a file part ({"type": "image_url", "image_url": {"url": ...}})."""
-    kinds = _value_kinds(d)
+    kinds = _value_kinds(d, kind)
     if kind == _FILE_URL:
         for k in _FILE_KEYS & d.keys():
             kinds.setdefault(k, _FILE_URL)
     return kinds
-
-
-def _decode_text64(value: str) -> str | None:
-    try:
-        return base64.b64decode("".join(value.split()), validate=True).decode("utf-8")
-    except (ValueError, UnicodeDecodeError):
-        return None
 
 
 # between two characters of a known value, once the text is plain: "123 456", "123.456", "123 / 456", "123、456": the first
@@ -204,8 +240,8 @@ class Pseudonyms:
         # "123 456 782", "123456782", "１２３…" are one number; so are A123456(7), a123456 (7) and A1234567
         # and so are "123/456/782" and "123*456*782"
         read = readable(value)[0]
-        if "\\" in value and _OCTAL.search(value) and not _ids_in(f"bank {code.lower().replace('account', 'account number')}: {read}"):
-            read = readable(value, octal=True)[0]  # it was found as octal digits, not as groups split by a backslash
+        if reads_loosely(value, read) and not _ids_in(f"bank {code.lower().replace('account', 'account number')}: {read}"):
+            read = readable(value, loose=True)[0]  # it was found as octal digits, not as groups split by a backslash
         return _NOT_THE_VALUE.sub("", read).upper()
 
     def placeholder(self, value: str, code: str) -> str:
@@ -276,18 +312,30 @@ class Pseudonyms:
                 self._known_n = len(self.to_placeholder)
             known = self._known
             known_secrets = self._known_secrets
+        flat, dropped = readable(text)
+        loose = reads_loosely(text, flat)  # the same two readings that finds are made in (AUD-61)
         if known_secrets is not None:  # a credential already replaced, wherever it is sent again
-            text = known_secrets.sub(lambda m: self.to_placeholder.get("\x00" + m.group(0), m.group(0)), text)
+            new = known_secrets.sub(lambda m: self.to_placeholder.get("\x00" + m.group(0), m.group(0)), text)
+            if flat != text or loose:
+                new = self._known_in(new, known_secrets, *readable(new), secret=True)
+                new = self._known_in(new, known_secrets, *readable(new, loose=True), secret=True) if loose else new
+            if new != text:
+                text = new
+                flat, dropped = readable(text)
         if known is None:
             return text
-        text = self._known_in(text, known)
-        return self._known_in(text, known, octal=True) if "\\" in text and _OCTAL.search(text) else text
+        text = self._known_in(text, known, flat, dropped)
+        return self._known_in(text, known, *readable(text, loose=True)) if loose else text
 
-    def _known_in(self, text: str, known: re.Pattern[str], octal: bool = False) -> str:
-        flat, dropped = readable(text, octal)
+    def _known_in(self, text: str, known: re.Pattern[str], flat: str, dropped: list[int], secret: bool = False) -> str:
         out: list[str] = []
         last = 0
         for m in known.finditer(flat):
+            if secret:
+                a, b, _ = in_original(text, dropped, m.start(), m.end())
+                out += [text[last:a], self.to_placeholder.get("\x00" + m.group(0), m.group(0))]
+                last = b
+                continue
             ph = self.to_placeholder.get(_NOT_THE_VALUE.sub("", m.group(0)).upper())
             if ph is None:
                 continue
@@ -320,15 +368,14 @@ class Pseudonyms:
         return value
 
     def _replace_string(self, value: str, kind: str) -> str:
-        if _media(value, kind):
+        what, head, plain_text = _look(value, kind)
+        if what == "media":
             return value
-        found = _hidden_text(value, kind)
-        if found is not None:
-            head, plain_text = found
+        if isinstance(plain_text, str) and plain_text:
             new = self.replace_text(plain_text)
             if new != plain_text:
                 return head + base64.b64encode(new.encode("utf-8")).decode("ascii")
-            if kind == _TEXT64 or _TEXT_URL.fullmatch(value):
+            if kind == _TEXT64 or _TEXT_URL.match(value):
                 return value
         return self.replace_text(value)
 
@@ -340,19 +387,24 @@ class Pseudonyms:
         return body if new == data else json.dumps(new, ensure_ascii=False).encode("utf-8")
 
     @staticmethod
-    def readable_text(body: bytes) -> str:
-        """Every key and string of a request body that a person or model reads (files and images left out),
-        for the check that nothing was missed."""
+    def readable_text(body: bytes, pieces: bool = False) -> str:
+        """Every key and string of a request body that a person or model reads (files and images left out), for the check
+        that nothing was missed. ``pieces``: also the pieces of text in files that can't be read."""
         parts: list[str] = []
+        room = _RUNS_KEPT if pieces else 0
 
         def walk(value: Any, kind: str = "") -> None:
+            nonlocal room
             if isinstance(value, str):
-                if _media(value, kind):
+                what, _, inside = _look(value, kind)
+                if isinstance(inside, bytes) and room > 0:
+                    parts.append(_text_in(inside)[:room])
+                    room -= len(parts[-1])
+                if what == "media":
                     return
-                found = _hidden_text(value, kind)
-                if found is not None:
-                    parts.append(found[1])
-                    if kind == _TEXT64 or _TEXT_URL.fullmatch(value):
+                if what == "text" and isinstance(inside, str):
+                    parts.append(inside)
+                    if kind == _TEXT64 or _TEXT_URL.match(value):
                         return
                 parts.append(value)
             elif isinstance(value, list):
@@ -369,9 +421,8 @@ class Pseudonyms:
 
     @staticmethod
     def media_count(body: bytes) -> int:
-        """D4B2-P1-06: how many images, PDFs or audio clips the request carries (left out of readable_text)."""
-        if not body or (b"base64" not in body and b"data" not in body and b"images" not in body
-                        and b'"bytes"' not in body):
+        """D4B2-P1-06: how many files the request carries that can't be read: images, PDFs, sound, and any other bytes."""
+        if not body or not any(k in body for k in (b"base64", b"data", b"images", b'"bytes"', b'"blob"', b'"file"', b"\\u")):
             return 0
         try:
             data = json.loads(body)
@@ -384,7 +435,7 @@ class Pseudonyms:
             if depth > 64:
                 return
             if isinstance(value, str):
-                if _media(value, kind):
+                if _look(value, kind)[0] in ("media", "blind"):
                     n += 1
             elif isinstance(value, list):
                 for v in value:

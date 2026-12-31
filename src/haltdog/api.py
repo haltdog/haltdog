@@ -733,13 +733,15 @@ async def offer_to_computer(key: str, request: Request) -> dict[str, Any]:
     row = wd.finder.rows.get(key)
     if row is None or not row.get("ip"):
         raise HTTPException(404, "That computer is not on the network now.")
+    here = address_towards(row["ip"]) or next(iter(lan_addresses()), "")  # first: a refusal leaves no invite behind (AUD-62)
+    if not here:
+        raise HTTPException(409, "This computer has no address on the network right now. Connect it to the network and try again.")
     try:
         offer = request.app.state.offers.make(row.get("name") or row["ip"], [row["ip"], *row.get("also", [])])
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
     await wd.repo.audit("dashboard", "invite_created", {"invite": offer["invite"], "label": row.get("name") or row["ip"],
                                                         "seats": 1, "days": 1})
-    here = address_towards(row["ip"]) or lan_addresses()[0]
     return {"ok": True, "url": f"http://{here}:{wd.settings.port}/join", "code": offer["code"], "invite": offer["invite"]}
 
 

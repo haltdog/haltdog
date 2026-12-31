@@ -774,7 +774,10 @@ class Finder:
         name, port = r.get("name") or r["ip"], self.wd.settings.port
         code, invite, ok, why = "", None, False, "Something went wrong here; the log says what."
         try:
-            here = address_towards(r["ip"]) or lan_addresses()[0]  # this computer, as that one can reach it
+            here = address_towards(r["ip"]) or next(iter(lan_addresses()), "")  # this computer, as that one can reach it
+            if not here:
+                why = "This computer has no address on the network right now. Connect it to the network and try again."
+                raise OSError("no address on the network")
             code, invite = invites.create(name[:80], 1, 1)
             await self.wd.repo.audit("dashboard", "computer_connect", {"computer": name, "address": r["ip"]})
             ok, why = await asyncio.to_thread(self.join_over_ssh, r["ip"], r.get("name") or "", r.get("system") == "Windows",
