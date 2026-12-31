@@ -141,6 +141,13 @@
 - The router is not listed as a work computer when its DNS port does not answer.
 - Names the router knows are shown also when it answers name questions over UDP only; a name it makes out of the address
   (`192-168-0-67`) counts as none.
+- Personal numbers and keys are found also when they are split by a line end other than `\n` (a lone carriage return, U+2028, U+2029), by
+  a sign that only looks like a space (the empty braille cell and others) or by a combining mark of any script; behind `&Amp` in any
+  capitals; and behind a code whose digits run into them (`&#0865414088`, `&#568865414088`, `%38ghp_...`).
+- A number that begins at the end of one message, or part of one, and goes on in the next is found: with X09 on, that call is not sent,
+  with `personal_id_action: replace` neither. It counts only with its label (tax file number, Medicare, card ...), as short answers
+  full of digits follow each other all day.
+- A text with more than 5,000 numbers glued to such codes is refused while X09 is on, as it can't be read in every way in good time.
 
 ### Known issues
 
@@ -148,6 +155,8 @@
   its `summary.html` in a browser and print that to a PDF.
 - With X09 on, an image or PDF without any personal number is refused too, and with `personal_id_media: warn` a number in a
   compressed PDF or in a picture goes to the model unseen. Reading the text of PDFs is planned for 0.5.5.
+- A key (`ghp_...`, `sk-...`) with a real space, a no-break space or a new line in the middle is not recognised. The parts of a number sent in
+  separate tool results without its label next to them are not joined.
 
 ## 0.5.3 (2026-12-29)
 

@@ -2617,7 +2617,7 @@ class Watchdog:
                 found = f"a compressed body (Content-Encoding: {enc[:20]}) it cannot read"
             else:
                 try:
-                    outgoing = Pseudonyms.readable_text(body, pieces=bool(on))
+                    outgoing = Pseudonyms.readable_text(body, pieces=bool(on), split=bool(on))
                 except (ValueError, RecursionError):
                     # D5-N2: X09 refuses a body it can't read as JSON (a form, UTF-16 in a multipart part, base64) when
                     # the gate works, so it does here too; empty bodies hold nothing
@@ -2718,7 +2718,7 @@ class Watchdog:
             if ctx.raw_body is not None:
                 # All of it: the system prompt, every message and every tool result. Older turns were checked
                 # when they were new, but a client can send a conversation Haltdog never saw.
-                outgoing = Pseudonyms.readable_text(ctx.raw_body, pieces=True)
+                outgoing = Pseudonyms.readable_text(ctx.raw_body, pieces=True, split=True)
             else:
                 outgoing = req.new_user_text + "\n" + "\n".join(r.text for r in req.tool_results)
             if len(outgoing) > self._ID_SCAN_LIMIT:
@@ -2792,13 +2792,13 @@ class Watchdog:
                 def run() -> tuple[bytes, list[str]]:
                     out = table.rewrite_request(body)
                     pieces = table.ids and self._holds_files(ctx)
-                    text = table.readable_text(out, pieces)
+                    text = table.readable_text(out, pieces, split=table.ids)
                     spans = personal_id_spans(text, self._ID_SCAN_LIMIT) if table.ids else []
                     if spans:  # a number whose label sits in the next string ({"field": "TFN", "value": ...})
                         for a, b, code in spans:
                             table.placeholder(text[a:b], code)
                         out = table.rewrite_request(body)  # known numbers are replaced wherever they are
-                        text = table.readable_text(out, pieces)
+                        text = table.readable_text(out, pieces, split=table.ids)
                     left = find_personal_ids(text, self._ID_SCAN_LIMIT) if table.ids else []
                     if table.secrets and secret_spans(text, self._ID_SCAN_LIMIT):
                         left = [*left, "credential"]

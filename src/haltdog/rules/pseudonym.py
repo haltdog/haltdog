@@ -18,7 +18,7 @@ from typing import Any
 from urllib.parse import unquote
 
 from . import lazyre
-from .mask import LOOSE, _ids_in, in_original, number_readings, personal_id_spans, readable, reads_loosely, secret_spans
+from .mask import ID_LABELS, LOOSE, _ids_in, in_original, number_readings, personal_id_spans, readable, reads_loosely, secret_spans
 
 CODES = ("TFN", "MEDICARE", "IHI", "IBAN", "CARD", "NINO", "HKID", "BSB", "SORTCODE", "ACCOUNT", "FPS", "SECRET")
 PLACEHOLDER = lazyre.compile(r"\[(?:" + "|".join(CODES) + r")_\d{1,5}\]")
@@ -223,6 +223,55 @@ _SEP = r"[\s!#$%&'()*+,./:;?@\\^_`|~·•’、。・，-]{0,7}"
 _NOT_THE_VALUE = re.compile(r"[\W_]+")
 
 
+_TALK = frozenset({"messages", "contents", "content", "parts", "text", "input", "output", "system", "system_instruction",
+                   "systemInstruction", "instructions", "prompt"})
+_ENDS_IN_NUMBER = re.compile(r"\d\W{0,8}\Z")
+_STARTS_WITH_NUMBER = re.compile(r"\W{0,8}[uUxX]?\d")
+_END = 80  # characters looked at on either side of where two pieces meet
+
+
+def _split_numbers(data: Any) -> list[str]:
+    """AUD-70: identifiers that begin at the end of one message, or part of one, and go on in the next, each with the text around it.
+    Read as the whole conversation, and as what the user says alone. A number counts only with its label: short answers full of
+    digits follow each other all day."""
+    said: list[tuple[str, str]] = []
+
+    def walk(value: Any, role: str, depth: int = 0) -> None:
+        if isinstance(value, str):
+            if value.strip():
+                said.append((role, value))
+        elif depth < 64 and isinstance(value, list):
+            for v in value:
+                walk(v, role, depth + 1)
+        elif depth < 64 and isinstance(value, dict):
+            role = value["role"] if isinstance(value.get("role"), str) else role
+            for k in sorted(_TALK & value.keys(), key=lambda k: (not k.startswith(("system", "instr")), k)):  # what comes first in the conversation
+                walk(value[k], role, depth + 1)
+
+    walk(data, "")
+    found: dict[str, None] = {}
+    for texts in ([t for _, t in said], [t for role, t in said if role == "user"]):
+        i = 1
+        while i < len(texts):
+            if not (_ENDS_IN_NUMBER.search(texts[i - 1][-_END:]) and _STARTS_WITH_NUMBER.match(texts[i])):
+                i += 1
+                continue
+            joined = (texts[i - 2][-_END:] + "\n" if i > 1 and len(texts[i - 1]) < _END else "") + texts[i - 1][-_END:]
+            meets = []
+            while True:
+                meets.append(len(joined))
+                joined += texts[i][:_END]
+                i += 1
+                if i >= len(texts) or len(texts[i - 1]) > _END or not (
+                        _ENDS_IN_NUMBER.search(texts[i - 1]) and _STARTS_WITH_NUMBER.match(texts[i])):
+                    break
+            for a, b, code in personal_id_spans(joined, len(joined)):
+                near = joined[max(0, a - 60):b + 30]
+                if any(a < at < b for at in meets) and (code in ("IBAN", "IHI") or code in ID_LABELS and ID_LABELS[code].search(near)):
+                    found[near] = None
+    return list(found)
+
+
 def _clear(value: str) -> set[str]:
     """A credential as it was written, and as it reads when it was written in codes."""
     read = readable(value)[0]
@@ -412,9 +461,10 @@ class Pseudonyms:
         return body if new == data else json.dumps(new, ensure_ascii=False).encode("utf-8")
 
     @staticmethod
-    def readable_text(body: bytes, pieces: bool = False) -> str:
+    def readable_text(body: bytes, pieces: bool = False, split: bool = False) -> str:
         """Every key and string of a request body that a person or model reads (files and images left out), for the check
-        that nothing was missed. ``pieces``: also the pieces of text in files that can't be read."""
+        that nothing was missed. ``pieces``: also the pieces of text in files that can't be read. ``split``: also the identifiers that are cut in two
+        by the end of a message, once more and whole."""
         parts: list[str] = []
         room = _RUNS_KEPT if pieces else 0
 
@@ -441,7 +491,10 @@ class Pseudonyms:
                     parts.append(k)
                     walk(v, kinds.get(k, ""))
 
-        walk(json.loads(body))
+        data = json.loads(body)
+        walk(data)
+        if split:
+            parts += _split_numbers(data)
         return "\n".join(parts)
 
     @staticmethod

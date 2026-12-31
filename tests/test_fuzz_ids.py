@@ -57,8 +57,13 @@ def _js_char(m: re.Match) -> str:
     return {"n": "\n", "r": "\n", "t": "\t", "b": " ", "f": " ", "0": " "}[short] if short else itself
 
 
-STEPS = {"html": html.unescape, "url": unquote, "string": lambda t: _JS.sub(_js_char, t),
+# round 11: `&Amp;` in any capitals, and the zeros or the whole code (`&#56`, `&#568`) in front of a number as something of their own
+_IN_FRONT = re.compile(r"(?i)&(?:amp;?)*#x?(?:0+|56|568)(?=[0-9][0-9 -]{7})")
+STEPS = {"html": lambda t: html.unescape(re.sub("(?i)&amp", "&amp", t)), "in front": lambda t: _IN_FRONT.sub(" ", t), "url": unquote, "string": lambda t: _JS.sub(_js_char, t),
          "unescape": lambda t: re.sub(r"%u([0-9a-fA-F]{4})", lambda m: chr(int(m.group(1), 16)) if not 0xD8 <= int(m.group(1)[:2], 16) < 0xE0 else "\ufffd", t)}
+
+
+BLANK = "\u2800\u303f\ufffc\U00013441\U00013442"
 
 
 def seen_by_a_person(text: str) -> str:
@@ -67,7 +72,7 @@ def seen_by_a_person(text: str) -> str:
     for c in text:
         if c < "\x7f":
             out.append(c)
-        elif unicodedata.category(c) not in ("Cf", "Mn", "Cc"):
+        elif unicodedata.category(c) not in ("Cf", "Mn", "Mc", "Me", "Cc", "Zl", "Zp") and c not in BLANK:
             c = "-" if unicodedata.category(c) == "Pd" else str(unicodedata.digit(c)) if c.isdigit() else unicodedata.normalize("NFKC", c)
             out.append(c)
     return "".join(out)
@@ -178,9 +183,10 @@ CODERS = {
     "arabic": lambda c: chr(0x660 + int(c)) if c in "0123456789" else c,
     "bold": lambda c: chr(0x1D7CE + int(c)) if c in "0123456789" else c,
     "case": lambda c: c}
-UNSEEN = ["\u200b", "\u200d", "\u00ad", "\u2060", "\ufeff", "\u202e", "\u070f", "\ufe0f", "\U000e0031", "\u0301"]
+UNSEEN = ["\u200b", "\u200d", "\u00ad", "\u2060", "\ufeff", "\u202e", "\u070f", "\ufe0f", "\U000e0031", "\u0301", "\u2028", "\u2029", "\u2800", "\u303f", "\U00013441",
+          "\u0483", "\u05b0", "\u064e", "\u0e31", "\u093c", "\u093e", "\u20dd"]
 GAPS = ["&#8203;", "&ZeroWidthSpace;", "%E2%80%8B", "%C2%AD", "&shy;", f"{B}u200b", "&#xfeff;"]
-WORDS = ["", "", "", " ", "see ", "x=", "(", '"', "ok, ", "\n", "a&amp;b ", "100% ", "&", "%", B, "?q=", "&#44;", "%20", "\u5bc6", f"{B}n", f"{B}{B}", "<b>", "&nbsp;", "12 ", "&#", "#", ";", "%2", "&lt;"]
+WORDS = ["", "", "", " ", "see ", "x=", "(", '"', "ok, ", "\n", "a&amp;b ", "100% ", "&", "%", B, "?q=", "&#44;", "%20", "\u5bc6", f"{B}n", f"{B}{B}", "<b>", "&nbsp;", "12 ", "&#", "&#0", "&#x0", "&#00", "&#56", "&#568", "&Amp#56", "&aMp;#0", "#", ";", "%2", "&lt;"]
 AFTER = ["", "", "", " ", ".", ", thanks", '"', ")", "\n", "&nbsp;", "%20", ";", "&", "%", B, "</b>", "&#44;", f"{B}n", "\u3002", " 12", "%0A", "&amp;x=1", "&quot;"]
 
 
@@ -189,7 +195,7 @@ def _leads(text: str, coder) -> str:
 
 
 LAYERS = {
-    "url": lambda t: t.replace("%", "%25"), "html": lambda t: t.replace("&", "&amp;"), "html, open": lambda t: t.replace("&#", "&amp#"),
+    "url": lambda t: t.replace("%", "%25"), "html": lambda t: t.replace("&", "&amp;"), "html, capitals": lambda t: t.replace("&", "&aMp;"), "html, open, capitals": lambda t: t.replace("&#", "&AmP#"), "html, open": lambda t: t.replace("&#", "&amp#"),
     "string": lambda t: t.replace(B, B + B), "json": lambda t: json.dumps(t)[1:-1], "leads in url": lambda t: _leads(t, CODERS["url"]),
     "leads in dec": lambda t: _leads(t, CODERS["dec"]), "leads in hex": lambda t: _leads(t, CODERS["hex"]), "leads in u": lambda t: _leads(t, CODERS["u"]),
     "leads by name": lambda t: _leads(t, CODERS["name"]), "leads in x": lambda t: _leads(t, CODERS["x"])}
