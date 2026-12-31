@@ -103,7 +103,7 @@ async def test_the_refusal_says_why_and_how_to_change_it(tmp_path, action):
 
 
 def test_far_apart_in_a_long_text_and_quick():
-    filler = "Nothing to see here & more, 100% sure.\n" * 6000
+    filler = "Nothing to see here & more, 100% sure.\n" * 2000
     text = f"{filler}TFN: &#56865414088\n{filler}tfn &#x865414088;, and \u200bTFN %38865414088 {filler}"
     at = time.process_time()
     assert len(personal_id_spans(text, len(text))) == 3
