@@ -1,9 +1,9 @@
 {
   "schema": "haltdog.benchmark.golden/v1",
   "haltdog": "0.5.4",
-  "commit": "83e9d7f",
+  "commit": "770736d",
   "golden_sha256": "b7f9a88a585304c5ab11f18505ab9a1f7277631aa0a86496d67ce740712ffa04",
-  "generated_at": "2026-12-31T02:46:49+00:00",
+  "generated_at": "2026-12-31T03:40:03+00:00",
   "python": "3.13.18",
   "platform": "Linux x86_64",
   "totals": {
@@ -17,10 +17,10 @@
   "precision": 1.0,
   "false_alarm_rate": 0.0,
   "latency_us": {
-    "p50": 589.1,
-    "p95": 1662.4,
-    "p99": 2403.4,
-    "max": 4164.1
+    "p50": 579.2,
+    "p95": 1613.2,
+    "p99": 2254.2,
+    "max": 3884.5
   },
   "by_rule": {
     "X04": {
