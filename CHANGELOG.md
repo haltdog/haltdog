@@ -72,6 +72,11 @@
   attachments were to be refused.
 - Every character Unicode has that shows nothing is dropped before keys and personal numbers are looked for (`U+070F`, `U+1BCA0` and the
   like hid them), and `&amp` and `&AMP` are read without their `;`.
+- **A number behind a sign that only looks like the start of a code is found**: `TFN: %865414088`, `\x865414088`, `\123456782` and
+  `%4012 8888 8888 1881` went to the provider with X09 on, as did a card or a BSB with `+` for its spaces (`?q=4111+1111+1111+1111`). So
+  did a number whose label stood behind a backslash (`\tfn=...`, `\bsb ...`), one with the `&` of its code in a code (`%26#56`) or
+  something unseen behind an open code, and a key with an octal letter in front of digits. Found by a test that writes made-up numbers in
+  random codes (`tests/test_fuzz_ids.py`; it needs `hypothesis`, and is skipped without it).
 - With `personal_id_action: replace`, a number replaced before is known again in a later message however it is coded, a key first sent in
   codes is known in clear, and a number whose first digit stands in too many layers of codes is replaced whole.
 - Text in two-byte letters (UTF-16, either way round) inside a file is read to its last character.

@@ -88,14 +88,14 @@ _TFN8_ODD = lazyre.compile(r"(?<!\d)(?<!\d[-./_ ])\d{3}" + _ODD_SEP + r"\d{3}" +
 # An IHI's own start and check digit are proof enough without a label, however it is split
 _IHI_ODD = lazyre.compile(r"(?<!\d)(?<!\d[-./_ ])" + _ODD_SEP.join("800360") + r"(?:" + _ODD_SEP + r"\d){10}(?![-./_]?\d)")
 # A card in the groups it is printed in (4-4-4-4, Amex 4-6-5, Diners 4-6-4) or in one piece, whatever digits stand
-# next to it: an expiry date or a CVV behind the number made one long number of it that failed the check digit
-_CARD_GROUPS = lazyre.compile(r"(?<!\d)(?=(\d{4}([ \-._·•])\d{4}\2\d{4}\2\d{4}(?!\d)|3\d{3}([ \-._·•])\d{6}\3\d{4,5}(?!\d)"
+# next to it (`+` is a space in an address: `q=4111+1111+1111+1111`): an expiry date or a CVV behind the number made one long number of it that failed the check digit
+_CARD_GROUPS = lazyre.compile(r"(?<!\d)(?=(\d{4}([ \-._·•+])\d{4}\2\d{4}\2\d{4}(?!\d)|3\d{3}([ \-._·•+])\d{6}\3\d{4,5}(?!\d)"
                               r"|\d{13,19}(?![A-Za-z0-9_])))")
 _CARD_ODD = lazyre.compile(r"(?<!\d)(?=(\d{4}" + _ODD_SEP + r"\d{4}" + _ODD_SEP + r"\d{4}" + _ODD_SEP + r"\d{4}(?!\d)"
                            r"|3\d{3}" + _ODD_SEP + r"\d{6}" + _ODD_SEP + r"\d{4,5}(?!\d)))")
 _CARD_LABEL = lazyre.compile(r"(?i)card|visa|amex|american express|unionpay|jcb|diners|(?<![a-z])pan(?![a-z])|卡號|卡号|信用卡|银行卡|銀行卡")
 _BANK_LABELLED = [
-    ("bsb", lazyre.compile(r"(?i)(?<![A-Za-z0-9_])BSB(?: number| no\.?| code)?[:#=\s]{0,3}\d{3} {0,3}[-./_|·•\\,、]? {0,3}\d{3}(?!\d)"
+    ("bsb", lazyre.compile(r"(?i)(?<![A-Za-z0-9_])BSB(?: number| no\.?| code)?[:#=\s+]{0,3}\d{3} {0,3}[-./_|·•\\,、]? {0,3}\d{3}(?!\d)"
                            r"|(?<![A-Za-z0-9_])bank (?:account )?(?:details?|account)[:#=\s]{0,3}\d{3}-\d{3}(?![-\d])")),
     ("sort_code", lazyre.compile(r"(?i)(?<![A-Za-z0-9_])sort[ -]?code[:#=\s]{0,3}\d{2}[-./_ ]?\d{2}[-./_ ]?\d{2}(?!\d)")),
     # English or Chinese label (D3B-P0-04: 戶口號碼, 帳戶, 账号...), the number with or without dashes or spaces
@@ -187,7 +187,8 @@ def _luhn_ok(digits: str) -> bool:
 
 
 # In JSON a new line is written `\n`, and the letter n hides where the word after it starts: "the key\nAKIA...".
-_ESCAPED = lazyre.compile(r"\\[nrtbf](?=[A-Za-z0-9+])")
+# Not where the letter begins the label of a number: `\tfn 865414088`, `\bsb 062-000`.
+_ESCAPED = lazyre.compile(r"\\(?!tfn|tax file|bsb|bank|fps|nino|national ins|routing)[nrtbf](?=[A-Za-z0-9+])")
 
 
 def unescaped(text: str) -> str:
@@ -216,13 +217,24 @@ _GLUED = (r"&(?:(?:amp|AMP);?)*+#(?:[xX]0*+(?P<gluedhex>[2-7][0-9a-fA-F])(?=[0-9
           r"|0*+(?P<glued>1[01][0-9]|12[0-6]|3[2-9]|[4-9][0-9])(?=[0-9A-Za-z])(?![0-9]{0,5}+;))")
 _CODED = lazyre.compile(_CODES)
 _LOOSE = lazyre.compile(_SLASHES + r"(?:[0-3][0-7]{2}|[0-7]{2})|" + re.sub(r"\?P<\w+>", "?:", _GLUED))
-_CODED_LOOSE = lazyre.compile(_GLUED + "|" + _CODES + rf"|{_SLASHES}(?P<oct>[0-3][0-7]{{2}}|[0-7]{{2}})")
+_LOOSE_LATER = lazyre.compile(r"#(?<=(?:26|38|46|.[;}pP])#)[xX]?[0-9]")  # an `&#` whose `&` is in a code itself: `%26#56`
+_SLASH_LATER = lazyre.compile(r"(?:5[cC][};]?|92;|bsol;)[0-7]{2}")  # ... or a `\\`: `%5C120`
+_CODED_LOOSE = lazyre.compile(_GLUED + rf"|{_SLASHES}(?P<oct>[0-3][0-7]{{2}}|[0-7]{{2}})|" + _CODES)
 # The number behind such a code may be whole without it: `&#56865414088`, `&#56;865414088` and `%38865414088` hold 865414088, though
 # they decode to 8865414088. And a code that is no character, or has no `;`, may be only a sign in front of a number: `&#x865414088`.
 FIRST, LOOSE, APART, RAW = 0, 1, 2, 3  # the ways to read (``readable``)
 _GLUED_DIGIT = lazyre.compile(r"&(?:(?:amp|AMP);?)*+#(?:0*+(?:4[89]|5[0-7])|[xX]0*+3[0-9])(?=[0-9])")
 _DIGIT_BEHIND = lazyre.compile(r"[ -]?[0-9]")
-_RAW_NUMBER = lazyre.compile(r"&(?:(?:amp|AMP);?)*+#[xX]?(?=[0-9](?:[ -]?[0-9]){7})")
+# The same goes for `%865414088`, `\x865414088` and `\123456782`, also when some of those digits are codes or full-width ones
+# themselves, but not for what an address often holds in front of a number (`%20`, `%22`, `%40`, but for a card number).
+_LEAD = (r"(?<![0-9%&#\\])(?<![0-9]-)(?:&(?:(?:amp|AMP);?)*+#[xX]?|\\++(?!x)|(?:%(?:25)*+|\\++x)"
+         r"(?!2(?![0-9]{3}[ -][0-9]{4}[ -])|40(?![0-9]{2}[ -][0-9]{4}[ -]|[0-9]{14}(?![0-9]))))")
+# `\u8654` is a Chinese character: there only a number as long as a tax file or Medicare number, and not behind a dash (`\u2013`)
+_RAW_NUMBER = lazyre.compile(_LEAD + r"(?=[0-9](?:[ -]?[0-9]){7})|(?:" + _SLASHES + r"|%)[uU](?!00|20|30)(?=[0-9]{5}(?:[ -]?[0-9]){3,6}(?![ -]?[0-9]))")
+# What follows may be such a number once it is read. Not behind a whole code: `%74%35%31` and `&#116&#53` are t51 and t5, `\012941` a new line.
+_RAW_LATER = lazyre.compile(
+    _LEAD + r"(?!(?:[2-7][0-9]|(?<=#)(?:[89][0-9]|1[0-2][0-9])|(?<=\\)[0-7]{2}[0-9]*+)(?![0-9]|[^\x00-\x7f]))(?=[0-9 -]{0,9}+(?:[&%\\]|[^\x00-\x7f]))")
+_SIGN = lazyre.compile(r"[&%\\](?:#|amp|AMP|[uUxX]?[0-9&%\\]|[^\x00-\x7f])")  # without one there is none of these
 _TWO_HEX = lazyre.compile(r"(?:%(?:25)*+|\\++x)([0-9a-fA-F]{2})")
 _AROUND_CODE = 400  # characters looked at on either side of a code that a number runs into: more than ``_ID_MARGIN``
 _ROUNDS = 8  # codes in codes (`%5Cu0038`, `&amp;amp;#56;`): how often what came out is read again
@@ -286,7 +298,7 @@ def readable(text: str, way: int = FIRST) -> tuple[str, list[int]]:
     text, gone = plain(text, loose)
     coded = _CODED_LOOSE if loose else _CODED
     for n_round in range(_ROUNDS + 1):
-        if way == RAW and "&" in text:
+        if way == RAW:
             text = _RAW_NUMBER.sub(lambda m: " " * len(m.group(0)), text)
         if not _may_be_coded(text, coded):
             break
@@ -295,7 +307,7 @@ def readable(text: str, way: int = FIRST) -> tuple[str, list[int]]:
         last = n = 0
         for m in coded.finditer(text):
             ch = _coded(m)
-            if not ch:
+            if not ch or way == RAW and n_round < 3 and _RAW_LATER.match(text, m.start()):
                 continue
             if n_round == _ROUNDS:
                 ch = _LOST
@@ -307,6 +319,8 @@ def readable(text: str, way: int = FIRST) -> tuple[str, list[int]]:
             n += 1
             last = m.end()
         if not last:
+            if way == RAW and n_round < 3:
+                continue
             break
         out.append(text[last:])
         text, dropped = plain("".join(out), loose)
@@ -316,24 +330,30 @@ def readable(text: str, way: int = FIRST) -> tuple[str, list[int]]:
 
 def reads_loosely(text: str, read: str) -> bool:
     """Does ``readable(text, LOOSE)`` have anything of its own to say? ``read``: the first reading (`&#92;070` has a `\\` there)."""
-    return any(("\\" in t or "&" in t) and _LOOSE.search(t) is not None for t in (text, read)) \
-        or _odd(text) and _INNER_CONTROL.search(text) is not None
+    odd = _odd(text)
+    return any(("\\" in t or "&" in t) and _LOOSE.search(t) is not None or "#" in t and _LOOSE_LATER.search(t) is not None
+               for t in (plain(text)[0] if odd else text, read)) \
+        or read != text and _SLASH_LATER.search(text) is not None \
+        or odd and _INNER_CONTROL.search(text) is not None
 
 
 def _readings(text: str) -> list[tuple[str, list[int]]]:
     """``readable``, and the loose reading where there is one."""
     first = readable(text)
-    return [first, readable(text, LOOSE)] if reads_loosely(text, first[0]) else [first]
+    loose = readable(text, LOOSE) if reads_loosely(text, first[0]) else first
+    return [first] if loose == first else [first, loose]
 
 
 def number_readings(text: str, read: str, gone: list[int]) -> list[tuple[str, list[int]]]:
     """``APART`` and ``RAW``, where they have anything of their own to say beside the first reading, which gave ``read`` and
     ``gone``. Only for numbers, and only what stands near such a code: the rest is blank, each character in its place."""
-    out = []
-    for way, rx in ((APART, _GLUED_DIGIT), (RAW, _RAW_NUMBER)):
-        at = [m.start() for m in rx.finditer(text)] if "&" in text else []
+    out: list[tuple[str, list[int]]] = []
+    if read == text and not _SIGN.search(text):
+        return out
+    for way, rxs, marks in ((APART, (_GLUED_DIGIT,), "&"), (RAW, (_RAW_NUMBER, _RAW_LATER), "&%\\")):
+        at = [m.start() for rx in rxs for m in rx.finditer(text)] if any(c in text for c in marks) else []
         if read != text:
-            in_read = [m.start() for m in rx.finditer(read)] if "&" in read else []
+            in_read = [m.start() for m in rxs[0].finditer(read)] if any(c in read for c in marks) else []
             if way == APART:  # where a code was read, something is gone behind its character
                 in_read += [d for d in dict.fromkeys(gone) if "0" <= read[d:d + 1] <= "9" and _DIGIT_BEHIND.match(read, d + 1)]
             at += [original_span(gone, d, d)[0] for d in in_read]
