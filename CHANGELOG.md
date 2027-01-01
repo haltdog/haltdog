@@ -59,15 +59,20 @@
   inside such a code no longer hides it, all of HTML's names are known (`&percnt;`, `&ZeroWidthSpace;`), and so are `\U00000038`,
   any number of zeros in front, and a missing `;`. A number run into such a code is found as it stands and as it decodes
   (`&#56865414088`, `&#56;865414088`, `&#x865414088;`). A character in more than eight layers of codes is kept back as it is.
-- **Changed default: with personal IDs kept from the model (X09), attachments that Haltdog can't read are refused.** That is every
-  image, PDF, sound and other file that is not plain text, whatever type it says it is. Until now images, PDFs and audio went out with a
+- **Changed default: with personal IDs kept from the model (X09), attachments that Haltdog can't read are refused:**
+  images, PDFs, sound and other files that are not plain text, whatever type they say they are. Until now images, PDFs and audio went out with a
   note on the task, other files without one, and with `personal_id_action: replace` they went out even when you had chosen to refuse them.
-  X09 itself stays off by default, so nothing changes for you unless you turned it on. To let attachments through again, switch off
+  X09 itself stays off by default, and this does nothing while it is off. To let attachments through again, switch off
   "Refuse attachments when personal IDs are kept from the model" in Settings > Privacy, or set `personal_id_media: warn` in the
   configuration file (`HALTDOG_PERSONAL_ID_MEDIA=warn` in the environment); `refuse` is the default. With `warn`, a file is still
   refused when a personal ID stands in it as plain text; one in a compressed PDF or in a picture is not seen.
-  **In short: with X09 on, every image and PDF whose content can't be read is refused, also one without a number in it; to use
+  **In short: with X09 on, an image or PDF whose content can't be read is refused, also one without a number in it; to use
   images, set `personal_id_media` to `warn`.** The refusal itself (403) says why, and how to change it.
+- **Two settings that sound alike are told apart**, in the refusal too. `personal_id_media: warn` lets only unreadable attachments go; a
+  number that can be read is still refused or replaced. Rule X09 itself set to **Alert only** (Rules page) stops nothing: readable numbers
+  go out as well, and you get an alert.
+- With rule X09 in Alert only or Watch only, a file that is uploaded (`multipart/form-data`) or sent by itself left nothing on the record. Now the
+  task says that it was not checked, or which kind of number could be read in it. The call does not wait for that.
 - **A picture, PDF or other file written into the text counts as an attachment**, so it is refused with X09 on (with `replace` too) unless
   `personal_id_media` is `warn`. It went to the model, and the record kept its first letters: `data:application/pdf;base64,...` in any capitals and
   under any type, base64 alone that begins as a PDF, PNG, JPEG, GIF, WebP or Office file does, in lines, for addresses (`-` and `_`), in codes
@@ -80,7 +85,8 @@
 - **A key with a no-break or another wide space in it** (U+00A0, U+202F, U+3000, `&nbsp;`, `%C2%A0` and the like), as a web page or a PDF may break it when
   it is copied, is found and replaced up to its last letter. It went to the provider whole, or without its first part. This is part of
   the default settings (X01). A plain space or a new line inside a key still hides it.
-- A random id (UUID) is no IBAN or tax file number any more: about one in 1,000 passed for one, and with X09 on the call was refused.
+- When X09 checks a request, a random id (UUID) is no IBAN or tax file number any more: about one in 1,000 passed for one, and the call was
+  refused. Records are stricter: about one UUID in 80, and some 16-digit references that look like a healthcare identifier, are still masked there.
 - Every character Unicode has that shows nothing is dropped before keys and personal numbers are looked for (`U+070F`, `U+1BCA0` and the
   like hid them), and `&amp` and `&AMP` are read without their `;`.
 - **A number behind a sign that only looks like the start of a code is found**: `TFN: %865414088`, `\x865414088`, `\123456782` and
@@ -166,25 +172,29 @@
 - A healthcare identifier written in one piece right behind "reference", "order", "tracking" or "invoice" is taken for what it says it is
   (one in ten such 16-digit numbers has the right check digit); with a word about health near it, or in groups of four, it still counts.
 - A text with more than 5,000 numbers glued to such codes is refused while X09 is on, as it can't be read in every way in good time. So
-  is any text whose check takes more than 3 seconds of the processor's time (2 MB made to be slow took up to 15). With the default settings
-  such a text goes on, unless a key stands in it in clear.
+  is a text that takes too long to check: each look at it (reading, looking for numbers, replacing them, looking for keys) has 3 seconds of the
+  processor's time, so the whole call can take longer than that before it is refused (2 MB made to be slow took up to 15 before). With X09 off
+  such a text may still go out; only one with a key in it in clear is held.
+- With `personal_id_action: replace` those looks no longer share one limit, and pages without a digit in them are passed over: an ordinary text
+  of 2 MB is replaced and sent. A conversation of 5,000 short messages that are only numbers takes a quarter of the time to check.
 - A refusal names what it found in proper English ("bank account details", "an Individual Healthcare Identifier").
-- `scripts/benchmark_redaction.py` measures how well numbers and keys are found and hidden, on made-up examples in 16 ways to write them, half
-  of them drawn from the hash of the rules' own source so that nobody can tune the rules to them (`docs/benchmarks/redaction-v0.5.4.md`). The
-  source package holds `scripts/` and `docs/`, and there is a `NOTICE`.
+- `scripts/benchmark_redaction.py` measures how well numbers and keys are found and hidden, on made-up examples in 16 ways to write them
+  (`docs/benchmarks/redaction-v0.5.4.md`). It is no independent check: our own generator makes both of its sets, the second with a seed
+  taken from the hash of the rules' source. It passes with up to 0.5% missed. The source package holds `scripts/` and `docs/`, and there is a `NOTICE`.
 
 ### Known issues
 
 - There is no audit report in PDF: `/api/v1/audit/export?format=pdf` answers 400. Take the evidence bundle (`format=bundle`), open
   its `summary.html` in a browser and print that to a PDF.
+- Australian business and company numbers (ABN, ACN) are public: they are not refused or replaced.
+- Very large texts can be refused only because checking them takes too long, on a slow computer or when they are full of numbers and codes.
 - With X09 on, an image or PDF without any personal number is refused too, and with `personal_id_media: warn` a number in a
   compressed PDF or in a picture goes to the model unseen. Reading the text of PDFs is planned for 0.5.5.
-- Not every way to write a number or a key is read. Known to be missed: a key (`ghp_...`, `sk-...`) with a plain space or a new line in the
-  middle; a number in several kinds of codes at once with a stray sign in front of it, now and then; plain text packed as base64 inside a sentence, or
-  a picture's base64 broken up by blanks every few letters; anything compressed; `=38`, and the ways CSS, Ruby and Java write a character as a
+- Not every way to write a number or a key is read. Known to be missed: **a key (`ghp_...`, `sk-...`) with an ordinary space or a line break in the
+  middle; plain text packed as Base64, with a number or a key in it**; a number in several kinds of codes at once with a stray sign in front of it,
+  now and then; a picture's base64 broken up by blanks every few letters; anything compressed; `=38`, and the ways CSS, Ruby and Java write a character as a
   number; and the parts of a number sent in separate tool results without its label next to them.
-- A card number split by dots without a label (`453.2015112830366`) looks like a decimal number and is not counted. Australian business and
-  company numbers are public and never are.
+- A card number split by dots without a label (`453.2015112830366`) looks like a decimal number and is not counted.
 - A file given by its address or id (`image_url` with an `https://` address, `file_id`) is not counted as an attachment.
 - The example key of Amazon's own manuals (`AKIAIOSFODNN7EXAMPLE`) is let through on purpose.
 

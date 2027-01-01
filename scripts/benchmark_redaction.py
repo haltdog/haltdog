@@ -1,4 +1,4 @@
-"""How well personal numbers and credentials are found and hidden, on made-up examples nobody has seen before (M20).
+"""How well personal numbers and credentials are found and hidden, on made-up examples (M20).
 
     uv run python scripts/benchmark_redaction.py --out redaction.json --md redaction.md
 
@@ -10,8 +10,9 @@ harmless ones are texts full of other numbers and names. A value counts as hidde
 unicodedata, nothing of Haltdog) can't read it any more in what would be sent.
 
 Two sets. ``dev`` always has the same seed: it is for working on the rules. ``holdout`` takes its seed from the SHA-256 of the rules'
-source, so it can't be known before the rules are final, any change to them draws a new one, and anyone with the same source gets the same
-examples. What it can't show: the ways to write a value are ours too, so a way nobody here thought of is in neither set.
+source, so any change to them draws a new one, and anyone with the same source gets the same examples. This is not an independent
+check: the same generator makes both sets, so the holdout only shows that the rules don't hang on the values of ``dev``. Whoever writes the
+rules also wrote the generator and knows its ways to write a value, and a way nobody here thought of is in neither set.
 
 Exits 1 when more than --allow of the values stay readable or a harmless text is flagged, unless --no-fail."""
 
@@ -238,14 +239,14 @@ def report(n: int) -> dict[str, Any]:
 
 def markdown(rep: dict[str, Any]) -> str:
     out = [f"# Haltdog redaction benchmark ({rep['version']})", "",
-           f"Rules' source (SHA-256): `{rep['rules_sha256']}`. Made-up values, written in {len(WAYS) + len(GROUPED)} ways. The holdout's seed comes from that hash, so nobody could tune the rules to it.", "",
+           f"Rules' source (SHA-256): `{rep['rules_sha256']}`. Made-up values, written in {len(WAYS) + len(GROUPED)} ways. Both sets come from the same generator, which is ours; the holdout only takes its seed from that hash. This is not an independent check.", "",
            "| Set | Values | Hidden from the model | At least (95%) | Hidden in the record | Put back | Harmless texts flagged | Median | p99 |", "|---|---|---|---|---|---|---|---|---|"]
     for name, s in rep["sets"].items():
         out.append(f"| {name} | {s['values']} | {s['hidden']} ({s['recall']:.2%}) | {s['recall_at_least']:.2%} | {s['hidden_in_record']} | {s['put_back']} | {s['flagged']} of {s['harmless']} | {s['ms_median']} ms | {s['ms_p99']} ms |")
     for title, key in (("Kind", "by_kind"), ("Written", "by_way")):
         out += ["", f"| {title} (holdout) | Values | Hidden |", "|---|---|---|"]
         out += [f"| {k} | {v['n']} | {v.get('hidden', 0)} |" for k, v in rep["sets"]["holdout"][key].items()]
-    out += ["", "The ways to write a value are ours, so these figures say nothing about a way nobody here thought of. Reproduce: `python scripts/benchmark_redaction.py` on the same source.", ""]
+    out += ["", "The ways to write a value are ours, so these figures say nothing about a way nobody here thought of. The script passes with up to 0.5% missed (`--allow`). Reproduce: `python scripts/benchmark_redaction.py` on the same source.", ""]
     return "\n".join(out)
 
 

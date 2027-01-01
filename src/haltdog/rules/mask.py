@@ -934,12 +934,36 @@ def _medicare_found(text: str, m: re.Match[str]) -> bool:
         and (_labelled(text, m, _MEDICARE_LABEL) or bool(_MEDICARE_BEHIND.match(text, m.end())))
 
 
+_A_DIGIT = lazyre.compile(r"\d")
+_AROUND = 400  # more than stands between the digits of any pattern used below, or between its label and them
+
+
+def _near_digits(text: str) -> list[tuple[int, int]]:
+    """AUD-81: the stretches of a text with a digit in them or near them. Every pattern looked for with ``_each`` holds digits, so none
+    of its matches stands outside them, or goes from one into the next: the same finds, without going through pages of plain words."""
+    out: list[tuple[int, int]] = []
+    for a in range(0, len(text), _AROUND):
+        if _A_DIGIT.search(text, a, a + _AROUND):
+            first, last = max(0, a - _AROUND), min(len(text), a + 2 * _AROUND)
+            if out and first <= out[-1][1]:
+                out[-1] = (out[-1][0], last)
+            else:
+                out.append((first, last))
+    return out
+
+
+def _each(rx: re.Pattern[str], text: str, near: list[tuple[int, int]]) -> Iterator[re.Match[str]]:
+    for a, b in near:
+        yield from rx.finditer(text, a, b)
+
+
 def _cards(text: str) -> list[tuple[int, int]]:
     """Where payment card numbers are, by the groups they are printed in: also with an expiry date, a CVV or a row
     number next to them, and split by dots, or by anything at all after a word such as "card"."""
-    found = [m.span(1) for m in _CARD_GROUPS.finditer(text) if _card_like(_digits(m.group(1)))]
-    if _CARD_LABEL.search(text):
-        found += [m.span(1) for rx in (_CARD_ODD, _CARD_ANY) for m in rx.finditer(text) if _card_like(_digits(m.group(1)))
+    near = _near_digits(text)
+    found = [m.span(1) for m in _each(_CARD_GROUPS, text, near) if _card_like(_digits(m.group(1)))]
+    if near and _CARD_LABEL.search(text):
+        found += [m.span(1) for rx in (_CARD_ODD, _CARD_ANY) for m in _each(rx, text, near) if _card_like(_digits(m.group(1)))
                   and _label_before(_CARD_LABEL, text, m.start())]
     return sorted(set(found))
 
@@ -960,17 +984,18 @@ _A_YEAR = lazyre.compile(r"(?<!\d)(?:19|20)\d\d(?:[-/]\d\d(?!\d|[-/.]\d))?(?!\d)
 
 def _odd_spans(text: str) -> list[tuple[int, int, str]]:
     """Where Australian numbers split in unusual ways are, next to their label, also with a year beside them."""
-    if not _AU_LABEL.search(text):
+    near = _near_digits(text)
+    if not near or not _AU_LABEL.search(text):
         return []
     texts = [text]
     blank = _A_YEAR.sub(lambda m: " " * len(m.group(0)), text)
     if blank != text:
         texts.append(blank)
     found = {(m.start(), m.end(), code) for t in texts
-             for rx, code in ((_TFN_ODD, "TFN"), (_TFN8_ODD, "TFN"), (_MEDICARE_ODD, "MEDICARE")) for m in rx.finditer(t) if _odd_found(t, m)}
+             for rx, code in ((_TFN_ODD, "TFN"), (_TFN8_ODD, "TFN"), (_MEDICARE_ODD, "MEDICARE")) for m in _each(rx, t, near) if _odd_found(t, m)}
     if not found:
         return []
-    dates = [m.span() for m in _A_DATE.finditer(text)]
+    dates = [m.span() for m in _each(_A_DATE, text, near)]
     return sorted(f for f in found if not any(a < f[1] and f[0] < b for a, b in dates))
 
 
@@ -1247,39 +1272,40 @@ def _id_spans(original: str, text: str, dropped: list[int]) -> list[tuple[int, i
     if not found and not _ID_CANDIDATE.search(text):
         return []
     text = _no_uuids(text)
-    for m in _TFN.finditer(text):
+    near = _near_digits(text)
+    for m in _each(_TFN, text, near):
         if _tfn_found(text, m):
             found.append((m.start(), m.end(), "TFN"))
-    for m in _TFN8.finditer(text):
+    for m in _each(_TFN8, text, near):
         if _tfn8_found(text, m):
             found.append((m.start(), m.end(), "TFN"))
-    for m in _TFN_LINES.finditer(text):
+    for m in _each(_TFN_LINES, text, near):
         if _tfn_lines_found(text, m):
             found.append((m.start(), m.end(), "TFN"))
     found += _odd_spans(text) + _sign_spans(text)
-    for m in _BSB_ACCOUNT.finditer(text):
+    for m in _each(_BSB_ACCOUNT, text, near):
         if _near_bank(text, m):
             found += [(m.start(1), m.end(1), "BSB"), (m.start(2), m.end(2), "ACCOUNT")]
-    found += [(*m.span(1), "ACCOUNT") for m in _SORT_ACCOUNT.finditer(text)]
-    for m in _IHI_ODD.finditer(text):
+    found += [(*m.span(1), "ACCOUNT") for m in _each(_SORT_ACCOUNT, text, near)]
+    for m in _each(_IHI_ODD, text, near):
         if _ihi_found(text, m):
             found.append((m.start(), m.end(), "IHI"))
-    for m in _MEDICARE.finditer(text):
+    for m in _each(_MEDICARE, text, near):
         if _medicare_found(text, m):
             found.append((m.start(), m.end(), "MEDICARE"))
-    ibans = [m.span() for m in _IBAN.finditer(text) if _iban_ok(m.group(0))]
+    ibans = [m.span() for m in _each(_IBAN, text, near) if _iban_ok(m.group(0))]
     found += [(a, b, "IBAN") for a, b in ibans]
-    for m in _CARD.finditer(text):
+    for m in _each(_CARD, text, near):
         if _card_like(_digits(m.group(0))) and not any(a <= m.start() < b for a, b in ibans):
             a, b = m.span()
             while b > a and not text[b - 1].isdigit():  # the pattern may take a trailing space or dash
                 b -= 1
             found.append((a, b, "CARD"))
     found += [(a, b, "CARD") for a, b in _cards(text) if not any(i <= a < j for i, j in ibans)]
-    for m in _NINO.finditer(text):
+    for m in _each(_NINO, text, near):
         if _labelled(text, m, _NINO_LABEL):
             found.append((m.start(), m.end(), "NINO"))
-    for m in _HKID.finditer(text):
+    for m in _each(_HKID, text, near):
         if _hkid_found(text, m):
             a, b = m.span()
             if "(" in m.group(0) and ")" not in m.group(0) and text[b:b + 1] == ")":
@@ -1287,7 +1313,7 @@ def _id_spans(original: str, text: str, dropped: list[int]) -> list[tuple[int, i
             found.append((a, b, "HKID"))
     codes = {"bsb": "BSB", "sort_code": "SORTCODE", "account_number": "ACCOUNT", "hk_account": "ACCOUNT", "fps": "FPS"}
     for name, rx in _BANK_LABELLED:
-        for m in rx.finditer(text):
+        for m in _each(rx, text, near) if name != "fps" else rx.finditer(text):  # (any number of blanks may stand in that one)
             if name in ("account_number", "hk_account") \
                     and not _BANK_CONTEXT.search(text, max(0, m.start() - 80), m.end() + 80):
                 continue

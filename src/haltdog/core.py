@@ -21,7 +21,7 @@ from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlsplit
 
 import httpx
@@ -2688,6 +2688,8 @@ class Watchdog:
                 except Exception:  # noqa: BLE001 - a note must never stop a call
                     log.exception("could not look for unread attachments")
                     found = "data it could not check" if holds else ""
+                if not ids:
+                    self._note_upload(ctx)
             return self._kept_back(found) if found else None
         return await self._personal_data_gate(ctx)
 
@@ -2710,7 +2712,7 @@ class Watchdog:
             return False
 
     _ID_SCAN_LIMIT = 5_000_000  # characters of new content per call; a bigger call is refused, not half-checked
-    _ID_SCAN_SECONDS = 3.0  # of the processor's time per call: a text that takes longer counts as one that can't be read (AUD-76)
+    _ID_SCAN_SECONDS = 3.0  # of the processor's time for each look at a call: a text that takes longer counts as one that can't be read (AUD-76)
     _TOO_SLOW = "text written in so many codes that it can't be checked in time"
     _ID_SCAN_INLINE = 64_000  # about 15 ms; bigger content is scanned off the event loop so other calls keep moving
 
@@ -2769,7 +2771,8 @@ class Watchdog:
             f"the file. To let such files through, the person who manages {brand.NAME} can set personal_id_media to warn: in the dashboard, Settings > Privacy, "
             f"switch off \"Refuse attachments when personal IDs are kept from the model\"; or put personal_id_media: warn in the "
             f"configuration file, or {brand.ENV_PREFIX}PERSONAL_ID_MEDIA=warn in the environment. A number in a picture or a compressed "
-            f"PDF then goes out unseen. Do not retry the same request.")
+            f"PDF then goes out unseen, and a number that can be read is still refused. (Setting rule X09 itself to \"Alert only\", on the Rules page, is "
+            f"something else: everything goes, readable numbers too, and {brand.NAME} only says so.) Do not retry the same request.")
 
     _MEDIA_NOTED_KEPT = 5_000
 
@@ -2793,6 +2796,36 @@ class Watchdog:
 
     _UPLOAD_LIMIT = 50_000_000
 
+    def _note_upload(self, ctx: CallContext) -> None:
+        """P12-M11-1: Alert only and Watch only, a file that is uploaded (multipart/form-data) or sent by itself: the call goes, and the task
+        says what was not checked, or which numbers stood in it. Looked through in the background, so the call never waits for it."""
+        body = ctx.raw_body or b""
+        if body.strip() and body.lstrip()[:1] not in (b"{", b"[") and not Pseudonyms.is_json(body):
+            self.spawn(self._look_in_upload(ctx, body, self._mode(ctx.guard, "X09")))
+
+    async def _look_in_upload(self, ctx: CallContext, body: bytes, mode: str) -> None:
+        def ids() -> list[str]:
+            with within(self._ID_SCAN_SECONDS):
+                return Pseudonyms.ids_in_upload(body)
+
+        try:
+            kinds = [] if len(body) > self._UPLOAD_LIMIT else await asyncio.to_thread(ids)
+        except Exception:  # noqa: BLE001 - too slow, or not to be read: the note below says that it was not checked
+            kinds = []
+        if not kinds:
+            what = "1 attachment (a file upload)" if Pseudonyms.is_upload(body) else "a body that is not JSON"
+            self._note_unread(ctx, f"{what} it cannot read for personal IDs", "")
+            return
+        key = f"{ctx.session_id}\x00{','.join(kinds)}"
+        if key in self.media_noted:
+            return  # told already, for this task
+        self._media_told(key)
+        disposition = "shadow" if mode == "shadow" else "alerted"
+        row = {"id": new_id("sg_"), "created_ms": now_ms(), "session_id": ctx.session_id, "step_id": None, "actor_id": ctx.actor_id,
+               "label": RULES["X09"]["label"], "rule_id": "X09", "severity": CRITICAL, "source": "rule", "suspected": False,
+               "summary": f"Sent to the model in a file upload: {', '.join(kinds)}", "evidence": None, "disposition": disposition, "feedback": None}
+        self._enqueue(("call", lambda: self._persist_gate_signal(ctx, row, disposition)))
+
     def _unread_media(self, ctx: CallContext, warn_only: bool = False) -> str:
         """D4B2-P1-06: images, PDFs, audio and other files in a call are sent without a check for personal IDs. With
         personal_id_media "refuse" (the default) the call is kept back; otherwise the task records it once, so nobody takes the
@@ -2806,15 +2839,19 @@ class Watchdog:
         self._note_unread(ctx, what)
         return ""
 
-    def _note_unread(self, ctx: CallContext, what: str) -> None:
+    def _media_told(self, key: str) -> None:
+        self.media_noted[key] = None
+        while len(self.media_noted) > self._MEDIA_NOTED_KEPT:
+            self.media_noted.popitem(last=False)
+
+    def _note_unread(self, ctx: CallContext, what: str, rest: str = "; text was checked") -> None:
         if ctx.session_id not in self.media_noted:
-            self.media_noted[ctx.session_id] = None
-            while len(self.media_noted) > self._MEDIA_NOTED_KEPT:
-                self.media_noted.popitem(last=False)
+            self._media_told(ctx.session_id)
+            were = " that was not checked" if what[:2] in ("1 ", "a ") else " that were not checked"
             row = {"id": new_id("sg_"), "created_ms": now_ms(), "session_id": ctx.session_id, "step_id": None,
                    "actor_id": ctx.actor_id, "label": "personal_data", "rule_id": "X09", "severity": INFO,
                    "source": "rule", "suspected": False,
-                   "summary": f"Sent {what.replace(' it cannot read', ' that were not checked')}; text was checked",
+                   "summary": f"Sent {what.replace(' it cannot read', were)}{rest}",
                    "evidence": None, "disposition": "noted", "feedback": None}
             self._enqueue(("call", lambda: self._persist_note(ctx, row)))
 
@@ -2829,31 +2866,33 @@ class Watchdog:
             if len(body) > self._ID_SCAN_LIMIT:
                 new, found = body, "more text than it can check in one call"
             else:
-                def run() -> tuple[bytes, list[str]]:
+                # AUD-81: replacing, and each look at what is left, have the time one look has where calls are refused. Together they
+                # took an ordinary text of 2 MB over it
+                def in_time(look: Callable[..., Any], *args: Any, **kw: Any) -> Any:
                     with within(self._ID_SCAN_SECONDS):
-                        return replaced()
+                        return look(*args, **kw)
 
                 def replaced() -> tuple[bytes, list[str]]:
-                    out = table.rewrite_request(body)
+                    out = in_time(table.rewrite_request, body)
                     pieces = table.ids and self._holds_files(ctx)
-                    text = table.readable_text(out, pieces, split=table.ids)
-                    spans = personal_id_spans(text, self._ID_SCAN_LIMIT) if table.ids else []
+                    text = in_time(table.readable_text, out, pieces, split=table.ids)
+                    spans = in_time(personal_id_spans, text, self._ID_SCAN_LIMIT) if table.ids else []
                     if spans:  # a number whose label sits in the next string ({"field": "TFN", "value": ...})
                         for a, b, code in spans:
                             table.placeholder(text[a:b], code)
-                        out = table.rewrite_request(body)  # known numbers are replaced wherever they are
-                        text = table.readable_text(out, pieces, split=table.ids)
-                    left = find_personal_ids(text, self._ID_SCAN_LIMIT) if table.ids else []
-                    if table.secrets and secret_spans(text, self._ID_SCAN_LIMIT):
+                        out = in_time(table.rewrite_request, body)  # known numbers are replaced wherever they are
+                        text = in_time(table.readable_text, out, pieces, split=table.ids)
+                    left = in_time(find_personal_ids, text, self._ID_SCAN_LIMIT) if table.ids else []
+                    if table.secrets and in_time(secret_spans, text, self._ID_SCAN_LIMIT):
                         left = [*left, "credential"]
                     if not left:  # the later checks and the record see what was sent: placeholders
                         req = ctx.request
-                        req.new_user_text = table.replace_text(req.new_user_text)
+                        req.new_user_text = in_time(table.replace_text, req.new_user_text)
                         for r in req.tool_results:
-                            r.text = table.replace_text(r.text)
+                            r.text = in_time(table.replace_text, r.text)
                     return out, left
 
-                new, left = await asyncio.to_thread(run) if len(body) > self._ID_SCAN_INLINE else run()
+                new, left = await asyncio.to_thread(replaced) if len(body) > self._ID_SCAN_INLINE else replaced()
                 found = f"{listed(left)} it could not replace" if left else ""
         except Exception as exc:
             if table is not None and table.ids and isinstance(exc, TooSlow):

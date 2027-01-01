@@ -238,6 +238,8 @@ _STARTS_WITH_NUMBER = lazyre.compile(r"[\W_]{0,8}[uUxX]?\d|[0-9a-fA-F]{0,5};|[&%
 _A_NUMBER = lazyre.compile(r"[\d\W_]{1,60}\Z")
 _LABELS = lazyre.compile("|".join(rx.pattern.removeprefix("(?i)") for rx in ID_LABELS.values()) + r"|bsb|sort code|account|iban|ihi|healthcare", re.I)
 _BARE = lazyre.compile(r"800360|[A-Z]{2}\d{2}[ -]?[A-Z0-9]{2}")  # an IHI or an IBAN needs no label
+_LETTER = lazyre.compile(r"[^\W\d_]")  # one stands in every label
+_LABEL_ROOM = 40  # more than any of these takes, with the letter on either side of it
 _END = 80  # characters looked at on either side of where two pieces meet
 _MOST_PIECES = 19  # a number in more pieces than it has digits there is none
 
@@ -280,32 +282,43 @@ def _split_numbers(data: Any) -> list[str]:
     follow each other all day."""
     said = _said(data)
     found: dict[str, None] = {}
-    for texts in ([t for _, t in said], [t for role, t in said if role == "user"]):
+    everything, theirs = [t for _, t in said], [t for role, t in said if role == "user"]
+    for texts in (everything, theirs) if theirs != everything else (everything,):
+        starts = [_cut_start(t[:4 * _END]) for t in texts]
+        goes_on = [bool(_STARTS_WITH_NUMBER.match(t)) for t in starts]
+        number = [bool(_A_NUMBER.match(t)) for t in starts]
         for i in range(len(texts) - 1):
+            if not goes_on[i + 1]:
+                continue
             end = _cut_end(texts[i][-4 * _END:])
-            if not _ENDS_IN_NUMBER.search(end) or not _STARTS_WITH_NUMBER.match(_cut_start(texts[i + 1][:4 * _END])):
+            if not _ENDS_IN_NUMBER.search(end):
                 continue
             before = texts[i - 1][-_END:] + "\n" if i and len(end) < _END else ""
             near, j = end[-_END:], i + 1
             meets = len(before) + len(near)
             joined = [before + near, before + near + "\n"]  # as if nothing stood between them, and a line each
+            looked = [0, 0]  # AUD-80: up to where no label was in the piece before: it is not looked through again
             while j < len(texts) and j - i <= _MOST_PIECES:
-                start = _cut_start(texts[j][:4 * _END])
-                if not _STARTS_WITH_NUMBER.match(start):
+                start = starts[j]
+                if not goes_on[j]:
                     break
                 joined = [t + start[:_END] for t in joined]
                 behind = (texts[j + 1][:40] if j + 1 < len(texts) and len(start) < _END else "")
-                for text in joined:
+                for at, text in enumerate(joined):
                     whole = text + "\n" + behind
-                    if not (_LABELS.search(whole) or _BARE.search(whole)):
+                    if not (_LABELS.search(whole, looked[at]) or _BARE.search(whole, looked[at]) if _LETTER.search(whole, looked[at])
+                            else "800360" in whole):
+                        looked[at] = -1
                         continue
+                    looked[at] = 0
                     for a, b, code in personal_id_spans(whole, len(whole)):
                         around = whole[max(0, a - 60):b + 30]
                         if (a < meets < b or 0 <= a - meets < 12 and _ENDS_IN_CODE.search(end)) and (code in ("IBAN", "IHI") or code not in ID_LABELS or ID_LABELS[code].search(around)):
                             found[around] = None
-                if not _A_NUMBER.match(start) or len(joined[0]) > meets + 2 * _END:
+                if not number[j] or len(joined[0]) > meets + 2 * _END:
                     break
                 joined = [_cut_end(joined[0]), _cut_end(joined[1]) + "\n"]
+                looked = [max(0, len(t) - 1 - _LABEL_ROOM) if was else 0 for t, was in zip(joined, looked)]
                 j += 1
     return list(found)
 
