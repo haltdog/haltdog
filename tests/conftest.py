@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gc
 import os
 
 from pathlib import Path
@@ -12,6 +13,14 @@ from haltdog import connections, hook, running
 @pytest.fixture
 def anyio_backend():
     return "asyncio"
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _what_earlier_tests_left_is_not_timed():
+    """Late in a run Python's garbage collector walks some two million objects that the tests before left, a second or more
+    each time, and a test with a time limit paid for it when that fell inside (GitHub, 0.5.4). They are put aside here."""
+    gc.collect()
+    gc.freeze()
 
 
 @pytest.fixture(autouse=True)
