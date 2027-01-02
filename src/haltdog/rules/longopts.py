@@ -61,7 +61,7 @@ def in_full(cmd: str) -> str:
     """``cmd`` with the shortened long options of the programs above written out."""
     if "--" not in cmd or len(cmd) > 310_000:
         return cmd
-    calls = [(m.end(), _FULL[m[1].lower()] if m[1] else _GIT[m[2].lower()]) for m in _CALL.finditer(cmd)]
+    calls = [(m.end(), _FULL.get(m[1].lower(), ()) if m[1] else _GIT.get(m[2].lower(), ())) for m in _CALL.finditer(cmd)]
     if not calls:
         return cmd
     out, done = [], 0
