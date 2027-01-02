@@ -159,8 +159,8 @@
 - Names the router knows are shown also when it answers name questions over UDP only; a name it makes out of the address
   (`192-168-0-67`) counts as none.
 - Personal numbers and keys are found also when they are split by a line end other than `\n` (a lone carriage return, U+2028, U+2029), by
-  a sign that only looks like a space (the empty braille cell and others) or by a combining mark of any script; behind `&Amp` in any
-  capitals; and behind a code whose digits run into them (`&#0865414088`, `&#568865414088`, `%38ghp_...`).
+  a sign that only looks like a space (the empty braille cell and others) or by a combining mark of any script (up to Unicode 17, which
+  Python 3.15 knows); behind `&Amp` in any capitals; and behind a code whose digits run into them (`&#0865414088`, `&#568865414088`, `%38ghp_...`).
   More digits in front than any code has are no hiding place either (`&#123456865414088`, `&#0865.414.088`), nor are many signs between a label
   and its number (`TFN &amp;&amp;&amp;...`).
 - A number in pieces is found: at the end of one message and the start of the next, in the parts of one message, a document and the text
