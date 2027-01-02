@@ -181,7 +181,8 @@
 - `scripts/benchmark_redaction.py` measures how well numbers and keys are found and hidden, on made-up examples in 16 ways to write them
   (`docs/benchmarks/redaction-v0.5.4.md`). It is no independent check: our own generator makes both of its sets, the second with a seed
   taken from the hash of the rules' source. It passes with up to 0.5% missed. The source package holds `scripts/` and `docs/`, and there is a `NOTICE`.
-- Large texts full of codes (`%0a`, `&#1`) are checked for keys and personal numbers in about half the time, with the same finds.
+- Keys and personal numbers are looked for only where a text can hold them, which takes about half the work out of this release's longer list
+  of patterns. A large text made only of codes (`%0a`, `&#1`) still takes about twice as long as in 0.5.3.
 
 ### Known issues
 
