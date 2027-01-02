@@ -80,44 +80,61 @@ PII_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 ]
 
 
+# What no match of a pattern can do without: most texts hold none of it, and need not be gone through for it.
+_HOLDS: dict[str, tuple[str, ...]] = {
+    "anthropic_key": ("sk-ant-",), "openai_key": ("sk-",), "google_key": ("AIza",), "aws_access_key": ("AKIA", "ASIA"),
+    "github_token": ("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"),
+    "gitlab_token": ("glpat-", "glptt-", "gldt-", "glrt-", "glcbt-", "glft-", "glsoat-"), "huggingface_token": ("hf_",), "npm_token": ("npm_",),
+    "pypi_token": ("pypi-AgEIcHlwaS5vcmc",), "groq_key": ("gsk_",), "replicate_token": ("r8_",), "xai_key": ("xai-",), "perplexity_key": ("pplx-",),
+    "sendgrid_key": ("SG.",), "digitalocean_token": ("_v1_",), "google_oauth": ("GOCSPX-", "ya29."), "paddle_key": ("_apikey_",),
+    "stripe_webhook_secret": ("whsec_",), "slack_webhook": ("https://hooks.slack.com/",), "discord_webhook": (".com/api/webhooks/",),
+    "slack_token": ("xoxa-", "xoxb-", "xoxp-", "xoxr-", "xoxs-"), "stripe_key": ("_live_", "_test_"), "telegram_bot_token": (":",),
+    "private_key": ("-----BEGIN ",), "jwt": ("eyJ",), "conn_string": ("://",), "bearer": ("bearer",), "email": ("@",),
+    "bsb": ("bsb", "bank"), "sort_code": ("sort",), "fps": ("fps", "轉數快", "转数快"),
+    "account_number": ("acc", "a/c", "戶口", "户口", "帳戶", "账户", "戶頭", "户头", "帳號", "账号"),
+}
+
+
 def _ascii_edges(patterns: list[tuple[str, re.Pattern[str]]]) -> list[tuple[str, re.Pattern[str]]]:
-    return [(name, re.compile(rx.pattern, (rx.flags & ~re.UNICODE) | re.ASCII)) for name, rx in patterns]
+    return [(name, lazyre.holding(re.compile(rx.pattern, (rx.flags & ~re.UNICODE) | re.ASCII), _HOLDS.get(name, ()))) for name, rx in patterns]
 
 
 SECRET_PATTERNS = _ascii_edges(SECRET_PATTERNS)
 PII_PATTERNS = _ascii_edges(PII_PATTERNS)
 
 _ODD_SPACE = "\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000"
-_CARD = lazyre.compile(r"(?<![A-Za-z0-9_])(?:\d[ \-]?){13,19}(?![A-Za-z0-9_])")
+_CARD = lazyre.compile(r"\d(?<![A-Za-z0-9_]\d)[ \-]?(?:\d[ \-]?){12,18}(?![A-Za-z0-9_])")
 
+# The patterns below begin with the digit itself, and look at what stands in front of it after that: `\d(?<![\d-]\d)` is
+# `(?<![\d-])\d`, but goes from digit to digit, and not letter by letter.
 # Australian, Hong Kong and UK identifiers. Numbers with a check digit are masked only when the check
 # digit is right, so order numbers and timestamps survive; bank details only next to their label.
-_TFN = lazyre.compile(r"(?<![\d-])\d{3}[ -]?\d{3}[ -]?\d{3}(?![\d-])")
-_MEDICARE = lazyre.compile(r"(?<![\d-])[2-6]\d{3}[ -]?\d{5}[ -]?\d(?:[ -]?\d)?(?![\d-])")
+_TFN = lazyre.compile(r"\d(?<![\d-]\d)\d{2}[ -]?\d{3}[ -]?\d{3}(?![\d-])")
+_MEDICARE = lazyre.compile(r"[2-6](?<![\d-].)\d{3}[ -]?\d{5}[ -]?\d(?:[ -]?\d)?(?![\d-])")
 # D3-P1-08: written in lower case too ("gb82 west ...", "qq 12 34 56 c"); the check digits still decide
 # D4B1-P1-13: and with dashes, as forms and spreadsheets write them ("GB82-WEST-1234-...", "QQ-12-34-56-C")
 _IBAN = lazyre.compile(r"(?i)(?<![A-Z0-9-])[A-Z]{2}\d{2}(?:[ -]?[A-Z0-9]{4}){2,7}(?:[ -]?[A-Z0-9]{1,3})?(?![A-Z0-9])")
 _NINO = lazyre.compile(r"(?i)(?<![A-Za-z0-9-])(?!BG|GB|NK|KN|TN|NT|ZZ)[A-CEGHJ-PR-TW-Z][A-CEGHJ-NPR-TW-Z][ -]?\d{2}[ -]?\d{2}"
                    r"[ -]?\d{2}[ -]?[A-D](?![A-Za-z0-9])")
 # An older 8-digit TFN (D3-P1-08): counted only next to its label, as eight digits are common
-_TFN8 = lazyre.compile(r"(?<![\d-])\d{3}[ -]?\d{3}[ -]?\d{2}(?![\d-])")
+_TFN8 = lazyre.compile(r"\d(?<![\d-]\d)\d{2}[ -]?\d{3}[ -]?\d{2}(?![\d-])")
 # a BSB and account number written without a label, "062-000 12345678": masked when stored, not refused
-_BSB_BARE = lazyre.compile(r"(?<![\d-])\d{3}-\d{3}[ ]{1,3}\d{6,10}(?![\d-])")
+_BSB_BARE = lazyre.compile(r"\d(?<![\d-]\d)\d{2}-\d{3}[ ]{1,3}\d{6,10}(?![\d-])")
 # D4B2-P2-03: ... and counted next to a bank's name ("CommBank 062 000 1234 5678", "Westpac BSB/acc 032000/123456")
-_BSB_ACCOUNT = lazyre.compile(r"(?i)(?<![\d-])(\d{3}[-./_ ]?\d{3})[ \t,/]{1,3}(?:(?:acc(?:ount)?|a/c)\.?(?: no\.?| number)?"
+_BSB_ACCOUNT = lazyre.compile(r"(?i)(\d(?<![\d-]\d)\d{2}[-./_ ]?\d{3})[ \t,/]{1,3}(?:(?:acc(?:ount)?|a/c)\.?(?: no\.?| number)?"
                           r"[:#\s]{0,3})?(\d{4}[ ]?\d{2,6})(?![\d-])")
 # a UK account number written right after its sort code
 _SORT_ACCOUNT = lazyre.compile(r"(?i)(?<![A-Za-z0-9_])sort[ -]?code[:#=\s]{0,3}\d{2}[-./_ ]?\d{2}[-./_ ]?\d{2}[ \t,/]{1,3}(\d{8})(?!\d)")
 # D4B2-P2-03: a TFN typed across two or three lines ("TFN: 123 456\n782"); counted only right after its label
-_TFN_LINES = lazyre.compile(r"(?<![\d-])\d{3}[ \t]*(?:-|\r?\n)?[ \t]*\d{3}[ \t]*(?:-|\r?\n)?[ \t]*\d{3}(?![\d-])")
+_TFN_LINES = lazyre.compile(r"\d(?<![\d-]\d)\d{2}[ \t]*(?:-|\r?\n)?[ \t]*\d{3}[ \t]*(?:-|\r?\n)?[ \t]*\d{3}(?![\d-])")
 # Any other way to split one ("123.456.782", "12 34 56 78 2", "123 / 456 / 782"): counted only right after its label
 _ODD_SEP = r"(?:[ \t]{0,3}[-./_|,:;·•*'’`+~\\()、。・，\r\n]{1,3}[ \t]{0,3}|[ \t]{1,4})?"
-_TFN_ODD = lazyre.compile(r"(?<!\d)(?<!\d[-./_ ])\d(?:" + _ODD_SEP + r"\d){8}(?![-./_]?\d)")
-_MEDICARE_ODD = lazyre.compile(r"(?<!\d)(?<!\d[-./_ ])[2-6](?:" + _ODD_SEP + r"\d){9,10}(?![-./_]?\d)")
+_TFN_ODD = lazyre.compile(r"\d(?<!\d\d)(?<!\d[-./_ ]\d)(?:" + _ODD_SEP + r"\d){8}(?![-./_]?\d)")
+_MEDICARE_ODD = lazyre.compile(r"[2-6](?<!\d\d)(?<!\d[-./_ ]\d)(?:" + _ODD_SEP + r"\d){9,10}(?![-./_]?\d)")
 # The older 8-digit TFN split the same ways, in its own groups only (3-3-2), so a date after "tax file" is not one
-_TFN8_ODD = lazyre.compile(r"(?<!\d)(?<!\d[-./_ ])\d{3}" + _ODD_SEP + r"\d{3}" + _ODD_SEP + r"\d{2}(?![-./_]?\d)")
+_TFN8_ODD = lazyre.compile(r"\d(?<!\d\d)(?<!\d[-./_ ]\d)\d{2}" + _ODD_SEP + r"\d{3}" + _ODD_SEP + r"\d{2}(?![-./_]?\d)")
 # An IHI's own start and check digit are proof enough without a label, however it is split
-_IHI_ODD = lazyre.compile(r"(?<!\d)(?<!\d[-./_ ])" + _ODD_SEP.join("800360") + r"(?:" + _ODD_SEP + r"\d){10}(?![-./_]?\d)")
+_IHI_ODD = lazyre.compile(r"8(?<!\d8)(?<!\d[-./_ ]8)" + _ODD_SEP + _ODD_SEP.join("00360") + r"(?:" + _ODD_SEP + r"\d){10}(?![-./_]?\d)")
 # A card in the groups it is printed in (4-4-4-4, Amex 4-6-5, Diners 4-6-4) or in one piece, whatever digits stand
 # next to it (`+` is a space in an address: `q=4111+1111+1111+1111`): an expiry date or a CVV behind the number made one long number of it that failed the check digit
 _CARD_GROUPS = lazyre.compile(r"(?<!\d)(?=(\d{4}([ \-._·•+])\d{4}\2\d{4}\2\d{4}(?!\d)|3\d{3}([ \-._·•+])\d{6}\3\d{4,5}(?!\d)"
@@ -126,7 +143,9 @@ _CARD_ODD = lazyre.compile(r"(?<!\d)(?=(\d{4}" + _ODD_SEP + r"\d{4}" + _ODD_SEP 
                            r"|3\d{3}" + _ODD_SEP + r"\d{6}" + _ODD_SEP + r"\d{4,5}(?!\d)))")
 # ... and however it is split, after a word such as "card": `453.2015112830366`, `4\n532 0151 1283 0366` (AUD-78)
 _CARD_ANY = lazyre.compile(r"(?<!\d)(?=(\d(?:" + _ODD_SEP + r"\d){12,18})(?!\d))")
-_CARD_LABEL = lazyre.compile(r"(?i)card|visa|amex|american express|unionpay|jcb|diners|(?<![a-z])pan(?![a-z])|卡號|卡号|信用卡|银行卡|銀行卡")
+_CARD_LABEL = lazyre.holding(
+    lazyre.compile(r"(?i)card|visa|amex|american express|unionpay|jcb|diners|(?<![a-z])pan(?![a-z])|卡號|卡号|信用卡|银行卡|銀行卡"),
+    ("card", "visa", "amex", "american express", "unionpay", "jcb", "diners", "pan", "卡號", "卡号", "信用卡", "银行卡", "銀行卡"))
 _BANK_LABELLED = [
     ("bsb", lazyre.compile(r"(?i)(?<![A-Za-z0-9_])BSB(?: number| no\.?| code)?[^\w\n]{0,8}\n?[^\w\n]{0,4}\d{3}[ \t]{0,3}(?:[-./_|·•\\,、;:*~+()]|\r?\n)?[ \t(]{0,3}\d{3}(?!\d)"
                            r"|(?<![A-Za-z0-9_])bank (?:account )?(?:details?|account)[:#=\s]{0,3}\d{3}-\d{3}(?![-\d])")),
@@ -139,9 +158,9 @@ _BANK_LABELLED = [
     # Hong Kong bank accounts, counted next to a bank's name. D4B2-P0-05: as the four big banks print them,
     # with the bank code in front or not and with dashes or spaces: HSBC 004-123-456789-838 / 123 456789 838,
     # Bank of China 012-875-1-012345-6 / 012-875-2-0123456, Standard Chartered 447-1-012345-6 / 447-0123456-7
-    ("hk_account", lazyre.compile(r"(?<![\d-])(?:\d{3}[- ]\d{3}[- ]\d{6}[- ]\d{3}|\d{3}[- ]\d{6}[- ]\d{3}"
-                              r"|\d{3}[- ]\d{3}[- ]\d[- ]\d{6}[- ]\d|\d{3}[- ]\d{3}[- ]\d[- ]\d{7}"
-                              r"|\d{3}[- ]\d[- ]\d{6}[- ]\d|\d{3}[- ]\d{7}[- ]\d)(?![\d-])")),
+    ("hk_account", lazyre.compile(r"\d(?<![\d-]\d)\d{2}[- ](?:\d{3}[- ]\d{6}[- ]\d{3}|\d{6}[- ]\d{3}"
+                              r"|\d{3}[- ]\d[- ]\d{6}[- ]\d|\d{3}[- ]\d[- ]\d{7}"
+                              r"|\d[- ]\d{6}[- ]\d|\d{7}[- ]\d)(?![\d-])")),
     # FPS (轉數快) proxy id: 7 to 9 digits, or the phone number it is registered to, after its label.
     # D4B2-P0-06: 轉數快 (FPS): / 轉數快（FPS）：, FPS 電話：, 轉數快收款：+852 ..., FPS ID: 168-888-888, 識別碼 168-8888
     ("fps", lazyre.compile(r"(?i)(?:(?<![A-Za-z0-9_])FPS|轉數快|转数快)"
@@ -151,6 +170,8 @@ _BANK_LABELLED = [
                        r"[:#：\s]{0,3}(?:是|為|为|係|系)?[:#：\s]{0,2}"
                        r"(?:\+?852[- ]?)?\d{3,4}(?:[- ]?\d{2,5}){1,2}(?![\d-])")),
 ]
+_BANK_LABELLED = [(name, lazyre.holding(rx, _HOLDS.get(name, ()))) for name, rx in _BANK_LABELLED]
+_SORT_ACCOUNT = lazyre.holding(_SORT_ACCOUNT, _HOLDS["sort_code"])
 
 
 def _digits(text: str) -> str:
@@ -371,9 +392,11 @@ _GROUP_BEFORE = lazyre.compile(r"(?<!\w)\d\w{0,30}[^\w\n]{1,4}\Z")
 # A key right behind such a code is one: `&#56ghp_...`, `%38ghp_...`, `&#xghp_...`. The code is a space then, as a key starts a word
 _KEY_START = r"(?=(?:gh[opusr]|github_pat|hf|npm|gsk|r8|[sr]k_live|[sr]k_test|whsec|do[opr]_v1|pdl_live|pdl_sdbx)_[A-Za-z0-9]{8}|(?:AKIA|ASIA)[0-9A-Z]{16}" \
              r"|(?:gl(?:pat|ptt|dt|rt|cbt|ft|soat)|pypi|xai|pplx|xox[abprs]|GOCSPX)-[A-Za-z0-9]{8}|eyJ[A-Za-z0-9_-]{8}|SG\.[A-Za-z0-9])"
-_BEHIND_CODE = lazyre.compile(r"(?:&(?:(?i:amp);?)*+#(?:[xX][0-9a-fA-F]{0,6}|[0-9]{0,7});?|(?:%(?:25)*+|" + _SLASHES + r"x)[0-9a-fA-F]{2}"
-                              r"|(?:" + _SLASHES + r"|%)u[0-9a-fA-F]{4}|" + _SLASHES + r"(?:[0-7]{2,3}|U[0-9a-fA-F]{8}))" + _KEY_START)
-_KEY = lazyre.compile(r"(?<=[A-Za-z0-9_])" + _KEY_START)
+_KEY_STARTS = ("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "hf_", "npm_", "gsk_", "r8_", "k_live_", "k_test_", "whsec_", "_v1_", "pdl_", "AKIA", "ASIA",
+               "glpat-", "glptt-", "gldt-", "glrt-", "glcbt-", "glft-", "glsoat-", "pypi-", "xai-", "pplx-", "xox", "GOCSPX-", "eyJ", "SG.")
+_BEHIND_CODE = lazyre.holding(lazyre.compile(r"(?:&(?:(?i:amp);?)*+#(?:[xX][0-9a-fA-F]{0,6}|[0-9]{0,7});?|(?:%(?:25)*+|" + _SLASHES + r"x)[0-9a-fA-F]{2}"
+                              r"|(?:" + _SLASHES + r"|%)u[0-9a-fA-F]{4}|" + _SLASHES + r"(?:[0-7]{2,3}|U[0-9a-fA-F]{8}))" + _KEY_START), _KEY_STARTS)
+_KEY = lazyre.holding(lazyre.compile(r"(?<=[A-Za-z0-9_])" + _KEY_START), _KEY_STARTS)
 
 
 def _coded(m: re.Match[str]) -> str:
@@ -406,6 +429,19 @@ def _coded(m: re.Match[str]) -> str:
 
 
 _CODE_SIGN = lazyre.compile(r"[\\%&]")
+
+
+def _at_signs(rx: re.Pattern[str], text: str) -> Iterator[re.Match[str]]:
+    """``rx.finditer``, for a pattern whose every match begins with one of the three signs: in most texts they are few."""
+    signs = text.count("\\") + text.count("%") + text.count("&")
+    if signs > 40:
+        yield from rx.finditer(text)
+        return
+    end = 0
+    for sign in _CODE_SIGN.finditer(text) if signs else ():
+        if sign.start() >= end and (m := rx.match(text, sign.start())):
+            end = m.end()
+            yield m
 
 
 def _may_be_coded(text: str, coded: re.Pattern[str] | None = None) -> bool:
@@ -464,10 +500,23 @@ def readable(text: str, way: int = FIRST) -> tuple[str, list[int]]:
         lost: list[int] = []
         last = n = 0
         held = -1
+        stands_for: dict[str, str] = {}  # the same few codes stand in a text again and again
         for k, m in enumerate(coded.finditer(text)):
             if not k & 1023:
                 _tick()
-            ch = _coded(m)
+            code = m.group()
+            ch = stands_for.get(code)  # type: ignore[assignment]
+            if ch is None:
+                ch = stands_for[code] = _coded(m)
+            if way < APART:
+                if ch:
+                    a, b = m.span()
+                    out += (text[last:a], ch if n_round < _ROUNDS else _LOST)
+                    n += a - last
+                    lost += [n] * (b - a - 1)
+                    n += 1
+                    last = b
+                continue
             if not ch or way >= RAW and n_round < _HELD and _RAW_LATER.match(text, m.start()):
                 held = m.end()
                 continue
@@ -504,7 +553,7 @@ def readable(text: str, way: int = FIRST) -> tuple[str, list[int]]:
 def reads_loosely(text: str, read: str) -> bool:
     """Does ``readable(text, LOOSE)`` have anything of its own to say? ``read``: the first reading (`&#92;070` has a `\\` there)."""
     odd = _odd(text)
-    return any(("\\" in t or "&" in t) and _LOOSE.search(t) is not None or "#" in t and _LOOSE_LATER.search(t) is not None
+    return any(("\\" in t or "&" in t) and next(_at_signs(_LOOSE, t), None) is not None or "#" in t and _LOOSE_LATER.search(t) is not None
                for t in (plain(text)[0] if odd else text, read)) \
         or read != text and _SLASH_LATER.search(text) is not None \
         or odd and _INNER_CONTROL.search(text) is not None or read != text and _codes_a_blank(text)
@@ -528,9 +577,9 @@ def number_readings(text: str, read: str, gone: list[int]) -> list[tuple[str, li
     for way, rxs, marks in ((APART, (_GLUED_DIGIT,), "&"), (RAW, (_RAW_NUMBER, _RAW_LATER), "&%\\"), (CUT, (_CUT, _CUT_LATER, _OPEN_LONG), "&%\\")):
         if way == CUT and not (_CUT_SIGN.search(read) or read != text and _CUT_SIGN.search(text)):
             continue
-        at = [m.start() for rx in rxs for m in rx.finditer(text) if rx is not _CUT or _cut(m, labelled)] if any(c in text for c in marks) else []
+        at = [m.start() for rx in rxs for m in _at_signs(rx, text) if rx is not _CUT or _cut(m, labelled)] if any(c in text for c in marks) else []
         if read != text:
-            in_read = [m.start() for m in rxs[0].finditer(read) if way != CUT or _cut(m, labelled)] if any(c in read for c in marks) else []
+            in_read = [m.start() for m in _at_signs(rxs[0], read) if way != CUT or _cut(m, labelled)] if any(c in read for c in marks) else []
             if way == APART:  # where a code was read, something is gone behind its character
                 in_read += [d for d in dict.fromkeys(gone) if "0" <= read[d:d + 1] <= "9" and _DIGIT_BEHIND.match(read, d + 1)]
             at += [original_span(gone, d, d)[0] for d in in_read]
@@ -667,7 +716,9 @@ def _random_enough(value: str) -> bool:
 def env_secret_spans(text: str, limit: int = _MAX_SCAN) -> list[tuple[int, int]]:
     """Where KEY=value secrets are (the value only)."""
     text = (text or "")[:limit]
-    out = []
+    out: list[tuple[int, int]] = []
+    if "=" not in text and ":" not in text:
+        return out
     for m in _ENV_SECRET.finditer(text):
         name, value = m.group(1), m.group(2)
         if _ENV_NOT_SECRET.search(name) or _ENV_REF.search(value) or not _random_enough(value):
@@ -770,8 +821,8 @@ def _secrets_in(text: str) -> list[str]:
 # credentials that are replaced before a call leaves (X01 in Protect): not a bare "Bearer ..." header value or a
 # connection string's whole address, only the secret itself
 _SENT_SECRETS = [(n, rx) for n, rx in SECRET_PATTERNS if n not in ("bearer", "conn_string")]
-_CONN_PASSWORD = lazyre.compile(r"(?<![a-z0-9+.\-])[a-z][a-z0-9+.\-]{0,31}://[^\s:/@]{1,256}:([^\s@/]{1,512})@[^\s/]{1,256}", re.A)
-_BEARER_VALUE = lazyre.compile(r"(?i)\bbearer\s+([A-Za-z0-9._\-+/=%~]{20,})", re.A)  # D4B2-P1-10: X API v2, Base64
+_CONN_PASSWORD = lazyre.holding(lazyre.compile(r"(?<![a-z0-9+.\-])[a-z][a-z0-9+.\-]{0,31}://[^\s:/@]{1,256}:([^\s@/]{1,512})@[^\s/]{1,256}", re.A), ("://",))
+_BEARER_VALUE = lazyre.holding(lazyre.compile(r"(?i)\bbearer\s+([A-Za-z0-9._\-+/=%~]{20,})", re.A), ("bearer",))  # D4B2-P1-10: X API v2, Base64
 _EXAMPLE_SECRET = lazyre.compile(r"(?i)x{6,}|\.\.\.|<[^>]*>|your[_-]?|example|placeholder|changeme|dummy|redacted|\*{4,}")
 
 
@@ -979,7 +1030,7 @@ _A_DATE = lazyre.compile(r"(?<!\d)(?:" + _YYYY + r"([-/. ])" + _MM + r"\1" + _DD
                          + r"(?!\d)|" + _DD + r"([-/.])" + _MM + r"\4\d\d(?!\4?\d)(?=\s\d\d?:\d\d)|" + _YYYY + r"(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?=\s{1,2}\d\d?:?\d\d(?!\d))"
                          r"|" + _YYYY + r"\s?[-/–]\s?" + _YYYY + r"(?!\d))")
 # ... and a year, or a financial year, beside a number: "TFN 2024-123.456.782", "TFN 2024/25 123-456-782"
-_A_YEAR = lazyre.compile(r"(?<!\d)(?:19|20)\d\d(?:[-/]\d\d(?!\d|[-/.]\d))?(?!\d)")
+_A_YEAR = lazyre.compile(r"(?:1(?<!\d1)9|2(?<!\d2)0)\d\d(?:[-/]\d\d(?!\d|[-/.]\d))?(?!\d)")
 
 
 def _odd_spans(text: str) -> list[tuple[int, int, str]]:
@@ -1127,33 +1178,44 @@ def plain(text: str, loose: bool = False) -> tuple[str, list[int]]:
     dropped: list[int] = []
     last = 0
     n = 0  # characters written so far
+    reads_as: dict[str, str] = {}
     for k, m in enumerate(_UNPLAIN.finditer(text)):
         if not k & 4095:
             _tick()
-        out.append(text[last:m.start()])
-        n += m.start() - last
-        ch = m.group(0)
-        last = m.end()
-        if loose and ch in "\r\u2028\u2029" or _DROP.match(ch) and (loose or ch > "\x9f" and not _AS_SPACE.match(ch)):
-            dropped += [n] * len(ch)  # (marks may come several at once)
-            continue
-        if ch in "\r\u2028\u2029":
-            new = "\n"
-        elif ch <= "\x9f" or _SPACE.match(ch) or _AS_SPACE.match(ch):
-            new = " "
-        elif _DASH.match(ch):
-            new = "-"
-        elif "\uff01" <= ch <= "\uff5e":
-            new = chr(ord(ch) - 0xFEE0)
-        elif ch.isdigit():
-            new = str(unicodedata.digit(ch, 0))
+        ch = m.group()
+        new = reads_as.get(ch)
+        if new is None:
+            new = reads_as[ch] = _plain_sign(ch, loose)
+        a, b = m.span()
+        if a > last:
+            out.append(text[last:a])
+            n += a - last
+        last = b
+        if new:
+            out.append(new)
+            n += 1
         else:
-            new = unicodedata.normalize("NFKC", ch)
-            new = new if len(new) == 1 and new.isascii() else ch
-        out.append(new)
-        n += 1
+            dropped += [n] * (b - a)  # (marks may come several at once)
     out.append(text[last:])
     return "".join(out), dropped
+
+
+def _plain_sign(ch: str, loose: bool) -> str:
+    """What ``plain`` puts in the place of a character, "" for one it drops."""
+    if loose and ch in "\r\u2028\u2029" or _DROP.match(ch) and (loose or ch > "\x9f" and not _AS_SPACE.match(ch)):
+        return ""
+    if ch in "\r\u2028\u2029":
+        return "\n"
+    if ch <= "\x9f" or _SPACE.match(ch) or _AS_SPACE.match(ch):
+        return " "
+    if _DASH.match(ch):
+        return "-"
+    if "\uff01" <= ch <= "\uff5e":
+        return chr(ord(ch) - 0xFEE0)
+    if ch.isdigit():
+        return str(unicodedata.digit(ch, 0))
+    new = unicodedata.normalize("NFKC", ch)
+    return new if len(new) == 1 and new.isascii() else ch
 
 
 def original_span(dropped: list[int], a: int, b: int) -> tuple[int, int]:

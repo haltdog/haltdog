@@ -75,3 +75,57 @@ class Lazy:
 
 def compile(pattern: str, flags: int = 0) -> Any:  # noqa: A001 - stands where re.compile stood
     return Lazy(pattern, int(flags))
+
+
+def _same_case(text: str) -> str:
+    """Small letters, as a pattern that minds no capitals reads them: `\u0130` and `\u0131` are an i to it, `\u017f` is an s."""
+    return text.lower() if text.isascii() else text.replace("\u0130", "i").lower().replace("\u0131", "i").replace("\u017f", "s")
+
+
+_LONG = 20_000  # characters
+_last: tuple[str, str] = ("", "")  # the text asked about last, and what it came to: a dozen patterns go through the same one
+
+
+def _small(text: str) -> str:
+    global _last
+    was, small = _last  # (read at once, so that two threads can't mix theirs)
+    if was is not text:
+        small = _same_case(text)
+        _last = (text, small) if len(text) <= _LONG else ("", "")
+    return small
+
+
+class Holding:
+    """A pattern of which every match holds one of ``words``: a text with none of them is not gone through at all."""
+
+    def __init__(self, rx: Any, words: tuple[str, ...]) -> None:
+        self.rx, self.words, self.pattern = rx, words, rx.pattern
+        self.any_case = bool((rx.asked if isinstance(rx, Lazy) else rx.flags) & re.I) or rx.pattern.startswith("(?i)")
+
+    def _in(self, text: str, at: tuple[int, ...] = ()) -> bool:
+        if at and len(text) > _LONG:
+            return True  # a place in a long text: going through all of it each time would take far longer than the place itself
+        if self.any_case:
+            text = _small(text)
+        for word in self.words:
+            if word in text:
+                return True
+        return False
+
+    def search(self, text: str, *at: int) -> re.Match[str] | None:
+        return self.rx.search(text, *at) if self._in(text, at) else None  # type: ignore[no-any-return]
+
+    def finditer(self, text: str, *at: int) -> Any:
+        return self.rx.finditer(text, *at) if self._in(text, at) else iter(())
+
+    def sub(self, new: Any, text: str, count: int = 0) -> str:
+        return self.rx.sub(new, text, count) if self._in(text) else text  # type: ignore[no-any-return]
+
+    def __getattr__(self, name: str) -> Any:  # what else a pattern can do, it does itself
+        if name.startswith("__") or name == "rx":
+            raise AttributeError(name)
+        return getattr(self.rx, name)
+
+
+def holding(rx: Any, words: tuple[str, ...]) -> Any:
+    return Holding(rx, words) if words else rx
